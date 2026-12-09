@@ -96,6 +96,7 @@ extension Components {
             case task_notFound = "task.not_found"
             case task_readForbidden = "task.read_forbidden"
             case task_writeForbidden = "task.write_forbidden"
+            case task_versionConflict = "task.version_conflict"
             case task_sourceMessageForbidden = "task.source_message_forbidden"
             case ticket_keyInvalid = "ticket.key_invalid"
             case channel_notFound = "channel.not_found"

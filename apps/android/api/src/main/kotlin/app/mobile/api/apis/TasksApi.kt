@@ -12,6 +12,8 @@ import app.mobile.api.models.AuthRequestEmailLink400Response
 import app.mobile.api.models.AuthRequestEmailLink503Response
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
+import app.mobile.api.models.TaskUpdate409Response
+import app.mobile.api.models.TaskUpdateRequest
 
 interface TasksApi {
     /**
@@ -69,5 +71,26 @@ interface TasksApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/tasks")
     suspend fun taskList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<TaskList200ResponseInner>
+
+    /**
+     * PATCH api/workspaces/{slug}/projects/{key}/tasks/{taskKey}
+     * Update mutable fields of a task
+     * 
+     * Responses:
+     *  - 200: The updated or unchanged task
+     *  - 400: Invalid task fields, workspace slug, project key or task key
+     *  - 401: Authentication required
+     *  - 403: Task update forbidden
+     *  - 404: Project or task not found
+     *  - 409: The task has been changed by someone else
+     *
+     * @param slug 
+     * @param key 
+     * @param taskKey 
+     * @param taskUpdateRequest 
+     * @return [TaskList200ResponseInner]
+     */
+    @PATCH("api/workspaces/{slug}/projects/{key}/tasks/{taskKey}")
+    suspend fun taskUpdate(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("taskKey") taskKey: kotlin.String, @Body taskUpdateRequest: TaskUpdateRequest): TaskList200ResponseInner
 
 }

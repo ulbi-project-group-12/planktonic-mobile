@@ -349,6 +349,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/get(Task_getByKey)`.
     func taskGetByKey(_ input: Operations.TaskGetByKey.Input) async throws -> Operations.TaskGetByKey.Output
+    /// Update mutable fields of a task
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/patch(Task_update)`.
+    func taskUpdate(_ input: Operations.TaskUpdate.Input) async throws -> Operations.TaskUpdate.Output
 }
 
 /// Convenience overloads for operation inputs.
@@ -1151,6 +1156,21 @@ extension APIProtocol {
         try await taskGetByKey(Operations.TaskGetByKey.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Update mutable fields of a task
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/patch(Task_update)`.
+    public func taskUpdate(
+        path: Operations.TaskUpdate.Input.Path,
+        headers: Operations.TaskUpdate.Input.Headers = .init(),
+        body: Operations.TaskUpdate.Input.Body
+    ) async throws -> Operations.TaskUpdate.Output {
+        try await taskUpdate(Operations.TaskUpdate.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
 }
