@@ -9,6 +9,7 @@ src/main/kotlin/app/mobile/api/apis/LoginApi.kt
 src/main/kotlin/app/mobile/api/apis/LogoutApi.kt
 src/main/kotlin/app/mobile/api/apis/MeApi.kt
 src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
+src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
 src/main/kotlin/app/mobile/api/apis/SessionsApi.kt
@@ -32,6 +33,7 @@ src/main/kotlin/app/mobile/api/infrastructure/StringBuilderAdapter.kt
 src/main/kotlin/app/mobile/api/infrastructure/URIAdapter.kt
 src/main/kotlin/app/mobile/api/infrastructure/URLAdapter.kt
 src/main/kotlin/app/mobile/api/infrastructure/UUIDAdapter.kt
+src/main/kotlin/app/mobile/api/models/AppUpdateRequiredResponse.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
@@ -107,7 +109,6 @@ src/main/kotlin/app/mobile/api/models/ChannelUpdate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelUpdateMemberRoleRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/ErrorCode.kt
-src/main/kotlin/app/mobile/api/models/ErrorParamsValue.kt
 src/main/kotlin/app/mobile/api/models/HealthLive200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200ResponseDetailsValue.kt
@@ -125,6 +126,9 @@ src/main/kotlin/app/mobile/api/models/MessagesList200Response.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerTasksInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesUpdateRequest.kt
+src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
+src/main/kotlin/app/mobile/api/models/MobilePlatform.kt
+src/main/kotlin/app/mobile/api/models/MobilePlatformConfig.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt

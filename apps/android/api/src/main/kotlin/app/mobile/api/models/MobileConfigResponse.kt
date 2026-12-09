@@ -23,16 +23,25 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.MobilePlatformConfig
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
+ * @param android
+ * @param ios
  */
 @Serializable
 
-class ErrorParamsValue (
+data class MobileConfigResponse (
+
+    @SerialName(value = "android")
+    val android: MobilePlatformConfig,
+
+    @SerialName(value = "ios")
+    val ios: MobilePlatformConfig
 
 ) {
 

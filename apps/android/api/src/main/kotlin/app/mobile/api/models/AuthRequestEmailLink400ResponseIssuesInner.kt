@@ -24,7 +24,6 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.ErrorCode
-import app.mobile.api.models.ErrorParamsValue
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -55,7 +54,7 @@ data class AuthRequestEmailLink400ResponseIssuesInner (
 
     /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
     @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, ErrorParamsValue>? = null
+    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
 
 ) {
 

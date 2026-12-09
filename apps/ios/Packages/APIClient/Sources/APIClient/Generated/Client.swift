@@ -3544,6 +3544,66 @@ public struct Client: APIProtocol {
             }
         )
     }
+    /// Minimum version and store page of each native app
+    ///
+    /// - Remark: HTTP `GET /api/config/mobile`.
+    /// - Remark: Generated from `#/paths//api/config/mobile/get(Config_mobile)`.
+    public func configMobile(_ input: Operations.ConfigMobile.Input) async throws -> Operations.ConfigMobile.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ConfigMobile.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/api/config/mobile",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ConfigMobile.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.MobileConfigResponse.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
     /// - Remark: HTTP `GET /api/health`.
     /// - Remark: Generated from `#/paths//api/health/get(Health_live)`.
     public func healthLive(_ input: Operations.HealthLive.Input) async throws -> Operations.HealthLive.Output {

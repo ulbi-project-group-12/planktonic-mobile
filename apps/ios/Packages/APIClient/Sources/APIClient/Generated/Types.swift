@@ -166,6 +166,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/channels/{channelId}/messages/{messageId}`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/delete(Messages_delete)`.
     func messagesDelete(_ input: Operations.MessagesDelete.Input) async throws -> Operations.MessagesDelete.Output
+    /// Minimum version and store page of each native app
+    ///
+    /// - Remark: HTTP `GET /api/config/mobile`.
+    /// - Remark: Generated from `#/paths//api/config/mobile/get(Config_mobile)`.
+    func configMobile(_ input: Operations.ConfigMobile.Input) async throws -> Operations.ConfigMobile.Output
     /// - Remark: HTTP `GET /api/health`.
     /// - Remark: Generated from `#/paths//api/health/get(Health_live)`.
     func healthLive(_ input: Operations.HealthLive.Input) async throws -> Operations.HealthLive.Output
@@ -674,6 +679,13 @@ extension APIProtocol {
             path: path,
             headers: headers
         ))
+    }
+    /// Minimum version and store page of each native app
+    ///
+    /// - Remark: HTTP `GET /api/config/mobile`.
+    /// - Remark: Generated from `#/paths//api/config/mobile/get(Config_mobile)`.
+    public func configMobile(headers: Operations.ConfigMobile.Input.Headers = .init()) async throws -> Operations.ConfigMobile.Output {
+        try await configMobile(Operations.ConfigMobile.Input(headers: headers))
     }
     /// - Remark: HTTP `GET /api/health`.
     /// - Remark: Generated from `#/paths//api/health/get(Health_live)`.

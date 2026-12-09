@@ -166,6 +166,11 @@ function generateKotlin(spec) {
       'omitGradleWrapper=true',
       'useResponseAsReturnType=false',
     ].join(','),
+    // `ErrorParams` values are `string | number`. Swift decodes the union; the Kotlin generator
+    // makes it a class with fields and fails on every error that has `params` (UL-493 found it on
+    // the 426). kotlinx's JsonPrimitive holds either kind, so the inline schema maps to it.
+    '--schema-mappings',
+    'ErrorParams_value=kotlinx.serialization.json.JsonPrimitive',
     '--global-property',
     'apis,models,supportingFiles,modelTests=false,apiTests=false,modelDocs=false,apiDocs=false',
   ]);

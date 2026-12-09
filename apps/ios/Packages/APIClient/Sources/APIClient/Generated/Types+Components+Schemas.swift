@@ -10,6 +10,132 @@ public import Foundation
 extension Components {
     /// Types generated from the `#/components/schemas` section of the OpenAPI document.
     public enum Schemas {
+        /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse`.
+        public struct AppUpdateRequiredResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/code`.
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case app_updateRequired = "app.update_required"
+            }
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/code`.
+            public var code: Components.Schemas.AppUpdateRequiredResponse.CodePayload
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/error`.
+            public var error: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/message`.
+            public var message: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/minVersion`.
+            public var minVersion: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/params`.
+            public struct ParamsPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/params/value1`.
+                public var value1: Components.Schemas.ErrorParams
+                /// Creates a new `ParamsPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.ErrorParams) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/params`.
+            public var params: Components.Schemas.AppUpdateRequiredResponse.ParamsPayload?
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/platform`.
+            public var platform: Components.Schemas.MobilePlatform
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/statusCode`.
+            public var statusCode: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/storeUrl`.
+            public var storeUrl: Swift.String?
+            /// Creates a new `AppUpdateRequiredResponse`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - error:
+            ///   - message:
+            ///   - minVersion:
+            ///   - params:
+            ///   - platform:
+            ///   - statusCode:
+            ///   - storeUrl:
+            public init(
+                code: Components.Schemas.AppUpdateRequiredResponse.CodePayload,
+                error: Swift.String,
+                message: Swift.String,
+                minVersion: Swift.String,
+                params: Components.Schemas.AppUpdateRequiredResponse.ParamsPayload? = nil,
+                platform: Components.Schemas.MobilePlatform,
+                statusCode: Swift.Int,
+                storeUrl: Swift.String? = nil
+            ) {
+                self.code = code
+                self.error = error
+                self.message = message
+                self.minVersion = minVersion
+                self.params = params
+                self.platform = platform
+                self.statusCode = statusCode
+                self.storeUrl = storeUrl
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case error
+                case message
+                case minVersion
+                case params
+                case platform
+                case statusCode
+                case storeUrl
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.code = try container.decode(
+                    Components.Schemas.AppUpdateRequiredResponse.CodePayload.self,
+                    forKey: .code
+                )
+                self.error = try container.decode(
+                    Swift.String.self,
+                    forKey: .error
+                )
+                self.message = try container.decode(
+                    Swift.String.self,
+                    forKey: .message
+                )
+                self.minVersion = try container.decode(
+                    Swift.String.self,
+                    forKey: .minVersion
+                )
+                self.params = try container.decodeIfPresent(
+                    Components.Schemas.AppUpdateRequiredResponse.ParamsPayload.self,
+                    forKey: .params
+                )
+                self.platform = try container.decode(
+                    Components.Schemas.MobilePlatform.self,
+                    forKey: .platform
+                )
+                self.statusCode = try container.decode(
+                    Swift.Int.self,
+                    forKey: .statusCode
+                )
+                self.storeUrl = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .storeUrl
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "code",
+                    "error",
+                    "message",
+                    "minVersion",
+                    "params",
+                    "platform",
+                    "statusCode",
+                    "storeUrl"
+                ])
+            }
+        }
         /// Stable machine code of an error. Clients translate it; `message` is the English fallback.
         ///
         /// - Remark: Generated from `#/components/schemas/ErrorCode`.
@@ -40,6 +166,9 @@ extension Components {
             case validation_nullCharacter = "validation.null_character"
             case validation_emptyUpdate = "validation.empty_update"
             case validation_invalid = "validation.invalid"
+            case app_updateRequired = "app.update_required"
+            case app_clientInvalid = "app.client_invalid"
+            case app_versionInvalid = "app.version_invalid"
             case auth_unauthorized = "auth.unauthorized"
             case auth_invalidCredentials = "auth.invalid_credentials"
             case auth_tooManyLoginAttempts = "auth.too_many_login_attempts"
@@ -191,6 +320,89 @@ extension Components {
             }
             public func encode(to encoder: any Swift.Encoder) throws {
                 try encoder.encodeAdditionalProperties(additionalProperties)
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/MobileConfigResponse`.
+        public struct MobileConfigResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/MobileConfigResponse/android`.
+            public var android: Components.Schemas.MobilePlatformConfig
+            /// - Remark: Generated from `#/components/schemas/MobileConfigResponse/ios`.
+            public var ios: Components.Schemas.MobilePlatformConfig
+            /// Creates a new `MobileConfigResponse`.
+            ///
+            /// - Parameters:
+            ///   - android:
+            ///   - ios:
+            public init(
+                android: Components.Schemas.MobilePlatformConfig,
+                ios: Components.Schemas.MobilePlatformConfig
+            ) {
+                self.android = android
+                self.ios = ios
+            }
+            public enum CodingKeys: String, CodingKey {
+                case android
+                case ios
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.android = try container.decode(
+                    Components.Schemas.MobilePlatformConfig.self,
+                    forKey: .android
+                )
+                self.ios = try container.decode(
+                    Components.Schemas.MobilePlatformConfig.self,
+                    forKey: .ios
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "android",
+                    "ios"
+                ])
+            }
+        }
+        /// Value of the `X-Client` header a native app sends.
+        ///
+        /// - Remark: Generated from `#/components/schemas/MobilePlatform`.
+        @frozen public enum MobilePlatform: String, Codable, Hashable, Sendable, CaseIterable {
+            case ios = "ios"
+            case android = "android"
+        }
+        /// - Remark: Generated from `#/components/schemas/MobilePlatformConfig`.
+        public struct MobilePlatformConfig: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/MobilePlatformConfig/minVersion`.
+            public var minVersion: Swift.String
+            /// - Remark: Generated from `#/components/schemas/MobilePlatformConfig/storeUrl`.
+            public var storeUrl: Swift.String?
+            /// Creates a new `MobilePlatformConfig`.
+            ///
+            /// - Parameters:
+            ///   - minVersion:
+            ///   - storeUrl:
+            public init(
+                minVersion: Swift.String,
+                storeUrl: Swift.String? = nil
+            ) {
+                self.minVersion = minVersion
+                self.storeUrl = storeUrl
+            }
+            public enum CodingKeys: String, CodingKey {
+                case minVersion
+                case storeUrl
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.minVersion = try container.decode(
+                    Swift.String.self,
+                    forKey: .minVersion
+                )
+                self.storeUrl = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .storeUrl
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "minVersion",
+                    "storeUrl"
+                ])
             }
         }
     }

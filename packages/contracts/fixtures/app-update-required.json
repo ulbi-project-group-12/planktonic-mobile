@@ -1,0 +1,10 @@
+{
+  "statusCode": 426,
+  "code": "app.update_required",
+  "params": { "minVersion": "1.10.0" },
+  "message": "Update the app to version 1.10.0 or later to continue",
+  "error": "Upgrade Required",
+  "platform": "ios",
+  "minVersion": "1.10.0",
+  "storeUrl": "https://apps.apple.com/app/id0000000000"
+}

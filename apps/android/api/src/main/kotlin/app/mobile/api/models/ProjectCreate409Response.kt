@@ -23,7 +23,6 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.ErrorParamsValue
 import app.mobile.api.models.ProjectCreate409ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
@@ -63,7 +62,7 @@ data class ProjectCreate409Response (
 
     /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
     @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, ErrorParamsValue>? = null
+    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
 
 ) {
 
