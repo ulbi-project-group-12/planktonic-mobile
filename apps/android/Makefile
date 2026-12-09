@@ -15,7 +15,7 @@ ANDROID_SDK ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(HOME)/Library/Android/sdk)
 
 GRADLE = ./gradlew --console=plain
 
-.PHONY: build check local-properties clean
+.PHONY: build test check local-properties clean
 
 # Gradle finds the SDK through the git-ignored local.properties.
 local-properties:
@@ -25,9 +25,13 @@ local-properties:
 build: local-properties
 	$(GRADLE) :app:assembleDebug
 
-# What CI runs: both build types and Android lint (NewApi is an error).
+# The generated API client's tests (decode packages/contracts/fixtures).
+test: local-properties
+	$(GRADLE) :api:test
+
+# What CI runs: the API client tests, both build types and Android lint (NewApi is an error).
 check: local-properties
-	$(GRADLE) :app:assembleDebug :app:assembleRelease :app:lintDebug
+	$(GRADLE) :api:test :app:assembleDebug :app:assembleRelease :app:lintDebug
 
 clean:
 	$(GRADLE) clean

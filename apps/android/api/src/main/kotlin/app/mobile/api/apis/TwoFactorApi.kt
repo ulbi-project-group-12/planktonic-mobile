@@ -1,0 +1,122 @@
+package app.mobile.api.apis
+
+import app.mobile.api.infrastructure.CollectionFormats.*
+import retrofit2.http.*
+import retrofit2.Response
+import okhttp3.RequestBody
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+import app.mobile.api.models.AuthLogin200Response
+import app.mobile.api.models.AuthLogin429Response
+import app.mobile.api.models.AuthRequestEmailLink400Response
+import app.mobile.api.models.AuthRequestEmailLink503Response
+import app.mobile.api.models.AuthTwoFactorDisableRequest
+import app.mobile.api.models.AuthTwoFactorLogin401Response
+import app.mobile.api.models.AuthTwoFactorLoginRequest
+import app.mobile.api.models.AuthTwoFactorSetupConfirm200Response
+import app.mobile.api.models.AuthTwoFactorSetupConfirm409Response
+import app.mobile.api.models.AuthTwoFactorSetupConfirm429Response
+import app.mobile.api.models.AuthTwoFactorSetupConfirmRequest
+import app.mobile.api.models.AuthTwoFactorSetupStart200Response
+import app.mobile.api.models.AuthTwoFactorStatus200Response
+
+interface TwoFactorApi {
+    /**
+     * POST api/auth/two-factor/disable
+     * Disable two-factor authentication
+     * 
+     * Responses:
+     *  - 200: Two-factor authentication disabled
+     *  - 400: Invalid password or code fields
+     *  - 401: Authentication required
+     *  - 403: Invalid password or authentication code
+     *  - 409: Two-factor authentication is not enabled
+     *  - 429: Too many authentication code attempts
+     *
+     * @param authTwoFactorDisableRequest 
+     * @return [kotlin.Any]
+     */
+    @POST("api/auth/two-factor/disable")
+    suspend fun authTwoFactorDisable(@Body authTwoFactorDisableRequest: AuthTwoFactorDisableRequest): kotlin.Any
+
+    /**
+     * POST api/auth/login/two-factor
+     * Complete a password sign-in with a second factor
+     * 
+     * Responses:
+     *  - 200: Access token issued
+     *  - 400: Invalid ticket or code fields
+     *  - 401: Invalid sign-in ticket or authentication code
+     *  - 429: Too many login attempts
+     *
+     * @param authTwoFactorLoginRequest 
+     * @return [AuthLogin200Response]
+     */
+    @POST("api/auth/login/two-factor")
+    suspend fun authTwoFactorLogin(@Body authTwoFactorLoginRequest: AuthTwoFactorLoginRequest): AuthLogin200Response
+
+    /**
+     * POST api/auth/two-factor/recovery-codes
+     * Regenerate recovery codes
+     * 
+     * Responses:
+     *  - 200: New recovery codes
+     *  - 400: Invalid password or code fields
+     *  - 401: Authentication required
+     *  - 403: Invalid password or authentication code
+     *  - 409: Two-factor authentication is not enabled
+     *  - 429: Too many authentication code attempts
+     *
+     * @param authTwoFactorDisableRequest 
+     * @return [AuthTwoFactorSetupConfirm200Response]
+     */
+    @POST("api/auth/two-factor/recovery-codes")
+    suspend fun authTwoFactorRecoveryCodes(@Body authTwoFactorDisableRequest: AuthTwoFactorDisableRequest): AuthTwoFactorSetupConfirm200Response
+
+    /**
+     * POST api/auth/two-factor/confirm
+     * Confirm TOTP setup
+     * 
+     * Responses:
+     *  - 200: Two-factor authentication enabled
+     *  - 400: Invalid code field
+     *  - 401: Authentication required
+     *  - 403: Invalid authentication code
+     *  - 409: Setup state conflict
+     *  - 429: Too many authentication code attempts
+     *
+     * @param authTwoFactorSetupConfirmRequest 
+     * @return [AuthTwoFactorSetupConfirm200Response]
+     */
+    @POST("api/auth/two-factor/confirm")
+    suspend fun authTwoFactorSetupConfirm(@Body authTwoFactorSetupConfirmRequest: AuthTwoFactorSetupConfirmRequest): AuthTwoFactorSetupConfirm200Response
+
+    /**
+     * POST api/auth/two-factor/setup
+     * Start TOTP setup
+     * 
+     * Responses:
+     *  - 200: TOTP secret and provisioning URL
+     *  - 401: Authentication required
+     *  - 409: Two-factor authentication is already enabled
+     *
+     * @return [AuthTwoFactorSetupStart200Response]
+     */
+    @POST("api/auth/two-factor/setup")
+    suspend fun authTwoFactorSetupStart(): AuthTwoFactorSetupStart200Response
+
+    /**
+     * GET api/auth/two-factor
+     * Get two-factor authentication status
+     * 
+     * Responses:
+     *  - 200: Two-factor authentication status
+     *  - 401: Authentication required
+     *
+     * @return [AuthTwoFactorStatus200Response]
+     */
+    @GET("api/auth/two-factor")
+    suspend fun authTwoFactorStatus(): AuthTwoFactorStatus200Response
+
+}

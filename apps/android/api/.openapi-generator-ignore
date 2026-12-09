@@ -1,0 +1,11 @@
+# Hand-written or deliberately not generated (see apps/android/README.md "API client").
+build.gradle
+settings.gradle
+proguard-rules.pro
+# The generated default client installs OkHttp's body-level logging interceptor, which would log
+# tokens. The app builds its own OkHttpClient and Retrofit.
+**/infrastructure/ApiClient.kt
+.gitignore
+README.md
+docs/**
+src/test/**

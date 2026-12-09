@@ -1,0 +1,235 @@
+package app.mobile.api.apis
+
+import app.mobile.api.infrastructure.CollectionFormats.*
+import retrofit2.http.*
+import retrofit2.Response
+import okhttp3.RequestBody
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+import app.mobile.api.models.AuthListSessions401Response
+import app.mobile.api.models.AuthRequestEmailLink400Response
+import app.mobile.api.models.AuthRequestEmailLink503Response
+import app.mobile.api.models.InviteCreate201Response
+import app.mobile.api.models.InviteCreateRequest
+import app.mobile.api.models.InviteList200ResponseInner
+import app.mobile.api.models.ProjectCreate409Response
+import app.mobile.api.models.ProjectCreateRequest
+import app.mobile.api.models.ProjectGetByKey200Response
+import app.mobile.api.models.ProjectList200ResponseInner
+import app.mobile.api.models.ProjectUpdateRequest
+import app.mobile.api.models.WorkspaceCreate409Response
+import app.mobile.api.models.WorkspaceCreateRequest
+import app.mobile.api.models.WorkspaceGetBySlug200Response
+import app.mobile.api.models.WorkspaceList200ResponseInner
+import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+
+interface WorkspaceApi {
+    /**
+     * POST api/workspaces/{slug}/invites
+     * Create a workspace invitation
+     * 
+     * Responses:
+     *  - 201: Invitation created
+     *  - 400: Invalid workspace slug or invitation role
+     *  - 401: Authentication required
+     *  - 403: Invitation creation forbidden
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @param inviteCreateRequest 
+     * @return [InviteCreate201Response]
+     */
+    @POST("api/workspaces/{slug}/invites")
+    suspend fun inviteCreate(@Path("slug") slug: kotlin.String, @Body inviteCreateRequest: InviteCreateRequest): InviteCreate201Response
+
+    /**
+     * GET api/workspaces/{slug}/invites
+     * List active workspace invitations
+     * 
+     * Responses:
+     *  - 200: Active invitations
+     *  - 400: Invalid workspace slug
+     *  - 401: Authentication required
+     *  - 403: Invitation list forbidden
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @return [kotlin.collections.List<InviteList200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/invites")
+    suspend fun inviteList(@Path("slug") slug: kotlin.String): kotlin.collections.List<InviteList200ResponseInner>
+
+    /**
+     * POST api/workspaces/{slug}/projects
+     * Create a project in a workspace
+     * 
+     * Responses:
+     *  - 201: Project created
+     *  - 400: Invalid project fields or workspace slug
+     *  - 401: Authentication required
+     *  - 403: Project creation forbidden
+     *  - 404: Workspace not found
+     *  - 409: Project key is already in use
+     *
+     * @param slug 
+     * @param projectCreateRequest 
+     * @return [ProjectList200ResponseInner]
+     */
+    @POST("api/workspaces/{slug}/projects")
+    suspend fun projectCreate(@Path("slug") slug: kotlin.String, @Body projectCreateRequest: ProjectCreateRequest): ProjectList200ResponseInner
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}
+     * Get a workspace project by key
+     * 
+     * Responses:
+     *  - 200: Project
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [ProjectGetByKey200Response]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}")
+    suspend fun projectGetByKey(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): ProjectGetByKey200Response
+
+    /**
+     * GET api/workspaces/{slug}/projects
+     * List accessible workspace projects
+     * Ordered by name, case-insensitively in the Russian collation (Cyrillic before Latin), then by key.
+     * Responses:
+     *  - 200: Projects
+     *  - 400: Invalid workspace slug
+     *  - 401: Authentication required
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @return [kotlin.collections.List<ProjectList200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/projects")
+    suspend fun projectList(@Path("slug") slug: kotlin.String): kotlin.collections.List<ProjectList200ResponseInner>
+
+    /**
+     * PATCH api/workspaces/{slug}/projects/{key}
+     * Update a workspace project
+     * 
+     * Responses:
+     *  - 200: Updated project
+     *  - 400: Invalid project fields or route parameters
+     *  - 401: Authentication required
+     *  - 403: Project update forbidden
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @param projectUpdateRequest 
+     * @return [ProjectList200ResponseInner]
+     */
+    @PATCH("api/workspaces/{slug}/projects/{key}")
+    suspend fun projectUpdate(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Body projectUpdateRequest: ProjectUpdateRequest): ProjectList200ResponseInner
+
+    /**
+     * PATCH api/workspaces/{slug}/members/{userId}/role
+     * Change a workspace member role
+     * 
+     * Responses:
+     *  - 200: Updated member
+     *  - 400: Invalid workspace slug, user ID or role
+     *  - 401: Authentication required
+     *  - 403: Role change forbidden
+     *  - 404: Workspace or member not found
+     *  - 409: Member role changed concurrently
+     *
+     * @param slug 
+     * @param userId 
+     * @param inviteCreateRequest 
+     * @return [WorkspaceListMembers200ResponseInner]
+     */
+    @PATCH("api/workspaces/{slug}/members/{userId}/role")
+    suspend fun workspaceChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID, @Body inviteCreateRequest: InviteCreateRequest): WorkspaceListMembers200ResponseInner
+
+    /**
+     * POST api/workspaces
+     * Create a workspace
+     * 
+     * Responses:
+     *  - 201: Workspace created
+     *  - 400: Invalid workspace fields
+     *  - 401: Authentication required
+     *  - 403: Workspace creation forbidden
+     *  - 409: Workspace slug is already in use
+     *
+     * @param workspaceCreateRequest 
+     * @return [WorkspaceList200ResponseInner]
+     */
+    @POST("api/workspaces")
+    suspend fun workspaceCreate(@Body workspaceCreateRequest: WorkspaceCreateRequest): WorkspaceList200ResponseInner
+
+    /**
+     * GET api/workspaces/{slug}
+     * Get a workspace by slug
+     * 
+     * Responses:
+     *  - 200: Workspace
+     *  - 400: Invalid workspace slug
+     *  - 401: Authentication required
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @return [WorkspaceGetBySlug200Response]
+     */
+    @GET("api/workspaces/{slug}")
+    suspend fun workspaceGetBySlug(@Path("slug") slug: kotlin.String): WorkspaceGetBySlug200Response
+
+    /**
+     * GET api/workspaces
+     * List the current user’s workspaces
+     * 
+     * Responses:
+     *  - 200: Workspaces
+     *  - 401: Authentication required
+     *
+     * @return [kotlin.collections.List<WorkspaceList200ResponseInner>]
+     */
+    @GET("api/workspaces")
+    suspend fun workspaceList(): kotlin.collections.List<WorkspaceList200ResponseInner>
+
+    /**
+     * GET api/workspaces/{slug}/members
+     * List workspace members
+     * 
+     * Responses:
+     *  - 200: Workspace members
+     *  - 400: Invalid workspace slug
+     *  - 401: Authentication required
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @return [kotlin.collections.List<WorkspaceListMembers200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/members")
+    suspend fun workspaceListMembers(@Path("slug") slug: kotlin.String): kotlin.collections.List<WorkspaceListMembers200ResponseInner>
+
+    /**
+     * DELETE api/workspaces/{slug}/members/{userId}
+     * Remove a workspace member
+     * 
+     * Responses:
+     *  - 204: Member removed
+     *  - 400: Invalid workspace slug or user ID
+     *  - 401: Authentication required
+     *  - 403: Member removal forbidden
+     *  - 404: Workspace or member not found
+     *  - 409: Workspace membership changed concurrently
+     *
+     * @param slug 
+     * @param userId 
+     * @return [Unit]
+     */
+    @DELETE("api/workspaces/{slug}/members/{userId}")
+    suspend fun workspaceRemoveMember(@Path("slug") slug: kotlin.String, @Path("userId") userId: java.util.UUID)
+
+}

@@ -38,7 +38,7 @@ IOS_PROJECT := $(IOS_PROJECT_DIR)/App.xcodeproj
 # Simulator builds are ad-hoc signed (identity "-"): no Apple developer account is needed.
 IOS_XCODEBUILD = xcodebuild -project "$(IOS_PROJECT)" -scheme App -derivedDataPath "$(IOS_DERIVED)" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES
 
-.PHONY: build project product-config clean
+.PHONY: build test project product-config clean
 
 # The product name and slug from packages/config/product.ts, as build settings (escaping and
 # rules in the script).
@@ -59,6 +59,10 @@ project: product-config
 # Debug build for the simulator. No simulator has to exist or boot.
 build: project
 	$(IOS_XCODEBUILD) build -configuration Debug -destination "generic/platform=iOS Simulator"
+
+# Tests of the generated API client package (decodes packages/contracts/fixtures), on the Mac.
+test:
+	swift test --package-path Packages/APIClient
 
 clean:
 	rm -rf "$(IOS_DERIVED)" "$(IOS_PROJECT)"

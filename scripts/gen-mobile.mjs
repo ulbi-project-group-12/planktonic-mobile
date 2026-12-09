@@ -1,0 +1,223 @@
+// Generated API clients for the native apps (UL-491). Run from the repo root:
+//
+//   pnpm gen:mobile                          # export the OpenAPI document, regenerate both clients
+//   pnpm check:mobile [--platform ios|android]  # the same, then fail if the committed code changed
+//
+// Both scripts run `pnpm openapi:export` first, the same document orval builds the web client from
+// (apps/api/dist/openapi.json), then this file:
+//
+//   node scripts/gen-mobile.mjs [--platform ios|android|all] [--check] [--spec <path>]
+//
+// - The document is normalized (normalizeSpec below) into apps/api/dist/openapi.mobile.json, the
+//   input of both generators.
+// - iOS: swift-openapi-generator, pinned in apps/ios/tools, writes the Swift sources of the
+//   APIClient package (apps/ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
+//   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
+//   apps/ios/Makefile.
+// - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
+//   :api module (apps/android/api). The package directory is removed first, so a deleted
+//   operation cannot leave a stale file behind. Needs Docker.
+// - `--check` (CI jobs ios and android): after generating, fail when the generated directories
+//   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
+//   It compares the working tree with the index, so commit or stage the generated code first.
+//
+// Zero dependencies: `node:` built-ins only.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+export const SWIFT_OUTPUT = 'apps/ios/Packages/APIClient/Sources/APIClient/Generated';
+export const KOTLIN_MODULE = 'apps/android/api';
+const KOTLIN_PACKAGE = 'app.mobile.api';
+// openapi-generator v7.27.0 (v7.28.0 is younger than 14 days, STACK §15), pinned by digest.
+const KOTLIN_GENERATOR_IMAGE =
+  'openapitools/openapi-generator-cli:v7.27.0@sha256:949efd0d5cf3c093ef169887b2ebe0879ee2e8074b6476264232ce4fd8ef46d0';
+
+/**
+ * The generator input, derived from the exported document. Pure (the input is never mutated),
+ * deterministic and idempotent. The rules:
+ *
+ * 1. `servers` is dropped: the apps choose their base URL per build, and an exported server URL
+ *    would bake a host into both clients.
+ * 2. `info` keeps only `title` and `version`: the description and contact change nothing in the
+ *    code but would churn the generated headers.
+ * 3. A numeric `enum` is dropped, and a `number` whose enum held only integers becomes an
+ *    `integer`. The API uses one-value numeric enums for `statusCode` in error bodies, and
+ *    openapi-generator's Kotlin output for them does not compile (a BigDecimal enum built from a
+ *    string), while a JSON number would not decode into a kotlinx enum anyway.
+ * 4. On an object that declares `properties`, `additionalProperties` (other than `false`) is
+ *    dropped. openapi-generator turns such an object into a data class that also extends HashMap,
+ *    which does not compile. Both clients ignore unknown keys, so nothing that decodes today is lost.
+ * 5. Object keys are sorted, so the same API always produces byte-identical generator input,
+ *    whatever order the exporter emitted them in. Arrays keep their order (it is meaningful).
+ *
+ * @param {unknown} spec
+ * @returns {unknown}
+ */
+export function normalizeSpec(spec) {
+  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new Error('the OpenAPI document must be a JSON object');
+  }
+  const { info, ...rest } = /** @type {Record<string, unknown>} */ (spec);
+  delete rest.servers;
+  const { title, version } = /** @type {{ title?: unknown, version?: unknown }} */ (info ?? {});
+  return sortKeys(fixSchemas({ ...rest, info: { title, version } }));
+}
+
+/** Rules 3 and 4, on every node of the document. @param {unknown} node @returns {unknown} */
+function fixSchemas(node) {
+  if (Array.isArray(node)) return node.map(fixSchemas);
+  if (node === null || typeof node !== 'object') return node;
+  /** @type {Record<string, unknown>} */
+  const out = Object.fromEntries(
+    Object.entries(node).map(([key, value]) => [key, fixSchemas(value)]),
+  );
+  if ((out.type === 'number' || out.type === 'integer') && Array.isArray(out.enum)) {
+    if (out.enum.every((value) => Number.isInteger(value))) out.type = 'integer';
+    delete out.enum;
+  }
+  if (
+    out.properties !== null &&
+    typeof out.properties === 'object' &&
+    'additionalProperties' in out &&
+    out.additionalProperties !== false
+  ) {
+    delete out.additionalProperties;
+  }
+  return out;
+}
+
+/** @param {unknown} value @returns {unknown} */
+function sortKeys(value) {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sortKeys(/** @type {Record<string, unknown>} */ (value)[key])]),
+  );
+}
+
+/** @param {string} command @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
+function run(command, args, env = process.env) {
+  console.log(`$ ${command} ${args.join(' ')}`);
+  execFileSync(command, args, { cwd: root, env, stdio: 'inherit' });
+}
+
+/** @param {string} spec repo-relative path of the normalized document */
+function generateSwift(spec) {
+  const env = { ...process.env };
+  if (!env.CI && !(env.DEVELOPER_DIR ?? '').includes('.app/Contents/Developer')) {
+    env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
+  }
+  mkdirSync(join(root, SWIFT_OUTPUT), { recursive: true });
+  run(
+    'swift',
+    [
+      'run',
+      '--package-path',
+      'apps/ios/tools',
+      'swift-openapi-generator',
+      'generate',
+      '--config',
+      'apps/ios/tools/openapi-generator-config.yaml',
+      '--output-directory',
+      SWIFT_OUTPUT,
+      spec,
+    ],
+    env,
+  );
+}
+
+/** @param {string} spec repo-relative path of the normalized document */
+function generateKotlin(spec) {
+  rmSync(join(root, KOTLIN_MODULE, 'src/main/kotlin', ...KOTLIN_PACKAGE.split('.')), {
+    recursive: true,
+    force: true,
+  });
+  const user =
+    process.getuid && process.getgid ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
+  run('docker', [
+    'run',
+    '--rm',
+    ...user,
+    '-v',
+    `${root}:/work`,
+    KOTLIN_GENERATOR_IMAGE,
+    'generate',
+    '-i',
+    `/work/${spec}`,
+    '-g',
+    'kotlin',
+    '-o',
+    `/work/${KOTLIN_MODULE}`,
+    '--library',
+    'jvm-retrofit2',
+    '--additional-properties',
+    [
+      'serializationLibrary=kotlinx_serialization',
+      'useCoroutines=true',
+      `packageName=${KOTLIN_PACKAGE}`,
+      'enumPropertyNaming=UPPERCASE',
+      'omitGradleWrapper=true',
+      'useResponseAsReturnType=false',
+    ].join(','),
+    '--global-property',
+    'apis,models,supportingFiles,modelTests=false,apiTests=false,modelDocs=false,apiDocs=false',
+  ]);
+}
+
+/** @param {string[]} paths repo-relative @returns {string} `git status --porcelain` lines */
+function drift(paths) {
+  return execFileSync('git', ['status', '--porcelain', '--untracked-files=all', '--', ...paths], {
+    cwd: root,
+    encoding: 'utf8',
+  }).trim();
+}
+
+function main() {
+  const { values } = parseArgs({
+    options: {
+      platform: { type: 'string', default: 'all' },
+      check: { type: 'boolean', default: false },
+      spec: { type: 'string', default: 'apps/api/dist/openapi.json' },
+    },
+  });
+  const platform = values.platform;
+  if (!['ios', 'android', 'all'].includes(platform)) {
+    console.error('gen-mobile: --platform must be ios, android or all');
+    process.exit(2);
+  }
+  const normalized = 'apps/api/dist/openapi.mobile.json';
+  const spec = JSON.parse(readFileSync(join(root, values.spec), 'utf8'));
+  mkdirSync(dirname(join(root, normalized)), { recursive: true });
+  writeFileSync(join(root, normalized), `${JSON.stringify(normalizeSpec(spec), null, 2)}\n`);
+  console.log(`gen-mobile: ${relative(root, join(root, values.spec))} -> ${normalized}`);
+
+  /** @type {string[]} */
+  const outputs = [];
+  if (platform !== 'android') {
+    generateSwift(normalized);
+    outputs.push(SWIFT_OUTPUT);
+  }
+  if (platform !== 'ios') {
+    generateKotlin(normalized);
+    outputs.push(KOTLIN_MODULE);
+  }
+
+  if (values.check) {
+    const changes = drift(outputs);
+    if (changes) {
+      console.error('Generated mobile API client is stale. Run `pnpm gen:mobile` and commit:');
+      console.error(changes);
+      process.exit(1);
+    }
+    console.log(`gen-mobile: ${outputs.join(', ')} match the OpenAPI document`);
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();
