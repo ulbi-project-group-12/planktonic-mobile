@@ -13,6 +13,7 @@ import app.mobile.api.models.AuthRequestEmailLink429Response
 import app.mobile.api.models.AuthRequestEmailLink503Response
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthVerifyEmailLink200Response
+import app.mobile.api.models.AuthVerifyEmailLink401Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequest
 
 interface EmailLinkApi {
@@ -35,10 +36,11 @@ interface EmailLinkApi {
     /**
      * POST api/auth/email-link/verify
      * Sign in with the link token or the emailed code
-     * Spends the link: a session starts as with a password (access token + refresh cookie).
+     * Spends the link. A session starts as with a password, or a second-factor ticket is returned when the account has two-factor authentication enabled.
      * Responses:
      *  - 200: Access token issued, with the stored return address
      *  - 400: Invalid, used or expired link or code
+     *  - 401: Two-factor authentication required
      *  - 429: Too many attempts from this client
      *  - 503: Sign-in is unavailable
      *

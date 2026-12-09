@@ -174,7 +174,7 @@ public struct Client: APIProtocol {
     }
     /// Sign in with the link token or the emailed code
     ///
-    /// Spends the link: a session starts as with a password (access token + refresh cookie).
+    /// Spends the link. A session starts as with a password, or a second-factor ticket is returned when the account has two-factor authentication enabled.
     ///
     /// - Remark: HTTP `POST /api/auth/email-link/verify`.
     /// - Remark: Generated from `#/paths//api/auth/email-link/verify/post(Auth_verifyEmailLink)`.
@@ -253,6 +253,28 @@ public struct Client: APIProtocol {
                         preconditionFailure("bestContentType chose an invalid content type.")
                     }
                     return .badRequest(.init(body: body))
+                case 401:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .unauthorized(.init(body: body))
                 case 429:
                     let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
                     let body: Operations.AuthVerifyEmailLink.Output.TooManyRequests.Body
@@ -1154,7 +1176,7 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// Complete a password sign-in with a second factor
+    /// Complete sign-in with a second factor
     ///
     /// - Remark: HTTP `POST /api/auth/login/two-factor`.
     /// - Remark: Generated from `#/paths//api/auth/login/two-factor/post(Auth_twoFactorLogin)`.

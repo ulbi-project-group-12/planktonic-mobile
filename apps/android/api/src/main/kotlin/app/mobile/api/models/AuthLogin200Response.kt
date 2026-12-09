@@ -30,13 +30,18 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param accessToken
+ * @param next The in-app path kept with the sign-in challenge, returned only after every required factor.
  */
 @Serializable
 
 data class AuthLogin200Response (
 
     @SerialName(value = "accessToken")
-    val accessToken: kotlin.String
+    val accessToken: kotlin.String,
+
+    /* The in-app path kept with the sign-in challenge, returned only after every required factor. */
+    @SerialName(value = "next")
+    val next: kotlin.String? = null
 
 ) {
 

@@ -49,6 +49,7 @@ src/main/kotlin/app/mobile/api/models/AuthLogin503Response.kt
 src/main/kotlin/app/mobile/api/models/AuthLoginRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthMe200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthMe401Response.kt
+src/main/kotlin/app/mobile/api/models/AuthRefresh200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh503Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRegister201Response.kt
@@ -80,6 +81,7 @@ src/main/kotlin/app/mobile/api/models/AuthTwoFactorStatus200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthUnlinkGithub404Response.kt
 src/main/kotlin/app/mobile/api/models/AuthUnlinkGithub409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf1.kt

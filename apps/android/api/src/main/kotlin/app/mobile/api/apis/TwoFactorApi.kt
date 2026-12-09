@@ -42,7 +42,7 @@ interface TwoFactorApi {
 
     /**
      * POST api/auth/login/two-factor
-     * Complete a password sign-in with a second factor
+     * Complete sign-in with a second factor
      * 
      * Responses:
      *  - 200: Access token issued

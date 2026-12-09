@@ -639,7 +639,7 @@ public enum Operations {
     }
     /// Sign in with the link token or the emailed code
     ///
-    /// Spends the link: a session starts as with a password (access token + refresh cookie).
+    /// Spends the link. A session starts as with a password, or a second-factor ticket is returned when the account has two-factor authentication enabled.
     ///
     /// - Remark: HTTP `POST /api/auth/email-link/verify`.
     /// - Remark: Generated from `#/paths//api/auth/email-link/verify/post(Auth_verifyEmailLink)`.
@@ -1018,6 +1018,140 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_twoFactorRequired = "auth.two_factor_required"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/code`.
+                        public var code: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/error`.
+                        @frozen public enum _ErrorPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case unauthorized = "Unauthorized"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/error`.
+                        public var error: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload._ErrorPayload
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/message`.
+                        @frozen public enum MessagePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case twoFactorAuthenticationRequired = "Two-factor authentication required"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/message`.
+                        public var message: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.MessagePayload
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/json/twoFactorTicket`.
+                        public var twoFactorTicket: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - statusCode:
+                        ///   - twoFactorTicket:
+                        public init(
+                            code: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.CodePayload,
+                            error: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload._ErrorPayload,
+                            message: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.MessagePayload,
+                            statusCode: Swift.Int,
+                            twoFactorTicket: Swift.String
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.statusCode = statusCode
+                            self.twoFactorTicket = twoFactorTicket
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case statusCode
+                            case twoFactorTicket
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload._ErrorPayload.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload.MessagePayload.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            self.twoFactorTicket = try container.decode(
+                                Swift.String.self,
+                                forKey: .twoFactorTicket
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "statusCode",
+                                "twoFactorTicket"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/401/content/application\/json`.
+                    case json(Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthVerifyEmailLink.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// Two-factor authentication required
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/email-link/verify/post(Auth_verifyEmailLink)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.AuthVerifyEmailLink.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.AuthVerifyEmailLink.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
                             response: self
                         )
                     }
@@ -4477,15 +4611,25 @@ public enum Operations {
                     public struct JsonPayload: Codable, Hashable, Sendable {
                         /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/accessToken`.
                         public var accessToken: Swift.String
+                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/next`.
+                        public var next: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
-                        public init(accessToken: Swift.String) {
+                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        public init(
+                            accessToken: Swift.String,
+                            next: Swift.String? = nil
+                        ) {
                             self.accessToken = accessToken
+                            self.next = next
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
+                            case next
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -4493,8 +4637,13 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .accessToken
                             )
+                            self.next = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .next
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
-                                "accessToken"
+                                "accessToken",
+                                "next"
                             ])
                         }
                     }
@@ -5107,7 +5256,7 @@ public enum Operations {
             }
         }
     }
-    /// Complete a password sign-in with a second factor
+    /// Complete sign-in with a second factor
     ///
     /// - Remark: HTTP `POST /api/auth/login/two-factor`.
     /// - Remark: Generated from `#/paths//api/auth/login/two-factor/post(Auth_twoFactorLogin)`.
@@ -5178,15 +5327,25 @@ public enum Operations {
                     public struct JsonPayload: Codable, Hashable, Sendable {
                         /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/accessToken`.
                         public var accessToken: Swift.String
+                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/next`.
+                        public var next: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
-                        public init(accessToken: Swift.String) {
+                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        public init(
+                            accessToken: Swift.String,
+                            next: Swift.String? = nil
+                        ) {
                             self.accessToken = accessToken
+                            self.next = next
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
+                            case next
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -5194,8 +5353,13 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .accessToken
                             )
+                            self.next = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .next
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
-                                "accessToken"
+                                "accessToken",
+                                "next"
                             ])
                         }
                     }
