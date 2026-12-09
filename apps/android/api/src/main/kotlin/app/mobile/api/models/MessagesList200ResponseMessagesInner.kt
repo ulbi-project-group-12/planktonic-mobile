@@ -23,6 +23,7 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -40,6 +41,7 @@ import kotlinx.serialization.Contextual
  * @param id
  * @param seq
  * @param version
+ * @param tasks
  */
 @Serializable
 
@@ -76,7 +78,10 @@ data class MessagesList200ResponseMessagesInner (
     val seq: kotlin.String,
 
     @SerialName(value = "version")
-    val version: kotlin.Int
+    val version: kotlin.Int,
+
+    @SerialName(value = "tasks")
+    val tasks: kotlin.collections.List<MessagesList200ResponseMessagesInnerTasksInner>? = null
 
 ) {
 
