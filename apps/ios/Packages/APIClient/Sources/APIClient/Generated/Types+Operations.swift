@@ -803,21 +803,29 @@ public enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json/next`.
                         public var next: Swift.String?
+                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json/refreshToken`.
+                        public var refreshToken: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
                         ///   - next: The in-app path the sign-in was requested from, if any (`/invite/abc`).
+                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
                         public init(
                             accessToken: Swift.String,
-                            next: Swift.String? = nil
+                            next: Swift.String? = nil,
+                            refreshToken: Swift.String? = nil
                         ) {
                             self.accessToken = accessToken
                             self.next = next
+                            self.refreshToken = refreshToken
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
                             case next
+                            case refreshToken
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -829,9 +837,14 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .next
                             )
+                            self.refreshToken = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .refreshToken
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
                                 "accessToken",
-                                "next"
+                                "next",
+                                "refreshToken"
                             ])
                         }
                     }
@@ -4615,21 +4628,29 @@ public enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/next`.
                         public var next: Swift.String?
+                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/refreshToken`.
+                        public var refreshToken: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
                         ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
                         public init(
                             accessToken: Swift.String,
-                            next: Swift.String? = nil
+                            next: Swift.String? = nil,
+                            refreshToken: Swift.String? = nil
                         ) {
                             self.accessToken = accessToken
                             self.next = next
+                            self.refreshToken = refreshToken
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
                             case next
+                            case refreshToken
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -4641,9 +4662,14 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .next
                             )
+                            self.refreshToken = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .refreshToken
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
                                 "accessToken",
-                                "next"
+                                "next",
+                                "refreshToken"
                             ])
                         }
                     }
@@ -5331,21 +5357,29 @@ public enum Operations {
                         ///
                         /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/next`.
                         public var next: Swift.String?
+                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/refreshToken`.
+                        public var refreshToken: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
                         ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
+                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
                         public init(
                             accessToken: Swift.String,
-                            next: Swift.String? = nil
+                            next: Swift.String? = nil,
+                            refreshToken: Swift.String? = nil
                         ) {
                             self.accessToken = accessToken
                             self.next = next
+                            self.refreshToken = refreshToken
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
                             case next
+                            case refreshToken
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -5357,9 +5391,14 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .next
                             )
+                            self.refreshToken = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .refreshToken
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
                                 "accessToken",
-                                "next"
+                                "next",
+                                "refreshToken"
                             ])
                         }
                     }
@@ -5879,12 +5918,38 @@ public enum Operations {
                 }
             }
             public var headers: Operations.AuthLogout.Input.Headers
+            /// - Remark: Generated from `#/paths/api/auth/logout/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/logout/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/auth/logout/POST/requestBody/json/refreshToken`.
+                    public var refreshToken: Swift.String?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - refreshToken:
+                    public init(refreshToken: Swift.String? = nil) {
+                        self.refreshToken = refreshToken
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case refreshToken
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/auth/logout/POST/requestBody/content/application\/json`.
+                case json(Operations.AuthLogout.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AuthLogout.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - headers:
-            public init(headers: Operations.AuthLogout.Input.Headers = .init()) {
+            ///   - body:
+            public init(
+                headers: Operations.AuthLogout.Input.Headers = .init(),
+                body: Operations.AuthLogout.Input.Body
+            ) {
                 self.headers = headers
+                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -5934,6 +5999,201 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/code`.
+                        public var code: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.AuthLogout.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/logout/POST/responses/400/content/application\/json`.
+                    case json(Operations.AuthLogout.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthLogout.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthLogout.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthLogout.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Invalid logout body
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/logout/post(Auth_logout)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.AuthLogout.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.AuthLogout.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
                             response: self
                         )
                     }
@@ -6402,6 +6662,8 @@ public enum Operations {
     }
     /// Refresh the access token
     ///
+    /// Rotates the refresh token: the one sent stops working. The web sends it as the httpOnly cookie; a native app (`X-Client: ios|android`) sends it as `refreshToken` and gets the new one in the body. Reusing a replaced token ends the session, except that a native app may repeat a refresh whose response it lost within a few seconds.
+    ///
     /// - Remark: HTTP `POST /api/auth/refresh`.
     /// - Remark: Generated from `#/paths//api/auth/refresh/post(Auth_refresh)`.
     public enum AuthRefresh {
@@ -6419,12 +6681,38 @@ public enum Operations {
                 }
             }
             public var headers: Operations.AuthRefresh.Input.Headers
+            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/refresh/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/auth/refresh/POST/requestBody/json/refreshToken`.
+                    public var refreshToken: Swift.String?
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - refreshToken:
+                    public init(refreshToken: Swift.String? = nil) {
+                        self.refreshToken = refreshToken
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case refreshToken
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/auth/refresh/POST/requestBody/content/application\/json`.
+                case json(Operations.AuthRefresh.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AuthRefresh.Input.Body
             /// Creates a new `Input`.
             ///
             /// - Parameters:
             ///   - headers:
-            public init(headers: Operations.AuthRefresh.Input.Headers = .init()) {
+            ///   - body:
+            public init(
+                headers: Operations.AuthRefresh.Input.Headers = .init(),
+                body: Operations.AuthRefresh.Input.Body
+            ) {
                 self.headers = headers
+                self.body = body
             }
         }
         @frozen public enum Output: Sendable, Hashable {
@@ -6435,15 +6723,25 @@ public enum Operations {
                     public struct JsonPayload: Codable, Hashable, Sendable {
                         /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/json/accessToken`.
                         public var accessToken: Swift.String
+                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/json/refreshToken`.
+                        public var refreshToken: Swift.String?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - accessToken:
-                        public init(accessToken: Swift.String) {
+                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+                        public init(
+                            accessToken: Swift.String,
+                            refreshToken: Swift.String? = nil
+                        ) {
                             self.accessToken = accessToken
+                            self.refreshToken = refreshToken
                         }
                         public enum CodingKeys: String, CodingKey {
                             case accessToken
+                            case refreshToken
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -6451,8 +6749,13 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .accessToken
                             )
+                            self.refreshToken = try container.decodeIfPresent(
+                                Swift.String.self,
+                                forKey: .refreshToken
+                            )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
-                                "accessToken"
+                                "accessToken",
+                                "refreshToken"
                             ])
                         }
                     }
@@ -6499,6 +6802,201 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/code`.
+                        public var code: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/400/content/application\/json`.
+                    case json(Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthRefresh.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthRefresh.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthRefresh.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Invalid refresh body
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/refresh/post(Auth_refresh)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.AuthRefresh.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.AuthRefresh.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
                             response: self
                         )
                     }

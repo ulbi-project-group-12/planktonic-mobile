@@ -92,6 +92,8 @@ public protocol APIProtocol: Sendable {
     func authMe(_ input: Operations.AuthMe.Input) async throws -> Operations.AuthMe.Output
     /// Refresh the access token
     ///
+    /// Rotates the refresh token: the one sent stops working. The web sends it as the httpOnly cookie; a native app (`X-Client: ios|android`) sends it as `refreshToken` and gets the new one in the body. Reusing a replaced token ends the session, except that a native app may repeat a refresh whose response it lost within a few seconds.
+    ///
     /// - Remark: HTTP `POST /api/auth/refresh`.
     /// - Remark: Generated from `#/paths//api/auth/refresh/post(Auth_refresh)`.
     func authRefresh(_ input: Operations.AuthRefresh.Input) async throws -> Operations.AuthRefresh.Output
@@ -496,8 +498,14 @@ extension APIProtocol {
     ///
     /// - Remark: HTTP `POST /api/auth/logout`.
     /// - Remark: Generated from `#/paths//api/auth/logout/post(Auth_logout)`.
-    public func authLogout(headers: Operations.AuthLogout.Input.Headers = .init()) async throws -> Operations.AuthLogout.Output {
-        try await authLogout(Operations.AuthLogout.Input(headers: headers))
+    public func authLogout(
+        headers: Operations.AuthLogout.Input.Headers = .init(),
+        body: Operations.AuthLogout.Input.Body
+    ) async throws -> Operations.AuthLogout.Output {
+        try await authLogout(Operations.AuthLogout.Input(
+            headers: headers,
+            body: body
+        ))
     }
     /// Get the current user
     ///
@@ -508,10 +516,18 @@ extension APIProtocol {
     }
     /// Refresh the access token
     ///
+    /// Rotates the refresh token: the one sent stops working. The web sends it as the httpOnly cookie; a native app (`X-Client: ios|android`) sends it as `refreshToken` and gets the new one in the body. Reusing a replaced token ends the session, except that a native app may repeat a refresh whose response it lost within a few seconds.
+    ///
     /// - Remark: HTTP `POST /api/auth/refresh`.
     /// - Remark: Generated from `#/paths//api/auth/refresh/post(Auth_refresh)`.
-    public func authRefresh(headers: Operations.AuthRefresh.Input.Headers = .init()) async throws -> Operations.AuthRefresh.Output {
-        try await authRefresh(Operations.AuthRefresh.Input(headers: headers))
+    public func authRefresh(
+        headers: Operations.AuthRefresh.Input.Headers = .init(),
+        body: Operations.AuthRefresh.Input.Body
+    ) async throws -> Operations.AuthRefresh.Output {
+        try await authRefresh(Operations.AuthRefresh.Input(
+            headers: headers,
+            body: body
+        ))
     }
     /// Register a user
     ///

@@ -38,6 +38,7 @@ src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthConfirmEmailVerification200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthGithubComplete200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete429Response.kt
@@ -49,6 +50,7 @@ src/main/kotlin/app/mobile/api/models/AuthLogin401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthLogin429Response.kt
 src/main/kotlin/app/mobile/api/models/AuthLogin503Response.kt
 src/main/kotlin/app/mobile/api/models/AuthLoginRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthLogoutRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthMe200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthMe401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh200Response.kt

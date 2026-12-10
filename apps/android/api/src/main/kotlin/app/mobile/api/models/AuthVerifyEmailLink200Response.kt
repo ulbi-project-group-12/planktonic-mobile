@@ -31,6 +31,7 @@ import kotlinx.serialization.Contextual
 /**
  * @param accessToken
  * @param next The in-app path the sign-in was requested from, if any (`/invite/abc`).
+ * @param refreshToken Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
  */
 @Serializable
 
@@ -41,7 +42,11 @@ data class AuthVerifyEmailLink200Response (
 
     /* The in-app path the sign-in was requested from, if any (`/invite/abc`). */
     @SerialName(value = "next")
-    val next: kotlin.String? = null
+    val next: kotlin.String? = null,
+
+    /* Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it. */
+    @SerialName(value = "refreshToken")
+    val refreshToken: kotlin.String? = null
 
 ) {
 

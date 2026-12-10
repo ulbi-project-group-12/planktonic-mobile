@@ -10,12 +10,12 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLink409Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
+import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubComplete400Response
 import app.mobile.api.models.AuthGithubComplete429Response
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthRequestEmailLink503Response
 import app.mobile.api.models.AuthStartGithubLink200Response
-import app.mobile.api.models.AuthVerifyEmailLink200Response
 
 interface GithubApi {
     /**
@@ -59,10 +59,10 @@ interface GithubApi {
      *  - 503: Sign-in is unavailable
      *
      * @param authGithubCompleteRequest 
-     * @return [AuthVerifyEmailLink200Response]
+     * @return [AuthGithubComplete200Response]
      */
     @POST("api/auth/github/complete")
-    suspend fun authGithubComplete(@Body authGithubCompleteRequest: AuthGithubCompleteRequest): AuthVerifyEmailLink200Response
+    suspend fun authGithubComplete(@Body authGithubCompleteRequest: AuthGithubCompleteRequest): AuthGithubComplete200Response
 
     /**
      * GET api/auth/github
