@@ -209,6 +209,8 @@ extension Components {
             case auth_twoFactorSetupNotStarted = "auth.two_factor_setup_not_started"
             case auth_tooManyTwoFactorAttempts = "auth.too_many_two_factor_attempts"
             case user_timeZoneInvalid = "user.time_zone_invalid"
+            case platform_twoFactorRequired = "platform.two_factor_required"
+            case platform_adminHasNoWorkspaceRoles = "platform.admin_has_no_workspace_roles"
             case workspace_notFound = "workspace.not_found"
             case workspace_slugInvalid = "workspace.slug_invalid"
             case workspace_slugReserved = "workspace.slug_reserved"
