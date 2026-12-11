@@ -15,6 +15,7 @@ src/main/kotlin/app/mobile/api/apis/LogoutApi.kt
 src/main/kotlin/app/mobile/api/apis/MeApi.kt
 src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
+src/main/kotlin/app/mobile/api/apis/PinsApi.kt
 src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
@@ -158,6 +159,8 @@ src/main/kotlin/app/mobile/api/models/MessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatform.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatformConfig.kt
+src/main/kotlin/app/mobile/api/models/PinsList200Response.kt
+src/main/kotlin/app/mobile/api/models/PinsList200ResponsePinsInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt
