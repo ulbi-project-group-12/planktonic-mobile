@@ -21524,6 +21524,68 @@ public enum Operations {
                             public var deletedByModerator: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/editedAt`.
                             public var editedAt: Foundation.Date?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded`.
+                            public struct ForwardedPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded/body`.
+                                public var body: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded/channelId`.
+                                public var channelId: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded/createdAt`.
+                                public var createdAt: Foundation.Date
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded/messageId`.
+                                public var messageId: Swift.String
+                                /// Creates a new `ForwardedPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - body:
+                                ///   - channelId:
+                                ///   - createdAt:
+                                ///   - messageId:
+                                public init(
+                                    body: Swift.String,
+                                    channelId: Swift.String,
+                                    createdAt: Foundation.Date,
+                                    messageId: Swift.String
+                                ) {
+                                    self.body = body
+                                    self.channelId = channelId
+                                    self.createdAt = createdAt
+                                    self.messageId = messageId
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case body
+                                    case channelId
+                                    case createdAt
+                                    case messageId
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.body = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .body
+                                    )
+                                    self.channelId = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .channelId
+                                    )
+                                    self.createdAt = try container.decode(
+                                        Foundation.Date.self,
+                                        forKey: .createdAt
+                                    )
+                                    self.messageId = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .messageId
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "body",
+                                        "channelId",
+                                        "createdAt",
+                                        "messageId"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/forwarded`.
+                            public var forwarded: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ForwardedPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/id`.
                             public var id: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/seq`.
@@ -21612,6 +21674,7 @@ public enum Operations {
                             ///   - deletedAt:
                             ///   - deletedByModerator:
                             ///   - editedAt:
+                            ///   - forwarded:
                             ///   - id:
                             ///   - seq:
                             ///   - tasks:
@@ -21625,6 +21688,7 @@ public enum Operations {
                                 deletedAt: Foundation.Date? = nil,
                                 deletedByModerator: Swift.Bool,
                                 editedAt: Foundation.Date? = nil,
+                                forwarded: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ForwardedPayload? = nil,
                                 id: Swift.String,
                                 seq: Swift.String,
                                 tasks: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.TasksPayload? = nil,
@@ -21638,6 +21702,7 @@ public enum Operations {
                                 self.deletedAt = deletedAt
                                 self.deletedByModerator = deletedByModerator
                                 self.editedAt = editedAt
+                                self.forwarded = forwarded
                                 self.id = id
                                 self.seq = seq
                                 self.tasks = tasks
@@ -21652,6 +21717,7 @@ public enum Operations {
                                 case deletedAt
                                 case deletedByModerator
                                 case editedAt
+                                case forwarded
                                 case id
                                 case seq
                                 case tasks
@@ -21691,6 +21757,10 @@ public enum Operations {
                                     Foundation.Date.self,
                                     forKey: .editedAt
                                 )
+                                self.forwarded = try container.decodeIfPresent(
+                                    Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ForwardedPayload.self,
+                                    forKey: .forwarded
+                                )
                                 self.id = try container.decode(
                                     Swift.String.self,
                                     forKey: .id
@@ -21716,6 +21786,7 @@ public enum Operations {
                                     "deletedAt",
                                     "deletedByModerator",
                                     "editedAt",
+                                    "forwarded",
                                     "id",
                                     "seq",
                                     "tasks",
@@ -22279,6 +22350,68 @@ public enum Operations {
                         public var deletedByModerator: Swift.Bool
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/editedAt`.
                         public var editedAt: Foundation.Date?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded`.
+                        public struct ForwardedPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded/body`.
+                            public var body: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded/channelId`.
+                            public var channelId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded/createdAt`.
+                            public var createdAt: Foundation.Date
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded/messageId`.
+                            public var messageId: Swift.String
+                            /// Creates a new `ForwardedPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - body:
+                            ///   - channelId:
+                            ///   - createdAt:
+                            ///   - messageId:
+                            public init(
+                                body: Swift.String,
+                                channelId: Swift.String,
+                                createdAt: Foundation.Date,
+                                messageId: Swift.String
+                            ) {
+                                self.body = body
+                                self.channelId = channelId
+                                self.createdAt = createdAt
+                                self.messageId = messageId
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case body
+                                case channelId
+                                case createdAt
+                                case messageId
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.body = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .body
+                                )
+                                self.channelId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .channelId
+                                )
+                                self.createdAt = try container.decode(
+                                    Foundation.Date.self,
+                                    forKey: .createdAt
+                                )
+                                self.messageId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .messageId
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "body",
+                                    "channelId",
+                                    "createdAt",
+                                    "messageId"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/forwarded`.
+                        public var forwarded: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/id`.
                         public var id: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/seq`.
@@ -22367,6 +22500,7 @@ public enum Operations {
                         ///   - deletedAt:
                         ///   - deletedByModerator:
                         ///   - editedAt:
+                        ///   - forwarded:
                         ///   - id:
                         ///   - seq:
                         ///   - tasks:
@@ -22380,6 +22514,7 @@ public enum Operations {
                             deletedAt: Foundation.Date? = nil,
                             deletedByModerator: Swift.Bool,
                             editedAt: Foundation.Date? = nil,
+                            forwarded: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
                             seq: Swift.String,
                             tasks: Operations.MessagesCreate.Output.Created.Body.JsonPayload.TasksPayload? = nil,
@@ -22393,6 +22528,7 @@ public enum Operations {
                             self.deletedAt = deletedAt
                             self.deletedByModerator = deletedByModerator
                             self.editedAt = editedAt
+                            self.forwarded = forwarded
                             self.id = id
                             self.seq = seq
                             self.tasks = tasks
@@ -22407,6 +22543,7 @@ public enum Operations {
                             case deletedAt
                             case deletedByModerator
                             case editedAt
+                            case forwarded
                             case id
                             case seq
                             case tasks
@@ -22446,6 +22583,10 @@ public enum Operations {
                                 Foundation.Date.self,
                                 forKey: .editedAt
                             )
+                            self.forwarded = try container.decodeIfPresent(
+                                Operations.MessagesCreate.Output.Created.Body.JsonPayload.ForwardedPayload.self,
+                                forKey: .forwarded
+                            )
                             self.id = try container.decode(
                                 Swift.String.self,
                                 forKey: .id
@@ -22471,6 +22612,7 @@ public enum Operations {
                                 "deletedAt",
                                 "deletedByModerator",
                                 "editedAt",
+                                "forwarded",
                                 "id",
                                 "seq",
                                 "tasks",
@@ -23327,6 +23469,68 @@ public enum Operations {
                         public var deletedByModerator: Swift.Bool
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/editedAt`.
                         public var editedAt: Foundation.Date?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded`.
+                        public struct ForwardedPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded/body`.
+                            public var body: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded/channelId`.
+                            public var channelId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded/createdAt`.
+                            public var createdAt: Foundation.Date
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded/messageId`.
+                            public var messageId: Swift.String
+                            /// Creates a new `ForwardedPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - body:
+                            ///   - channelId:
+                            ///   - createdAt:
+                            ///   - messageId:
+                            public init(
+                                body: Swift.String,
+                                channelId: Swift.String,
+                                createdAt: Foundation.Date,
+                                messageId: Swift.String
+                            ) {
+                                self.body = body
+                                self.channelId = channelId
+                                self.createdAt = createdAt
+                                self.messageId = messageId
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case body
+                                case channelId
+                                case createdAt
+                                case messageId
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.body = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .body
+                                )
+                                self.channelId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .channelId
+                                )
+                                self.createdAt = try container.decode(
+                                    Foundation.Date.self,
+                                    forKey: .createdAt
+                                )
+                                self.messageId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .messageId
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "body",
+                                    "channelId",
+                                    "createdAt",
+                                    "messageId"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/forwarded`.
+                        public var forwarded: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/id`.
                         public var id: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/seq`.
@@ -23415,6 +23619,7 @@ public enum Operations {
                         ///   - deletedAt:
                         ///   - deletedByModerator:
                         ///   - editedAt:
+                        ///   - forwarded:
                         ///   - id:
                         ///   - seq:
                         ///   - tasks:
@@ -23428,6 +23633,7 @@ public enum Operations {
                             deletedAt: Foundation.Date? = nil,
                             deletedByModerator: Swift.Bool,
                             editedAt: Foundation.Date? = nil,
+                            forwarded: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
                             seq: Swift.String,
                             tasks: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.TasksPayload? = nil,
@@ -23441,6 +23647,7 @@ public enum Operations {
                             self.deletedAt = deletedAt
                             self.deletedByModerator = deletedByModerator
                             self.editedAt = editedAt
+                            self.forwarded = forwarded
                             self.id = id
                             self.seq = seq
                             self.tasks = tasks
@@ -23455,6 +23662,7 @@ public enum Operations {
                             case deletedAt
                             case deletedByModerator
                             case editedAt
+                            case forwarded
                             case id
                             case seq
                             case tasks
@@ -23494,6 +23702,10 @@ public enum Operations {
                                 Foundation.Date.self,
                                 forKey: .editedAt
                             )
+                            self.forwarded = try container.decodeIfPresent(
+                                Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ForwardedPayload.self,
+                                forKey: .forwarded
+                            )
                             self.id = try container.decode(
                                 Swift.String.self,
                                 forKey: .id
@@ -23519,6 +23731,7 @@ public enum Operations {
                                 "deletedAt",
                                 "deletedByModerator",
                                 "editedAt",
+                                "forwarded",
                                 "id",
                                 "seq",
                                 "tasks",
@@ -24292,6 +24505,68 @@ public enum Operations {
                         public var deletedByModerator: Swift.Bool
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/editedAt`.
                         public var editedAt: Foundation.Date?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded`.
+                        public struct ForwardedPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded/body`.
+                            public var body: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded/channelId`.
+                            public var channelId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded/createdAt`.
+                            public var createdAt: Foundation.Date
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded/messageId`.
+                            public var messageId: Swift.String
+                            /// Creates a new `ForwardedPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - body:
+                            ///   - channelId:
+                            ///   - createdAt:
+                            ///   - messageId:
+                            public init(
+                                body: Swift.String,
+                                channelId: Swift.String,
+                                createdAt: Foundation.Date,
+                                messageId: Swift.String
+                            ) {
+                                self.body = body
+                                self.channelId = channelId
+                                self.createdAt = createdAt
+                                self.messageId = messageId
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case body
+                                case channelId
+                                case createdAt
+                                case messageId
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.body = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .body
+                                )
+                                self.channelId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .channelId
+                                )
+                                self.createdAt = try container.decode(
+                                    Foundation.Date.self,
+                                    forKey: .createdAt
+                                )
+                                self.messageId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .messageId
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "body",
+                                    "channelId",
+                                    "createdAt",
+                                    "messageId"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/forwarded`.
+                        public var forwarded: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/id`.
                         public var id: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/seq`.
@@ -24380,6 +24655,7 @@ public enum Operations {
                         ///   - deletedAt:
                         ///   - deletedByModerator:
                         ///   - editedAt:
+                        ///   - forwarded:
                         ///   - id:
                         ///   - seq:
                         ///   - tasks:
@@ -24393,6 +24669,7 @@ public enum Operations {
                             deletedAt: Foundation.Date? = nil,
                             deletedByModerator: Swift.Bool,
                             editedAt: Foundation.Date? = nil,
+                            forwarded: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
                             seq: Swift.String,
                             tasks: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.TasksPayload? = nil,
@@ -24406,6 +24683,7 @@ public enum Operations {
                             self.deletedAt = deletedAt
                             self.deletedByModerator = deletedByModerator
                             self.editedAt = editedAt
+                            self.forwarded = forwarded
                             self.id = id
                             self.seq = seq
                             self.tasks = tasks
@@ -24420,6 +24698,7 @@ public enum Operations {
                             case deletedAt
                             case deletedByModerator
                             case editedAt
+                            case forwarded
                             case id
                             case seq
                             case tasks
@@ -24459,6 +24738,10 @@ public enum Operations {
                                 Foundation.Date.self,
                                 forKey: .editedAt
                             )
+                            self.forwarded = try container.decodeIfPresent(
+                                Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ForwardedPayload.self,
+                                forKey: .forwarded
+                            )
                             self.id = try container.decode(
                                 Swift.String.self,
                                 forKey: .id
@@ -24484,6 +24767,7 @@ public enum Operations {
                                 "deletedAt",
                                 "deletedByModerator",
                                 "editedAt",
+                                "forwarded",
                                 "id",
                                 "seq",
                                 "tasks",
@@ -25009,6 +25293,1080 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /api/channels/{channelId}/messages/{messageId}/forward`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)`.
+    public enum MessagesForward {
+        public static let id: Swift.String = "Messages_forward"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/path/channelId`.
+                public var channelId: Swift.String
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/path/messageId`.
+                public var messageId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - channelId:
+                ///   - messageId:
+                public init(
+                    channelId: Swift.String,
+                    messageId: Swift.String
+                ) {
+                    self.channelId = channelId
+                    self.messageId = messageId
+                }
+            }
+            public var path: Operations.MessagesForward.Input.Path
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.MessagesForward.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.MessagesForward.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.MessagesForward.Input.Headers
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody/json/clientMsgId`.
+                    public var clientMsgId: Swift.String
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody/json/note`.
+                    public var note: Swift.String?
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody/json/targetChannelId`.
+                    public var targetChannelId: Swift.String
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - clientMsgId:
+                    ///   - note:
+                    ///   - targetChannelId:
+                    public init(
+                        clientMsgId: Swift.String,
+                        note: Swift.String? = nil,
+                        targetChannelId: Swift.String
+                    ) {
+                        self.clientMsgId = clientMsgId
+                        self.note = note
+                        self.targetChannelId = targetChannelId
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case clientMsgId
+                        case note
+                        case targetChannelId
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/requestBody/content/application\/json`.
+                case json(Operations.MessagesForward.Input.Body.JsonPayload)
+            }
+            public var body: Operations.MessagesForward.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.MessagesForward.Input.Path,
+                headers: Operations.MessagesForward.Input.Headers = .init(),
+                body: Operations.MessagesForward.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/authorId`.
+                        public var authorId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/body`.
+                        public var body: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/channelId`.
+                        public var channelId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/clientMsgId`.
+                        public var clientMsgId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/createdAt`.
+                        public var createdAt: Foundation.Date
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/deletedAt`.
+                        public var deletedAt: Foundation.Date?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/deletedByModerator`.
+                        public var deletedByModerator: Swift.Bool
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/editedAt`.
+                        public var editedAt: Foundation.Date?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded`.
+                        public struct ForwardedPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded/body`.
+                            public var body: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded/channelId`.
+                            public var channelId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded/createdAt`.
+                            public var createdAt: Foundation.Date
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded/messageId`.
+                            public var messageId: Swift.String
+                            /// Creates a new `ForwardedPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - body:
+                            ///   - channelId:
+                            ///   - createdAt:
+                            ///   - messageId:
+                            public init(
+                                body: Swift.String,
+                                channelId: Swift.String,
+                                createdAt: Foundation.Date,
+                                messageId: Swift.String
+                            ) {
+                                self.body = body
+                                self.channelId = channelId
+                                self.createdAt = createdAt
+                                self.messageId = messageId
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case body
+                                case channelId
+                                case createdAt
+                                case messageId
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.body = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .body
+                                )
+                                self.channelId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .channelId
+                                )
+                                self.createdAt = try container.decode(
+                                    Foundation.Date.self,
+                                    forKey: .createdAt
+                                )
+                                self.messageId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .messageId
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "body",
+                                    "channelId",
+                                    "createdAt",
+                                    "messageId"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/forwarded`.
+                        public var forwarded: Operations.MessagesForward.Output.Created.Body.JsonPayload.ForwardedPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/id`.
+                        public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/seq`.
+                        public var seq: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload`.
+                        public struct TasksPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload/key`.
+                            public var key: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload/projectKey`.
+                            public var projectKey: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case todo = "TODO"
+                                case inProgress = "IN_PROGRESS"
+                                case review = "REVIEW"
+                                case done = "DONE"
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload/status`.
+                            public var status: Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayloadPayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload/title`.
+                            public var title: Swift.String
+                            /// Creates a new `TasksPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - key:
+                            ///   - projectKey:
+                            ///   - status:
+                            ///   - title:
+                            public init(
+                                key: Swift.String,
+                                projectKey: Swift.String,
+                                status: Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayloadPayload.StatusPayload,
+                                title: Swift.String
+                            ) {
+                                self.key = key
+                                self.projectKey = projectKey
+                                self.status = status
+                                self.title = title
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case key
+                                case projectKey
+                                case status
+                                case title
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.key = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .key
+                                )
+                                self.projectKey = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .projectKey
+                                )
+                                self.status = try container.decode(
+                                    Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayloadPayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.title = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .title
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "key",
+                                    "projectKey",
+                                    "status",
+                                    "title"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/tasks`.
+                        public typealias TasksPayload = [Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/tasks`.
+                        public var tasks: Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/version`.
+                        public var version: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - authorId:
+                        ///   - body:
+                        ///   - channelId:
+                        ///   - clientMsgId:
+                        ///   - createdAt:
+                        ///   - deletedAt:
+                        ///   - deletedByModerator:
+                        ///   - editedAt:
+                        ///   - forwarded:
+                        ///   - id:
+                        ///   - seq:
+                        ///   - tasks:
+                        ///   - version:
+                        public init(
+                            authorId: Swift.String,
+                            body: Swift.String,
+                            channelId: Swift.String,
+                            clientMsgId: Swift.String,
+                            createdAt: Foundation.Date,
+                            deletedAt: Foundation.Date? = nil,
+                            deletedByModerator: Swift.Bool,
+                            editedAt: Foundation.Date? = nil,
+                            forwarded: Operations.MessagesForward.Output.Created.Body.JsonPayload.ForwardedPayload? = nil,
+                            id: Swift.String,
+                            seq: Swift.String,
+                            tasks: Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayload? = nil,
+                            version: Swift.Int
+                        ) {
+                            self.authorId = authorId
+                            self.body = body
+                            self.channelId = channelId
+                            self.clientMsgId = clientMsgId
+                            self.createdAt = createdAt
+                            self.deletedAt = deletedAt
+                            self.deletedByModerator = deletedByModerator
+                            self.editedAt = editedAt
+                            self.forwarded = forwarded
+                            self.id = id
+                            self.seq = seq
+                            self.tasks = tasks
+                            self.version = version
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case authorId
+                            case body
+                            case channelId
+                            case clientMsgId
+                            case createdAt
+                            case deletedAt
+                            case deletedByModerator
+                            case editedAt
+                            case forwarded
+                            case id
+                            case seq
+                            case tasks
+                            case version
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.authorId = try container.decode(
+                                Swift.String.self,
+                                forKey: .authorId
+                            )
+                            self.body = try container.decode(
+                                Swift.String.self,
+                                forKey: .body
+                            )
+                            self.channelId = try container.decode(
+                                Swift.String.self,
+                                forKey: .channelId
+                            )
+                            self.clientMsgId = try container.decode(
+                                Swift.String.self,
+                                forKey: .clientMsgId
+                            )
+                            self.createdAt = try container.decode(
+                                Foundation.Date.self,
+                                forKey: .createdAt
+                            )
+                            self.deletedAt = try container.decodeIfPresent(
+                                Foundation.Date.self,
+                                forKey: .deletedAt
+                            )
+                            self.deletedByModerator = try container.decode(
+                                Swift.Bool.self,
+                                forKey: .deletedByModerator
+                            )
+                            self.editedAt = try container.decodeIfPresent(
+                                Foundation.Date.self,
+                                forKey: .editedAt
+                            )
+                            self.forwarded = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Created.Body.JsonPayload.ForwardedPayload.self,
+                                forKey: .forwarded
+                            )
+                            self.id = try container.decode(
+                                Swift.String.self,
+                                forKey: .id
+                            )
+                            self.seq = try container.decode(
+                                Swift.String.self,
+                                forKey: .seq
+                            )
+                            self.tasks = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayload.self,
+                                forKey: .tasks
+                            )
+                            self.version = try container.decode(
+                                Swift.Int.self,
+                                forKey: .version
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "authorId",
+                                "body",
+                                "channelId",
+                                "clientMsgId",
+                                "createdAt",
+                                "deletedAt",
+                                "deletedByModerator",
+                                "editedAt",
+                                "forwarded",
+                                "id",
+                                "seq",
+                                "tasks",
+                                "version"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/application\/json`.
+                    case json(Operations.MessagesForward.Output.Created.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.MessagesForward.Output.Created.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.MessagesForward.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.MessagesForward.Output.Created.Body) {
+                    self.body = body
+                }
+            }
+            /// The forwarded copy in the target channel, new or retried
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.MessagesForward.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.MessagesForward.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/code`.
+                        public var code: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.MessagesForward.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/400/content/application\/json`.
+                    case json(Operations.MessagesForward.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.MessagesForward.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.MessagesForward.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.MessagesForward.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// The ids or the body failed their contract
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.MessagesForward.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.MessagesForward.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/params`.
+                        public var params: Operations.MessagesForward.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.MessagesForward.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/403/content/application\/json`.
+                    case json(Operations.MessagesForward.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.MessagesForward.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.MessagesForward.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.MessagesForward.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Sending to the target is forbidden, or the message may not go there
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.MessagesForward.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.MessagesForward.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/params`.
+                        public var params: Operations.MessagesForward.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.MessagesForward.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/404/content/application\/json`.
+                    case json(Operations.MessagesForward.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.MessagesForward.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.MessagesForward.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.MessagesForward.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such channel or message
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.MessagesForward.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.MessagesForward.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Conflict: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/params`.
+                        public var params: Operations.MessagesForward.Output.Conflict.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.MessagesForward.Output.Conflict.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Conflict.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/409/content/application\/json`.
+                    case json(Operations.MessagesForward.Output.Conflict.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.MessagesForward.Output.Conflict.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.MessagesForward.Output.Conflict.Body
+                /// Creates a new `Conflict`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.MessagesForward.Output.Conflict.Body) {
+                    self.body = body
+                }
+            }
+            /// clientMsgId was already used in another channel
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Operations.MessagesForward.Output.Conflict)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Operations.MessagesForward.Output.Conflict {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
                             response: self
                         )
                     }

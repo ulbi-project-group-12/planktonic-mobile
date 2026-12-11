@@ -149,8 +149,10 @@ src/main/kotlin/app/mobile/api/models/InviteGet410Response.kt
 src/main/kotlin/app/mobile/api/models/InviteList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/InviteList200ResponseInnerCreatedBy.kt
 src/main/kotlin/app/mobile/api/models/MessagesCreateRequest.kt
+src/main/kotlin/app/mobile/api/models/MessagesForwardRequest.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200Response.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInner.kt
+src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerForwarded.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerTasksInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
