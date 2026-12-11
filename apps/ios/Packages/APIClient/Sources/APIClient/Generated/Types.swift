@@ -398,6 +398,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/members/{userId}/role`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/role/patch(Workspace_changeMemberRole)`.
     func workspaceChangeMemberRole(_ input: Operations.WorkspaceChangeMemberRole.Input) async throws -> Operations.WorkspaceChangeMemberRole.Output
+    /// List the workspace members who are online now
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/presence`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/presence/get(Workspace_getPresence)`.
+    func workspaceGetPresence(_ input: Operations.WorkspaceGetPresence.Input) async throws -> Operations.WorkspaceGetPresence.Output
     /// List accessible workspace projects
     ///
     /// Ordered by name, case-insensitively in the Russian collation (Cyrillic before Latin), then by key.
@@ -1422,6 +1427,19 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// List the workspace members who are online now
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/presence`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/presence/get(Workspace_getPresence)`.
+    public func workspaceGetPresence(
+        path: Operations.WorkspaceGetPresence.Input.Path,
+        headers: Operations.WorkspaceGetPresence.Input.Headers = .init()
+    ) async throws -> Operations.WorkspaceGetPresence.Output {
+        try await workspaceGetPresence(Operations.WorkspaceGetPresence.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// List accessible workspace projects

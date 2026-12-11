@@ -194,5 +194,6 @@ src/main/kotlin/app/mobile/api/models/WorkspaceCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceGetBySlug200Response.kt
+src/main/kotlin/app/mobile/api/models/WorkspaceGetPresence200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceListMembers200ResponseInner.kt
