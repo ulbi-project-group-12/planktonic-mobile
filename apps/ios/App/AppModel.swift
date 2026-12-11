@@ -5,7 +5,7 @@ import Foundation
 /// (UL-499) and the workspaces (UL-503), or why the build cannot run (a staging or prod build made without APP_DOMAIN).
 @MainActor
 enum AppModel {
-    case ready(AppConfiguration, UpdateGate, SessionStore, WorkspaceStore, ChannelDirectory)
+    case ready(AppConfiguration, UpdateGate, SessionStore, WorkspaceStore, ChannelDirectory, RealtimeStore)
     case misconfigured(AppConfiguration.Failure)
 
     static func launch(bundle: Bundle = .main, processInfo: ProcessInfo = .processInfo) -> AppModel {
@@ -41,7 +41,13 @@ enum AppModel {
         // The current workspace is kept per build, like the session (UL-503).
         let workspaces = WorkspaceStore(client: authenticated)
         let directory = ChannelDirectory(client: authenticated)
-        return .ready(configuration, gate, session, workspaces, directory)
+        // Live updates (UL-506): the socket takes the access token of the moment; a refused one
+        // is renewed by an authenticated request, whose 401 refreshes through the middleware.
+        let realtime = RealtimeStore(
+            apiBaseURL: configuration.apiBaseURL, directory: directory,
+            token: { tokens.tokens?.accessToken },
+            refreshToken: { _ = try? await authenticated.authMe() })
+        return .ready(configuration, gate, session, workspaces, directory, realtime)
     }
 }
 

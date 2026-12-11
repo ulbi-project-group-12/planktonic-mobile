@@ -181,6 +181,17 @@ public final class ChannelDirectory {
         return feed
     }
 
+    /// The open feeds, for a catch-up after a reconnect (UL-506).
+    public var openFeeds: [MessageFeed] { Array(feeds.values) }
+
+    /// The feed of [channelID] if it is open.
+    public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID] }
+
+    /// Channels the user can no longer read (`channel:removed`): their feeds go.
+    public func forget(channels: [String]) {
+        for id in channels { feeds[id] = nil }
+    }
+
     /// Signed out, or no workspace: nothing to list.
     public func reset() {
         generation += 1

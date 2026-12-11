@@ -14,7 +14,7 @@ struct MainShell: View {
     let workspaces: WorkspaceStore
     let directory: ChannelDirectory
     let user: CurrentUser?
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(RealtimeStore.self) private var realtime
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var navigation = AppNavigation()
@@ -55,10 +55,16 @@ struct MainShell: View {
                 directory.reset()
             }
         }
-        // Back in the foreground: the lists may have changed meanwhile (realtime is UL-506).
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, let slug = workspaces.currentSlug else { return }
-            Task { await directory.load(workspace: slug) }
+        // Live updates (UL-506) from the sign-in on; the app's scene phase (MobileApp) closes the
+        // socket in the background and starts it again on return. Network changes are watched
+        // once for the app, however many windows show this shell.
+        .task {
+            await realtime.start()
+            realtime.watchNetwork(NetworkChanges.stream)
+        }
+        // The address confirmed in the profile: the socket refused before can connect now.
+        .onChange(of: session.user?.emailVerified) { _, verified in
+            if verified == true, realtime.refused { Task { await realtime.start() } }
         }
         .onChange(of: workspaces.currentSlug, initial: true) { old, new in
             navigation.canCompose = new != nil
@@ -442,6 +448,10 @@ private struct MainShellPreview: View {
             workspaces: WorkspaceStore(client: client, defaults: UserDefaults(suiteName: "preview")!),
             directory: ChannelDirectory(client: client),
             user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: true))
+        .environment(
+            RealtimeStore(
+                apiBaseURL: AppConfiguration.preview.apiBaseURL, directory: ChannelDirectory(client: client),
+                token: { nil }, refreshToken: {}))
     }
 }
 

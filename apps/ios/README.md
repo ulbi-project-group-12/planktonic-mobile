@@ -92,6 +92,40 @@ and channel. A large iPhone in landscape keeps its tabs: three columns need a re
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
 
+## Realtime
+
+Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, rather than a third-party package: `SocketProtocol.swift` and `RealtimeSocket.swift`.
+
+**Protocol**
+
+- Engine.IO v4 and Socket.IO v5 over `URLSessionWebSocketTask`.
+- WebSocket transport only, the default namespace, and text packets only.
+- The api sends events; the app sends nothing but CONNECT, pong and acks.
+
+**Connection**
+
+- The handshake carries `{"token": <access token>}`.
+- On `auth.unauthorized` the client refreshes the token once (through an authenticated request) and retries at once.
+- On `auth.email_not_verified` it stops trying.
+- The server pings and the client answers. If nothing arrives for `pingInterval + pingTimeout`, the socket is treated as dead and opened again.
+- Retries back off exponentially with ±50 % jitter (0.5 s doubling to 30 s).
+
+**Lifecycle**
+
+- The socket opens when the main screen appears.
+- It closes in the background, where iOS would freeze it anyway.
+- It reconnects when the app returns or the network changes (`NWPathMonitor`).
+- Sign-out drops it.
+
+**Catch-up**
+
+- Socket.IO delivers at most once and keeps nothing for an absent client. So after every CONNECT, `RealtimeStore` reloads the lists and asks each open feed for what came after its last message (`afterSeq`).
+- Then the newest page is fetched again, so edits and deletions made meanwhile show too. The merge keeps the higher `version`, so it never undoes a live edit.
+- When the feed is too far behind, the newest page replaces it.
+- A live message that does not join the feed triggers the same catch-up.
+
+The banner above a feed shows the state: connecting, updating, reconnecting, or no connection (retrying).
+
 ## Sign-in with GitHub
 
 The api's native PKCE flow (UL-495) runs in `ASWebAuthenticationSession` (UL-502). The steps:

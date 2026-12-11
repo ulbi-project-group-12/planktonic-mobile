@@ -12,7 +12,8 @@ struct ChannelFeedView: View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
                 FeedContent(feed: feed, userID: user.id)
-                    .id(channelID)
+                    // A new feed (the channel was removed, then asked for again) loads afresh.
+                    .id(ObjectIdentifier(feed))
             } else {
                 ContentUnavailableView("Choose a channel", systemImage: "text.bubble")
             }
@@ -25,7 +26,7 @@ struct ChannelFeedView: View {
 private struct FeedContent: View {
     let feed: MessageFeed
     let userID: String
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(RealtimeStore.self) private var realtime
     /// The message kept in place while an older page is put above it.
     @State private var anchor: String?
     /// The first page is laid out at the bottom: only then may the top row ask for older ones
@@ -75,6 +76,9 @@ private struct FeedContent: View {
                 ContentUnavailableView("No messages yet", systemImage: "text.bubble")
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ConnectionBanner(state: realtime.state, refused: realtime.refused)
+        }
         .safeAreaInset(edge: .bottom) {
             Composer(feed: feed, focused: $composing) { sentID in
                 withAnimation { anchor = sentID }
@@ -84,11 +88,6 @@ private struct FeedContent: View {
             await feed.loadLatest()
             try? await Task.sleep(for: .milliseconds(400))
             settled = true
-        }
-        // Back in the foreground: what was posted meanwhile (live updates are UL-506).
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            Task { await feed.loadLatest() }
         }
     }
 
@@ -282,5 +281,39 @@ private struct Composer: View {
         guard feed.send(feed.draft) else { return }
         feed.draft = ""
         if let sent = feed.outbox.last?.id { onSent(sent) }
+    }
+}
+
+/// The state of the live connection (UL-506), shown only while it is not simply up.
+struct ConnectionBanner: View {
+    let state: ConnectionState
+    let refused: Bool
+
+    var body: some View {
+        if let text {
+            HStack(spacing: 6) {
+                if state != .offline { ProgressView().controlSize(.mini) }
+                Text(text)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(.bar)
+            .accessibilityElement(children: .combine)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var text: LocalizedStringKey? {
+        if refused { return "Confirm your email to get messages live." }
+        switch state {
+        case .connected: return nil
+        case .connecting: return "Connecting\u{2026}"
+        case .syncing: return "Updating\u{2026}"
+        case .reconnecting: return "Reconnecting\u{2026}"
+        // Offline after failed attempts: the network, the api or a timeout; the cause is not known.
+        case .offline: return "No connection. Trying again\u{2026}"
+        }
     }
 }

@@ -26,13 +26,16 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     public let deletedAt: Date?
     public let deletedByModerator: Bool
     public var delivery: Delivery
+    /// The server's version (1 and up, +1 per edit and on deletion); 0 in the outbox. A merge
+    /// keeps the higher one, so a page fetched before an edit cannot undo it.
+    public let version: Int
     /// The body parsed once, not on every redraw of the row.
     public let markdown: MessageMarkdown
 
     public init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
-        delivery: Delivery = .sent
+        delivery: Delivery = .sent, version: Int = 0
     ) {
         self.id = id
         self.clientMsgId = clientMsgId
@@ -44,6 +47,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.deletedAt = deletedAt
         self.deletedByModerator = deletedByModerator
         self.delivery = delivery
+        self.version = version
         markdown = MessageMarkdown(deletedAt == nil ? body : "")
     }
 }
@@ -84,6 +88,10 @@ public final class MessageFeed {
     private var namesRequested = false
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
+    /// Live edits and deletions of messages not shown yet, kept so a page on its way (read
+    /// before the change) cannot bring the old copy back. Applied when that id arrives.
+    private var pendingChanges: [String: FeedMessage] = [:]
+    private static let pendingChangesLimit = 500
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
@@ -101,8 +109,10 @@ public final class MessageFeed {
     public var timeline: [FeedMessage] { messages + outbox }
 
     /// The newest page (on open, and again on return). Keeps older pages already loaded when the
-    /// new page overlaps them.
-    public func loadLatest() async {
+    /// new page overlaps them. False when the page could not be fetched.
+    @discardableResult
+    public func loadLatest() async -> Bool {
+        var fetched = false
         do {
             let page = try await client.messagesList(path: .init(channelId: channelID)).ok.body.json
             let latest = page.messages.compactMap(Self.message)
@@ -119,11 +129,24 @@ public final class MessageFeed {
             }
             loadedOnce = true
             loadFailure = nil
+            fetched = true
         } catch {
             if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
         }
         if !isConversation, !namesRequested { await loadNames() }
+        // A live message that came while the first page was on its way.
+        if loadedOnce, missedWhileLoading {
+            missedWhileLoading = false
+            if !(await catchUp()) {
+                missedWhileLoading = true
+                fetched = false
+            }
+        }
+        return fetched
     }
+
+    /// A `message:new` arrived before the first page: caught up once that page is in.
+    private var missedWhileLoading = false
 
     /// The last `seq` of the unbroken run from the first message shown: a message sent here can
     /// land past messages not loaded yet.
@@ -134,6 +157,67 @@ public final class MessageFeed {
             end = seq
         }
         return end
+    }
+
+    /// Where a catch-up starts: the contiguous end, or 0 for a channel known to be empty (its
+    /// first live message may already be past messages never seen).
+    private var catchUpEnd: Int64? {
+        if let contiguousEnd { return contiguousEnd }
+        return loadedOnce && messages.isEmpty && !hasOlder ? 0 : nil
+    }
+
+    /// A message that arrived live (UL-506, `message:new`). One that does not join what is shown
+    /// (messages were missed) triggers a catch-up instead of leaving a hole. False when that
+    /// catch-up failed: the message is shown anyway and the caller tries the catch-up again.
+    @discardableResult
+    public func receive(_ message: FeedMessage) async -> Bool {
+        guard let seq = message.seq else { return true }
+        guard loadedOnce else {
+            // The page on its way may have been taken before this message.
+            missedWhileLoading = true
+            return true
+        }
+        if let end = catchUpEnd, seq > end + 1 {
+            if await catchUp() { return true }
+            merge([message])
+            return false
+        }
+        merge([message])
+        return true
+    }
+
+    /// An edit or a deletion that arrived live (`message:updated`, `message:deleted`): the shown
+    /// copy is replaced in place; a message not loaded is left to its page.
+    public func replace(_ message: FeedMessage) {
+        guard messages.contains(where: { $0.id == message.id }) else {
+            if let kept = pendingChanges[message.id], kept.version >= message.version { return }
+            if pendingChanges.count >= Self.pendingChangesLimit { pendingChanges.removeAll() }
+            pendingChanges[message.id] = message
+            return
+        }
+        merge([message])
+    }
+
+    /// After a reconnect: what was posted while the socket was down, by `afterSeq` from the last
+    /// message shown, then the newest page again, so edits and deletions made meanwhile show too
+    /// (the version-aware merge keeps whichever copy is newer). Too far behind (`hasMore`), the
+    /// newest page replaces the feed. False when a request failed: the caller tries again.
+    @discardableResult
+    public func catchUp() async -> Bool {
+        guard loadedOnce, let end = catchUpEnd else {
+            return await loadLatest()
+        }
+        let started = historyGeneration
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(afterSeq: String(end))
+            ).ok.body.json
+            guard started == historyGeneration else { return true }
+            if !page.hasMore { merge(page.messages.compactMap(Self.message)) }
+            return await loadLatest()
+        } catch {
+            return Self.isCancellation(error)
+        }
     }
 
     /// The page before the first message shown (scrolling up).
@@ -238,7 +322,13 @@ public final class MessageFeed {
     private func merge(_ incoming: [FeedMessage]) {
         guard !incoming.isEmpty else { return }
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        for message in incoming { byID[message.id] = message }
+        for var message in incoming {
+            if let change = pendingChanges.removeValue(forKey: message.id), change.version > message.version {
+                message = change
+            }
+            if let shown = byID[message.id], shown.version > message.version { continue }
+            byID[message.id] = message
+        }
         messages = byID.values.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let stored = Set(incoming.map(\.clientMsgId))
@@ -252,7 +342,8 @@ public final class MessageFeed {
         return FeedMessage(
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
-            deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator)
+            deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
+            version: payload.version)
     }
 
     private nonisolated static func message(
@@ -262,7 +353,8 @@ public final class MessageFeed {
         return FeedMessage(
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
-            deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator)
+            deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
+            version: payload.version)
     }
 
     private nonisolated static func isCancellation(_ error: any Error) -> Bool {

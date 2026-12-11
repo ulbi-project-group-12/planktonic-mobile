@@ -10,13 +10,14 @@ struct RootView: View {
         switch model {
         case .misconfigured(let failure):
             ConfigurationErrorView(failure: failure)
-        case .ready(let configuration, let gate, let session, let workspaces, let directory):
+        case .ready(let configuration, let gate, let session, let workspaces, let directory, let realtime):
             if case .updateRequired(let requirement) = gate.state {
                 UpdateRequiredView(requirement: requirement)
             } else if case .signedIn(let user) = session.state {
                 MainShell(
                     configuration: configuration, session: session, workspaces: workspaces,
                     directory: directory, user: user)
+                    .environment(realtime)
             } else {
                 AuthFlowView(configuration: configuration, session: session)
                     // Signed out (UL-503): the next user starts from their own list, not this
@@ -24,6 +25,7 @@ struct RootView: View {
                     .onAppear {
                         workspaces.reset()
                         directory.reset()
+                        Task { await realtime.reset() }
                     }
             }
         }

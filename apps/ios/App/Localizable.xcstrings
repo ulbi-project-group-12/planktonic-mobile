@@ -201,6 +201,26 @@
         }
       }
     },
+    "Confirm your email to get messages live.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтвердите почту, чтобы получать сообщения вживую."
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключение…"
+          }
+        }
+      }
+    },
     "Continue with GitHub": {
       "localizations": {
         "ru": {
@@ -572,6 +592,16 @@
         }
       }
     },
+    "No connection. Trying again…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет соединения. Пробуем снова…"
+          }
+        }
+      }
+    },
     "No messages yet": {
       "localizations": {
         "ru": {
@@ -638,6 +668,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Профиль"
+          }
+        }
+      }
+    },
+    "Reconnecting…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переподключение…"
           }
         }
       }
@@ -1208,6 +1248,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Нужно обновление"
+          }
+        }
+      }
+    },
+    "Updating…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновление…"
           }
         }
       }
