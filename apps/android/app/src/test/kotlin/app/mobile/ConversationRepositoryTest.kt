@@ -1,0 +1,168 @@
+package app.mobile
+
+import app.mobile.api.models.ChannelList200ResponseInner.Type
+import app.mobile.chats.Conversation
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.Member
+import app.mobile.chats.OpenResult
+import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.CurrentUserEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.time.OffsetDateTime
+
+class ConversationRepositoryTest {
+    private val dao = FakeConversationDao()
+    private val channelsApi = FakeChannelsApi()
+    private val workspaceApi = FakeWorkspaceApi()
+    private val users = FakeCurrentUserDao()
+    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users)
+
+    @Test
+    fun channelsComeUnderTheirProjectsThenDirectMessagesThenGroups() = runTest {
+        workspaceApi.projects = { listOf(project("CORE"), project("WEB")) }
+        channelsApi.channels = { key ->
+            when (key) {
+                "CORE" -> listOf(channel("general"), channel("leads", Type.PRIVATE))
+                else -> listOf(channel("frontend"))
+            }
+        }
+        channelsApi.directMessages = { listOf(directMessage("Ada"), directMessage("Grace", active = false)) }
+        channelsApi.groups = { listOf(groupConversation("Ada", "Alan")) }
+
+        repository.refresh("team")
+
+        assertEquals(
+            listOf(
+                Conversation(idOf("general").toString(), ConversationKind.CHANNEL, "general", projectKey = "CORE", projectName = "Core"),
+                Conversation(idOf("leads").toString(), ConversationKind.CHANNEL, "leads", isPrivate = true, projectKey = "CORE", projectName = "Core"),
+                Conversation(idOf("frontend").toString(), ConversationKind.CHANNEL, "frontend", projectKey = "WEB", projectName = "Web"),
+                Conversation(idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada"),
+                Conversation(idOf("dm:Grace").toString(), ConversationKind.DIRECT, "Grace", active = false),
+                Conversation(idOf("group:Ada, Alan").toString(), ConversationKind.GROUP, "Ada, Alan"),
+            ),
+            repository.observe("team").first(),
+        )
+    }
+
+    @Test
+    fun archivedChannelsAndStrayConversationTypesAreLeftOut() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general"), channel("old", archivedAt = OffsetDateTime.parse("2026-11-01T10:00:00Z")), channel("stray", Type.DM))
+        }
+
+        repository.refresh("team")
+
+        assertEquals(listOf("general"), repository.observe("team").first().map { it.name })
+    }
+
+    @Test
+    fun unreadCountsStayUnknownWhileTheServerHasNone() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+
+        repository.refresh("team")
+
+        assertEquals(null, repository.observe("team").first().single().unreadCount)
+    }
+
+    @Test
+    fun aRefreshReplacesTheWorkspaceListAndLeavesOthersAlone() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general"), channel("random")) }
+        repository.refresh("team")
+        repository.refresh("other")
+
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+
+        assertEquals(listOf("general"), repository.observe("team").first().map { it.name })
+        assertEquals(listOf("general", "random"), repository.observe("other").first().map { it.name })
+    }
+
+    @Test
+    fun conversationsOfALeftWorkspaceArePruned() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("gone")
+        dao.joined = setOf("team")
+
+        repository.refresh("team")
+
+        assertTrue(repository.observe("gone").first().isEmpty())
+    }
+
+    @Test
+    fun offlineTheStoredListStaysAndTheErrorReachesTheCaller() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+        channelsApi.directMessages = { throw IOException("offline") }
+
+        val failed = runCatching { repository.refresh("team") }
+
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(listOf("general"), repository.observe("team").first().map { it.name })
+    }
+
+    @Test
+    fun membersLeaveOutTheUserAndAreSortedByName() = runTest {
+        users.user.value = CurrentUserEntity(idOf("user:Me").toString(), "me@example.com", "Me", true, null, "UTC")
+        workspaceApi.members = { listOf(member("grace"), member("Me"), member("Ada")) }
+
+        assertEquals(
+            listOf(Member(idOf("user:Ada").toString(), "Ada"), Member(idOf("user:grace").toString(), "grace")),
+            repository.members("team"),
+        )
+    }
+
+    @Test
+    fun openingADirectMessageReturnsItsChannelAndStoresIt() = runTest {
+        val ada = idOf("user:Ada")
+        channelsApi.directMessages = { listOf(directMessage("Ada")) }
+
+        val result = repository.openDirectMessage("team", ada.toString())
+
+        assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), result)
+        assertEquals(listOf("team" to ada), channelsApi.opened)
+        assertEquals(listOf("Ada"), repository.observe("team").first().map { it.name })
+    }
+
+    @Test
+    fun openingStillSucceedsWhenTheListCannotBeRefreshed() = runTest {
+        val ada = idOf("user:Ada")
+        workspaceApi.projects = { throw IOException("offline") }
+
+        assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), repository.openDirectMessage("team", ada.toString()))
+    }
+
+    @Test
+    fun openingFailuresAreTold() = runTest {
+        val ada = idOf("user:Ada").toString()
+
+        channelsApi.open = { throw httpError(403, """{"statusCode":403,"code":"channel.dm_self"}""") }
+        assertEquals(OpenResult.Forbidden, repository.openDirectMessage("team", ada))
+
+        channelsApi.open = { throw IOException("offline") }
+        assertEquals(OpenResult.Offline, repository.openDirectMessage("team", ada))
+
+        channelsApi.open = { throw httpError(500) }
+        assertEquals(OpenResult.Unavailable, repository.openDirectMessage("team", ada))
+    }
+
+    @Test
+    fun signingOutClearsEveryWorkspace() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+
+        repository.onSignOut()
+
+        assertTrue(dao.rows.value.isEmpty())
+    }
+}

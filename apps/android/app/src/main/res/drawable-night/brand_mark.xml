@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The product mark, dark theme.
+     The outline and colors are the brand kit's mark (apps/web/src/shared/ui/brand-mark), viewBox 8 2 340 340. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="340"
+    android:viewportHeight="340">
+    <group android:translateX="-8" android:translateY="-2">
+        <path
+            android:fillType="evenOdd"
+            android:pathData="M 294 17 C 314 17 331 33 331 53 C 331 73 315 89 295 89 C 282 90 274 107 282 122 C 299 143 308 163 307 189 C 307 211 300 230 290 245 C 283 254 290 257 298 261 C 313 267 322 282 319 296 C 317 314 301 328 282 328 C 263 328 248 313 246 295 C 245 288 242 284 234 286 C 207 295 180 290 158 281 C 138 274 115 282 97 294 C 90 298 84 292 86 284 L 99 222 C 103 203 100 188 85 181 C 75 176 72 183 61 183 C 41 183 25 167 25 147 C 25 127 41 110 61 110 C 78 110 90 119 95 132 C 100 144 116 142 124 132 C 144 105 172 90 202 90 C 215 90 225 95 239 89 C 252 83 260 74 258 64 C 257 60 257 57 257 53 C 257 33 274 17 294 17 Z M 203 125 C 242 125 273 151 273 188 C 273 225 241 254 203 254 C 190 254 179 250 172 246 C 165 243 145 251 135 255 C 130 257 127 252 131 246 L 143 230 C 146 226 142 222 139 216 C 135 207 133 198 133 188 C 133 153 164 125 203 125 Z M 44.9 146.8 a 16.9 16.9 0 1 0 33.8 0 a 16.9 16.9 0 1 0 -33.8 0 Z M 277.1 53 a 16.9 16.9 0 1 0 33.8 0 a 16.9 16.9 0 1 0 -33.8 0 Z M 265.6 291.5 a 16.9 16.9 0 1 0 33.8 0 a 16.9 16.9 0 1 0 -33.8 0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="40"
+                    android:startY="270"
+                    android:endX="310"
+                    android:endY="30">
+                    <item android:color="#B29AFF" android:offset="0" />
+                    <item android:color="#9878FF" android:offset="0.5" />
+                    <item android:color="#E0D3FF" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:fillColor="#D9C9FF"
+            android:pathData="M 161.7 188 a 9.8 9.8 0 1 0 19.6 0 a 9.8 9.8 0 1 0 -19.6 0 Z M 194.2 188 a 9.8 9.8 0 1 0 19.6 0 a 9.8 9.8 0 1 0 -19.6 0 Z M 226.7 188 a 9.8 9.8 0 1 0 19.6 0 a 9.8 9.8 0 1 0 -19.6 0 Z" />
+    </group>
+</vector>

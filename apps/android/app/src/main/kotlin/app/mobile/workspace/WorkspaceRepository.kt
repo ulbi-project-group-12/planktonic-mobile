@@ -1,0 +1,217 @@
+package app.mobile.workspace
+
+import android.content.Context
+import app.mobile.api.apis.InviteApi
+import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.InviteAcceptRequest
+import app.mobile.api.models.WorkspaceCreateRequest
+import app.mobile.auth.SignOutHook
+import app.mobile.data.local.WorkspaceDao
+import app.mobile.data.local.WorkspaceEntity
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import retrofit2.HttpException
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class Workspace(val slug: String, val name: String)
+
+data class InvitePreview(val workspaceName: String, val workspaceSlug: String, val admin: Boolean)
+
+sealed interface WorkspaceResult {
+    data class Success(val slug: String) : WorkspaceResult
+
+    data object SlugTaken : WorkspaceResult
+
+    /** A field the server rejected: [code] is its error code (`workspace.slug_reserved`, ...). */
+    data class Invalid(val code: String?) : WorkspaceResult
+
+    data object Forbidden : WorkspaceResult
+
+    data object NotFound : WorkspaceResult
+
+    /** An invitation that expired, was used or was revoked: [code] says which. */
+    data class InviteGone(val code: String?) : WorkspaceResult
+
+    data object Offline : WorkspaceResult
+
+    data object Unavailable : WorkspaceResult
+}
+
+/** The workspace the user is in, kept across launches (UL-515). Not a secret: plain preferences. */
+interface CurrentWorkspaceStore {
+    val slug: StateFlow<String?>
+
+    fun set(slug: String?)
+}
+
+@Singleton
+class PreferencesCurrentWorkspaceStore @Inject constructor(@ApplicationContext context: Context) : CurrentWorkspaceStore {
+    private val preferences = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(preferences.getString(KEY, null))
+    override val slug: StateFlow<String?> = state.asStateFlow()
+
+    override fun set(slug: String?) {
+        preferences.edit().apply { if (slug == null) remove(KEY) else putString(KEY, slug) }.apply()
+        state.value = slug
+    }
+
+    private companion object {
+        const val KEY = "current_slug"
+    }
+}
+
+/**
+ * An invitation opened before it could be accepted (signed out, or the app was just starting). In
+ * memory only: the token is a secret, and a link that is lost with the process can be opened again.
+ */
+@Singleton
+class PendingInvite @Inject constructor() {
+    private val state = MutableStateFlow<String?>(null)
+    val token: StateFlow<String?> = state.asStateFlow()
+
+    fun set(token: String?) {
+        state.value = token
+    }
+}
+
+/**
+ * Workspaces offline-first (UL-515): the list lives in Room and the screens observe it; [refresh]
+ * replaces it with the server's. The current workspace is the stored slug when the user still
+ * belongs to it, otherwise the first one: a 403 or 404 on the stored slug resets it.
+ */
+@Singleton
+class WorkspaceRepository @Inject constructor(
+    private val dao: WorkspaceDao,
+    private val currentStore: CurrentWorkspaceStore,
+    private val pendingInvite: PendingInvite,
+    private val workspaceApi: WorkspaceApi,
+    private val inviteApi: InviteApi,
+) : SignOutHook {
+    val workspaces: Flow<List<Workspace>> =
+        dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
+
+    val current: Flow<Workspace?> =
+        combine(workspaces, currentStore.slug) { list, slug -> list.firstOrNull { it.slug == slug } ?: list.firstOrNull() }
+            .distinctUntilChanged()
+
+    /** Replaces the stored list with the server's; throws when the request fails. */
+    suspend fun refresh() {
+        val list = workspaceApi.workspaceList()
+        dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
+        val slug = currentStore.slug.value
+        if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+    }
+
+    /** The stored workspace with server id [id] (a push names it so, UL-520). */
+    suspend fun slugOf(id: String): String? = dao.slugOf(id.lowercase())
+
+    /** Switches to a workspace from the stored list, without asking the server. */
+    fun switchTo(slug: String) = currentStore.set(slug)
+
+    /** Switches to [slug] after the server confirms the user may open it. */
+    suspend fun select(slug: String): WorkspaceResult = call {
+        workspaceApi.workspaceGetBySlug(slug)
+        currentStore.set(slug)
+        WorkspaceResult.Success(slug)
+    }.also { result ->
+        if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
+    }
+
+    suspend fun create(name: String, slug: String): WorkspaceResult = call {
+        val created = workspaceApi.workspaceCreate(WorkspaceCreateRequest(name = name.trim(), slug = slug.trim()))
+        dao.upsert(listOf(WorkspaceEntity(created.slug, created.id.toString(), created.name, dao.nextPosition())))
+        currentStore.set(created.slug)
+        WorkspaceResult.Success(created.slug)
+    }
+
+    suspend fun previewInvite(token: String): Pair<InvitePreview?, WorkspaceResult> {
+        var preview: InvitePreview? = null
+        val result = call {
+            val invite = inviteApi.invitePreview(InviteAcceptRequest(token))
+            preview = InvitePreview(invite.workspaceName, invite.workspaceSlug, invite.role.value == "ADMIN")
+            WorkspaceResult.Success(invite.workspaceSlug)
+        }
+        return preview to result
+    }
+
+    /** Joins (or finds the user already in) the invitation's workspace and switches to it. */
+    suspend fun acceptInvite(token: String): WorkspaceResult = call {
+        val answer = inviteApi.inviteAccept(InviteAcceptRequest(token))
+        pendingInvite.set(null)
+        // The new workspace comes from the server's list; offline right now, the switch still holds.
+        try {
+            refresh()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+        currentStore.set(answer.workspaceSlug)
+        // JOINED and ALREADY_MEMBER end the same way: the user is in, and lands there.
+        WorkspaceResult.Success(answer.workspaceSlug)
+    }
+
+    /** The account's workspaces go; a pending invitation stays, since signing in is how it is accepted. */
+    override suspend fun onSignOut() {
+        dao.clear()
+        currentStore.set(null)
+    }
+
+    private suspend fun resetCurrent() {
+        currentStore.set(null)
+        try {
+            refresh()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentStore.set(workspaces.first().firstOrNull()?.slug)
+        }
+    }
+
+    private suspend fun call(block: suspend () -> WorkspaceResult): WorkspaceResult =
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            errorResult(error.code(), error.response()?.errorBody()?.string())
+        } catch (_: IOException) {
+            WorkspaceResult.Offline
+        }
+
+    companion object {
+        fun errorResult(status: Int, body: String?): WorkspaceResult {
+            val json = body?.let {
+                try {
+                    Serializer.kotlinxSerializationJson.parseToJsonElement(it) as? JsonObject
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+            val code = json?.get("code")?.jsonPrimitive?.contentOrNull
+            val issue = ((json?.get("issues") as? JsonArray)?.firstOrNull() as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
+            return when (status) {
+                400 -> WorkspaceResult.Invalid(issue ?: code)
+                403 -> WorkspaceResult.Forbidden
+                404 -> WorkspaceResult.NotFound
+                409 -> if (code == "workspace.slug_taken") WorkspaceResult.SlugTaken else WorkspaceResult.Invalid(issue ?: code)
+                410 -> WorkspaceResult.InviteGone(code)
+                else -> WorkspaceResult.Unavailable
+            }
+        }
+    }
+}

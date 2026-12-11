@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug only (UL-510): the dev api from `pnpm dev` is plain http, at 10.0.2.2 from the emulator or
+     at the machine's address from a phone (-PdevApiUrl). This build never ships. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

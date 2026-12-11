@@ -1,0 +1,226 @@
+package app.mobile
+
+import app.mobile.api.apis.EmailVerificationApi
+import app.mobile.api.apis.LoginApi
+import app.mobile.api.apis.LogoutApi
+import app.mobile.api.apis.MeApi
+import app.mobile.api.apis.RefreshApi
+import app.mobile.api.apis.RegisterApi
+import app.mobile.api.models.AuthConfirmEmailVerification200Response
+import app.mobile.api.models.AuthLogin200Response
+import app.mobile.api.models.AuthLoginRequest
+import app.mobile.api.models.AuthLogoutRequest
+import app.mobile.api.models.AuthMe200Response
+import app.mobile.api.models.AuthRefresh200Response
+import app.mobile.api.models.AuthRegister201Response
+import app.mobile.api.models.AuthRegisterRequest
+import app.mobile.api.models.AuthResendEmailVerification202Response
+import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
+import app.mobile.auth.SecretCipher
+import app.mobile.auth.SecretFile
+import app.mobile.auth.TokenStore
+import app.mobile.auth.Tokens
+import app.mobile.data.local.CurrentUserDao
+import app.mobile.data.local.CurrentUserEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import retrofit2.HttpException
+import retrofit2.Response
+import java.security.GeneralSecurityException
+import java.util.UUID
+
+fun httpError(code: Int, body: String = "{}"): HttpException =
+    HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
+
+class MemoryTokenStore(initial: Tokens? = null) : TokenStore {
+    private val state = MutableStateFlow(initial)
+    override val tokens: StateFlow<Tokens?> = state
+    val saved = mutableListOf<Tokens?>()
+
+    override fun save(tokens: Tokens?) {
+        saved += tokens
+        state.value = tokens
+    }
+}
+
+/** Reversible "encryption" that fails on data it did not make, like a lost Keystore key. */
+class FakeCipher : SecretCipher {
+    override fun encrypt(plain: ByteArray) = MARK + plain.reversedArray()
+
+    override fun decrypt(sealed: ByteArray): ByteArray {
+        if (sealed.size < MARK.size || !sealed.copyOfRange(0, MARK.size).contentEquals(MARK)) {
+            throw GeneralSecurityException("not ours")
+        }
+        return sealed.copyOfRange(MARK.size, sealed.size).reversedArray()
+    }
+
+    private companion object {
+        val MARK = byteArrayOf(7, 7)
+    }
+}
+
+class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
+    override fun read() = bytes
+
+    override fun write(bytes: ByteArray?) {
+        this.bytes = bytes
+    }
+}
+
+class FakeCurrentUserDao : CurrentUserDao {
+    val user = MutableStateFlow<CurrentUserEntity?>(null)
+
+    override fun observe(): Flow<CurrentUserEntity?> = user
+
+    override suspend fun upsert(user: CurrentUserEntity) {
+        this.user.value = user
+    }
+
+    override suspend fun clear() {
+        user.value = null
+    }
+}
+
+class FakeLoginApi(var answer: (AuthLoginRequest) -> AuthLogin200Response) : LoginApi {
+    override suspend fun authLogin(authLoginRequest: AuthLoginRequest) = answer(authLoginRequest)
+}
+
+class FakeRegisterApi(var answer: (AuthRegisterRequest) -> AuthRegister201Response = {
+    AuthRegister201Response(email = it.email, id = UUID.randomUUID(), name = it.name)
+}) : RegisterApi {
+    var language: String? = null
+
+    override suspend fun authRegister(acceptLanguage: String, authRegisterRequest: AuthRegisterRequest): AuthRegister201Response {
+        language = acceptLanguage
+        return answer(authRegisterRequest)
+    }
+}
+
+class FakeMeApi(var answer: () -> AuthMe200Response) : MeApi {
+    override suspend fun authMe() = answer()
+}
+
+class FakeEmailVerificationApi : EmailVerificationApi {
+    val confirmed = mutableListOf<String>()
+    var confirmAnswer: () -> Unit = {}
+
+    override suspend fun authConfirmEmailVerification(authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmEmailVerification200Response {
+        confirmAnswer()
+        confirmed += authVerifyEmailLinkRequestAnyOf.token
+        return AuthConfirmEmailVerification200Response(AuthConfirmEmailVerification200Response.Status.CONFIRMED)
+    }
+
+    override suspend fun authResendEmailVerification(): AuthResendEmailVerification202Response =
+        throw UnsupportedOperationException("not used")
+}
+
+class FakeLogoutApi(var answer: () -> Unit = {}) : LogoutApi {
+    val sent = mutableListOf<String?>()
+
+    override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest): Any {
+        sent += authLogoutRequest.refreshToken
+        answer()
+        return Unit
+    }
+}
+
+class FakeRefreshApi(var answer: suspend (String?) -> AuthRefresh200Response) : RefreshApi {
+    val sent = mutableListOf<String?>()
+
+    override suspend fun authRefresh(authLogoutRequest: AuthLogoutRequest): AuthRefresh200Response {
+        sent += authLogoutRequest.refreshToken
+        return answer(authLogoutRequest.refreshToken)
+    }
+}
+
+fun me(verified: Boolean = false) = AuthMe200Response(
+    email = "ada@example.com",
+    emailVerified = verified,
+    id = UUID.fromString("00000000-0000-4000-8000-000000000001"),
+    locale = null,
+    name = "Ada",
+    tz = "UTC",
+)
+
+class FakeTwoFactorApi(
+    var answer: (app.mobile.api.models.AuthTwoFactorLoginRequest) -> AuthLogin200Response = {
+        AuthLogin200Response(accessToken = "a2fa", refreshToken = "r2fa")
+    },
+) : app.mobile.api.apis.TwoFactorApi {
+    val sent = mutableListOf<app.mobile.api.models.AuthTwoFactorLoginRequest>()
+
+    override suspend fun authTwoFactorLogin(authTwoFactorLoginRequest: app.mobile.api.models.AuthTwoFactorLoginRequest): AuthLogin200Response {
+        sent += authTwoFactorLoginRequest
+        return answer(authTwoFactorLoginRequest)
+    }
+
+    override suspend fun authTwoFactorDisable(authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest): Any =
+        throw UnsupportedOperationException()
+
+    override suspend fun authTwoFactorRecoveryCodes(
+        authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest,
+    ): app.mobile.api.models.AuthTwoFactorSetupConfirm200Response = throw UnsupportedOperationException()
+
+    override suspend fun authTwoFactorSetupConfirm(
+        authTwoFactorSetupConfirmRequest: app.mobile.api.models.AuthTwoFactorSetupConfirmRequest,
+    ): app.mobile.api.models.AuthTwoFactorSetupConfirm200Response = throw UnsupportedOperationException()
+
+    override suspend fun authTwoFactorSetupStart(): app.mobile.api.models.AuthTwoFactorSetupStart200Response =
+        throw UnsupportedOperationException()
+
+    override suspend fun authTwoFactorStatus(): app.mobile.api.models.AuthTwoFactorStatus200Response =
+        throw UnsupportedOperationException()
+}
+
+val TICKET = "t".repeat(40)
+
+fun twoFactorRequired() =
+    httpError(401, """{"statusCode":401,"code":"auth.two_factor_required","message":"Two-factor authentication required","error":"Unauthorized","twoFactorTicket":"$TICKET"}""")
+
+class FakeEmailLinkApi(
+    var answer: (app.mobile.api.models.AuthRequestEmailLinkRequest) -> app.mobile.api.models.AuthRequestEmailLink202Response = {
+        app.mobile.api.models.AuthRequestEmailLink202Response(15)
+    },
+) : app.mobile.api.apis.EmailLinkApi {
+    val requested = mutableListOf<app.mobile.api.models.AuthRequestEmailLinkRequest>()
+
+    override suspend fun authRequestEmailLink(
+        authRequestEmailLinkRequest: app.mobile.api.models.AuthRequestEmailLinkRequest,
+    ): app.mobile.api.models.AuthRequestEmailLink202Response {
+        requested += authRequestEmailLinkRequest
+        return answer(authRequestEmailLinkRequest)
+    }
+
+    override suspend fun authVerifyEmailLink(
+        authVerifyEmailLinkRequest: app.mobile.api.models.AuthVerifyEmailLinkRequest,
+    ): app.mobile.api.models.AuthVerifyEmailLink200Response = throw UnsupportedOperationException("the app uses EmailLinkSignInApi")
+}
+
+/** Records every verify body: a token, or the address with a code. */
+class FakeEmailLinkSignInApi(
+    var answer: () -> app.mobile.api.models.AuthVerifyEmailLink200Response = {
+        app.mobile.api.models.AuthVerifyEmailLink200Response("alink", refreshToken = "rlink")
+    },
+) : app.mobile.auth.EmailLinkSignInApi {
+    val tokens = mutableListOf<String>()
+    val codes = mutableListOf<Pair<String, String>>()
+
+    override suspend fun verifyToken(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf): app.mobile.api.models.AuthVerifyEmailLink200Response {
+        tokens += body.token
+        return answer()
+    }
+
+    override suspend fun verifyCode(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1): app.mobile.api.models.AuthVerifyEmailLink200Response {
+        codes += body.email to body.code
+        return answer()
+    }
+}
+
+/** A token of the shape EMAIL_LINK_TOKEN_PATTERN accepts (43 base64url characters). */
+val LINK_TOKEN = "A".repeat(20) + "b_-" + "9".repeat(20)
+
+fun appLinksFor(baseUrl: String = "https://app.example.com") =
+    app.mobile.auth.AppLinks(app.mobile.config.AppConfiguration.Ready(app.mobile.config.AppEnvironment.PROD, baseUrl))

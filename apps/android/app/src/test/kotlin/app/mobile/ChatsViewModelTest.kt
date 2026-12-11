@@ -1,0 +1,205 @@
+package app.mobile
+
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.Member
+import app.mobile.chats.OpenResult
+import app.mobile.data.local.ConversationKind
+import app.mobile.push.PendingPushOpen
+import app.mobile.push.PushTarget
+import app.mobile.ui.chats.ChannelRow
+import app.mobile.ui.chats.ChannelSection
+import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.NewMessageState
+import app.mobile.ui.chats.SectionTitle
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatsViewModelTest {
+    private val workspaceDao = FakeWorkspaceDao()
+    private val currentWorkspace = MemoryCurrentWorkspaceStore()
+    private val workspaceApi = FakeWorkspaceApi()
+    private val workspaces = WorkspaceRepository(workspaceDao, currentWorkspace, PendingInvite(), workspaceApi, FakeInviteApi())
+    private val channelsApi = FakeChannelsApi()
+    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, FakeCurrentUserDao())
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    private suspend fun signedInto(vararg slugs: String) {
+        workspaceApi.list = { slugs.map { workspace(it) } }
+        workspaces.refresh()
+    }
+
+    @Test
+    fun theWorkspaceListLoadsBySection() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        channelsApi.directMessages = { listOf(directMessage("Ada")) }
+
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+        backgroundScope.launch { viewModel.sections.collect {} }
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                ChannelSection("project:CORE", SectionTitle.Project("Core"), listOf(ChannelRow(idOf("general").toString(), "general"))),
+                ChannelSection(
+                    "direct",
+                    SectionTitle.Direct,
+                    listOf(ChannelRow(idOf("dm:Ada").toString(), "Ada", kind = ConversationKind.DIRECT)),
+                ),
+            ),
+            viewModel.sections.value,
+        )
+        assertFalse(viewModel.refreshing.value)
+        assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun switchingWorkspaceShowsAndLoadsTheOtherList() = runTest {
+        signedInto("team", "other")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+        backgroundScope.launch { viewModel.sections.collect {} }
+        advanceUntilIdle()
+
+        channelsApi.channels = { listOf(channel("design")) }
+        currentWorkspace.set("other")
+        advanceUntilIdle()
+
+        assertEquals(listOf("design"), viewModel.sections.value?.flatMap { it.rows }?.map { it.name })
+    }
+
+    @Test
+    fun aFailedRefreshKeepsTheStoredListAndSaysSo() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+        backgroundScope.launch { viewModel.sections.collect {} }
+        advanceUntilIdle()
+
+        workspaceApi.projects = { throw IOException("offline") }
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.syncFailed.value)
+        assertEquals(listOf("general"), viewModel.sections.value?.flatMap { it.rows }?.map { it.name })
+
+        workspaceApi.projects = { listOf(project("CORE")) }
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun newMessageListsPeopleAndOpensTheDirectMessage() = runTest {
+        signedInto("team")
+        workspaceApi.members = { listOf(member("Ada")) }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+        advanceUntilIdle()
+
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        val ada = idOf("user:Ada").toString()
+        assertEquals(NewMessageState.Ready(listOf(Member(ada, "Ada"))), viewModel.newMessage.value)
+
+        viewModel.openDirectMessage(ada)
+        advanceUntilIdle()
+
+        assertNull(viewModel.newMessage.value)
+        assertEquals(idOf("dm:$ada").toString(), viewModel.opened.value)
+
+        viewModel.consumeOpened()
+        assertNull(viewModel.opened.value)
+    }
+
+    @Test
+    fun aRefusedDirectMessageStaysInThePickerWithTheReason() = runTest {
+        signedInto("team")
+        workspaceApi.members = { listOf(member("Ada")) }
+        channelsApi.open = { throw httpError(403) }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+
+        viewModel.openDirectMessage(idOf("user:Ada").toString())
+        advanceUntilIdle()
+
+        val state = viewModel.newMessage.value as NewMessageState.Ready
+        assertEquals(OpenResult.Forbidden, state.failed)
+        assertFalse(state.opening)
+        assertNull(viewModel.opened.value)
+    }
+
+    @Test
+    fun peopleThatCannotLoadCanBeRetried() = runTest {
+        signedInto("team")
+        workspaceApi.members = { throw IOException("offline") }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen())
+
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        assertEquals(NewMessageState.Failed, viewModel.newMessage.value)
+
+        workspaceApi.members = { emptyList() }
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        assertEquals(NewMessageState.Ready(emptyList()), viewModel.newMessage.value)
+
+        viewModel.cancelNewMessage()
+        assertNull(viewModel.newMessage.value)
+    }
+
+    @Test
+    fun aTappedNotificationOpensItsConversationInItsWorkspace() = runTest {
+        signedInto("team", "other")
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen)
+        advanceUntilIdle()
+
+        pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+
+        assertEquals("other", currentWorkspace.slug.value)
+        assertEquals(idOf("general").toString(), viewModel.opened.value)
+        assertNull(pushOpen.target.value)
+    }
+
+    @Test
+    fun aNotificationOfAnUnknownWorkspaceOpensNothing() = runTest {
+        signedInto("team")
+        val pushOpen = PendingPushOpen()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen)
+        advanceUntilIdle()
+
+        pushOpen.set(PushTarget(idOf("gone").toString(), idOf("general").toString()))
+        advanceUntilIdle()
+
+        assertEquals("team", currentWorkspace.slug.value)
+        assertNull(viewModel.opened.value)
+    }
+}

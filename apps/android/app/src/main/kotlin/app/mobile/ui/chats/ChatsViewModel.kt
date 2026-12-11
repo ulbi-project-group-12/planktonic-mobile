@@ -1,0 +1,209 @@
+package app.mobile.ui.chats
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.mobile.chats.Conversation
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.Member
+import app.mobile.chats.OpenResult
+import app.mobile.data.local.ConversationKind
+import app.mobile.push.PendingPushOpen
+import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.Realtime
+import app.mobile.workspace.WorkspaceRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/** The people list of "New message": loading, ready, or failed to load. */
+sealed interface NewMessageState {
+    data object Loading : NewMessageState
+
+    data class Ready(val members: List<Member>, val opening: Boolean = false, val failed: OpenResult? = null) : NewMessageState
+
+    data object Failed : NewMessageState
+}
+
+/**
+ * The chats tab of the current workspace (UL-516). The list comes from Room; it is refreshed when the
+ * workspace changes, when the app comes back to the foreground ([refresh] from the screen), on a
+ * pull, and by realtime events (UL-518, RealtimeSync). There is no polling.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class ChatsViewModel @Inject constructor(
+    private val workspaces: WorkspaceRepository,
+    private val conversations: ConversationRepository,
+    realtime: Realtime,
+    private val pushOpen: PendingPushOpen,
+) : ViewModel() {
+    /** The live connection (UL-518): the list says when it may be behind. */
+    val connection: StateFlow<ConnectionState> = realtime.state
+
+    private val slug: StateFlow<String?> = workspaces.current
+        .map { it?.slug }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** The sections of the list; null until Room answers for the first time. */
+    val sections: StateFlow<List<ChannelSection>?> = slug
+        .flatMapLatest { current -> current?.let(conversations::observe) ?: flowOf(emptyList()) }
+        .map(::sectionsOf)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val refreshingState = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = refreshingState.asStateFlow()
+
+    private val syncFailedState = MutableStateFlow(false)
+
+    /** The last refresh failed: the list shown is the stored one. */
+    val syncFailed: StateFlow<Boolean> = syncFailedState.asStateFlow()
+
+    private val refreshRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private val newMessageState = MutableStateFlow<NewMessageState?>(null)
+    val newMessage: StateFlow<NewMessageState?> = newMessageState.asStateFlow()
+    private var newMessageJob: Job? = null
+
+    private val openedState = MutableStateFlow<String?>(null)
+
+    /** A conversation to open, once: the screen opens it, then calls [consumeOpened]. */
+    val opened: StateFlow<String?> = openedState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            // A new workspace or a new request restarts the refresh; a stale one is cancelled.
+            combine(slug.filterNotNull(), refreshRequests.onStart { emit(Unit) }) { current, _ -> current }
+                .collectLatest(::load)
+        }
+        // A tapped notification (UL-520): its workspace, then its conversation.
+        viewModelScope.launch { pushOpen.target.filterNotNull().collectLatest { openFromPush() } }
+    }
+
+    private suspend fun openFromPush() {
+        val target = pushOpen.take() ?: return
+        val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
+            // A workspace joined since the list was stored.
+            try {
+                workspaces.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
+            workspaces.slugOf(target.workspaceId)
+        } ?: return
+        if (slug.value != slugOfTarget) {
+            workspaces.switchTo(slugOfTarget)
+            // Opened once the screen shows that workspace, so the switch does not drop it; a switch
+            // that does not take (the workspace just went) opens nothing.
+            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: return
+        } else {
+            // A conversation that may be newer than the stored list.
+            refresh()
+        }
+        openedState.value = target.channelId
+    }
+
+    fun refresh() {
+        refreshRequests.tryEmit(Unit)
+    }
+
+    fun startNewMessage() {
+        val current = slug.value ?: return
+        newMessageJob?.cancel()
+        newMessageState.value = NewMessageState.Loading
+        newMessageJob = viewModelScope.launch {
+            newMessageState.value = try {
+                NewMessageState.Ready(conversations.members(current))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                NewMessageState.Failed
+            }
+        }
+    }
+
+    fun cancelNewMessage() {
+        newMessageJob?.cancel()
+        newMessageState.value = null
+    }
+
+    fun openDirectMessage(userId: String) {
+        val current = slug.value ?: return
+        val ready = newMessageState.value as? NewMessageState.Ready ?: return
+        if (ready.opening) return
+        newMessageState.value = ready.copy(opening = true, failed = null)
+        newMessageJob = viewModelScope.launch {
+            when (val result = conversations.openDirectMessage(current, userId)) {
+                is OpenResult.Opened -> {
+                    newMessageState.value = null
+                    openedState.value = result.channelId
+                }
+                else -> newMessageState.value = ready.copy(opening = false, failed = result)
+            }
+        }
+    }
+
+    fun consumeOpened() {
+        openedState.value = null
+    }
+
+    private suspend fun load(current: String) {
+        refreshingState.value = true
+        try {
+            conversations.refresh(current)
+            syncFailedState.value = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            syncFailedState.value = true
+        } finally {
+            refreshingState.value = false
+        }
+    }
+
+    companion object {
+        private const val SWITCH_TIMEOUT_MS = 5_000L
+
+        /** Channels under their project, in the server's order; then direct messages and groups. */
+        fun sectionsOf(list: List<Conversation>): List<ChannelSection> {
+            val (channels, direct) = list.partition { it.kind == ConversationKind.CHANNEL }
+            val projects = channels.groupBy { it.projectKey }.map { (key, rows) ->
+                ChannelSection("project:$key", SectionTitle.Project(rows.first().projectName ?: key.orEmpty()), rows.map(::rowOf))
+            }
+            val dms = if (direct.isEmpty()) emptyList() else listOf(ChannelSection(DIRECT_KEY, SectionTitle.Direct, direct.map(::rowOf)))
+            return projects + dms
+        }
+
+        private const val DIRECT_KEY = "direct"
+
+        private fun rowOf(conversation: Conversation) = ChannelRow(
+            id = conversation.id,
+            name = conversation.name,
+            preview = null,
+            kind = conversation.kind,
+            isPrivate = conversation.isPrivate,
+            active = conversation.active,
+            unread = conversation.unreadCount,
+        )
+    }
+}

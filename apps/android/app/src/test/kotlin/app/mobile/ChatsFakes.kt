@@ -1,0 +1,151 @@
+package app.mobile
+
+import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.models.ChannelCreateGroupConversationRequest
+import app.mobile.api.models.ChannelCreateInvite201Response
+import app.mobile.api.models.ChannelCreateInviteRequest
+import app.mobile.api.models.ChannelCreateRequest
+import app.mobile.api.models.ChannelGetById200Response
+import app.mobile.api.models.ChannelGetById200ResponseDirectMessagePeer
+import app.mobile.api.models.ChannelListDirectMessages200ResponseInner
+import app.mobile.api.models.ChannelListGroupConversations200ResponseInner
+import app.mobile.api.models.ChannelListInvites200ResponseInner
+import app.mobile.api.models.ChannelListMembers200Response
+import app.mobile.api.models.ChannelOpenDirectMessage200Response
+import app.mobile.api.models.ChannelOpenDirectMessageRequest
+import app.mobile.api.models.ChannelList200ResponseInner
+import app.mobile.api.models.ChannelUpdate200Response
+import app.mobile.api.models.ChannelUpdateMemberRoleRequest
+import app.mobile.api.models.ChannelUpdateRequest
+import app.mobile.api.models.ProjectList200ResponseInner
+import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+import app.mobile.data.local.ConversationDao
+import app.mobile.data.local.ConversationEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import java.time.OffsetDateTime
+import java.util.UUID
+
+/** A stable UUID per name, so a test can say "general" and the fake answers with the same id. */
+fun idOf(name: String): UUID = UUID.nameUUIDFromBytes(name.toByteArray())
+
+fun project(key: String, name: String = key.lowercase().replaceFirstChar(Char::uppercase)) =
+    ProjectList200ResponseInner(canCreateChannel = true, description = "", id = idOf("project:$key"), key = key, name = name)
+
+fun channel(
+    name: String,
+    type: ChannelList200ResponseInner.Type = ChannelList200ResponseInner.Type.PUBLIC,
+    archivedAt: OffsetDateTime? = null,
+) = ChannelList200ResponseInner(
+    archivedAt = archivedAt, description = "", id = idOf(name), lastReadSeq = "0", mentionCount = 0, name = name, type = type, unreadCount = 0,
+)
+
+fun peer(name: String, active: Boolean = true) = ChannelGetById200ResponseDirectMessagePeer(active = active, name = name, userId = idOf("user:$name"))
+
+fun directMessage(name: String, active: Boolean = true) =
+    ChannelListDirectMessages200ResponseInner(
+        channelId = idOf("dm:$name"), lastReadSeq = "0", mentionCount = 0, peer = peer(name, active), unreadCount = 0,
+    )
+
+fun groupConversation(vararg names: String) =
+    ChannelListGroupConversations200ResponseInner(
+        channelId = idOf("group:${names.joinToString()}"), lastReadSeq = "0", mentionCount = 0, participants = names.map { peer(it) }, unreadCount = 0,
+    )
+
+fun member(name: String) =
+    WorkspaceListMembers200ResponseInner(name = name, role = WorkspaceListMembers200ResponseInner.Role.MEMBER, userId = idOf("user:$name"))
+
+class FakeConversationDao : ConversationDao() {
+    val rows = MutableStateFlow<List<ConversationEntity>>(emptyList())
+
+    /** Workspaces still joined; null: every workspace is (no pruning). */
+    var joined: Set<String>? = null
+
+    override fun observe(slug: String): Flow<List<ConversationEntity>> =
+        rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }
+
+    override suspend fun clearWorkspace(slug: String) {
+        rows.value = rows.value.filterNot { it.workspaceSlug == slug }
+    }
+
+    override suspend fun pruneLeftWorkspaces() {
+        val keep = joined ?: return
+        rows.value = rows.value.filter { it.workspaceSlug in keep }
+    }
+
+    override suspend fun clear() {
+        rows.value = emptyList()
+    }
+
+    override suspend fun deleteIds(ids: List<String>) {
+        rows.value = rows.value.filterNot { it.id in ids }
+    }
+
+    override suspend fun insert(conversations: List<ConversationEntity>) {
+        val byKey = rows.value.associateBy { it.workspaceSlug to it.id }.toMutableMap()
+        conversations.forEach { byKey[it.workspaceSlug to it.id] = it }
+        rows.value = byKey.values.toList()
+    }
+}
+
+class FakeChannelsApi : ChannelsApi {
+    /** Channels per project key. */
+    var channels: (String) -> List<ChannelList200ResponseInner> = { emptyList() }
+    var directMessages: (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
+    var groups: (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
+    var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
+    val opened = mutableListOf<Pair<String, UUID>>()
+
+    override suspend fun channelList(slug: String, key: String) = channels(key)
+
+    override suspend fun channelListDirectMessages(slug: String) = directMessages(slug)
+
+    override suspend fun channelListGroupConversations(slug: String) = groups(slug)
+
+    override suspend fun channelOpenDirectMessage(
+        slug: String,
+        channelOpenDirectMessageRequest: ChannelOpenDirectMessageRequest,
+    ): ChannelOpenDirectMessage200Response {
+        opened += slug to channelOpenDirectMessageRequest.userId
+        return open(channelOpenDirectMessageRequest.userId)
+    }
+
+    override suspend fun channelAcceptInvite(slug: String, channelId: UUID, inviteId: UUID): ChannelUpdate200Response = unused()
+
+    override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response =
+        unused()
+
+    override suspend fun channelCreateGroupConversation(
+        slug: String,
+        channelCreateGroupConversationRequest: ChannelCreateGroupConversationRequest,
+    ): ChannelOpenDirectMessage200Response = unused()
+
+    override suspend fun channelCreateInvite(
+        slug: String,
+        channelId: UUID,
+        channelCreateInviteRequest: ChannelCreateInviteRequest,
+    ): ChannelCreateInvite201Response = unused()
+
+    override suspend fun channelGetById(slug: String, channelId: UUID): ChannelGetById200Response = unused()
+
+    override suspend fun channelLeave(slug: String, channelId: UUID): Unit = unused()
+
+    override suspend fun channelListInvites(slug: String, channelId: UUID): List<ChannelListInvites200ResponseInner> = unused()
+
+    override suspend fun channelListMembers(slug: String, channelId: UUID): ChannelListMembers200Response = unused()
+
+    override suspend fun channelRemoveMember(slug: String, channelId: UUID, userId: UUID): Unit = unused()
+
+    override suspend fun channelRevokeInvite(slug: String, channelId: UUID, inviteId: UUID): Unit = unused()
+
+    override suspend fun channelUpdate(slug: String, channelId: UUID, channelUpdateRequest: ChannelUpdateRequest): ChannelUpdate200Response =
+        unused()
+
+    override suspend fun channelUpdateMemberRole(
+        slug: String,
+        channelId: UUID,
+        userId: UUID,
+        channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest,
+    ): Unit = unused()
+}

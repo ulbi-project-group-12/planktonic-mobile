@@ -1,0 +1,231 @@
+package app.mobile
+
+import app.mobile.api.models.AuthLogin200Response
+import app.mobile.auth.AuthRepository
+import app.mobile.auth.AuthResult
+import app.mobile.auth.Session
+import app.mobile.auth.Tokens
+import app.mobile.auth.User
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.io.IOException
+
+class AuthRepositoryTest {
+    private val store = MemoryTokenStore()
+    private val users = FakeCurrentUserDao()
+    private val login = FakeLoginApi { AuthLogin200Response(accessToken = "a1", refreshToken = "r1") }
+    private val register = FakeRegisterApi()
+    private val meApi = FakeMeApi { me() }
+    private val verification = FakeEmailVerificationApi()
+    private val logout = FakeLogoutApi()
+    private val twoFactor = FakeTwoFactorApi()
+    private val hookCalls = mutableListOf<String>()
+    private val hook = app.mobile.auth.SignOutHook { hookCalls += "cleared:" + (store.tokens.value?.accessToken ?: "none") }
+    private val emailLink = FakeEmailLinkApi()
+    private val emailLinkSignIn = FakeEmailLinkSignInApi()
+    private val repository =
+        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, setOf(hook))
+
+    @Test
+    fun signInStoresThePairAndTheProfile() = runTest {
+        assertEquals(Session.SignedOut, repository.session.first())
+
+        assertEquals(AuthResult.Success, repository.signIn(" ada@example.com ", "correct horse battery"))
+
+        assertEquals(Tokens("a1", "r1"), store.tokens.value)
+        assertEquals(
+            Session.SignedIn(User("00000000-0000-4000-8000-000000000001", "ada@example.com", "Ada", false)),
+            repository.session.first(),
+        )
+    }
+
+    @Test
+    fun aSessionWithoutAProfileYetIsStillSignedIn() = runTest {
+        meApi.answer = { throw IOException("offline") }
+        repository.signIn("ada@example.com", "pw")
+
+        assertEquals(Session.SignedIn(null), repository.session.first())
+    }
+
+    @Test
+    fun signInFailuresMapToResults() = runTest {
+        login.answer = { throw httpError(401, """{"statusCode":401,"message":"Invalid email or password"}""") }
+        assertEquals(AuthResult.InvalidCredentials, repository.signIn("a@b.c", "x"))
+
+        login.answer = {
+            throw httpError(401, """{"statusCode":401,"code":"auth.two_factor_required","twoFactorTicket":"${"t".repeat(40)}"}""")
+        }
+        assertEquals(AuthResult.TwoFactorRequired("t".repeat(40)), repository.signIn("a@b.c", "x"))
+
+        login.answer = { throw httpError(429, """{"statusCode":429,"code":"auth.too_many_login_attempts","retryAfterSeconds":30}""") }
+        assertEquals(AuthResult.RateLimited(30), repository.signIn("a@b.c", "x"))
+
+        login.answer = { throw IOException("offline") }
+        assertEquals(AuthResult.Offline, repository.signIn("a@b.c", "x"))
+
+        login.answer = { throw httpError(503) }
+        assertEquals(AuthResult.Unavailable, repository.signIn("a@b.c", "x"))
+        assertNull(store.tokens.value)
+    }
+
+    @Test
+    fun registrationSignsInWithTheSameCredentials() = runTest {
+        assertEquals(AuthResult.Success, repository.register("Ada", "ada@example.com", "p".repeat(15), "p".repeat(15)))
+        assertEquals(Tokens("a1", "r1"), store.tokens.value)
+    }
+
+    @Test
+    fun registrationErrorsKeepTheUserSignedOut() = runTest {
+        register.answer = {
+            throw httpError(409, """{"statusCode":409,"code":"auth.email_taken","issues":[{"path":"email","code":"auth.email_taken"}]}""")
+        }
+        assertEquals(AuthResult.EmailTaken, repository.register("Ada", "ada@example.com", "p".repeat(15), "p".repeat(15)))
+
+        register.answer = {
+            throw httpError(400, """{"statusCode":400,"code":"validation.failed","issues":[{"path":"password","code":"auth.password_too_short"}]}""")
+        }
+        assertEquals(
+            AuthResult.Invalid("auth.password_too_short"),
+            repository.register("Ada", "ada@example.com", "short", "short"),
+        )
+        assertNull(store.tokens.value)
+    }
+
+    @Test
+    fun confirmingTheEmailAcceptsTheTokenOrTheWholeLinkAndReloadsTheProfile() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        meApi.answer = { me(verified = true) }
+
+        assertEquals(AuthResult.Success, repository.confirmEmail("https://app.example.com/verify-email?token=abc%2Bdef&x=1"))
+        assertEquals(AuthResult.Success, repository.confirmEmail("  plain-token  "))
+        assertEquals(listOf("abc+def", "plain-token"), verification.confirmed)
+        assertEquals(true, users.user.value?.emailVerified)
+    }
+
+    @Test
+    fun usedAndExpiredLinksAreToldApart() = runTest {
+        verification.confirmAnswer = { throw httpError(409) }
+        assertEquals(AuthResult.LinkUsed, repository.confirmEmail("t"))
+        verification.confirmAnswer = { throw httpError(410) }
+        assertEquals(AuthResult.LinkExpired, repository.confirmEmail("t"))
+    }
+
+    @Test
+    fun signOutRevokesTheSessionOnTheServerThenLocally() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        repository.signOut()
+
+        assertEquals(listOf<String?>("r1"), logout.sent)
+        assertNull(store.tokens.value)
+        assertNull(users.user.value)
+        assertEquals(Session.SignedOut, repository.session.first())
+    }
+
+    @Test
+    fun accountCachesAreClearedBeforeANewSessionAndOnSignOut() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        repository.signOut()
+
+        // Before the first session's tokens are stored, and after they are gone.
+        assertEquals(listOf("cleared:none", "cleared:none"), hookCalls)
+    }
+
+    @Test
+    fun signOutOfflineStillEndsTheLocalSession() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        logout.answer = { throw IOException("offline") }
+        repository.signOut()
+
+        assertNull(store.tokens.value)
+    }
+
+    @Test
+    fun theSecondFactorCompletesTheSignIn() = runTest {
+        login.answer = { throw twoFactorRequired() }
+        assertEquals(AuthResult.TwoFactorRequired(TICKET), repository.signIn("ada@example.com", "pw"))
+        assertNull("no session before the second factor", store.tokens.value)
+
+        assertEquals(AuthResult.Success, repository.completeTwoFactor(TICKET, " 123456 "))
+
+        assertEquals(TICKET, twoFactor.sent.single().ticket)
+        assertEquals("123456", twoFactor.sent.single().code)
+        assertEquals(Tokens("a2fa", "r2fa"), store.tokens.value)
+    }
+
+    @Test
+    fun aWrongCodeAndAnExpiredTicketAreToldApart() = runTest {
+        twoFactor.answer = { throw httpError(401, """{"statusCode":401,"code":"auth.two_factor_invalid"}""") }
+        assertEquals(AuthResult.TwoFactorInvalid, repository.completeTwoFactor(TICKET, "000000"))
+
+        twoFactor.answer = { throw httpError(401, """{"statusCode":401,"code":"auth.two_factor_challenge_invalid"}""") }
+        assertEquals(AuthResult.TwoFactorExpired, repository.completeTwoFactor(TICKET, "000000"))
+
+        twoFactor.answer = { throw httpError(429, """{"statusCode":429,"code":"auth.too_many_login_attempts","retryAfterSeconds":90}""") }
+        assertEquals(AuthResult.RateLimited(90), repository.completeTwoFactor(TICKET, "000000"))
+        assertNull(store.tokens.value)
+    }
+
+    @Test
+    fun twoFactorCodeShapes() {
+        for (code in listOf("123456", " 123456 ", "ABCD-EF23", "abcd-ef23")) assertEquals(code, true, AuthRepository.isTwoFactorCode(code))
+        for (code in listOf("", "12345", "1234567", "ABCD-EF2", "ABCD-EF01", "ABCDEF23", "12 3456")) {
+            assertEquals(code, false, AuthRepository.isTwoFactorCode(code))
+        }
+    }
+
+    @Test
+    fun verificationTokenParsing() {
+        assertEquals("abc", AuthRepository.verificationToken("abc"))
+        assertEquals("abc", AuthRepository.verificationToken("https://x.test/verify-email?token=abc#top"))
+        assertEquals("https://x.test/verify-email?other=1", AuthRepository.verificationToken("https://x.test/verify-email?other=1"))
+    }
+
+    @Test
+    fun anEmailLinkTokenStartsASessionAndReportsWhereToContinue() = runTest {
+        emailLinkSignIn.answer = {
+            app.mobile.api.models.AuthVerifyEmailLink200Response("alink", next = "/channel-invite/team/c1/i1", refreshToken = "rlink")
+        }
+        var destination: app.mobile.auth.AppDestination? = null
+
+        assertEquals(AuthResult.Success, repository.signInWithEmailLink(LINK_TOKEN) { destination = it })
+
+        assertEquals(listOf(LINK_TOKEN), emailLinkSignIn.tokens)
+        assertEquals(Tokens("alink", "rlink"), store.tokens.value)
+        assertEquals(app.mobile.auth.AppDestination.ChannelInvite("team", "c1", "i1"), destination)
+    }
+
+    @Test
+    fun anEmailCodeIsSentWithTheTrimmedAddress() = runTest {
+        assertEquals(AuthResult.Success, repository.signInWithEmailCode(" ada@example.com ", " 012345 "))
+        assertEquals(listOf("ada@example.com" to "012345"), emailLinkSignIn.codes)
+    }
+
+    @Test
+    fun emailLinkFailuresMapToResults() = runTest {
+        emailLinkSignIn.answer = { throw twoFactorRequired() }
+        assertEquals(AuthResult.TwoFactorRequired(TICKET), repository.signInWithEmailLink(LINK_TOKEN))
+
+        emailLinkSignIn.answer = { throw httpError(400, """{"statusCode":400,"code":"auth.email_link_invalid"}""") }
+        assertEquals(AuthResult.Invalid("auth.email_link_invalid"), repository.signInWithEmailCode("ada@example.com", "000000"))
+
+        emailLinkSignIn.answer = { throw IOException("offline") }
+        assertEquals(AuthResult.Offline, repository.signInWithEmailLink(LINK_TOKEN))
+        assertNull(store.tokens.value)
+
+        emailLink.answer = { throw httpError(429, """{"statusCode":429,"code":"auth.too_many_email_link_requests","retryAfterSeconds":30}""") }
+        assertEquals(AuthResult.RateLimited(30), repository.requestEmailLink("ada@example.com"))
+
+        emailLink.answer = { throw httpError(503, """{"statusCode":503,"code":"auth.email_link_unavailable"}""") }
+        assertEquals(AuthResult.Unavailable, repository.requestEmailLink("ada@example.com"))
+    }
+
+    @Test
+    fun requestingALetterSendsTheTrimmedAddressOnly() = runTest {
+        assertEquals(AuthResult.Success, repository.requestEmailLink(" ada@example.com "))
+        assertEquals("ada@example.com", emailLink.requested.single().email)
+        assertNull(emailLink.requested.single().next)
+    }
+}

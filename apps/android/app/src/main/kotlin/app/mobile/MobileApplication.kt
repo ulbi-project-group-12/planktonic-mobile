@@ -1,0 +1,46 @@
+package app.mobile
+
+import android.app.Application
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.work.Configuration
+import app.mobile.push.MessageNotifications
+import app.mobile.push.PushRegistrar
+import app.mobile.realtime.RealtimeService
+import dagger.hilt.android.HiltAndroidApp
+import javax.inject.Inject
+
+/**
+ * WorkManager is set up here rather than by its startup initializer (removed in the manifest), so
+ * that workers get their dependencies from Hilt (the send queue, UL-517). The realtime connection
+ * (UL-518) starts with the process and follows it to the foreground and back. Push (UL-520) sets
+ * Firebase up before FCM's service can run, and sends the token on every launch while signed in.
+ */
+@HiltAndroidApp
+class MobileApplication : Application(), Configuration.Provider {
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject
+    lateinit var realtime: RealtimeService
+
+    @Inject
+    lateinit var push: PushRegistrar
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
+
+    override fun onCreate() {
+        super.onCreate()
+        realtime.start()
+        MessageNotifications.createChannel(this)
+        push.start()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) = push.onForeground()
+            },
+        )
+    }
+}

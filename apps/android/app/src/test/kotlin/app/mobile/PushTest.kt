@@ -1,0 +1,193 @@
+package app.mobile
+
+import app.mobile.auth.Tokens
+import app.mobile.push.PendingPushOpen
+import app.mobile.push.PushDeviceResponse
+import app.mobile.push.PushDevicesApi
+import app.mobile.push.PushExtras
+import app.mobile.push.PushRegistrar
+import app.mobile.push.PushState
+import app.mobile.push.PushTarget
+import app.mobile.push.PushTokenSource
+import app.mobile.push.RegisterPushDeviceRequest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class FakePushTokenSource(override val available: Boolean = true) : PushTokenSource {
+    var current = "fcm-1"
+    var prepared = 0
+    var deleted = 0
+
+    override fun prepare() {
+        prepared++
+    }
+
+    override suspend fun token(): String = current
+
+    var failDelete = false
+
+    override suspend fun delete() {
+        if (failDelete) throw IOException("offline")
+        deleted++
+        current = "fcm-${deleted + 1}"
+    }
+}
+
+class MemoryPushState(override var registered: Boolean = false) : PushState
+
+class FakePushDevicesApi : PushDevicesApi {
+    val registered = mutableListOf<RegisterPushDeviceRequest>()
+    var answer: () -> PushDeviceResponse = { PushDeviceResponse("019a8f00-0000-7000-8000-000000000001") }
+
+    override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+        registered += body
+        return answer()
+    }
+}
+
+private const val WORKSPACE = "019a8f00-0000-7000-8000-00000000000a"
+private const val PUSH_CHANNEL = "019a8f00-0000-7000-8000-00000000000b"
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PushTest {
+    private val source = FakePushTokenSource()
+    private val api = FakePushDevicesApi()
+
+    private val state = MemoryPushState()
+
+    private fun TestScope.registrar(store: MemoryTokenStore, source: PushTokenSource = this@PushTest.source) =
+        PushRegistrar(source, api, store, state, "1.2.3", backgroundScope)
+
+    @Test
+    fun aLaunchWhileSignedInSendsTheToken() = runTest(UnconfinedTestDispatcher()) {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        registrar(store).start()
+        advanceUntilIdle()
+
+        assertEquals(1, source.prepared)
+        assertEquals(listOf(RegisterPushDeviceRequest("android", "fcm-1", "1.2.3")), api.registered)
+    }
+
+    @Test
+    fun signingInSendsItAndSigningOutDeletesIt() = runTest(UnconfinedTestDispatcher()) {
+        val store = MemoryTokenStore()
+        val registrar = registrar(store)
+        registrar.start()
+        advanceUntilIdle()
+        assertTrue(api.registered.isEmpty())
+
+        store.save(Tokens("a", "r"))
+        advanceUntilIdle()
+        assertEquals("fcm-1", api.registered.single().token)
+
+        registrar.onSignOut()
+        store.save(null)
+        assertEquals(1, source.deleted)
+        store.save(Tokens("a2", "r2"))
+        advanceUntilIdle()
+        assertEquals("fcm-2", api.registered.last().token)
+    }
+
+    @Test
+    fun aNewTokenIsSentEvenUnchanged() = runTest(UnconfinedTestDispatcher()) {
+        val registrar = registrar(MemoryTokenStore(Tokens("a", "r")))
+
+        registrar.onNewToken("fcm-new")
+        registrar.onNewToken("fcm-new")
+        advanceUntilIdle()
+
+        assertEquals(listOf("fcm-new", "fcm-new"), api.registered.map { it.token })
+    }
+
+    @Test
+    fun nothingWithoutAFirebaseProjectOrASession() = runTest(UnconfinedTestDispatcher()) {
+        val off = FakePushTokenSource(available = false)
+        val registrar = registrar(MemoryTokenStore(Tokens("a", "r")), off)
+        registrar.start()
+        registrar.onSignOut()
+        advanceUntilIdle()
+        assertFalse(registrar.available)
+        assertEquals(0, off.prepared)
+        assertEquals(0, off.deleted)
+        assertTrue(api.registered.isEmpty())
+
+        assertFalse(registrar(MemoryTokenStore()).register("t"))
+        assertTrue(api.registered.isEmpty())
+    }
+
+    @Test
+    fun aFailedRegistrationWaitsForTheNextChance() = runTest(UnconfinedTestDispatcher()) {
+        val registrar = registrar(MemoryTokenStore(Tokens("a", "r")))
+        api.answer = { throw IOException("offline") }
+        assertFalse(registrar.register())
+
+        api.answer = { throw httpError(403, """{"code":"push_device.forbidden"}""") }
+        assertFalse(registrar.register())
+
+        api.answer = { PushDeviceResponse("019a8f00-0000-7000-8000-000000000001") }
+        assertTrue(registrar.register())
+    }
+
+    @Test
+    fun aMessagePushNamesItsConversation() {
+        val data = mapOf("type" to "message", "workspaceId" to WORKSPACE.uppercase(), "channelId" to PUSH_CHANNEL, "messageId" to "m")
+
+        assertEquals(PushTarget(WORKSPACE, PUSH_CHANNEL), PushExtras.target(data::get))
+        assertNull(PushExtras.target((data + ("type" to "other"))::get))
+        assertNull(PushExtras.target((data + ("channelId" to "../x"))::get))
+        assertNull(PushExtras.target((data - "workspaceId")::get))
+    }
+
+    @Test
+    fun aTappedNotificationIsTakenOnce() {
+        val pending = PendingPushOpen()
+        pending.set(PushTarget(WORKSPACE, PUSH_CHANNEL))
+
+        assertEquals(PushTarget(WORKSPACE, PUSH_CHANNEL), pending.take())
+        assertNull(pending.take())
+    }
+
+    @Test
+    fun aSignOutThatCouldNotDeleteTheTokenFinishesAtTheNextLaunch() = runTest(UnconfinedTestDispatcher()) {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val first = registrar(store)
+        assertTrue(first.register())
+        source.failDelete = true
+        first.onSignOut()
+        store.save(null)
+        assertTrue(state.registered)
+
+        source.failDelete = false
+        registrar(store).start()
+        advanceUntilIdle()
+
+        assertEquals(1, source.deleted)
+        assertFalse(state.registered)
+    }
+
+    @Test
+    fun aDeviceNeverRegisteredHasNothingToDelete() = runTest(UnconfinedTestDispatcher()) {
+        registrar(MemoryTokenStore()).onSignOut()
+
+        assertEquals(0, source.deleted)
+    }
+
+    @Test
+    fun signingOutDropsAWaitingTap() = runTest {
+        val pending = PendingPushOpen()
+        pending.set(PushTarget(WORKSPACE, PUSH_CHANNEL))
+
+        pending.onSignOut()
+
+        assertNull(pending.take())
+    }
+}

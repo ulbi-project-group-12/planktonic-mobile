@@ -1,0 +1,62 @@
+package app.mobile.ui.chats
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+/**
+ * The chats tab wired to [ChatsViewModel]: the shell gets the list and the "New message" action,
+ * the sheet opens over it. The list refreshes each time the app comes back to the foreground.
+ */
+@Composable
+fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
+    val sections by viewModel.sections.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
+    val opened by viewModel.opened.collectAsStateWithLifecycle()
+    val connection by viewModel.connection.collectAsStateWithLifecycle()
+    // ON_START after the first one: the first load already runs with the workspace.
+    var started by remember { mutableStateOf(false) }
+    LifecycleStartEffect(viewModel) {
+        if (started) viewModel.refresh() else started = true
+        onStopOrDispose { }
+    }
+    return ChatsHost(
+        chats = ChatsUi(
+            sections = sections.orEmpty(),
+            refreshing = refreshing || sections == null,
+            syncFailed = syncFailed,
+            onRefresh = viewModel::refresh,
+            connection = connection,
+        ),
+        opened = opened,
+        onOpenedHandled = viewModel::consumeOpened,
+        onNewMessage = viewModel::startNewMessage,
+    )
+}
+
+/** What [rememberChatsHost] gives the shell. */
+data class ChatsHost(
+    val chats: ChatsUi,
+    val opened: String?,
+    val onOpenedHandled: () -> Unit,
+    val onNewMessage: () -> Unit,
+)
+
+/** The "New message" sheet while it is open. */
+@Composable
+fun NewMessageHost(viewModel: ChatsViewModel) {
+    val state by viewModel.newMessage.collectAsStateWithLifecycle()
+    state?.let { current ->
+        NewMessageSheet(
+            state = current,
+            onPick = viewModel::openDirectMessage,
+            onRetry = viewModel::startNewMessage,
+            onDismiss = viewModel::cancelNewMessage,
+        )
+    }
+}

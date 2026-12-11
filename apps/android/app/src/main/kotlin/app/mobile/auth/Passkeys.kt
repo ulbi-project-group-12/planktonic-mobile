@@ -1,0 +1,229 @@
+package app.mobile.auth
+
+import android.app.Activity
+import androidx.credentials.CreatePublicKeyCredentialRequest
+import androidx.credentials.CreatePublicKeyCredentialResponse
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialCancellationException
+import androidx.credentials.exceptions.CreateCredentialException
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.AuthLogin200Response
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import retrofit2.HttpException
+import retrofit2.http.Body
+import retrofit2.http.POST
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/*
+ * Passkeys (UL-533) over the api's WebAuthn routes (UL-530, packages/contracts/src/auth/passkey.ts)
+ * and Android's Credential Manager. The api's options go to Credential Manager as they are, and its
+ * JSON answer goes back as it is: both sides speak the WebAuthn Level 3 JSON forms. The api accepts
+ * the app's origin (`android:apk-key-hash:…`) through PASSKEY_EXTRA_ORIGINS, and the site's
+ * assetlinks.json (UL-494) lets the app use the site's passkeys (`get_login_creds`).
+ */
+
+/**
+ * The passkey routes, written by hand until the generated Kotlin client is regenerated
+ * (`pnpm gen:mobile`). The WebAuthn payloads stay JSON objects: the app never reads them.
+ */
+interface PasskeyApi {
+    @POST("api/auth/login/passkey/options")
+    suspend fun signInOptions(): JsonObject
+
+    @POST("api/auth/login/passkey")
+    suspend fun signIn(@Body body: JsonObject): AuthLogin200Response
+
+    @POST("api/auth/passkeys/registration-options")
+    suspend fun registrationOptions(@Body body: JsonObject): JsonObject
+
+    @POST("api/auth/passkeys")
+    suspend fun register(@Body body: JsonObject): JsonObject
+}
+
+/** What the device's passkey prompt answered. */
+sealed interface PasskeyOutcome {
+    /** The WebAuthn JSON response to send to the api. */
+    data class Answered(val json: String) : PasskeyOutcome
+
+    /** The user closed the prompt: nothing to say. */
+    data object Cancelled : PasskeyOutcome
+
+    /** No passkey for this app on the device. */
+    data object NoPasskey : PasskeyOutcome
+
+    /** The provider failed (no screen lock, domain not verified, …). */
+    data class Failed(val reason: String?) : PasskeyOutcome
+}
+
+/** A prompt the screen shows with its activity: Credential Manager needs one. */
+sealed interface PasskeyPrompt {
+    val requestJson: String
+
+    data class SignIn(override val requestJson: String) : PasskeyPrompt
+
+    data class Create(override val requestJson: String) : PasskeyPrompt
+}
+
+/** Shows [PasskeyPrompt]s with Credential Manager. */
+object PasskeyPrompts {
+    suspend fun show(activity: Activity, prompt: PasskeyPrompt): PasskeyOutcome {
+        val manager = CredentialManager.create(activity)
+        return when (prompt) {
+            is PasskeyPrompt.SignIn -> try {
+                val answer = manager.getCredential(activity, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(prompt.requestJson))))
+                (answer.credential as? PublicKeyCredential)?.let { PasskeyOutcome.Answered(it.authenticationResponseJson) }
+                    ?: PasskeyOutcome.Failed("not a passkey")
+            } catch (_: GetCredentialCancellationException) {
+                PasskeyOutcome.Cancelled
+            } catch (_: NoCredentialException) {
+                PasskeyOutcome.NoPasskey
+            } catch (error: GetCredentialException) {
+                PasskeyOutcome.Failed(error::class.simpleName)
+            }
+            is PasskeyPrompt.Create -> try {
+                val answer = manager.createCredential(activity, CreatePublicKeyCredentialRequest(prompt.requestJson))
+                (answer as? CreatePublicKeyCredentialResponse)?.let { PasskeyOutcome.Answered(it.registrationResponseJson) }
+                    ?: PasskeyOutcome.Failed("not a passkey")
+            } catch (_: CreateCredentialCancellationException) {
+                PasskeyOutcome.Cancelled
+            } catch (error: CreateCredentialException) {
+                PasskeyOutcome.Failed(error::class.simpleName)
+            }
+        }
+    }
+
+    /** [show], and anything else a provider throws is a failure, never a crash. */
+    suspend fun showSafely(activity: Activity, prompt: PasskeyPrompt): PasskeyOutcome =
+        try {
+            show(activity, prompt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            PasskeyOutcome.Failed(error::class.simpleName)
+        }
+}
+
+/** How asking the api for options ended. */
+sealed interface PasskeyStart {
+    data class Prompt(val prompt: PasskeyPrompt) : PasskeyStart
+
+    data class Failed(val result: AuthResult) : PasskeyStart
+}
+
+@Singleton
+class PasskeyRepository @Inject constructor(
+    private val api: PasskeyApi,
+    private val tokens: TokenStore,
+    private val auth: AuthRepository,
+) {
+    /** Options for a discoverable passkey: no account is named, the user picks one in the prompt. */
+    suspend fun signInOptions(): PasskeyStart = start(adding = false) { PasskeyPrompt.SignIn(options(api.signInOptions())) }
+
+    /** Signs in with the prompt's answer. */
+    suspend fun signIn(outcome: PasskeyOutcome): AuthResult {
+        val json = when (outcome) {
+            is PasskeyOutcome.Answered -> outcome.json
+            else -> return outcome.result()
+        }
+        val credential = credential(json) ?: return AuthResult.PasskeyUnavailable
+        return call(adding = false) {
+            val session = api.signIn(buildJsonObject { put("credential", credential) })
+            val refreshToken = session.refreshToken ?: return@call AuthResult.Unavailable
+            auth.beginSession(Tokens(session.accessToken, refreshToken))
+            AuthResult.Success
+        }
+    }
+
+    /**
+     * Starts adding a passkey: the api re-authenticates with the password (when the account has
+     * one) and the two-factor code (when it is on); blank ones are not sent.
+     */
+    suspend fun registrationOptions(password: String, code: String): PasskeyStart = start(adding = true) {
+        val body = buildJsonObject {
+            if (password.isNotEmpty()) put("password", password)
+            code.filterNot(Char::isWhitespace).takeIf { it.isNotEmpty() }?.let { put("code", it) }
+        }
+        PasskeyPrompt.Create(options(api.registrationOptions(body)))
+    }
+
+    suspend fun register(outcome: PasskeyOutcome): AuthResult {
+        val json = when (outcome) {
+            is PasskeyOutcome.Answered -> outcome.json
+            else -> return outcome.result()
+        }
+        val credential = credential(json) ?: return AuthResult.PasskeyUnavailable
+        return call(adding = true) {
+            api.register(buildJsonObject { put("credential", credential) })
+            AuthResult.Success
+        }
+    }
+
+    private fun options(answer: JsonObject): String =
+        (answer["options"] as? JsonObject)?.toString() ?: throw SerializationException("no options")
+
+    /** The provider's answer as JSON, or null when it is not (a provider bug): never sent. */
+    private fun credential(json: String): JsonElement? = try {
+        Serializer.kotlinxSerializationJson.parseToJsonElement(json)
+    } catch (_: SerializationException) {
+        null
+    }
+
+    private suspend fun start(adding: Boolean, block: suspend () -> PasskeyPrompt): PasskeyStart {
+        var prompt: PasskeyPrompt? = null
+        val result = call(adding) {
+            prompt = block()
+            AuthResult.Success
+        }
+        return prompt?.let(PasskeyStart::Prompt) ?: PasskeyStart.Failed(result)
+    }
+
+    private suspend fun call(adding: Boolean, block: suspend () -> AuthResult): AuthResult =
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            passkeyErrorResult(error.code(), error.response()?.errorBody()?.string(), adding)
+        } catch (_: IOException) {
+            AuthResult.Offline
+        } catch (_: SerializationException) {
+            AuthResult.Unavailable
+        }
+
+    companion object {
+        fun PasskeyOutcome.result(): AuthResult = when (this) {
+            is PasskeyOutcome.Answered -> AuthResult.Success
+            PasskeyOutcome.Cancelled -> AuthResult.PasskeyCancelled
+            PasskeyOutcome.NoPasskey -> AuthResult.NoPasskey
+            is PasskeyOutcome.Failed -> AuthResult.PasskeyUnavailable
+        }
+
+        /**
+         * The passkey routes' refusals (UL-530). Signing in, 401 is a passkey that did not verify
+         * (unknown, removed on the web, another origin). Adding, a 401 is the session itself (the
+         * authenticator already tried a refresh), and 403 is a wrong password or code on the
+         * options, or a new credential that did not verify.
+         */
+        fun passkeyErrorResult(status: Int, body: String?, adding: Boolean): AuthResult = when {
+            status == 401 && !adding -> AuthResult.PasskeyRejected
+            status == 401 -> AuthResult.Unavailable
+            status == 403 -> AuthResult.ReauthenticationFailed
+            status == 409 -> AuthResult.PasskeyLimit
+            status == 503 -> AuthResult.PasskeyUnavailable
+            else -> AuthRepository.errorResult(status, body)
+        }
+    }
+}

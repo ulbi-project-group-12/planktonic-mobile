@@ -1,0 +1,46 @@
+package app.mobile.di
+
+import app.mobile.api.apis.InviteApi
+import app.mobile.api.apis.WorkspaceApi
+import app.mobile.auth.SignOutHook
+import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.WorkspaceDao
+import app.mobile.workspace.CurrentWorkspaceStore
+import app.mobile.workspace.PreferencesCurrentWorkspaceStore
+import app.mobile.workspace.WorkspaceRepository
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
+import dagger.multibindings.Multibinds
+import retrofit2.Retrofit
+
+@Module
+@InstallIn(SingletonComponent::class)
+object WorkspaceProvidersModule {
+    @Provides
+    fun workspaceDao(database: AppDatabase): WorkspaceDao = database.workspaceDao()
+
+    @Provides
+    fun workspaceApi(retrofit: Retrofit): WorkspaceApi = retrofit.create(WorkspaceApi::class.java)
+
+    @Provides
+    fun inviteApi(retrofit: Retrofit): InviteApi = retrofit.create(InviteApi::class.java)
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+interface WorkspaceBindingsModule {
+    @Binds
+    fun currentWorkspaceStore(store: PreferencesCurrentWorkspaceStore): CurrentWorkspaceStore
+
+    @Binds
+    @IntoSet
+    fun workspaceSignOut(repository: WorkspaceRepository): SignOutHook
+
+    /** Declares the set, so it exists even when no feature contributes to it. */
+    @Multibinds
+    fun signOutHooks(): Set<SignOutHook>
+}

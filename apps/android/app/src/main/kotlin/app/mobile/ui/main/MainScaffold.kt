@@ -1,0 +1,145 @@
+package app.mobile.ui.main
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.WindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteItem
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.rememberNavBackStack
+import app.mobile.R
+import app.mobile.ui.chats.ChannelListKey
+import app.mobile.ui.chats.ChatsListDetail
+import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.closeChannel
+import app.mobile.ui.chats.openChannel
+
+/** The four top-level destinations (UL-536). */
+enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
+    CHATS(R.string.nav_chats, R.drawable.ic_nav_chats),
+    TASKS(R.string.nav_tasks, R.drawable.ic_nav_tasks),
+    SEARCH(R.string.nav_search, R.drawable.ic_nav_search),
+    PROFILE(R.string.nav_profile, R.drawable.ic_nav_profile),
+}
+
+/**
+ * The signed-in shell: a bottom bar on a phone, a navigation rail from 600dp (tablet, unfolded
+ * foldable, a wide window), picked by [NavigationSuiteScaffoldDefaults.navigationSuiteType] from the
+ * window, never from the device type. "New message" sits in the primary action slot of both.
+ *
+ * The selected tab and the chats back stack are saved state, so they survive rotation, folding and
+ * resizing. The chats back stack lives here rather than inside the chats tab so that it also survives
+ * switching tabs.
+ *
+ * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
+ * shell opens it, then calls [onOpenedHandled].
+ */
+@Composable
+fun MainScaffold(
+    chats: ChatsUi,
+    profile: @Composable () -> Unit,
+    adaptiveInfo: WindowAdaptiveInfo = currentWindowAdaptiveInfo(),
+    initialDestination: Destination = Destination.CHATS,
+    workspaceSwitcher: (@Composable () -> Unit)? = null,
+    onNewMessage: () -> Unit = {},
+    openedChannel: String? = null,
+    onOpenedHandled: () -> Unit = {},
+    conversation: (@Composable (channelId: String) -> Unit)? = null,
+    notice: @Composable () -> Unit = {},
+) {
+    var destination by rememberSaveable { mutableStateOf(initialDestination) }
+    val chatsBackStack = rememberNavBackStack(ChannelListKey)
+    LaunchedEffect(openedChannel) {
+        val id = openedChannel ?: return@LaunchedEffect
+        destination = Destination.CHATS
+        chatsBackStack.openChannel(id)
+        onOpenedHandled()
+    }
+    val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
+    NavigationSuiteScaffold(
+        navigationItems = {
+            Destination.entries.forEach { item ->
+                NavigationSuiteItem(
+                    selected = item == destination,
+                    onClick = { destination = item },
+                    icon = { Icon(painterResource(item.icon), contentDescription = null) },
+                    label = { Text(stringResource(item.label)) },
+                    navigationSuiteType = suiteType,
+                )
+            }
+        },
+        navigationSuiteType = suiteType,
+        primaryActionContent = {
+            // A collapsed rail is narrower than the label: the button shows its icon, which then names it.
+            val narrow = suiteType == NavigationSuiteType.NavigationRail ||
+                suiteType == NavigationSuiteType.WideNavigationRailCollapsed
+            ExtendedFloatingActionButton(
+                onClick = {
+                    // The list behind the people picker, so the new conversation opens from it.
+                    destination = Destination.CHATS
+                    chatsBackStack.closeChannel()
+                    onNewMessage()
+                },
+                icon = {
+                    Icon(
+                        painterResource(R.drawable.ic_new_message),
+                        contentDescription = if (narrow) stringResource(R.string.new_message) else null,
+                    )
+                },
+                text = { Text(stringResource(R.string.new_message)) },
+                expanded = !narrow,
+            )
+        },
+    ) {
+        when (destination) {
+            Destination.CHATS -> if (workspaceSwitcher != null) {
+                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice)
+            } else {
+                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice)
+            }
+            Destination.TASKS -> ComingSoon(Destination.TASKS)
+            Destination.SEARCH -> ComingSoon(Destination.SEARCH)
+            Destination.PROFILE -> profile()
+        }
+    }
+}
+
+@Composable
+private fun ComingSoon(destination: Destination) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(destination.label), style = MaterialTheme.typography.headlineSmall)
+        Text(
+            stringResource(R.string.coming_soon),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}

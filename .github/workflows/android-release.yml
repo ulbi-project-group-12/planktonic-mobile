@@ -1,0 +1,142 @@
+# Android release to Google Play's internal testing track (UL-521, docs/android-release.md).
+# Runs for a pushed tag android-vX.Y.Z on a commit that is on main. Builds the release App
+# Bundle signed with the upload key (Play App Signing re-signs it) and uploads it with the Play
+# Developer API. versionName comes from the tag, versionCode from the run number plus an offset
+# (above the first bundle uploaded by hand), so every upload is higher than the last.
+#
+# The gate is not the verify job (a tagged commit brings its own copy of this file) but two
+# settings: the android-release-tags ruleset (only an org admin creates android-v* tags) and the
+# `play` environment's deployment policy (only android-v* tags may use its secrets).
+#
+# Secrets (environment `play`, which the lead can protect with required reviewers):
+#   ANDROID_UPLOAD_KEYSTORE_BASE64, ANDROID_UPLOAD_STORE_PASSWORD, ANDROID_UPLOAD_KEY_ALIAS,
+#   ANDROID_UPLOAD_KEY_PASSWORD, PLAY_JSON_KEY
+# Variables: PLAY_PACKAGE_NAME, APP_DOMAIN (both required), optional PLAY_RELEASE_STATUS (draft|completed) and the
+# app's build values (GOOGLE_WEB_CLIENT_ID, FIREBASE_*). Missing secrets fail the run, never skip.
+name: android-release
+
+on:
+  push:
+    tags: ['android-v*']
+
+permissions: {}
+
+# One run at a time across tags: committing one Play edit invalidates another open one, and an
+# older run finishing last would leave a lower version on the track. A newer pending run replaces
+# a pending older one, which for Play is what is wanted.
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: verify tag and source
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # x.y.z only: the app sends versionName as X-App-Version, which the api parses as x.y.z.
+          if ! [[ "$TAG" =~ ^android-v((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}))$ ]]; then
+            echo "::error::The tag must be android-vX.Y.Z, e.g. android-v0.2.0"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tagged commit is not on main"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+  play-internal:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: play
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: check secrets
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          PLAY_JSON_KEY: ${{ secrets.PLAY_JSON_KEY }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: |
+          missing=()
+          for name in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD PLAY_JSON_KEY PLAY_PACKAGE_NAME APP_DOMAIN; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Not set up for Play uploads, missing: ${missing[*]} (docs/android-release.md)"
+            exit 1
+          fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install the Android platform and build tools
+        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+      # No Gradle cache in or out of a run that holds signing secrets.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      # Above the bundle uploaded by hand (code 1). Raise the offset if this file is ever renamed:
+      # run numbers then start at 1 again.
+      - name: version code
+        run: echo "ANDROID_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
+      - name: decode the upload key
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+      - name: build the release bundle
+        working-directory: apps/android
+        env:
+          ANDROID_VERSION_NAME: ${{ needs.verify.outputs.version }}
+          ANDROID_UPLOAD_KEYSTORE_FILE: ${{ runner.temp }}/upload.jks
+          ANDROID_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_SENDER_ID: ${{ vars.FIREBASE_SENDER_ID }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+        run: ./gradlew --console=plain :app:bundleRelease
+      - name: upload to the internal track
+        env:
+          PLAY_JSON_KEY: ${{ secrets.PLAY_JSON_KEY }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME }}
+          STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'completed' }}
+        run: |
+          node apps/android/scripts/play-upload.mjs "$PLAY_PACKAGE_NAME" \
+            apps/android/app/build/outputs/bundle/release/app-release.aab internal "$STATUS"
+      - name: remove the upload key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks"

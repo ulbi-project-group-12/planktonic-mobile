@@ -1,0 +1,275 @@
+package app.mobile.push
+
+import android.content.Context
+import app.mobile.auth.SignOutHook
+import app.mobile.auth.TokenStore
+import com.google.android.gms.tasks.Task
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import retrofit2.http.Body
+import retrofit2.http.POST
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/*
+ * Push notifications on Android (UL-520) over FCM. The api side is UL-496 (devices) and UL-497
+ * (sending). Firebase is configured from build properties instead of google-services.json, so that no
+ * project file is committed: a build without them has no push at all, and nothing else changes.
+ */
+
+/** The Firebase project's Android app, from `firebase*` Gradle properties; blank when not set up. */
+data class FirebaseConfig(val appId: String, val apiKey: String, val projectId: String, val senderId: String) {
+    val complete: Boolean get() = listOf(appId, apiKey, projectId, senderId).all { it.isNotBlank() }
+}
+
+/** Where the device's push token comes from: FCM in the app, a fake in tests. */
+interface PushTokenSource {
+    /** False in a build without a Firebase project: no token, no permission prompt. */
+    val available: Boolean
+
+    /** Sets the push service up; call once, early (the application's onCreate). */
+    fun prepare()
+
+    suspend fun token(): String?
+
+    /** Drops the token, so that this device stops getting the signed-out account's pushes. */
+    suspend fun delete()
+}
+
+class FirebasePushTokenSource(private val context: Context, private val config: FirebaseConfig) : PushTokenSource {
+    override val available: Boolean get() = config.complete
+
+    private val messaging: FirebaseMessaging? by lazy {
+        if (!available) return@lazy null
+        if (FirebaseApp.getApps(context).none { it.name == FirebaseApp.DEFAULT_APP_NAME }) {
+            FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId(config.appId)
+                    .setApiKey(config.apiKey)
+                    .setProjectId(config.projectId)
+                    .setGcmSenderId(config.senderId)
+                    .build(),
+            )
+        }
+        FirebaseMessaging.getInstance()
+    }
+
+    override fun prepare() {
+        messaging
+    }
+
+    override suspend fun token(): String? = messaging?.token?.await()
+
+    override suspend fun delete() {
+        messaging?.deleteToken()?.await()
+    }
+}
+
+private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation ->
+    addOnCompleteListener { task ->
+        val error = task.exception
+        when {
+            error != null -> continuation.resumeWithException(error)
+            task.isCanceled -> continuation.cancel()
+            else -> continuation.resume(task.result)
+        }
+    }
+}
+
+/**
+ * Whether the server may hold this device's token for a session, kept across launches: a sign-out
+ * that could not delete the token (offline) tries again on the next launch.
+ */
+interface PushState {
+    var registered: Boolean
+}
+
+class PreferencesPushState(context: Context) : PushState {
+    private val preferences = context.getSharedPreferences("push", Context.MODE_PRIVATE)
+    override var registered: Boolean
+        get() = preferences.getBoolean(KEY, false)
+        set(value) {
+            preferences.edit().putBoolean(KEY, value).apply()
+        }
+
+    private companion object {
+        const val KEY = "registered"
+    }
+}
+
+/** `POST /api/me/push-devices` (UL-496), by hand until the generated client is regenerated. */
+interface PushDevicesApi {
+    @POST("api/me/push-devices")
+    suspend fun register(@Body body: RegisterPushDeviceRequest): PushDeviceResponse
+}
+
+@Serializable
+data class RegisterPushDeviceRequest(val platform: String, val token: String, val appVersion: String)
+
+@Serializable
+data class PushDeviceResponse(val id: String)
+
+/**
+ * Keeps the server's copy of this device's token current. It sends the token on every launch while
+ * signed in, after every sign-in and whenever FCM issues a new one, even when it has not changed:
+ * the server keeps `lastSeenAt` by it, and FCM treats a token unused for about a month as stale.
+ * The server drops the device when the session ends; on sign-out the token itself is deleted too.
+ */
+@Singleton
+class PushRegistrar(
+    private val source: PushTokenSource,
+    private val api: PushDevicesApi,
+    private val tokens: TokenStore,
+    private val state: PushState,
+    private val appVersion: String,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : SignOutHook {
+    @Inject
+    constructor(
+        source: PushTokenSource,
+        api: PushDevicesApi,
+        tokens: TokenStore,
+        @ApplicationContext context: Context,
+        appVersion: app.mobile.version.AppVersion,
+    ) : this(source, api, tokens, PreferencesPushState(context), appVersion.toString(), CoroutineScope(SupervisorJob() + Dispatchers.IO))
+
+    val available: Boolean get() = source.available
+
+    /** Delete and register one at a time, so a slow sign-out delete never undoes the next sign-in's token. */
+    private val lock = Mutex()
+
+    @Volatile
+    private var lastSent = 0L
+
+    fun start() {
+        if (!source.available) return
+        source.prepare()
+        scope.launch {
+            // A sign-out that could not delete the token (offline) finishes now.
+            if (tokens.tokens.value == null && state.registered) deleteToken()
+            // The current state first (a launch while signed in), then every new sign-in.
+            tokens.tokens.map { it != null }.distinctUntilChanged().filter { it }.collect { register() }
+        }
+    }
+
+    /** The app came to the front: send the token again, at most once an hour, for `lastSeenAt`. */
+    fun onForeground() {
+        if (!source.available || clock() - lastSent < RESEND_MS) return
+        scope.launch { register() }
+    }
+
+    fun onNewToken(token: String) {
+        scope.launch { register(token) }
+    }
+
+    /** True when the server has the token. A failure waits for the next launch, sign-in or token. */
+    suspend fun register(known: String? = null): Boolean {
+        if (!source.available) return false
+        return lock.withLock {
+            val session = tokens.tokens.value ?: return@withLock false
+            try {
+                val token = known ?: source.token() ?: return@withLock false
+                // The session that asked must still be the one sending it.
+                if (tokens.tokens.value != session) return@withLock false
+                state.registered = true
+                api.register(RegisterPushDeviceRequest(PLATFORM, token, appVersion))
+                lastSent = clock()
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    override suspend fun onSignOut() {
+        if (!source.available || !state.registered) return
+        // Also runs before a new session is saved: never hold a sign-in up for long.
+        withTimeoutOrNull(DELETE_TIMEOUT_MS) { deleteToken() }
+    }
+
+    private suspend fun deleteToken() = lock.withLock {
+        try {
+            source.delete()
+            state.registered = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Kept as registered: the next launch tries again.
+        }
+    }
+
+    private companion object {
+        const val PLATFORM = "android"
+        const val DELETE_TIMEOUT_MS = 5_000L
+        const val RESEND_MS = 60 * 60 * 1000L
+    }
+}
+
+/** The conversation a tapped notification is about. */
+data class PushTarget(val workspaceId: String, val channelId: String)
+
+/**
+ * A message push's `data` (UL-497: `type`, `workspaceId`, `channelId`, `messageId`), which FCM puts in
+ * the extras of the activity a tapped notification opens. Anything else is not a push of ours.
+ */
+object PushExtras {
+    const val TYPE = "type"
+    const val WORKSPACE_ID = "workspaceId"
+    const val CHANNEL_ID = "channelId"
+    const val MESSAGE_ID = "messageId"
+    val KEYS = listOf(TYPE, WORKSPACE_ID, CHANNEL_ID, MESSAGE_ID)
+
+    private val UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    fun target(get: (String) -> String?): PushTarget? {
+        if (get(TYPE) != "message") return null
+        val workspace = get(WORKSPACE_ID)?.takeIf(UUID::matches) ?: return null
+        val channel = get(CHANNEL_ID)?.takeIf(UUID::matches) ?: return null
+        return PushTarget(workspace.lowercase(), channel.lowercase())
+    }
+}
+
+/**
+ * A tapped notification's conversation, waiting for the chats screen (and for a sign-in). Dropped on
+ * sign-out and before a new session, so it never opens for another account.
+ */
+@Singleton
+class PendingPushOpen @Inject constructor() : SignOutHook {
+    private val state = MutableStateFlow<PushTarget?>(null)
+    val target: StateFlow<PushTarget?> = state.asStateFlow()
+
+    fun set(target: PushTarget) {
+        state.value = target
+    }
+
+    fun take(): PushTarget? = state.getAndUpdate { null }
+
+    override suspend fun onSignOut() {
+        state.value = null
+    }
+}

@@ -1,4 +1,5 @@
-# Android app tasks. Run from the repo root as `pnpm android:build`, or `make -C apps/android <target>`.
+# Android app tasks. Run from the repo root as `pnpm android:build` / `pnpm android:run`, or
+# `make -C apps/android <target>`.
 # Without make (Windows): `gradlew.bat :app:assembleDebug` in this directory does the same build.
 # GNU Make 3.81-safe. Paths may contain spaces: every path is quoted.
 .DEFAULT_GOAL := build
@@ -15,7 +16,18 @@ ANDROID_SDK ?= $(if $(ANDROID_HOME),$(ANDROID_HOME),$(HOME)/Library/Android/sdk)
 
 GRADLE = ./gradlew --console=plain
 
-.PHONY: build test check local-properties clean
+ADB = "$(ANDROID_SDK)/platform-tools/adb"
+EMULATOR = "$(ANDROID_SDK)/emulator/emulator"
+# The emulator `make run` starts when no device is connected: AVD=<name>, else the first one listed.
+AVD ?= $(shell $(EMULATOR) -list-avds 2>/dev/null | head -n 1)
+
+# Staging and release builds talk to staging.<domain> and app.<domain>; the domain is never in the
+# repository. `make build-staging APP_DOMAIN=example.com` passes it to Gradle (app/build.gradle.kts).
+ifdef APP_DOMAIN
+export APP_DOMAIN
+endif
+
+.PHONY: build build-staging build-release run emulator test screenshots check local-properties clean
 
 # Gradle finds the SDK through the git-ignored local.properties.
 local-properties:
@@ -25,13 +37,40 @@ local-properties:
 build: local-properties
 	$(GRADLE) :app:assembleDebug
 
-# The generated API client's tests (decode packages/contracts/fixtures).
-test: local-properties
-	$(GRADLE) :api:test
+# Staging (app.<slug>.staging, debug-signed) and the unsigned release (prod).
+build-staging: local-properties
+	$(GRADLE) :app:assembleStaging
 
-# What CI runs: the API client tests, both build types and Android lint (NewApi is an error).
+build-release: local-properties
+	$(GRADLE) :app:assembleRelease
+
+# One command from nothing to the app on screen: starts an emulator when no device is connected,
+# then installs the debug build (dev: the api from `pnpm dev`, at 10.0.2.2:3001) and opens it.
+run: local-properties emulator
+	$(GRADLE) :app:runDebug
+
+emulator:
+	@if [ -n "$$($(ADB) devices | sed -n '2,$$p' | grep -w device)" ]; then exit 0; fi; \
+	if [ -z "$(AVD)" ]; then \
+	  echo "No device connected and no emulator to start: create one in Android Studio (Device Manager)." >&2; exit 1; \
+	fi; \
+	echo "Starting the $(AVD) emulator"; \
+	nohup $(EMULATOR) -avd "$(AVD)" >/dev/null 2>&1 & \
+	$(ADB) wait-for-device; \
+	until [ "$$($(ADB) shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
+
+# The unit tests: the generated API client (decodes packages/contracts/fixtures) and the app.
+test: local-properties
+	$(GRADLE) :api:test :app:testDebugUnitTest
+
+# Record the screenshot goldens (app/screenshots, UL-536) after an intended UI change; commit them.
+screenshots: local-properties
+	$(GRADLE) :app:recordRoborazziDebug
+
+# What CI runs: the tests, all three build types and Android lint (NewApi and MissingTranslation
+# are errors).
 check: local-properties
-	$(GRADLE) :api:test :app:assembleDebug :app:assembleRelease :app:lintDebug
+	$(GRADLE) :api:test :app:testDebugUnitTest :app:assembleDebug :app:assembleStaging :app:assembleRelease :app:lintDebug
 
 clean:
 	$(GRADLE) clean
