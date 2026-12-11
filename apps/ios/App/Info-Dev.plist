@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Debug (dev) only: Info.plist plus the ATS exception for the api on this Mac. Staging and
+	     Release use Info.plist and carry no ATS keys (scripts/check-ats.sh checks both). -->
+	<key>AppEnvironment</key>
+	<string>$(APP_ENVIRONMENT)</string>
+	<key>AppDomain</key>
+	<string>$(APP_DOMAIN)</string>
+	<key>APIBaseURL</key>
+	<string>$(API_BASE_URL)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ru</string>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Plain http only to localhost and .local hosts: the dev api. Everything else is https. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

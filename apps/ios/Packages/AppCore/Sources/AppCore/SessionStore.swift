@@ -1,0 +1,344 @@
+import APIClient
+import Foundation
+import Observation
+import OpenAPIRuntime
+
+/// The signed-in user as the screens see it.
+public struct CurrentUser: Equatable, Sendable {
+    public let id: String
+    public let email: String
+    public let name: String
+    public let emailVerified: Bool
+
+    public init(id: String, email: String, name: String, emailVerified: Bool) {
+        self.id = id
+        self.email = email
+        self.name = name
+        self.emailVerified = emailVerified
+    }
+}
+
+public enum SessionState: Equatable, Sendable {
+    case signedOut
+    /// [user] is nil until `GET /api/auth/me` has answered once (offline right after launch).
+    case signedIn(CurrentUser?)
+}
+
+/// Why an auth action failed, in the terms the screens explain.
+public enum AuthFailure: Error, Equatable, Sendable {
+    case invalidCredentials
+    /// The password was right and the account has two-factor authentication: [ticket] continues
+    /// the sign-in with a second factor (UL-500).
+    case twoFactorRequired(ticket: String)
+    /// The second factor was wrong; the ticket is still good for another try.
+    case twoFactorInvalid
+    /// The ticket is used, expired or unknown: the sign-in starts again from the first factor.
+    case twoFactorExpired
+    case rateLimited(retryAfterSeconds: Int?)
+    case emailTaken
+    /// The server rejected a field: [code] is its error code, e.g. `auth.password_too_short`.
+    case invalid(code: String?)
+    /// A confirmation link already used (409), or expired, superseded or unknown (410).
+    case linkUsed
+    case linkExpired
+    /// The sign-in letter's link or code is wrong, used, expired or replaced by a newer letter.
+    case emailLinkInvalid
+    case offline
+    case unavailable
+    /// GitHub (UL-502): the flow's state is unknown, spent or expired, or the redirect did not
+    /// carry it; the sign-in starts again.
+    case githubStateInvalid
+    /// GitHub proved the account, but it cannot sign in here: [code] is one of the contract's
+    /// `GITHUB_NATIVE_REFUSAL_CODES`, e.g. `auth.github_account_taken`.
+    case githubRefused(code: String)
+    /// GitHub refused the code or did not answer (502).
+    case githubUpstream
+    /// Sign-in with GitHub is switched off on this server (503).
+    case githubUnavailable
+    /// The user declined on GitHub's page.
+    case githubDeclined
+    /// The account behind the GitHub identity is deactivated (401 of `native/complete`).
+    case accountDeactivated
+
+    /// Maps an error of the client to a failure, by status and `code` (packages/contracts/src/auth).
+    public init(_ error: any Error) {
+        guard let api = error.apiError else {
+            self = error.isOffline ? .offline : .unavailable
+            return
+        }
+        switch (api.status, api.code) {
+        case (401, "auth.two_factor_required"?):
+            self = api.twoFactorTicket.map { .twoFactorRequired(ticket: $0) } ?? .unavailable
+        case (401, "auth.two_factor_challenge_invalid"?): self = .twoFactorExpired
+        case (401, "auth.two_factor_invalid"?), (403, "auth.two_factor_invalid"?): self = .twoFactorInvalid
+        case (401, _): self = .invalidCredentials
+        case (429, _): self = .rateLimited(retryAfterSeconds: api.retryAfterSeconds)
+        case (409, "auth.email_taken"?): self = .emailTaken
+        case (409, _): self = .linkUsed
+        case (410, _): self = .linkExpired
+        case (400, "auth.email_link_invalid"?): self = .emailLinkInvalid
+        case (400, "auth.github_state_invalid"?): self = .githubStateInvalid
+        case (403, let code?) where code.hasPrefix("auth.github_"): self = .githubRefused(code: code)
+        case (502, "auth.github_upstream"?): self = .githubUpstream
+        case (400, _): self = .invalid(code: api.issueCode ?? api.code)
+        default: self = .unavailable
+        }
+    }
+}
+
+/// Sign-in, registration, email confirmation and sign-out (UL-499). The pair lives in a
+/// `TokenStore` (the Keychain in the app); `state` is what the screens show. Every action returns
+/// nil on success or the failure to explain.
+@MainActor
+@Observable
+public final class SessionStore {
+    public private(set) var state: SessionState
+    /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
+    public private(set) var destination: AppDestination?
+    /// The token of a sign-in link that opened the app while signed out, until the sign-in
+    /// screen takes it.
+    public private(set) var incomingLinkToken: String?
+
+    private let client: Client
+    private let tokens: any TokenStore
+
+    public init(client: Client, tokens: any TokenStore) {
+        self.client = client
+        self.tokens = tokens
+        state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
+    }
+
+    public var user: CurrentUser? {
+        if case .signedIn(let user) = state { return user }
+        return nil
+    }
+
+    public func signIn(email: String, password: String) async -> AuthFailure? {
+        await perform {
+            let answer = try await self.client.authLogin(
+                body: .json(.init(email: Self.trimmed(email), password: password))
+            ).ok.body.json
+            try await self.startSession(accessToken: answer.accessToken, refreshToken: answer.refreshToken)
+        }
+    }
+
+    /// The second step of a sign-in that answered `.twoFactorRequired` (UL-500): [code] is a
+    /// 6-digit authenticator code or a recovery code (`TwoFactorCode`). The ticket is single-use:
+    /// after `.twoFactorExpired` the sign-in starts again from the password.
+    public func completeTwoFactor(ticket: String, code: String) async -> AuthFailure? {
+        let failure = await perform {
+            let answer = try await self.client.authTwoFactorLogin(
+                body: .json(.init(code: TwoFactorCode.normalized(code) ?? code, ticket: ticket))
+            ).ok.body.json
+            try await self.startSession(
+                accessToken: answer.accessToken, refreshToken: answer.refreshToken, next: answer.next)
+        }
+        switch failure {
+        // Any other 401 (the account is gone) or a 409 (2FA switched off meanwhile): this ticket
+        // can never succeed, so the sign-in starts again from the password.
+        case .invalidCredentials?, .linkUsed?: return .twoFactorExpired
+        default: return failure
+        }
+    }
+
+    /// Starts a GitHub sign-in (UL-502): a fresh PKCE pair, then `native/start`. The result says
+    /// what to open in the authentication session.
+    public func startGitHubSignIn() async -> Result<GitHubAuthorization, AuthFailure> {
+        let verifier = PKCE.verifier()
+        do {
+            let answer = try await client.authStartGithubNative(
+                body: .json(.init(codeChallenge: PKCE.challenge(for: verifier), codeChallengeMethod: .s256))
+            ).ok.body.json
+            // Only GitHub's own authorization page is opened in the sign-in sheet (and a non-web
+            // address would make the sheet throw an Objective-C exception).
+            guard let url = URL(string: answer.authorizeUrl), url.scheme == "https", url.host() == "github.com",
+                url.path() == "/login/oauth/authorize"
+            else { return .failure(.githubUnavailable) }
+            return .success(
+                GitHubAuthorization(
+                    authorizeURL: url, redirectURI: answer.redirectUri, state: answer.state, verifier: verifier))
+        } catch {
+            return .failure(Self.githubFailure(error))
+        }
+    }
+
+    /// Finishes a GitHub sign-in with the address the authentication session came back to.
+    public func completeGitHubSignIn(_ authorization: GitHubAuthorization, callback: URL) async -> AuthFailure? {
+        switch GitHubRedirect(callback, redirectURI: authorization.redirectURI) {
+        case .error(let error, _)?:
+            return error == "access_denied" ? .githubDeclined : .githubUpstream
+        case .code(let code, let state)? where state == authorization.state:
+            do {
+                let answer = try await client.authCompleteGithubNative(
+                    body: .json(.init(code: code, codeVerifier: authorization.verifier, state: state))
+                ).ok.body.json
+                try await startSession(accessToken: answer.accessToken, refreshToken: answer.refreshToken)
+                return nil
+            } catch {
+                return Self.githubFailure(error)
+            }
+        default:
+            // Not this flow's redirect, or another flow's state: never sent to the api.
+            return .githubStateInvalid
+        }
+    }
+
+    private static func githubFailure(_ error: any Error) -> AuthFailure {
+        switch error.apiError?.status {
+        case 401?: return .accountDeactivated
+        case 503?: return .githubUnavailable
+        default: return AuthFailure(error)
+        }
+    }
+
+    /// A Universal Link opened the app. A sign-in link to [host] is kept for the sign-in screen
+    /// while signed out; returns false for any other URL, or when someone is already signed in
+    /// (the letter's link must not replace the current session).
+    @discardableResult
+    public func open(_ url: URL, host: String) -> Bool {
+        guard let token = EmailLink.token(from: url, expectedHost: host), tokens.tokens == nil else {
+            return false
+        }
+        incomingLinkToken = token
+        return true
+    }
+
+    /// The pending link's token, once.
+    public func takeIncomingLinkToken() -> String? {
+        defer { incomingLinkToken = nil }
+        return incomingLinkToken
+    }
+
+    public func consumeDestination() -> AppDestination? {
+        defer { destination = nil }
+        return destination
+    }
+
+    /// Asks for the sign-in letter (link and code). The api answers 202 whether or not the
+    /// address has an account.
+    public func requestEmailLink(email: String) async -> AuthFailure? {
+        await perform {
+            _ = try await self.client.authRequestEmailLink(
+                body: .json(.init(email: Self.trimmed(email)))
+            ).accepted
+        }
+    }
+
+    /// Signs in with the token of the letter's link. With 2FA on, this answers
+    /// `.twoFactorRequired` like the password does.
+    public func signInWithEmailLink(token: String) async -> AuthFailure? {
+        await verifyEmailLink(.init(value1: .init(token: token)))
+    }
+
+    /// Signs in with the address and the letter's 6-digit code.
+    public func signInWithEmailCode(email: String, code: String) async -> AuthFailure? {
+        await verifyEmailLink(
+            .init(value2: .init(code: EmailLink.code(code) ?? code, email: Self.trimmed(email))))
+    }
+
+    private func verifyEmailLink(
+        _ body: Operations.AuthVerifyEmailLink.Input.Body.JsonPayload
+    ) async -> AuthFailure? {
+        await perform {
+            let answer = try await self.client.authVerifyEmailLink(body: .json(body)).ok.body.json
+            try await self.startSession(
+                accessToken: answer.accessToken, refreshToken: answer.refreshToken, next: answer.next)
+        }
+    }
+
+    /// Registers, then signs in with the same credentials; the server sends the confirmation letter.
+    /// [language] (`ru` or `en`) picks the letter's language.
+    public func register(
+        name: String, email: String, password: String, confirmPassword: String, language: String
+    ) async -> AuthFailure? {
+        let registered = await perform {
+            _ = try await self.client.authRegister(
+                headers: .init(acceptLanguage: language),
+                body: .json(
+                    .init(
+                        confirmPassword: confirmPassword,
+                        email: Self.trimmed(email),
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        password: password))
+            ).created
+        }
+        if let registered { return registered }
+        return await signIn(email: email, password: password)
+    }
+
+    /// Confirms the address with the token from the letter, or the whole link pasted from it.
+    public func confirmEmail(_ tokenOrLink: String) async -> AuthFailure? {
+        await perform {
+            _ = try await self.client.authConfirmEmailVerification(
+                body: .json(.init(token: Self.verificationToken(tokenOrLink)))
+            ).ok
+            if self.tokens.tokens != nil { await self.refreshProfile() }
+        }
+    }
+
+    public func resendConfirmation() async -> AuthFailure? {
+        await perform {
+            _ = try await self.client.authResendEmailVerification().accepted
+        }
+    }
+
+    /// Reloads the profile; offline or failing, the one shown stays.
+    public func refreshProfile() async {
+        guard tokens.tokens != nil else { return }
+        guard let me = try? await client.authMe().ok.body.json else { return }
+        // Signed out while the request was out: do not bring the session back.
+        guard tokens.tokens != nil else { return }
+        state = .signedIn(
+            CurrentUser(id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified))
+    }
+
+    /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
+    /// then locally. Offline, the local session still ends; the server one expires with its token.
+    public func signOut() async {
+        if let refreshToken = tokens.tokens?.refreshToken {
+            _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
+        }
+        tokens.save(nil)
+        state = .signedOut
+    }
+
+    /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
+    public func sessionEnded() {
+        state = .signedOut
+    }
+
+    private func startSession(accessToken: String, refreshToken: String?, next: String? = nil) async throws {
+        // A native client always gets the refresh token in the body (X-Client, UL-492).
+        guard let refreshToken else { throw APIError(status: 502, code: "app.refresh_token_missing") }
+        tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
+        incomingLinkToken = nil
+        destination = next.map { AppDestination(next: $0) }
+        state = .signedIn(nil)
+        await refreshProfile()
+    }
+
+    private func perform(_ action: @MainActor () async throws -> Void) async -> AuthFailure? {
+        do {
+            try await action()
+            return nil
+        } catch {
+            return AuthFailure(error)
+        }
+    }
+
+    private static func trimmed(_ email: String) -> String {
+        email.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The token of a pasted confirmation link (`…/verify-email#<token>`, or the older `?token=`),
+    /// or the text itself when it is a bare token.
+    public nonisolated static func verificationToken(_ tokenOrLink: String) -> String {
+        let text = tokenOrLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: text), components.scheme != nil else { return text }
+        if let fragment = components.fragment, !fragment.isEmpty { return fragment }
+        if let token = components.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty {
+            return token
+        }
+        return text
+    }
+}

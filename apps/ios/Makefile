@@ -35,10 +35,21 @@ IOS_PROJECT_DIR ?= $(IOS_MIRROR_ROOT)/apps/ios
 endif
 IOS_PROJECT := $(IOS_PROJECT_DIR)/App.xcodeproj
 
-# Simulator builds are ad-hoc signed (identity "-"): no Apple developer account is needed.
-IOS_XCODEBUILD = xcodebuild -project "$(IOS_PROJECT)" -scheme App -derivedDataPath "$(IOS_DERIVED)" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES
+# ---- environment -------------------------------------------------------------------------------
+# One Xcode configuration per environment (UL-498, Config/*.xcconfig): Debug = dev (the api on this
+# Mac), Staging, Release = prod. `make run CONFIGURATION=Staging APP_DOMAIN=example.com`.
+CONFIGURATION ?= Debug
+# The product domain staging and prod talk to. Never committed (docs/server-setup.md): pass it here
+# or put `APP_DOMAIN = …` into the git-ignored Config/Local.xcconfig.
+APP_DOMAIN ?=
+# The simulator `make run` uses: a name or UDID. Empty: the booted one, else the newest iPhone.
+IOS_SIMULATOR ?=
 
-.PHONY: build test project product-config clean
+# Simulator builds are ad-hoc signed (identity "-"): no Apple developer account is needed.
+IOS_XCODEBUILD = xcodebuild -project "$(IOS_PROJECT)" -scheme App -derivedDataPath "$(IOS_DERIVED)" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES $(if $(APP_DOMAIN),APP_DOMAIN="$(APP_DOMAIN)")
+IOS_APP = $(IOS_DERIVED)/Build/Products/$(CONFIGURATION)-iphonesimulator/App.app
+
+.PHONY: build run test project product-config clean
 
 # The product name and slug from packages/config/product.ts, as build settings (escaping and
 # rules in the script).
@@ -56,12 +67,20 @@ project: product-config
 	fi
 	cd "$(IOS_PROJECT_DIR)" && xcodegen generate --quiet
 
-# Debug build for the simulator. No simulator has to exist or boot.
+# Build for the simulator (Debug unless CONFIGURATION says otherwise). No simulator has to exist
+# or boot. Then check that only Debug carries the ATS exception (scripts/check-ats.sh).
 build: project
-	$(IOS_XCODEBUILD) build -configuration Debug -destination "generic/platform=iOS Simulator"
+	$(IOS_XCODEBUILD) build -configuration "$(CONFIGURATION)" -destination "generic/platform=iOS Simulator"
+	@sh scripts/check-ats.sh "$(IOS_APP)" "$(CONFIGURATION)"
 
-# Tests of the generated API client package (decodes packages/contracts/fixtures), on the Mac.
+# One command from a clean checkout to the app on screen: build, boot a simulator, install, launch.
+run: build
+	@sh scripts/run-simulator.sh "$(IOS_APP)" "$(IOS_SIMULATOR)"
+
+# Package tests on the Mac, no simulator: the app logic (AppCore) and the generated API client
+# (decodes packages/contracts/fixtures).
 test:
+	swift test --package-path Packages/AppCore
 	swift test --package-path Packages/APIClient
 
 clean:

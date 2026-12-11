@@ -1,0 +1,10 @@
+// Release configuration: the store app, against https://app.<APP_DOMAIN>.
+#include "Base.xcconfig"
+
+APP_ENVIRONMENT = prod
+APP_BUNDLE_ID = app.$(APP_SLUG)
+
+// Universal Links (UL-501): the sign-in letter's link opens the app. The host serves
+// /.well-known/apple-app-site-association (UL-494). Signing needs a profile with Associated Domains.
+APP_LINK_HOST = app.$(APP_DOMAIN)
+CODE_SIGN_ENTITLEMENTS = App/App.entitlements

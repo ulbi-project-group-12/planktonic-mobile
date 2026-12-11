@@ -8,7 +8,7 @@ import PackageDescription
 // swift-collections is transitive (swift-openapi-urlsession) and pinned here for that rule.
 let package = Package(
     name: "APIClient",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
         .library(name: "APIClient", type: .static, targets: ["APIClient"]),
     ],

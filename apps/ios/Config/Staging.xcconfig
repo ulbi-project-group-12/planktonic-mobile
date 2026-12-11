@@ -1,0 +1,11 @@
+// Staging configuration: an optimized build against https://staging.<APP_DOMAIN>, installed next to
+// the store app under its own bundle id.
+#include "Base.xcconfig"
+
+APP_ENVIRONMENT = staging
+APP_BUNDLE_ID = app.$(APP_SLUG).staging
+
+// Universal Links (UL-501): the sign-in letter's link opens the app. The host serves
+// /.well-known/apple-app-site-association (UL-494). Signing needs a profile with Associated Domains.
+APP_LINK_HOST = staging.$(APP_DOMAIN)
+CODE_SIGN_ENTITLEMENTS = App/App.entitlements

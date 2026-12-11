@@ -11,11 +11,18 @@ import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLink409Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
+import app.mobile.api.models.AuthCompleteGithubNative200Response
+import app.mobile.api.models.AuthCompleteGithubNative400Response
+import app.mobile.api.models.AuthCompleteGithubNative403Response
+import app.mobile.api.models.AuthCompleteGithubNative502Response
+import app.mobile.api.models.AuthCompleteGithubNativeRequest
 import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubComplete400Response
 import app.mobile.api.models.AuthGithubComplete429Response
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthStartGithubLink200Response
+import app.mobile.api.models.AuthStartGithubNative200Response
+import app.mobile.api.models.AuthStartGithubNativeRequest
 
 interface GithubApi {
     /**
@@ -34,6 +41,25 @@ interface GithubApi {
      */
     @POST("api/auth/github/link/complete")
     suspend fun authCompleteGithubLink(@Body authCompleteGithubLinkRequest: AuthCompleteGithubLinkRequest): AuthCompleteGithubLink200Response
+
+    /**
+     * POST api/auth/github/native/complete
+     * Finish sign-in with GitHub in a native app
+     * Exchanges the code of GitHub&#39;s redirect with the app&#39;s PKCE verifier and starts a native session: both tokens in the body, no cookie. Needs &#x60;X-Client: ios|android&#x60;; the web keeps the redirect flow.
+     * Responses:
+     *  - 200: A native session
+     *  - 400: Unknown, spent or expired state, a verifier that does not match, a request without a native X-Client, or a body that fails the contract
+     *  - 401: The account is no longer active
+     *  - 403: This GitHub account cannot sign in here
+     *  - 429: Too many attempts from this client
+     *  - 502: GitHub refused the code or did not answer
+     *  - 503: Sign-in with GitHub is unavailable
+     *
+     * @param authCompleteGithubNativeRequest 
+     * @return [AuthCompleteGithubNative200Response]
+     */
+    @POST("api/auth/github/native/complete")
+    suspend fun authCompleteGithubNative(@Body authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest): AuthCompleteGithubNative200Response
 
     /**
      * GET api/auth/github/callback
@@ -90,5 +116,21 @@ interface GithubApi {
      */
     @POST("api/auth/github/link")
     suspend fun authStartGithubLink(): AuthStartGithubLink200Response
+
+    /**
+     * POST api/auth/github/native/start
+     * Start sign-in with GitHub from a native app
+     * Stores the app&#39;s PKCE S256 challenge under a new state and returns the GitHub authorization address for the native redirect (UL-495). The app opens it in ASWebAuthenticationSession or a Custom Tab.
+     * Responses:
+     *  - 200: The authorization address and its state
+     *  - 400: A body that fails the contract
+     *  - 429: Too many attempts from this client
+     *  - 503: Sign-in with GitHub is unavailable
+     *
+     * @param authStartGithubNativeRequest 
+     * @return [AuthStartGithubNative200Response]
+     */
+    @POST("api/auth/github/native/start")
+    suspend fun authStartGithubNative(@Body authStartGithubNativeRequest: AuthStartGithubNativeRequest): AuthStartGithubNative200Response
 
 }

@@ -3,15 +3,25 @@
 # The product name and slug come from packages/config/product.ts (name-guard, D-35): `make` writes
 # them into the git-ignored Config/Product.xcconfig as APP_DISPLAY_NAME and APP_SLUG, so this file
 # never spells the name and a rename stays a one-file change.
+#
+# Three configurations, one per environment (UL-498): Debug is dev (the local api), Staging and
+# Release are staging and prod. Their settings live in Config/{Dev,Staging,Prod}.xcconfig.
 name: App
 options:
   bundleIdPrefix: app.mobile
+  # Lead decision 2026-12-09: iOS 18 (iPhone XS/XR and newer). Packages/*/Package.swift match it.
   deploymentTarget:
-    iOS: '17.0'
+    iOS: '18.0'
+  developmentLanguage: en
   generateEmptyDirectories: true
+configs:
+  Debug: debug
+  Staging: release
+  Release: release
 configFiles:
-  Debug: Config/Product.xcconfig
-  Release: Config/Product.xcconfig
+  Debug: Config/Dev.xcconfig
+  Staging: Config/Staging.xcconfig
+  Release: Config/Prod.xcconfig
 settings:
   base:
     SWIFT_VERSION: '6.0'
@@ -19,26 +29,45 @@ settings:
     MARKETING_VERSION: '0.1.0'
     CURRENT_PROJECT_VERSION: '1'
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+packages:
+  AppCore:
+    path: Packages/AppCore
 targets:
   App:
     type: application
     platform: iOS
     sources:
-      - App
+      - path: App
+        # The Info.plist files are build settings, never resources (INFOPLIST_FILE below).
+        excludes:
+          - 'Info*.plist'
+    dependencies:
+      - package: AppCore
     settings:
+      # Set here, not in Config/*.xcconfig: XcodeGen finds App/Info.plist and writes it into the
+      # target's settings, which beat the xcconfig. Merged into the generated Info.plist: the
+      # environment keys and the localizations. Debug adds the ATS exception for the local api
+      # (App/Info-Dev.plist); Staging and Release have none (scripts/check-ats.sh).
+      configs:
+        Debug:
+          INFOPLIST_FILE: App/Info-Dev.plist
       base:
+        INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: YES
-        # The real app icon arrives with the store assets; until then no AppIcon set is required.
-        ASSETCATALOG_COMPILER_APPICON_NAME: ''
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_CFBundleDisplayName: $(APP_DISPLAY_NAME)
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        TARGETED_DEVICE_FAMILY: '1'
-        PRODUCT_BUNDLE_IDENTIFIER: app.$(APP_SLUG)
-      configs:
-        Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: app.$(APP_SLUG).dev
+        # iPhone and iPad (UL-535). The iPad has every orientation, so Split View and Slide Over work.
+        TARGETED_DEVICE_FAMILY: '1,2'
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # app.<slug>.dev, app.<slug>.staging, app.<slug>: the three install side by side.
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
 schemes:
   App:
     build:

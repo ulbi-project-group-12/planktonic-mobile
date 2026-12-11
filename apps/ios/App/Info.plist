@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged with the generated Info.plist (GENERATE_INFOPLIST_FILE). These keys have no
+	     INFOPLIST_KEY_ setting; the values come from Config/*.xcconfig. Staging and Release use this
+	     file; Debug uses Info-Dev.plist, this file plus the dev-only ATS exception
+	     (scripts/check-ats.sh keeps the two in step). -->
+	<key>AppEnvironment</key>
+	<string>$(APP_ENVIRONMENT)</string>
+	<key>AppDomain</key>
+	<string>$(APP_DOMAIN)</string>
+	<key>APIBaseURL</key>
+	<string>$(API_BASE_URL)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ru</string>
+	</array>
+</dict>
+</plist>

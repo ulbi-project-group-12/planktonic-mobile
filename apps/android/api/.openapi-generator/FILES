@@ -65,6 +65,12 @@ src/main/kotlin/app/mobile/api/models/AppUpdateRequiredResponse.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400Response.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400ResponseAnyOf.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative403Response.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative502Response.kt
+src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNativeRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthConfirmEmailVerification200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonation200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonationRequest.kt
@@ -101,6 +107,8 @@ src/main/kotlin/app/mobile/api/models/AuthRevokeSession400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRevokeSession400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthRevokeSession404Response.kt
 src/main/kotlin/app/mobile/api/models/AuthStartGithubLink200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthStartGithubNative200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthStartGithubNativeRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorDisableRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorLoginRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirm200Response.kt

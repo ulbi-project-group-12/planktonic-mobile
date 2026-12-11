@@ -1,0 +1,454 @@
+import AppCore
+import SwiftUI
+
+/// Signed in (UL-535): the navigation shell every screen from UL-504 on stands in. A compact
+/// width (iPhone, or a narrow Split View window on iPad) gets tabs; a regular width gets three
+/// columns. The choice follows `horizontalSizeClass`, not the device, and both layouts draw one
+/// `AppNavigation`, so rotating or resizing keeps the open section and channel.
+///
+/// It also loads the workspaces (UL-503), answers an invitation, and follows a sign-in's return
+/// address (`next`, UL-501).
+struct MainShell: View {
+    let configuration: AppConfiguration
+    let session: SessionStore
+    let workspaces: WorkspaceStore
+    let directory: ChannelDirectory
+    let user: CurrentUser?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var navigation = AppNavigation()
+    @State private var showsCreate = false
+
+    /// Three columns need room both ways: a large iPhone in landscape is regular wide but compact
+    /// tall, and keeps its tabs.
+    private var columns: Bool { sizeClass == .regular && verticalSizeClass == .regular }
+
+    var body: some View {
+        // A real container, not a Group: the modifiers below must stay on this view, so a layout
+        // switch neither reruns `.task` nor dismisses an open sheet.
+        ZStack {
+            if columns {
+                SplitShell(
+                    configuration: configuration, session: session, workspaces: workspaces,
+                    directory: directory, user: user, navigation: navigation
+                ) { showsCreate = true }
+            } else {
+                TabShell(
+                    configuration: configuration, session: session, workspaces: workspaces,
+                    directory: directory, user: user, navigation: navigation
+                ) { showsCreate = true }
+            }
+        }
+        // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
+        .focusedSceneValue(\.appNavigation, navigation)
+        .task {
+            await session.refreshProfile()
+            await workspaces.load()
+            await openDestination()
+        }
+        // The channels of the current workspace; a switch reloads them.
+        .task(id: workspaces.currentSlug) {
+            if let slug = workspaces.currentSlug {
+                await directory.load(workspace: slug)
+            } else {
+                directory.reset()
+            }
+        }
+        // Back in the foreground: the lists may have changed meanwhile (realtime is UL-506).
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, let slug = workspaces.currentSlug else { return }
+            Task { await directory.load(workspace: slug) }
+        }
+        .onChange(of: workspaces.currentSlug, initial: true) { old, new in
+            navigation.canCompose = new != nil
+            // Another workspace, not the first settling of the list at launch.
+            if old != nil, old != new { navigation.workspaceChanged() }
+        }
+        .sheet(isPresented: $showsCreate) {
+            CreateWorkspaceSheet(workspaces: workspaces)
+        }
+        .sheet(item: Bindable(workspaces).pendingInvite) { invite in
+            InviteSheet(workspaces: workspaces, invite: invite)
+        }
+        .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
+            ChannelSwitcherSheet(directory: directory, navigation: navigation)
+        }
+    }
+
+    /// Where the sign-in asked to go (an emailed link with `next`, UL-501).
+    private func openDestination() async {
+        switch session.consumeDestination() {
+        case .invite(let token)?:
+            workspaces.pendingInvite = PendingInvite(token: token)
+        case .workspace(let slug)?:
+            await workspaces.select(slug)
+        case .channelInvite?, .home?, nil:
+            // Channel invitations need the channels (UL-504).
+            break
+        }
+    }
+}
+
+/// iPhone: Chats · Tasks · Search · Profile. Chats is a stack: the channel list, then a channel.
+private struct TabShell: View {
+    let configuration: AppConfiguration
+    let session: SessionStore
+    let workspaces: WorkspaceStore
+    let directory: ChannelDirectory
+    let user: CurrentUser?
+    let navigation: AppNavigation
+    let onCreateWorkspace: () -> Void
+
+    var body: some View {
+        @Bindable var navigation = navigation
+        TabView(selection: $navigation.section) {
+            Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: AppSection.chats) {
+                NavigationStack(path: $navigation.chatsPath) {
+                    ChannelListColumn(
+                        workspaces: workspaces, directory: directory, navigation: navigation, showsWorkspaceSwitcher: true,
+                        onCreateWorkspace: onCreateWorkspace
+                    )
+                    .navigationDestination(for: String.self) { channelID in
+                        ChannelFeedView(directory: directory, channelID: channelID, user: user)
+                    }
+                }
+            }
+            Tab("Tasks", systemImage: "checklist", value: AppSection.tasks) {
+                NavigationStack { SectionPlaceholder(section: .tasks) }
+            }
+            Tab(value: AppSection.search, role: .search) {
+                NavigationStack { SectionPlaceholder(section: .search) }
+            }
+            Tab("Profile", systemImage: "person.crop.circle", value: AppSection.profile) {
+                ProfileView(configuration: configuration, session: session, user: user)
+            }
+        }
+        .modifier(MinimizeTabBarOnScroll())
+    }
+}
+
+/// iPad, regular width: sidebar (workspace and sections) → the section's list (channels by
+/// project and direct messages, for Chats) → the channel.
+private struct SplitShell: View {
+    let configuration: AppConfiguration
+    let session: SessionStore
+    let workspaces: WorkspaceStore
+    let directory: ChannelDirectory
+    let user: CurrentUser?
+    let navigation: AppNavigation
+    let onCreateWorkspace: () -> Void
+
+    var body: some View {
+        @Bindable var navigation = navigation
+        NavigationSplitView {
+            List(selection: $navigation.sidebarSelection) {
+                Section {
+                    ForEach(AppSection.allCases, id: \.self) { section in
+                        NavigationLink(value: section) {
+                            Label(section.title, systemImage: section.systemImage)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(workspaces.current?.name ?? "")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    WorkspaceSwitcher(workspaces: workspaces, onCreate: onCreateWorkspace)
+                }
+            }
+        } content: {
+            switch navigation.section {
+            case .chats:
+                // The switcher is in the sidebar here.
+                ChannelListColumn(
+                    workspaces: workspaces, directory: directory, navigation: navigation, showsWorkspaceSwitcher: false,
+                    onCreateWorkspace: onCreateWorkspace)
+            case .tasks, .search:
+                SectionPlaceholder(section: navigation.section)
+            case .profile:
+                ProfileView(configuration: configuration, session: session, user: user)
+            }
+        } detail: {
+            if navigation.section == .chats {
+                if let channelID = navigation.channelID {
+                    ChannelFeedView(directory: directory, channelID: channelID, user: user)
+                } else {
+                    ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
+                }
+            } else {
+                // Tasks, search and profile use two columns for now.
+                Color.clear
+            }
+        }
+    }
+}
+
+/// The channels of the current workspace by project, then its direct messages and groups
+/// (UL-504). A row opens the channel: pushed on iPhone, in the detail column on iPad.
+private struct ChannelListColumn: View {
+    let workspaces: WorkspaceStore
+    let directory: ChannelDirectory
+    let navigation: AppNavigation
+    /// Not from the size class: a split view reports its columns as compact.
+    let showsWorkspaceSwitcher: Bool
+    let onCreateWorkspace: () -> Void
+
+    var body: some View {
+        @Bindable var navigation = navigation
+        // Selection drives the detail column on iPad. On iPhone the rows push onto the stack and a
+        // selection binding would write the same state a second time.
+        List(selection: showsWorkspaceSwitcher ? .constant(nil) : $navigation.channelID) {
+            if workspaces.current == nil {
+                WorkspaceSummary(workspaces: workspaces, onCreate: onCreateWorkspace)
+                    .listRowBackground(Color.clear)
+            } else {
+                if directory.loadFailure != nil, directory.isEmpty {
+                    WorkspaceFailureText(failure: directory.loadFailure)
+                }
+                ForEach(directory.projects) { project in
+                    Section(project.name) {
+                        ForEach(project.channels) { channel in
+                            ChannelRow(
+                                title: channel.name,
+                                systemImage: channel.access == .private ? "lock" : "number",
+                                unreadCount: channel.unreadCount, id: channel.id)
+                        }
+                        if project.channels.isEmpty {
+                            Text("No channels yet.").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if !directory.conversations.isEmpty {
+                    Section("Direct messages") {
+                        ForEach(directory.conversations) { conversation in
+                            ChannelRow(
+                                title: conversation.title.isEmpty
+                                    ? String(localized: "Only you are left") : conversation.title,
+                                systemImage: conversation.isGroup ? "person.2" : "person",
+                                unreadCount: conversation.unreadCount, id: conversation.id,
+                                dimmed: !conversation.active)
+                        }
+                    }
+                }
+                if directory.loadedSlug != workspaces.currentSlug {
+                    if directory.loadFailure == nil {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                } else if directory.projects.isEmpty, directory.conversations.isEmpty {
+                    Text("No channels yet.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(workspaces.current?.name ?? String(localized: "Chats"))
+        .refreshable {
+            await workspaces.load()
+            if let slug = workspaces.currentSlug { await directory.load(workspace: slug) }
+        }
+        .toolbar {
+            if showsWorkspaceSwitcher {
+                ToolbarItem(placement: .topBarLeading) {
+                    WorkspaceSwitcher(workspaces: workspaces, onCreate: onCreateWorkspace)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    navigation.requestCompose()
+                } label: {
+                    Label("New message", systemImage: "square.and.pencil")
+                }
+                .disabled(!navigation.canCompose)
+            }
+        }
+    }
+}
+
+/// One channel or conversation. The badge appears once the server counts unread messages.
+private struct ChannelRow: View {
+    let title: String
+    let systemImage: String
+    let unreadCount: Int?
+    let id: String
+    var dimmed = false
+
+    var body: some View {
+        NavigationLink(value: id) {
+            Label {
+                Text(verbatim: title)
+            } icon: {
+                Image(systemName: systemImage)
+            }
+            .foregroundStyle(dimmed ? .secondary : .primary)
+        }
+        .badge(unreadCount ?? 0)
+        .hoverEffect(.highlight)
+    }
+}
+
+private struct SectionPlaceholder: View {
+    let section: AppSection
+
+    var body: some View {
+        ContentUnavailableView(section.comingSoon, systemImage: section.systemImage)
+            .navigationTitle(section.title)
+    }
+}
+
+/// ⌘K: find a channel or conversation of the current workspace by name and open it.
+private struct ChannelSwitcherSheet: View {
+    let directory: ChannelDirectory
+    let navigation: AppNavigation
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private struct Entry: Identifiable {
+        let id: String
+        let title: String
+        let systemImage: String
+    }
+
+    private var entries: [Entry] {
+        let channels = directory.projects.flatMap { project in
+            project.channels.map {
+                Entry(id: $0.id, title: $0.name, systemImage: $0.access == .private ? "lock" : "number")
+            }
+        }
+        let conversations = directory.conversations.map {
+            Entry(id: $0.id, title: $0.title, systemImage: $0.isGroup ? "person.2" : "person")
+        }
+        let all = channels + conversations
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return all }
+        return all.filter { $0.title.localizedStandardContains(needle) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(entries) { entry in
+                Button {
+                    navigation.open(channel: entry.id)
+                    dismiss()
+                } label: {
+                    Label {
+                        Text(verbatim: entry.title)
+                    } icon: {
+                        Image(systemName: entry.systemImage)
+                    }
+                }
+            }
+            .overlay {
+                if entries.isEmpty {
+                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        ContentUnavailableView("No channels yet.", systemImage: "number")
+                    } else {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+            }
+            .navigationTitle("Go to channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+extension FocusedValues {
+    /// The navigation of the focused window, for its menu commands.
+    @Entry var appNavigation: AppNavigation?
+}
+
+/// Hardware keyboard commands (UL-535): ⌘N writes a new message, ⌘K jumps to a channel. They
+/// take the place of File › New Window: ⌘N is the messenger's own, as in Mail and Slack. As
+/// menu commands they show in the iPad menu bar and in the list that holding ⌘ brings up.
+struct NavigationCommands: Commands {
+    @FocusedValue(\.appNavigation) private var navigation
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New message") { navigation?.requestCompose() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(navigation?.canCompose != true)
+            Button("Go to channel") { navigation?.showsChannelSwitcher = true }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(navigation == nil)
+        }
+    }
+}
+
+/// iOS 26: the tab bar shrinks while a list scrolls down (Liquid Glass).
+private struct MinimizeTabBarOnScroll: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+    }
+}
+
+extension AppSection {
+    var title: LocalizedStringKey {
+        switch self {
+        case .chats: "Chats"
+        case .tasks: "Tasks"
+        case .search: "Search"
+        case .profile: "Profile"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .chats: "bubble.left.and.bubble.right"
+        case .tasks: "checklist"
+        case .search: "magnifyingglass"
+        case .profile: "person.crop.circle"
+        }
+    }
+
+    var comingSoon: LocalizedStringKey {
+        switch self {
+        case .chats: "Channels are coming soon."
+        case .tasks: "Tasks are coming soon."
+        case .search: "Search is coming soon."
+        case .profile: "Profile"
+        }
+    }
+}
+
+extension AppConfiguration {
+    /// Previews only: a dev build against the local api.
+    static var preview: AppConfiguration {
+        AppConfiguration(
+            environment: .dev,
+            apiBaseURL: URL(string: "http://localhost:3001")!,
+            appVersion: AppVersion(major: 0, minor: 1, patch: 0))
+    }
+}
+
+/// Both size classes, as the ticket asks: compact (iPhone) and regular (iPad).
+private struct MainShellPreview: View {
+    var body: some View {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a", refreshToken: "r"))
+        let client = APIFactory.authenticatedClient(
+            configuration: .preview, tokens: tokens, onSessionEnded: {}, onUpdateRequired: { _ in })
+        MainShell(
+            configuration: .preview,
+            session: SessionStore(client: client, tokens: tokens),
+            workspaces: WorkspaceStore(client: client, defaults: UserDefaults(suiteName: "preview")!),
+            directory: ChannelDirectory(client: client),
+            user: CurrentUser(id: "1", email: "ada@example.com", name: "Ada", emailVerified: true))
+    }
+}
+
+#Preview("iPhone", traits: .portrait) {
+    MainShellPreview().environment(\.horizontalSizeClass, .compact)
+}
+
+#Preview("iPad", traits: .landscapeLeft) {
+    MainShellPreview().environment(\.horizontalSizeClass, .regular)
+}

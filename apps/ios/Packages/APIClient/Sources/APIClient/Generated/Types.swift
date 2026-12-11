@@ -103,6 +103,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/github/link/complete`.
     /// - Remark: Generated from `#/paths//api/auth/github/link/complete/post(Auth_completeGithubLink)`.
     func authCompleteGithubLink(_ input: Operations.AuthCompleteGithubLink.Input) async throws -> Operations.AuthCompleteGithubLink.Output
+    /// Finish sign-in with GitHub in a native app
+    ///
+    /// Exchanges the code of GitHub's redirect with the app's PKCE verifier and starts a native session: both tokens in the body, no cookie. Needs `X-Client: ios|android`; the web keeps the redirect flow.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/complete`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/complete/post(Auth_completeGithubNative)`.
+    func authCompleteGithubNative(_ input: Operations.AuthCompleteGithubNative.Input) async throws -> Operations.AuthCompleteGithubNative.Output
+    /// Start sign-in with GitHub from a native app
+    ///
+    /// Stores the app's PKCE S256 challenge under a new state and returns the GitHub authorization address for the native redirect (UL-495). The app opens it in ASWebAuthenticationSession or a Custom Tab.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/start`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/start/post(Auth_startGithubNative)`.
+    func authStartGithubNative(_ input: Operations.AuthStartGithubNative.Input) async throws -> Operations.AuthStartGithubNative.Output
     /// The current impersonation session
     ///
     /// - Remark: HTTP `GET /api/auth/impersonation`.
@@ -709,6 +723,36 @@ extension APIProtocol {
         body: Operations.AuthCompleteGithubLink.Input.Body
     ) async throws -> Operations.AuthCompleteGithubLink.Output {
         try await authCompleteGithubLink(Operations.AuthCompleteGithubLink.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish sign-in with GitHub in a native app
+    ///
+    /// Exchanges the code of GitHub's redirect with the app's PKCE verifier and starts a native session: both tokens in the body, no cookie. Needs `X-Client: ios|android`; the web keeps the redirect flow.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/complete`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/complete/post(Auth_completeGithubNative)`.
+    public func authCompleteGithubNative(
+        headers: Operations.AuthCompleteGithubNative.Input.Headers = .init(),
+        body: Operations.AuthCompleteGithubNative.Input.Body
+    ) async throws -> Operations.AuthCompleteGithubNative.Output {
+        try await authCompleteGithubNative(Operations.AuthCompleteGithubNative.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Start sign-in with GitHub from a native app
+    ///
+    /// Stores the app's PKCE S256 challenge under a new state and returns the GitHub authorization address for the native redirect (UL-495). The app opens it in ASWebAuthenticationSession or a Custom Tab.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/start`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/start/post(Auth_startGithubNative)`.
+    public func authStartGithubNative(
+        headers: Operations.AuthStartGithubNative.Input.Headers = .init(),
+        body: Operations.AuthStartGithubNative.Input.Body
+    ) async throws -> Operations.AuthStartGithubNative.Output {
+        try await authStartGithubNative(Operations.AuthStartGithubNative.Input(
             headers: headers,
             body: body
         ))

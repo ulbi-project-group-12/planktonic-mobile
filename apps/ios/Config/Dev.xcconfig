@@ -1,0 +1,7 @@
+// Debug configuration: the api from `pnpm dev` on this Mac (API_PORT 3001), which the simulator
+// reaches at localhost. Override at launch: SIMCTL_CHILD_API_BASE_URL=http://host:port make run.
+#include "Base.xcconfig"
+
+APP_ENVIRONMENT = dev
+API_BASE_URL = http:/$()/localhost:3001
+APP_BUNDLE_ID = app.$(APP_SLUG).dev

@@ -1,0 +1,84 @@
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+
+/// An error answer of the api, read once for every route: the status and the fields of the error
+/// body (packages/contracts/src/errors) that the app acts on.
+public struct APIError: Error, Equatable, Sendable {
+    public let status: Int
+    /// The body's `code`, e.g. `auth.email_taken`.
+    public let code: String?
+    /// `code` of the first validation issue of a 400, e.g. `auth.password_too_short`.
+    public let issueCode: String?
+    /// Seconds to wait after a 429.
+    public let retryAfterSeconds: Int?
+    /// The second-factor ticket of `auth.two_factor_required`.
+    public let twoFactorTicket: String?
+
+    public init(
+        status: Int, code: String? = nil, issueCode: String? = nil, retryAfterSeconds: Int? = nil,
+        twoFactorTicket: String? = nil
+    ) {
+        self.status = status
+        self.code = code
+        self.issueCode = issueCode
+        self.retryAfterSeconds = retryAfterSeconds
+        self.twoFactorTicket = twoFactorTicket
+    }
+
+    /// Reads [body] leniently: any JSON object, any missing field. A body that is not JSON keeps
+    /// only the status.
+    public init(status: Int, body: Data) {
+        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        let issues = json["issues"] as? [[String: Any]]
+        self.init(
+            status: status,
+            code: json["code"] as? String,
+            issueCode: issues?.first?["code"] as? String,
+            retryAfterSeconds: (json["retryAfterSeconds"] as? NSNumber)?.intValue,
+            twoFactorTicket: json["twoFactorTicket"] as? String)
+    }
+}
+
+/// Turns every error answer (400–599) into an `APIError` thrown to the caller, before the generated
+/// client decodes it. The generated schemas of error bodies are strict (a 401 of the login route
+/// only describes a wrong password), so a valid answer they do not describe, such as
+/// `auth.two_factor_required`, would otherwise fail as a decoding error. 426 passes through:
+/// `AppHeadersMiddleware` reads it.
+public struct APIErrorMiddleware: ClientMiddleware {
+    static let maxBodyBytes = 64 * 1024
+
+    public init() {}
+
+    public func intercept(
+        _ request: HTTPRequest,
+        body: HTTPBody?,
+        baseURL: URL,
+        operationID: String,
+        next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        let (response, responseBody) = try await next(request, body, baseURL)
+        let status = response.status.code
+        guard status >= 400, status != 426 else { return (response, responseBody) }
+        var data = Data()
+        if let responseBody {
+            data = (try? await Data(collecting: responseBody, upTo: Self.maxBodyBytes)) ?? Data()
+        }
+        throw APIError(status: status, body: data)
+    }
+}
+
+extension Error {
+    /// The api's error answer behind this error: thrown by `APIErrorMiddleware` and wrapped by the
+    /// generated client in a `ClientError`.
+    public var apiError: APIError? {
+        if let error = self as? APIError { return error }
+        return (self as? ClientError)?.underlyingError as? APIError
+    }
+
+    /// Whether the request never got an answer: no network, a timeout, the host unreachable.
+    public var isOffline: Bool {
+        let underlying = (self as? ClientError)?.underlyingError ?? self
+        return underlying is URLError
+    }
+}
