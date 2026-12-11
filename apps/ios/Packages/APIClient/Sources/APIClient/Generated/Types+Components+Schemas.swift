@@ -171,6 +171,7 @@ extension Components {
             case app_updateRequired = "app.update_required"
             case app_clientInvalid = "app.client_invalid"
             case app_versionInvalid = "app.version_invalid"
+            case push_notConfigured = "push.not_configured"
             case auth_unauthorized = "auth.unauthorized"
             case auth_invalidCredentials = "auth.invalid_credentials"
             case auth_tooManyLoginAttempts = "auth.too_many_login_attempts"
@@ -452,6 +453,134 @@ extension Components {
                     "minVersion",
                     "storeUrl"
                 ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PushConfigResponse`.
+        public struct PushConfigResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PushConfigResponse/publicKey`.
+            public var publicKey: Swift.String?
+            /// Creates a new `PushConfigResponse`.
+            ///
+            /// - Parameters:
+            ///   - publicKey:
+            public init(publicKey: Swift.String? = nil) {
+                self.publicKey = publicKey
+            }
+            public enum CodingKeys: String, CodingKey {
+                case publicKey
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.publicKey = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .publicKey
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "publicKey"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest`.
+        public struct PushSubscriptionRequest: Codable, Hashable, Sendable {
+            /// The push service URL from `PushSubscription.endpoint`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest/endpoint`.
+            public var endpoint: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest/keys`.
+            public struct KeysPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest/keys/auth`.
+                public var auth: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest/keys/p256dh`.
+                public var p256dh: Swift.String
+                /// Creates a new `KeysPayload`.
+                ///
+                /// - Parameters:
+                ///   - auth:
+                ///   - p256dh:
+                public init(
+                    auth: Swift.String,
+                    p256dh: Swift.String
+                ) {
+                    self.auth = auth
+                    self.p256dh = p256dh
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case auth
+                    case p256dh
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest/keys`.
+            public var keys: Components.Schemas.PushSubscriptionRequest.KeysPayload
+            /// Creates a new `PushSubscriptionRequest`.
+            ///
+            /// - Parameters:
+            ///   - endpoint: The push service URL from `PushSubscription.endpoint`.
+            ///   - keys:
+            public init(
+                endpoint: Swift.String,
+                keys: Components.Schemas.PushSubscriptionRequest.KeysPayload
+            ) {
+                self.endpoint = endpoint
+                self.keys = keys
+            }
+            public enum CodingKeys: String, CodingKey {
+                case endpoint
+                case keys
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PushTestResponse`.
+        public struct PushTestResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PushTestResponse/removed`.
+            public var removed: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/PushTestResponse/sent`.
+            public var sent: Swift.Int
+            /// Creates a new `PushTestResponse`.
+            ///
+            /// - Parameters:
+            ///   - removed:
+            ///   - sent:
+            public init(
+                removed: Swift.Int,
+                sent: Swift.Int
+            ) {
+                self.removed = removed
+                self.sent = sent
+            }
+            public enum CodingKeys: String, CodingKey {
+                case removed
+                case sent
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.removed = try container.decode(
+                    Swift.Int.self,
+                    forKey: .removed
+                )
+                self.sent = try container.decode(
+                    Swift.Int.self,
+                    forKey: .sent
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "removed",
+                    "sent"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PushUnsubscribeRequest`.
+        public struct PushUnsubscribeRequest: Codable, Hashable, Sendable {
+            /// The push service URL from `PushSubscription.endpoint`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PushUnsubscribeRequest/endpoint`.
+            public var endpoint: Swift.String
+            /// Creates a new `PushUnsubscribeRequest`.
+            ///
+            /// - Parameters:
+            ///   - endpoint: The push service URL from `PushSubscription.endpoint`.
+            public init(endpoint: Swift.String) {
+                self.endpoint = endpoint
+            }
+            public enum CodingKeys: String, CodingKey {
+                case endpoint
             }
         }
         /// A per-user rate limit refused the request; retry after `retryAfterMs`.

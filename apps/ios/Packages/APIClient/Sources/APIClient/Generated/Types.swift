@@ -309,6 +309,26 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/invites/{inviteId}/revoke`.
     /// - Remark: Generated from `#/paths//api/invites/{inviteId}/revoke/post(Invite_revoke)`.
     func inviteRevoke(_ input: Operations.InviteRevoke.Input) async throws -> Operations.InviteRevoke.Output
+    /// The VAPID public key browsers subscribe with
+    ///
+    /// - Remark: HTTP `GET /api/push/config`.
+    /// - Remark: Generated from `#/paths//api/push/config/get(Push_config)`.
+    func pushConfig(_ input: Operations.PushConfig.Input) async throws -> Operations.PushConfig.Output
+    /// Save this browser's push subscription
+    ///
+    /// - Remark: HTTP `PUT /api/push/subscriptions`.
+    /// - Remark: Generated from `#/paths//api/push/subscriptions/put(Push_subscribe)`.
+    func pushSubscribe(_ input: Operations.PushSubscribe.Input) async throws -> Operations.PushSubscribe.Output
+    /// Send a test notification to the user's subscribed browsers
+    ///
+    /// - Remark: HTTP `POST /api/push/test`.
+    /// - Remark: Generated from `#/paths//api/push/test/post(Push_test)`.
+    func pushTest(_ input: Operations.PushTest.Input) async throws -> Operations.PushTest.Output
+    /// Forget this browser's push subscription
+    ///
+    /// - Remark: HTTP `POST /api/push/unsubscribe`.
+    /// - Remark: Generated from `#/paths//api/push/unsubscribe/post(Push_unsubscribe)`.
+    func pushUnsubscribe(_ input: Operations.PushUnsubscribe.Input) async throws -> Operations.PushUnsubscribe.Output
     /// Update the current user profile
     ///
     /// - Remark: HTTP `PATCH /api/users/me`.
@@ -1263,6 +1283,46 @@ extension APIProtocol {
         try await inviteRevoke(Operations.InviteRevoke.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// The VAPID public key browsers subscribe with
+    ///
+    /// - Remark: HTTP `GET /api/push/config`.
+    /// - Remark: Generated from `#/paths//api/push/config/get(Push_config)`.
+    public func pushConfig(headers: Operations.PushConfig.Input.Headers = .init()) async throws -> Operations.PushConfig.Output {
+        try await pushConfig(Operations.PushConfig.Input(headers: headers))
+    }
+    /// Save this browser's push subscription
+    ///
+    /// - Remark: HTTP `PUT /api/push/subscriptions`.
+    /// - Remark: Generated from `#/paths//api/push/subscriptions/put(Push_subscribe)`.
+    public func pushSubscribe(
+        headers: Operations.PushSubscribe.Input.Headers = .init(),
+        body: Operations.PushSubscribe.Input.Body
+    ) async throws -> Operations.PushSubscribe.Output {
+        try await pushSubscribe(Operations.PushSubscribe.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Send a test notification to the user's subscribed browsers
+    ///
+    /// - Remark: HTTP `POST /api/push/test`.
+    /// - Remark: Generated from `#/paths//api/push/test/post(Push_test)`.
+    public func pushTest(headers: Operations.PushTest.Input.Headers = .init()) async throws -> Operations.PushTest.Output {
+        try await pushTest(Operations.PushTest.Input(headers: headers))
+    }
+    /// Forget this browser's push subscription
+    ///
+    /// - Remark: HTTP `POST /api/push/unsubscribe`.
+    /// - Remark: Generated from `#/paths//api/push/unsubscribe/post(Push_unsubscribe)`.
+    public func pushUnsubscribe(
+        headers: Operations.PushUnsubscribe.Input.Headers = .init(),
+        body: Operations.PushUnsubscribe.Input.Body
+    ) async throws -> Operations.PushUnsubscribe.Output {
+        try await pushUnsubscribe(Operations.PushUnsubscribe.Input(
+            headers: headers,
+            body: body
         ))
     }
     /// Update the current user profile

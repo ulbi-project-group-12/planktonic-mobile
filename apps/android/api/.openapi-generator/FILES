@@ -19,6 +19,7 @@ src/main/kotlin/app/mobile/api/apis/MeApi.kt
 src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
 src/main/kotlin/app/mobile/api/apis/PinsApi.kt
+src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
@@ -201,6 +202,11 @@ src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/ProjectGetByKey200Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectUpdateRequest.kt
+src/main/kotlin/app/mobile/api/models/PushConfigResponse.kt
+src/main/kotlin/app/mobile/api/models/PushSubscriptionRequest.kt
+src/main/kotlin/app/mobile/api/models/PushSubscriptionRequestKeys.kt
+src/main/kotlin/app/mobile/api/models/PushTestResponse.kt
+src/main/kotlin/app/mobile/api/models/PushUnsubscribeRequest.kt
 src/main/kotlin/app/mobile/api/models/RateLimitedResponse.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
