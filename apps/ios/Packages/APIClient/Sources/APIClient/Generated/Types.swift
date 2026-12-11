@@ -287,6 +287,12 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/channels/{channelId}/messages/{messageId}/forward`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/forward/post(Messages_forward)`.
     func messagesForward(_ input: Operations.MessagesForward.Input) async throws -> Operations.MessagesForward.Output
+    /// - Remark: HTTP `PUT /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)`.
+    func reactionsAdd(_ input: Operations.ReactionsAdd.Input) async throws -> Operations.ReactionsAdd.Output
+    /// - Remark: HTTP `DELETE /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)`.
+    func reactionsRemove(_ input: Operations.ReactionsRemove.Input) async throws -> Operations.ReactionsRemove.Output
     /// - Remark: HTTP `GET /api/channels/{channelId}/messages/{messageId}/replies`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/replies/get(Threads_list)`.
     func threadsList(_ input: Operations.ThreadsList.Input) async throws -> Operations.ThreadsList.Output
@@ -1247,6 +1253,28 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// - Remark: HTTP `PUT /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)`.
+    public func reactionsAdd(
+        path: Operations.ReactionsAdd.Input.Path,
+        headers: Operations.ReactionsAdd.Input.Headers = .init()
+    ) async throws -> Operations.ReactionsAdd.Output {
+        try await reactionsAdd(Operations.ReactionsAdd.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `DELETE /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)`.
+    public func reactionsRemove(
+        path: Operations.ReactionsRemove.Input.Path,
+        headers: Operations.ReactionsRemove.Input.Headers = .init()
+    ) async throws -> Operations.ReactionsRemove.Output {
+        try await reactionsRemove(Operations.ReactionsRemove.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// - Remark: HTTP `GET /api/channels/{channelId}/messages/{messageId}/replies`.

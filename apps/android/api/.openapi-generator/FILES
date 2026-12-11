@@ -23,6 +23,7 @@ src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
 src/main/kotlin/app/mobile/api/apis/PinsApi.kt
 src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
+src/main/kotlin/app/mobile/api/apis/ReactionsApi.kt
 src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
@@ -206,6 +207,7 @@ src/main/kotlin/app/mobile/api/models/MessagesList200Response.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerAttachmentsInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerForwarded.kt
+src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerReactionsInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerTasksInner.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200ResponseMessagesInnerThread.kt
 src/main/kotlin/app/mobile/api/models/MessagesUpdateRequest.kt
@@ -228,6 +230,7 @@ src/main/kotlin/app/mobile/api/models/PushSubscriptionRequestKeys.kt
 src/main/kotlin/app/mobile/api/models/PushTestResponse.kt
 src/main/kotlin/app/mobile/api/models/PushUnsubscribeRequest.kt
 src/main/kotlin/app/mobile/api/models/RateLimitedResponse.kt
+src/main/kotlin/app/mobile/api/models/ReactionsAdd200Response.kt
 src/main/kotlin/app/mobile/api/models/RegisterPushDeviceRequest.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageList200Response.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInner.kt

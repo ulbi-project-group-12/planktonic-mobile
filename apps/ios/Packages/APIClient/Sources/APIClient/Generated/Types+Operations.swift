@@ -28885,6 +28885,61 @@ public enum Operations {
                             public var forwarded: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ForwardedPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/id`.
                             public var id: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/ReactionsPayload`.
+                            public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/ReactionsPayload/count`.
+                                public var count: Swift.Int
+                                /// Exactly one emoji (RGI), skin tone included
+                                ///
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/ReactionsPayload/emoji`.
+                                public var emoji: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/ReactionsPayload/mine`.
+                                public var mine: Swift.Bool
+                                /// Creates a new `ReactionsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - count:
+                                ///   - emoji: Exactly one emoji (RGI), skin tone included
+                                ///   - mine:
+                                public init(
+                                    count: Swift.Int,
+                                    emoji: Swift.String,
+                                    mine: Swift.Bool
+                                ) {
+                                    self.count = count
+                                    self.emoji = emoji
+                                    self.mine = mine
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case count
+                                    case emoji
+                                    case mine
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.count = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .count
+                                    )
+                                    self.emoji = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .emoji
+                                    )
+                                    self.mine = try container.decode(
+                                        Swift.Bool.self,
+                                        forKey: .mine
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "count",
+                                        "emoji",
+                                        "mine"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/reactions`.
+                            public typealias ReactionsPayload = [Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ReactionsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/reactions`.
+                            public var reactions: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ReactionsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/seq`.
                             public var seq: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/TasksPayload`.
@@ -29025,6 +29080,7 @@ public enum Operations {
                             ///   - editedAt:
                             ///   - forwarded:
                             ///   - id:
+                            ///   - reactions:
                             ///   - seq:
                             ///   - tasks:
                             ///   - thread:
@@ -29041,6 +29097,7 @@ public enum Operations {
                                 editedAt: Foundation.Date? = nil,
                                 forwarded: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ForwardedPayload? = nil,
                                 id: Swift.String,
+                                reactions: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ReactionsPayload? = nil,
                                 seq: Swift.String,
                                 tasks: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.TasksPayload? = nil,
                                 thread: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ThreadPayload? = nil,
@@ -29057,6 +29114,7 @@ public enum Operations {
                                 self.editedAt = editedAt
                                 self.forwarded = forwarded
                                 self.id = id
+                                self.reactions = reactions
                                 self.seq = seq
                                 self.tasks = tasks
                                 self.thread = thread
@@ -29074,6 +29132,7 @@ public enum Operations {
                                 case editedAt
                                 case forwarded
                                 case id
+                                case reactions
                                 case seq
                                 case tasks
                                 case thread
@@ -29125,6 +29184,10 @@ public enum Operations {
                                     Swift.String.self,
                                     forKey: .id
                                 )
+                                self.reactions = try container.decodeIfPresent(
+                                    Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ReactionsPayload.self,
+                                    forKey: .reactions
+                                )
                                 self.seq = try container.decode(
                                     Swift.String.self,
                                     forKey: .seq
@@ -29153,6 +29216,7 @@ public enum Operations {
                                     "editedAt",
                                     "forwarded",
                                     "id",
+                                    "reactions",
                                     "seq",
                                     "tasks",
                                     "thread",
@@ -29889,6 +29953,61 @@ public enum Operations {
                         public var forwarded: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/id`.
                         public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.MessagesCreate.Output.Created.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/reactions`.
+                        public var reactions: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ReactionsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/seq`.
                         public var seq: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/TasksPayload`.
@@ -30029,6 +30148,7 @@ public enum Operations {
                         ///   - editedAt:
                         ///   - forwarded:
                         ///   - id:
+                        ///   - reactions:
                         ///   - seq:
                         ///   - tasks:
                         ///   - thread:
@@ -30045,6 +30165,7 @@ public enum Operations {
                             editedAt: Foundation.Date? = nil,
                             forwarded: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
+                            reactions: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ReactionsPayload? = nil,
                             seq: Swift.String,
                             tasks: Operations.MessagesCreate.Output.Created.Body.JsonPayload.TasksPayload? = nil,
                             thread: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ThreadPayload? = nil,
@@ -30061,6 +30182,7 @@ public enum Operations {
                             self.editedAt = editedAt
                             self.forwarded = forwarded
                             self.id = id
+                            self.reactions = reactions
                             self.seq = seq
                             self.tasks = tasks
                             self.thread = thread
@@ -30078,6 +30200,7 @@ public enum Operations {
                             case editedAt
                             case forwarded
                             case id
+                            case reactions
                             case seq
                             case tasks
                             case thread
@@ -30129,6 +30252,10 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .id
                             )
+                            self.reactions = try container.decodeIfPresent(
+                                Operations.MessagesCreate.Output.Created.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
                             self.seq = try container.decode(
                                 Swift.String.self,
                                 forKey: .seq
@@ -30157,6 +30284,7 @@ public enum Operations {
                                 "editedAt",
                                 "forwarded",
                                 "id",
+                                "reactions",
                                 "seq",
                                 "tasks",
                                 "thread",
@@ -31180,6 +31308,61 @@ public enum Operations {
                         public var forwarded: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/id`.
                         public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/reactions`.
+                        public var reactions: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ReactionsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/seq`.
                         public var seq: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/TasksPayload`.
@@ -31320,6 +31503,7 @@ public enum Operations {
                         ///   - editedAt:
                         ///   - forwarded:
                         ///   - id:
+                        ///   - reactions:
                         ///   - seq:
                         ///   - tasks:
                         ///   - thread:
@@ -31336,6 +31520,7 @@ public enum Operations {
                             editedAt: Foundation.Date? = nil,
                             forwarded: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
+                            reactions: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ReactionsPayload? = nil,
                             seq: Swift.String,
                             tasks: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.TasksPayload? = nil,
                             thread: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ThreadPayload? = nil,
@@ -31352,6 +31537,7 @@ public enum Operations {
                             self.editedAt = editedAt
                             self.forwarded = forwarded
                             self.id = id
+                            self.reactions = reactions
                             self.seq = seq
                             self.tasks = tasks
                             self.thread = thread
@@ -31369,6 +31555,7 @@ public enum Operations {
                             case editedAt
                             case forwarded
                             case id
+                            case reactions
                             case seq
                             case tasks
                             case thread
@@ -31420,6 +31607,10 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .id
                             )
+                            self.reactions = try container.decodeIfPresent(
+                                Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
                             self.seq = try container.decode(
                                 Swift.String.self,
                                 forKey: .seq
@@ -31448,6 +31639,7 @@ public enum Operations {
                                 "editedAt",
                                 "forwarded",
                                 "id",
+                                "reactions",
                                 "seq",
                                 "tasks",
                                 "thread",
@@ -32388,6 +32580,61 @@ public enum Operations {
                         public var forwarded: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/id`.
                         public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/reactions`.
+                        public var reactions: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ReactionsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/seq`.
                         public var seq: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/TasksPayload`.
@@ -32528,6 +32775,7 @@ public enum Operations {
                         ///   - editedAt:
                         ///   - forwarded:
                         ///   - id:
+                        ///   - reactions:
                         ///   - seq:
                         ///   - tasks:
                         ///   - thread:
@@ -32544,6 +32792,7 @@ public enum Operations {
                             editedAt: Foundation.Date? = nil,
                             forwarded: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
+                            reactions: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ReactionsPayload? = nil,
                             seq: Swift.String,
                             tasks: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.TasksPayload? = nil,
                             thread: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ThreadPayload? = nil,
@@ -32560,6 +32809,7 @@ public enum Operations {
                             self.editedAt = editedAt
                             self.forwarded = forwarded
                             self.id = id
+                            self.reactions = reactions
                             self.seq = seq
                             self.tasks = tasks
                             self.thread = thread
@@ -32577,6 +32827,7 @@ public enum Operations {
                             case editedAt
                             case forwarded
                             case id
+                            case reactions
                             case seq
                             case tasks
                             case thread
@@ -32628,6 +32879,10 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .id
                             )
+                            self.reactions = try container.decodeIfPresent(
+                                Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
                             self.seq = try container.decode(
                                 Swift.String.self,
                                 forKey: .seq
@@ -32656,6 +32911,7 @@ public enum Operations {
                                 "editedAt",
                                 "forwarded",
                                 "id",
+                                "reactions",
                                 "seq",
                                 "tasks",
                                 "thread",
@@ -33494,6 +33750,61 @@ public enum Operations {
                         public var forwarded: Operations.MessagesForward.Output.Created.Body.JsonPayload.ForwardedPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/id`.
                         public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.MessagesForward.Output.Created.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/reactions`.
+                        public var reactions: Operations.MessagesForward.Output.Created.Body.JsonPayload.ReactionsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/seq`.
                         public var seq: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/TasksPayload`.
@@ -33634,6 +33945,7 @@ public enum Operations {
                         ///   - editedAt:
                         ///   - forwarded:
                         ///   - id:
+                        ///   - reactions:
                         ///   - seq:
                         ///   - tasks:
                         ///   - thread:
@@ -33650,6 +33962,7 @@ public enum Operations {
                             editedAt: Foundation.Date? = nil,
                             forwarded: Operations.MessagesForward.Output.Created.Body.JsonPayload.ForwardedPayload? = nil,
                             id: Swift.String,
+                            reactions: Operations.MessagesForward.Output.Created.Body.JsonPayload.ReactionsPayload? = nil,
                             seq: Swift.String,
                             tasks: Operations.MessagesForward.Output.Created.Body.JsonPayload.TasksPayload? = nil,
                             thread: Operations.MessagesForward.Output.Created.Body.JsonPayload.ThreadPayload? = nil,
@@ -33666,6 +33979,7 @@ public enum Operations {
                             self.editedAt = editedAt
                             self.forwarded = forwarded
                             self.id = id
+                            self.reactions = reactions
                             self.seq = seq
                             self.tasks = tasks
                             self.thread = thread
@@ -33683,6 +33997,7 @@ public enum Operations {
                             case editedAt
                             case forwarded
                             case id
+                            case reactions
                             case seq
                             case tasks
                             case thread
@@ -33734,6 +34049,10 @@ public enum Operations {
                                 Swift.String.self,
                                 forKey: .id
                             )
+                            self.reactions = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Created.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
                             self.seq = try container.decode(
                                 Swift.String.self,
                                 forKey: .seq
@@ -33762,6 +34081,7 @@ public enum Operations {
                                 "editedAt",
                                 "forwarded",
                                 "id",
+                                "reactions",
                                 "seq",
                                 "tasks",
                                 "thread",
@@ -34463,6 +34783,1418 @@ public enum Operations {
             }
         }
     }
+    /// - Remark: HTTP `PUT /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)`.
+    public enum ReactionsAdd {
+        public static let id: Swift.String = "Reactions_add"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/path/channelId`.
+                public var channelId: Swift.String
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/path/messageId`.
+                public var messageId: Swift.String
+                /// Exactly one emoji (RGI), skin tone included
+                ///
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/path/emoji`.
+                public var emoji: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - channelId:
+                ///   - messageId:
+                ///   - emoji: Exactly one emoji (RGI), skin tone included
+                public init(
+                    channelId: Swift.String,
+                    messageId: Swift.String,
+                    emoji: Swift.String
+                ) {
+                    self.channelId = channelId
+                    self.messageId = messageId
+                    self.emoji = emoji
+                }
+            }
+            public var path: Operations.ReactionsAdd.Input.Path
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReactionsAdd.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReactionsAdd.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ReactionsAdd.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ReactionsAdd.Input.Path,
+                headers: Operations.ReactionsAdd.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/messageId`.
+                        public var messageId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.ReactionsAdd.Output.Ok.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/json/reactions`.
+                        public var reactions: Operations.ReactionsAdd.Output.Ok.Body.JsonPayload.ReactionsPayload
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - messageId:
+                        ///   - reactions:
+                        public init(
+                            messageId: Swift.String,
+                            reactions: Operations.ReactionsAdd.Output.Ok.Body.JsonPayload.ReactionsPayload
+                        ) {
+                            self.messageId = messageId
+                            self.reactions = reactions
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case messageId
+                            case reactions
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.messageId = try container.decode(
+                                Swift.String.self,
+                                forKey: .messageId
+                            )
+                            self.reactions = try container.decode(
+                                Operations.ReactionsAdd.Output.Ok.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "messageId",
+                                "reactions"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/200/content/application\/json`.
+                    case json(Operations.ReactionsAdd.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsAdd.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsAdd.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsAdd.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The message's reactions after the change
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ReactionsAdd.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ReactionsAdd.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/code`.
+                        public var code: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/issues`.
+                        public var issues: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/400/content/application\/json`.
+                    case json(Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsAdd.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsAdd.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsAdd.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// An id or the emoji failed its contract
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.ReactionsAdd.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.ReactionsAdd.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/params`.
+                        public var params: Operations.ReactionsAdd.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.ReactionsAdd.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.ReactionsAdd.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/403/content/application\/json`.
+                    case json(Operations.ReactionsAdd.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsAdd.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsAdd.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsAdd.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Reacting in this channel is forbidden
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.ReactionsAdd.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.ReactionsAdd.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/params`.
+                        public var params: Operations.ReactionsAdd.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.ReactionsAdd.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.ReactionsAdd.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/PUT/responses/404/content/application\/json`.
+                    case json(Operations.ReactionsAdd.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsAdd.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsAdd.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsAdd.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such channel or message
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/put(Reactions_add)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.ReactionsAdd.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.ReactionsAdd.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `DELETE /api/channels/{channelId}/messages/{messageId}/reactions/{emoji}`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)`.
+    public enum ReactionsRemove {
+        public static let id: Swift.String = "Reactions_remove"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/path/channelId`.
+                public var channelId: Swift.String
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/path/messageId`.
+                public var messageId: Swift.String
+                /// Exactly one emoji (RGI), skin tone included
+                ///
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/path/emoji`.
+                public var emoji: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - channelId:
+                ///   - messageId:
+                ///   - emoji: Exactly one emoji (RGI), skin tone included
+                public init(
+                    channelId: Swift.String,
+                    messageId: Swift.String,
+                    emoji: Swift.String
+                ) {
+                    self.channelId = channelId
+                    self.messageId = messageId
+                    self.emoji = emoji
+                }
+            }
+            public var path: Operations.ReactionsRemove.Input.Path
+            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReactionsRemove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReactionsRemove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ReactionsRemove.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ReactionsRemove.Input.Path,
+                headers: Operations.ReactionsRemove.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/messageId`.
+                        public var messageId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/ReactionsPayload`.
+                        public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/ReactionsPayload/count`.
+                            public var count: Swift.Int
+                            /// Exactly one emoji (RGI), skin tone included
+                            ///
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/ReactionsPayload/emoji`.
+                            public var emoji: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/ReactionsPayload/mine`.
+                            public var mine: Swift.Bool
+                            /// Creates a new `ReactionsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - count:
+                            ///   - emoji: Exactly one emoji (RGI), skin tone included
+                            ///   - mine:
+                            public init(
+                                count: Swift.Int,
+                                emoji: Swift.String,
+                                mine: Swift.Bool
+                            ) {
+                                self.count = count
+                                self.emoji = emoji
+                                self.mine = mine
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case count
+                                case emoji
+                                case mine
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.count = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .count
+                                )
+                                self.emoji = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .emoji
+                                )
+                                self.mine = try container.decode(
+                                    Swift.Bool.self,
+                                    forKey: .mine
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "count",
+                                    "emoji",
+                                    "mine"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/reactions`.
+                        public typealias ReactionsPayload = [Operations.ReactionsRemove.Output.Ok.Body.JsonPayload.ReactionsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/json/reactions`.
+                        public var reactions: Operations.ReactionsRemove.Output.Ok.Body.JsonPayload.ReactionsPayload
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - messageId:
+                        ///   - reactions:
+                        public init(
+                            messageId: Swift.String,
+                            reactions: Operations.ReactionsRemove.Output.Ok.Body.JsonPayload.ReactionsPayload
+                        ) {
+                            self.messageId = messageId
+                            self.reactions = reactions
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case messageId
+                            case reactions
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.messageId = try container.decode(
+                                Swift.String.self,
+                                forKey: .messageId
+                            )
+                            self.reactions = try container.decode(
+                                Operations.ReactionsRemove.Output.Ok.Body.JsonPayload.ReactionsPayload.self,
+                                forKey: .reactions
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "messageId",
+                                "reactions"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/200/content/application\/json`.
+                    case json(Operations.ReactionsRemove.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsRemove.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsRemove.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsRemove.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The message's reactions after the change
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ReactionsRemove.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ReactionsRemove.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/code`.
+                        public var code: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/issues`.
+                        public var issues: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/400/content/application\/json`.
+                    case json(Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsRemove.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsRemove.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsRemove.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// An id or the emoji failed its contract
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.ReactionsRemove.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.ReactionsRemove.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/params`.
+                        public var params: Operations.ReactionsRemove.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.ReactionsRemove.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.ReactionsRemove.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/403/content/application\/json`.
+                    case json(Operations.ReactionsRemove.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsRemove.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsRemove.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsRemove.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Reacting in this channel is forbidden
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.ReactionsRemove.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.ReactionsRemove.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/params`.
+                        public var params: Operations.ReactionsRemove.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.ReactionsRemove.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.ReactionsRemove.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/DELETE/responses/404/content/application\/json`.
+                    case json(Operations.ReactionsRemove.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.ReactionsRemove.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ReactionsRemove.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ReactionsRemove.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such channel or message
+            ///
+            /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/reactions/{emoji}/delete(Reactions_remove)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.ReactionsRemove.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.ReactionsRemove.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// - Remark: HTTP `GET /api/channels/{channelId}/messages/{messageId}/replies`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/replies/get(Threads_list)`.
     public enum ThreadsList {
@@ -34961,6 +36693,61 @@ public enum Operations {
                             public var forwarded: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ForwardedPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/id`.
                             public var id: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/ReactionsPayload`.
+                            public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/ReactionsPayload/count`.
+                                public var count: Swift.Int
+                                /// Exactly one emoji (RGI), skin tone included
+                                ///
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/ReactionsPayload/emoji`.
+                                public var emoji: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/ReactionsPayload/mine`.
+                                public var mine: Swift.Bool
+                                /// Creates a new `ReactionsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - count:
+                                ///   - emoji: Exactly one emoji (RGI), skin tone included
+                                ///   - mine:
+                                public init(
+                                    count: Swift.Int,
+                                    emoji: Swift.String,
+                                    mine: Swift.Bool
+                                ) {
+                                    self.count = count
+                                    self.emoji = emoji
+                                    self.mine = mine
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case count
+                                    case emoji
+                                    case mine
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.count = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .count
+                                    )
+                                    self.emoji = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .emoji
+                                    )
+                                    self.mine = try container.decode(
+                                        Swift.Bool.self,
+                                        forKey: .mine
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "count",
+                                        "emoji",
+                                        "mine"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/reactions`.
+                            public typealias ReactionsPayload = [Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ReactionsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/reactions`.
+                            public var reactions: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ReactionsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/seq`.
                             public var seq: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/TasksPayload`.
@@ -35101,6 +36888,7 @@ public enum Operations {
                             ///   - editedAt:
                             ///   - forwarded:
                             ///   - id:
+                            ///   - reactions:
                             ///   - seq:
                             ///   - tasks:
                             ///   - thread:
@@ -35117,6 +36905,7 @@ public enum Operations {
                                 editedAt: Foundation.Date? = nil,
                                 forwarded: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ForwardedPayload? = nil,
                                 id: Swift.String,
+                                reactions: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ReactionsPayload? = nil,
                                 seq: Swift.String,
                                 tasks: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.TasksPayload? = nil,
                                 thread: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ThreadPayload? = nil,
@@ -35133,6 +36922,7 @@ public enum Operations {
                                 self.editedAt = editedAt
                                 self.forwarded = forwarded
                                 self.id = id
+                                self.reactions = reactions
                                 self.seq = seq
                                 self.tasks = tasks
                                 self.thread = thread
@@ -35150,6 +36940,7 @@ public enum Operations {
                                 case editedAt
                                 case forwarded
                                 case id
+                                case reactions
                                 case seq
                                 case tasks
                                 case thread
@@ -35201,6 +36992,10 @@ public enum Operations {
                                     Swift.String.self,
                                     forKey: .id
                                 )
+                                self.reactions = try container.decodeIfPresent(
+                                    Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ReactionsPayload.self,
+                                    forKey: .reactions
+                                )
                                 self.seq = try container.decode(
                                     Swift.String.self,
                                     forKey: .seq
@@ -35229,6 +37024,7 @@ public enum Operations {
                                     "editedAt",
                                     "forwarded",
                                     "id",
+                                    "reactions",
                                     "seq",
                                     "tasks",
                                     "thread",
@@ -39567,6 +41363,61 @@ public enum Operations {
                                 public var forwarded: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ForwardedPayload?
                                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/id`.
                                 public var id: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/ReactionsPayload`.
+                                public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/ReactionsPayload/count`.
+                                    public var count: Swift.Int
+                                    /// Exactly one emoji (RGI), skin tone included
+                                    ///
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/ReactionsPayload/emoji`.
+                                    public var emoji: Swift.String
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/ReactionsPayload/mine`.
+                                    public var mine: Swift.Bool
+                                    /// Creates a new `ReactionsPayloadPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - count:
+                                    ///   - emoji: Exactly one emoji (RGI), skin tone included
+                                    ///   - mine:
+                                    public init(
+                                        count: Swift.Int,
+                                        emoji: Swift.String,
+                                        mine: Swift.Bool
+                                    ) {
+                                        self.count = count
+                                        self.emoji = emoji
+                                        self.mine = mine
+                                    }
+                                    public enum CodingKeys: String, CodingKey {
+                                        case count
+                                        case emoji
+                                        case mine
+                                    }
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.count = try container.decode(
+                                            Swift.Int.self,
+                                            forKey: .count
+                                        )
+                                        self.emoji = try container.decode(
+                                            Swift.String.self,
+                                            forKey: .emoji
+                                        )
+                                        self.mine = try container.decode(
+                                            Swift.Bool.self,
+                                            forKey: .mine
+                                        )
+                                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                            "count",
+                                            "emoji",
+                                            "mine"
+                                        ])
+                                    }
+                                }
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/reactions`.
+                                public typealias ReactionsPayload = [Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ReactionsPayloadPayload]
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/reactions`.
+                                public var reactions: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ReactionsPayload?
                                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/seq`.
                                 public var seq: Swift.String
                                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/TasksPayload`.
@@ -39707,6 +41558,7 @@ public enum Operations {
                                 ///   - editedAt:
                                 ///   - forwarded:
                                 ///   - id:
+                                ///   - reactions:
                                 ///   - seq:
                                 ///   - tasks:
                                 ///   - thread:
@@ -39723,6 +41575,7 @@ public enum Operations {
                                     editedAt: Foundation.Date? = nil,
                                     forwarded: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ForwardedPayload? = nil,
                                     id: Swift.String,
+                                    reactions: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ReactionsPayload? = nil,
                                     seq: Swift.String,
                                     tasks: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.TasksPayload? = nil,
                                     thread: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ThreadPayload? = nil,
@@ -39739,6 +41592,7 @@ public enum Operations {
                                     self.editedAt = editedAt
                                     self.forwarded = forwarded
                                     self.id = id
+                                    self.reactions = reactions
                                     self.seq = seq
                                     self.tasks = tasks
                                     self.thread = thread
@@ -39756,6 +41610,7 @@ public enum Operations {
                                     case editedAt
                                     case forwarded
                                     case id
+                                    case reactions
                                     case seq
                                     case tasks
                                     case thread
@@ -39807,6 +41662,10 @@ public enum Operations {
                                         Swift.String.self,
                                         forKey: .id
                                     )
+                                    self.reactions = try container.decodeIfPresent(
+                                        Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ReactionsPayload.self,
+                                        forKey: .reactions
+                                    )
                                     self.seq = try container.decode(
                                         Swift.String.self,
                                         forKey: .seq
@@ -39835,6 +41694,7 @@ public enum Operations {
                                         "editedAt",
                                         "forwarded",
                                         "id",
+                                        "reactions",
                                         "seq",
                                         "tasks",
                                         "thread",
@@ -40591,6 +42451,61 @@ public enum Operations {
                             public var forwarded: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ForwardedPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/id`.
                             public var id: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/ReactionsPayload`.
+                            public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/ReactionsPayload/count`.
+                                public var count: Swift.Int
+                                /// Exactly one emoji (RGI), skin tone included
+                                ///
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/ReactionsPayload/emoji`.
+                                public var emoji: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/ReactionsPayload/mine`.
+                                public var mine: Swift.Bool
+                                /// Creates a new `ReactionsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - count:
+                                ///   - emoji: Exactly one emoji (RGI), skin tone included
+                                ///   - mine:
+                                public init(
+                                    count: Swift.Int,
+                                    emoji: Swift.String,
+                                    mine: Swift.Bool
+                                ) {
+                                    self.count = count
+                                    self.emoji = emoji
+                                    self.mine = mine
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case count
+                                    case emoji
+                                    case mine
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.count = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .count
+                                    )
+                                    self.emoji = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .emoji
+                                    )
+                                    self.mine = try container.decode(
+                                        Swift.Bool.self,
+                                        forKey: .mine
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "count",
+                                        "emoji",
+                                        "mine"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/reactions`.
+                            public typealias ReactionsPayload = [Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ReactionsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/reactions`.
+                            public var reactions: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ReactionsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/seq`.
                             public var seq: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/TasksPayload`.
@@ -40731,6 +42646,7 @@ public enum Operations {
                             ///   - editedAt:
                             ///   - forwarded:
                             ///   - id:
+                            ///   - reactions:
                             ///   - seq:
                             ///   - tasks:
                             ///   - thread:
@@ -40747,6 +42663,7 @@ public enum Operations {
                                 editedAt: Foundation.Date? = nil,
                                 forwarded: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ForwardedPayload? = nil,
                                 id: Swift.String,
+                                reactions: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ReactionsPayload? = nil,
                                 seq: Swift.String,
                                 tasks: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.TasksPayload? = nil,
                                 thread: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ThreadPayload? = nil,
@@ -40763,6 +42680,7 @@ public enum Operations {
                                 self.editedAt = editedAt
                                 self.forwarded = forwarded
                                 self.id = id
+                                self.reactions = reactions
                                 self.seq = seq
                                 self.tasks = tasks
                                 self.thread = thread
@@ -40780,6 +42698,7 @@ public enum Operations {
                                 case editedAt
                                 case forwarded
                                 case id
+                                case reactions
                                 case seq
                                 case tasks
                                 case thread
@@ -40831,6 +42750,10 @@ public enum Operations {
                                     Swift.String.self,
                                     forKey: .id
                                 )
+                                self.reactions = try container.decodeIfPresent(
+                                    Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ReactionsPayload.self,
+                                    forKey: .reactions
+                                )
                                 self.seq = try container.decode(
                                     Swift.String.self,
                                     forKey: .seq
@@ -40859,6 +42782,7 @@ public enum Operations {
                                     "editedAt",
                                     "forwarded",
                                     "id",
+                                    "reactions",
                                     "seq",
                                     "tasks",
                                     "thread",
@@ -91570,6 +93494,61 @@ public enum Operations {
                                 public var forwarded: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ForwardedPayload?
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/id`.
                                 public var id: Swift.String
+                                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/ReactionsPayload`.
+                                public struct ReactionsPayloadPayload: Codable, Hashable, Sendable {
+                                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/ReactionsPayload/count`.
+                                    public var count: Swift.Int
+                                    /// Exactly one emoji (RGI), skin tone included
+                                    ///
+                                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/ReactionsPayload/emoji`.
+                                    public var emoji: Swift.String
+                                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/ReactionsPayload/mine`.
+                                    public var mine: Swift.Bool
+                                    /// Creates a new `ReactionsPayloadPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - count:
+                                    ///   - emoji: Exactly one emoji (RGI), skin tone included
+                                    ///   - mine:
+                                    public init(
+                                        count: Swift.Int,
+                                        emoji: Swift.String,
+                                        mine: Swift.Bool
+                                    ) {
+                                        self.count = count
+                                        self.emoji = emoji
+                                        self.mine = mine
+                                    }
+                                    public enum CodingKeys: String, CodingKey {
+                                        case count
+                                        case emoji
+                                        case mine
+                                    }
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.count = try container.decode(
+                                            Swift.Int.self,
+                                            forKey: .count
+                                        )
+                                        self.emoji = try container.decode(
+                                            Swift.String.self,
+                                            forKey: .emoji
+                                        )
+                                        self.mine = try container.decode(
+                                            Swift.Bool.self,
+                                            forKey: .mine
+                                        )
+                                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                            "count",
+                                            "emoji",
+                                            "mine"
+                                        ])
+                                    }
+                                }
+                                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/reactions`.
+                                public typealias ReactionsPayload = [Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ReactionsPayloadPayload]
+                                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/reactions`.
+                                public var reactions: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ReactionsPayload?
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/seq`.
                                 public var seq: Swift.String
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/saved-messages/GET/responses/200/content/json/ItemsPayload/message/TasksPayload`.
@@ -91710,6 +93689,7 @@ public enum Operations {
                                 ///   - editedAt:
                                 ///   - forwarded:
                                 ///   - id:
+                                ///   - reactions:
                                 ///   - seq:
                                 ///   - tasks:
                                 ///   - thread:
@@ -91726,6 +93706,7 @@ public enum Operations {
                                     editedAt: Foundation.Date? = nil,
                                     forwarded: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ForwardedPayload? = nil,
                                     id: Swift.String,
+                                    reactions: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ReactionsPayload? = nil,
                                     seq: Swift.String,
                                     tasks: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.TasksPayload? = nil,
                                     thread: Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ThreadPayload? = nil,
@@ -91742,6 +93723,7 @@ public enum Operations {
                                     self.editedAt = editedAt
                                     self.forwarded = forwarded
                                     self.id = id
+                                    self.reactions = reactions
                                     self.seq = seq
                                     self.tasks = tasks
                                     self.thread = thread
@@ -91759,6 +93741,7 @@ public enum Operations {
                                     case editedAt
                                     case forwarded
                                     case id
+                                    case reactions
                                     case seq
                                     case tasks
                                     case thread
@@ -91810,6 +93793,10 @@ public enum Operations {
                                         Swift.String.self,
                                         forKey: .id
                                     )
+                                    self.reactions = try container.decodeIfPresent(
+                                        Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload.MessagePayload.ReactionsPayload.self,
+                                        forKey: .reactions
+                                    )
                                     self.seq = try container.decode(
                                         Swift.String.self,
                                         forKey: .seq
@@ -91838,6 +93825,7 @@ public enum Operations {
                                         "editedAt",
                                         "forwarded",
                                         "id",
+                                        "reactions",
                                         "seq",
                                         "tasks",
                                         "thread",

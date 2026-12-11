@@ -25,6 +25,7 @@ package app.mobile.api.models
 
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerReactionsInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 
@@ -46,6 +47,7 @@ import kotlinx.serialization.Contextual
  * @param version
  * @param attachments
  * @param forwarded
+ * @param reactions
  * @param tasks
  * @param thread
  */
@@ -91,6 +93,9 @@ data class MessagesList200ResponseMessagesInner (
 
     @SerialName(value = "forwarded")
     val forwarded: MessagesList200ResponseMessagesInnerForwarded? = null,
+
+    @SerialName(value = "reactions")
+    val reactions: kotlin.collections.List<MessagesList200ResponseMessagesInnerReactionsInner>? = null,
 
     @SerialName(value = "tasks")
     val tasks: kotlin.collections.List<MessagesList200ResponseMessagesInnerTasksInner>? = null,
