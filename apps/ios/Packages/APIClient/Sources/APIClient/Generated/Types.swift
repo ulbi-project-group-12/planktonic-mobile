@@ -615,6 +615,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/get(Decision_getById)`.
     func decisionGetById(_ input: Operations.DecisionGetById.Input) async throws -> Operations.DecisionGetById.Output
+    /// Get the standup settings of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/get(Standup_getSettings)`.
+    func standupGetSettings(_ input: Operations.StandupGetSettings.Input) async throws -> Operations.StandupGetSettings.Output
+    /// Create or replace the standup settings of a project
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/put(Standup_updateSettings)`.
+    func standupUpdateSettings(_ input: Operations.StandupUpdateSettings.Input) async throws -> Operations.StandupUpdateSettings.Output
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -2087,6 +2097,34 @@ extension APIProtocol {
         try await decisionGetById(Operations.DecisionGetById.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Get the standup settings of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/get(Standup_getSettings)`.
+    public func standupGetSettings(
+        path: Operations.StandupGetSettings.Input.Path,
+        headers: Operations.StandupGetSettings.Input.Headers = .init()
+    ) async throws -> Operations.StandupGetSettings.Output {
+        try await standupGetSettings(Operations.StandupGetSettings.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Create or replace the standup settings of a project
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/put(Standup_updateSettings)`.
+    public func standupUpdateSettings(
+        path: Operations.StandupUpdateSettings.Input.Path,
+        headers: Operations.StandupUpdateSettings.Input.Headers = .init(),
+        body: Operations.StandupUpdateSettings.Input.Body
+    ) async throws -> Operations.StandupUpdateSettings.Output {
+        try await standupUpdateSettings(Operations.StandupUpdateSettings.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// List the tasks of a project

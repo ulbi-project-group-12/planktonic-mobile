@@ -29,6 +29,7 @@ src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
 src/main/kotlin/app/mobile/api/apis/SavedMessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/SearchApi.kt
 src/main/kotlin/app/mobile/api/apis/SessionsApi.kt
+src/main/kotlin/app/mobile/api/apis/StandupsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskEventsApi.kt
 src/main/kotlin/app/mobile/api/apis/TasksApi.kt
 src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
@@ -236,6 +237,12 @@ src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerFragmentsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessagesChannelIdsParameter.kt
+src/main/kotlin/app/mobile/api/models/StandupChannel.kt
+src/main/kotlin/app/mobile/api/models/StandupConfig.kt
+src/main/kotlin/app/mobile/api/models/StandupConfigQuestionsInner.kt
+src/main/kotlin/app/mobile/api/models/StandupGetSettings200Response.kt
+src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
+src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerAssignee.kt

@@ -267,6 +267,10 @@ extension Components {
             case decision_writeForbidden = "decision.write_forbidden"
             case decision_sourceMessageForbidden = "decision.source_message_forbidden"
             case ticket_keyInvalid = "ticket.key_invalid"
+            case standup_manageForbidden = "standup.manage_forbidden"
+            case standup_channelInvalid = "standup.channel_invalid"
+            case standup_localTimeInvalid = "standup.local_time_invalid"
+            case standup_daysDuplicate = "standup.days_duplicate"
             case channel_notFound = "channel.not_found"
             case channel_dmSelf = "channel.dm_self"
             case channel_nameTaken = "channel.name_taken"
@@ -777,6 +781,188 @@ extension Components {
                 case appVersion
                 case platform
                 case token
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupChannel`.
+        public struct StandupChannel: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupChannel/archivedAt`.
+            public var archivedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/StandupChannel/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupChannel/name`.
+            public var name: Swift.String
+            /// Creates a new `StandupChannel`.
+            ///
+            /// - Parameters:
+            ///   - archivedAt:
+            ///   - id:
+            ///   - name:
+            public init(
+                archivedAt: Foundation.Date? = nil,
+                id: Swift.String,
+                name: Swift.String
+            ) {
+                self.archivedAt = archivedAt
+                self.id = id
+                self.name = name
+            }
+            public enum CodingKeys: String, CodingKey {
+                case archivedAt
+                case id
+                case name
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.archivedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .archivedAt
+                )
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "archivedAt",
+                    "id",
+                    "name"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupConfig`.
+        public struct StandupConfig: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/channelId`.
+            public var channelId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/days`.
+            public var days: [Swift.Int]
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/enabled`.
+            public var enabled: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/localTime`.
+            public var localTime: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/QuestionsPayload`.
+            public struct QuestionsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupConfig/QuestionsPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/StandupConfig/QuestionsPayload/text`.
+                public var text: Swift.String
+                /// Creates a new `QuestionsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                ///   - text:
+                public init(
+                    id: Swift.String,
+                    text: Swift.String
+                ) {
+                    self.id = id
+                    self.text = text
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case text
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.text = try container.decode(
+                        Swift.String.self,
+                        forKey: .text
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "id",
+                        "text"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/questions`.
+            public typealias QuestionsPayload = [Components.Schemas.StandupConfig.QuestionsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/questions`.
+            public var questions: Components.Schemas.StandupConfig.QuestionsPayload
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/tz`.
+            public var tz: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupConfig/updatedAt`.
+            public var updatedAt: Foundation.Date
+            /// Creates a new `StandupConfig`.
+            ///
+            /// - Parameters:
+            ///   - channelId:
+            ///   - days:
+            ///   - enabled:
+            ///   - localTime:
+            ///   - questions:
+            ///   - tz:
+            ///   - updatedAt:
+            public init(
+                channelId: Swift.String,
+                days: [Swift.Int],
+                enabled: Swift.Bool,
+                localTime: Swift.String,
+                questions: Components.Schemas.StandupConfig.QuestionsPayload,
+                tz: Swift.String,
+                updatedAt: Foundation.Date
+            ) {
+                self.channelId = channelId
+                self.days = days
+                self.enabled = enabled
+                self.localTime = localTime
+                self.questions = questions
+                self.tz = tz
+                self.updatedAt = updatedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case channelId
+                case days
+                case enabled
+                case localTime
+                case questions
+                case tz
+                case updatedAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.channelId = try container.decode(
+                    Swift.String.self,
+                    forKey: .channelId
+                )
+                self.days = try container.decode(
+                    [Swift.Int].self,
+                    forKey: .days
+                )
+                self.enabled = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .enabled
+                )
+                self.localTime = try container.decode(
+                    Swift.String.self,
+                    forKey: .localTime
+                )
+                self.questions = try container.decode(
+                    Components.Schemas.StandupConfig.QuestionsPayload.self,
+                    forKey: .questions
+                )
+                self.tz = try container.decode(
+                    Swift.String.self,
+                    forKey: .tz
+                )
+                self.updatedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .updatedAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "channelId",
+                    "days",
+                    "enabled",
+                    "localTime",
+                    "questions",
+                    "tz",
+                    "updatedAt"
+                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse`.
