@@ -1,7 +1,6 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.AppleAndroidCompleteRequest
 import app.mobile.auth.AppleAndroidStartRequest
@@ -16,6 +15,7 @@ import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.OAuthRedirects
 import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.Pkce
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.AuthViewModel
 import kotlinx.coroutines.Dispatchers
@@ -43,14 +43,14 @@ class FakeAppleAndroidApi : AppleAndroidApi {
     val completes = mutableListOf<AppleAndroidCompleteRequest>()
     var startAnswer: () -> AppleAndroidStartResponse =
         { AppleAndroidStartResponse("https://appleid.apple.com/auth/authorize?state=$APPLE_STATE", APPLE_STATE) }
-    var completeAnswer: () -> AuthLogin200Response = { AuthLogin200Response(accessToken = "a-ap", refreshToken = "r-ap") }
+    var completeAnswer: () -> TokenResponse = { TokenResponse(accessToken = "a-ap", refreshToken = "r-ap") }
 
     override suspend fun start(body: AppleAndroidStartRequest): AppleAndroidStartResponse {
         starts += body
         return startAnswer()
     }
 
-    override suspend fun complete(body: AppleAndroidCompleteRequest): AuthLogin200Response {
+    override suspend fun complete(body: AppleAndroidCompleteRequest): TokenResponse {
         completes += body
         return completeAnswer()
     }

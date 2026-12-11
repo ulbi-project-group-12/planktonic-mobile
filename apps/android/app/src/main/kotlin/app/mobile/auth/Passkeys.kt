@@ -13,7 +13,6 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import app.mobile.api.infrastructure.Serializer
-import app.mobile.api.models.AuthLogin200Response
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -44,7 +43,7 @@ interface PasskeyApi {
     suspend fun signInOptions(): JsonObject
 
     @POST("api/auth/login/passkey")
-    suspend fun signIn(@Body body: JsonObject): AuthLogin200Response
+    suspend fun signIn(@Body body: JsonObject): TokenResponse
 
     @POST("api/auth/passkeys/registration-options")
     suspend fun registrationOptions(@Body body: JsonObject): JsonObject

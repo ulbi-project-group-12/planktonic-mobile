@@ -10,7 +10,6 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import app.mobile.BuildConfig
 import app.mobile.api.infrastructure.Serializer
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.di.GoogleWebClientId
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -42,7 +41,7 @@ interface GoogleApi {
     suspend fun nonce(): GoogleNonceResponse
 
     @POST("api/auth/google")
-    suspend fun signIn(@Body body: GoogleSignInRequest): AuthLogin200Response
+    suspend fun signIn(@Body body: GoogleSignInRequest): TokenResponse
 }
 
 @Serializable

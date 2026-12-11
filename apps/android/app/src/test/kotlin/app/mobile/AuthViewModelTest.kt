@@ -1,12 +1,12 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.auth.AppDestination
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.Session
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.Notice
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +96,7 @@ class AuthViewModelTest {
         viewModel.cancelTwoFactor()
 
         assertFalse(viewModel.twoFactorPending.value)
-        login.answer = { AuthLogin200Response(accessToken = "a1", refreshToken = "r1") }
+        login.answer = { TokenResponse(accessToken = "a1", refreshToken = "r1") }
         viewModel.completeTwoFactor("123456")
         advanceUntilIdle()
         assertEquals(0, twoFactor.sent.size)
@@ -192,7 +192,7 @@ class AuthViewModelTest {
     @Test
     fun aLinkThroughTheSecondFactorStillKeepsWhereToContinue() = runTest {
         emailLinkSignIn.answer = { throw twoFactorRequired() }
-        twoFactor.answer = { AuthLogin200Response(accessToken = "a2fa", next = "/invite/abc", refreshToken = "r2fa") }
+        twoFactor.answer = { TokenResponse(accessToken = "a2fa", next = "/invite/abc", refreshToken = "r2fa") }
         val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle())
         appLinks.offer(link)
         advanceUntilIdle()

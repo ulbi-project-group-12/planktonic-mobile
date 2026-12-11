@@ -7,7 +7,6 @@ import app.mobile.api.apis.MeApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.models.AuthConfirmEmailVerification200Response
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.AuthLogoutRequest
 import app.mobile.api.models.AuthMe200Response
@@ -18,6 +17,7 @@ import app.mobile.api.models.AuthResendEmailVerification202Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.auth.SecretCipher
 import app.mobile.auth.SecretFile
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.TokenStore
 import app.mobile.auth.Tokens
 import app.mobile.data.local.CurrentUserDao
@@ -84,7 +84,7 @@ class FakeCurrentUserDao : CurrentUserDao {
     }
 }
 
-class FakeLoginApi(var answer: (AuthLoginRequest) -> AuthLogin200Response) : LoginApi {
+class FakeLoginApi(var answer: (AuthLoginRequest) -> TokenResponse) : LoginApi {
     override suspend fun authLogin(authLoginRequest: AuthLoginRequest) = answer(authLoginRequest)
 }
 
@@ -146,13 +146,13 @@ fun me(verified: Boolean = false) = AuthMe200Response(
 )
 
 class FakeTwoFactorApi(
-    var answer: (app.mobile.api.models.AuthTwoFactorLoginRequest) -> AuthLogin200Response = {
-        AuthLogin200Response(accessToken = "a2fa", refreshToken = "r2fa")
+    var answer: (app.mobile.api.models.AuthTwoFactorLoginRequest) -> TokenResponse = {
+        TokenResponse(accessToken = "a2fa", refreshToken = "r2fa")
     },
 ) : app.mobile.api.apis.TwoFactorApi {
     val sent = mutableListOf<app.mobile.api.models.AuthTwoFactorLoginRequest>()
 
-    override suspend fun authTwoFactorLogin(authTwoFactorLoginRequest: app.mobile.api.models.AuthTwoFactorLoginRequest): AuthLogin200Response {
+    override suspend fun authTwoFactorLogin(authTwoFactorLoginRequest: app.mobile.api.models.AuthTwoFactorLoginRequest): TokenResponse {
         sent += authTwoFactorLoginRequest
         return answer(authTwoFactorLoginRequest)
     }

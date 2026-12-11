@@ -1,7 +1,6 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthResult
@@ -14,6 +13,7 @@ import app.mobile.auth.PasskeyOutcome
 import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PasskeyStart
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.AuthViewModel
 import app.mobile.ui.auth.Notice
@@ -47,13 +47,13 @@ class FakePasskeyApi : PasskeyApi {
     val optionRequests = mutableListOf<JsonObject>()
     val registrations = mutableListOf<JsonObject>()
     var signInOptionsAnswer: () -> JsonObject = { Json.parseToJsonElement("""{"options":$REQUEST_OPTIONS}""").jsonObject }
-    var signInAnswer: () -> AuthLogin200Response = { AuthLogin200Response(accessToken = "a-pk", refreshToken = "r-pk") }
+    var signInAnswer: () -> TokenResponse = { TokenResponse(accessToken = "a-pk", refreshToken = "r-pk") }
     var registrationOptionsAnswer: () -> JsonObject = { Json.parseToJsonElement("""{"options":$CREATION_OPTIONS}""").jsonObject }
     var registerAnswer: () -> JsonObject = { JsonObject(emptyMap()) }
 
     override suspend fun signInOptions(): JsonObject = signInOptionsAnswer()
 
-    override suspend fun signIn(body: JsonObject): AuthLogin200Response {
+    override suspend fun signIn(body: JsonObject): TokenResponse {
         signIns += body
         return signInAnswer()
     }

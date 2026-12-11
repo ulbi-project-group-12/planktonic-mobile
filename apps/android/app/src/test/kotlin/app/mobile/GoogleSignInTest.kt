@@ -1,7 +1,6 @@
 package app.mobile
 
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthResult
@@ -15,6 +14,7 @@ import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.GoogleSignInRequest
 import app.mobile.auth.GoogleStart
 import app.mobile.auth.PasskeyRepository
+import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.AuthViewModel
 import kotlinx.coroutines.Dispatchers
@@ -38,12 +38,12 @@ private val NONCE = "n".repeat(43)
 
 class FakeGoogleApi : GoogleApi {
     var nonceAnswer: () -> GoogleNonceResponse = { GoogleNonceResponse(NONCE, null) }
-    var signInAnswer: () -> AuthLogin200Response = { AuthLogin200Response(accessToken = "a-g", refreshToken = "r-g") }
+    var signInAnswer: () -> TokenResponse = { TokenResponse(accessToken = "a-g", refreshToken = "r-g") }
     val signIns = mutableListOf<GoogleSignInRequest>()
 
     override suspend fun nonce(): GoogleNonceResponse = nonceAnswer()
 
-    override suspend fun signIn(body: GoogleSignInRequest): AuthLogin200Response {
+    override suspend fun signIn(body: GoogleSignInRequest): TokenResponse {
         signIns += body
         return signInAnswer()
     }

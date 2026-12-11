@@ -1,6 +1,5 @@
 package app.mobile.auth
 
-import app.mobile.api.models.AuthLogin200Response
 import app.mobile.di.AppleFlowStore
 import app.mobile.di.OAuthRedirectScheme
 import kotlinx.coroutines.CancellationException
@@ -31,7 +30,7 @@ interface AppleAndroidApi {
     suspend fun start(@Body body: AppleAndroidStartRequest): AppleAndroidStartResponse
 
     @POST("api/auth/apple/android/complete")
-    suspend fun complete(@Body body: AppleAndroidCompleteRequest): AuthLogin200Response
+    suspend fun complete(@Body body: AppleAndroidCompleteRequest): TokenResponse
 }
 
 @Serializable
