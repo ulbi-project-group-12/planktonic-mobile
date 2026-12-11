@@ -431,6 +431,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/post(Task_create)`.
     func taskCreate(_ input: Operations.TaskCreate.Input) async throws -> Operations.TaskCreate.Output
+    /// Key, title and status of the tasks among the given keys (task mentions)
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/mentions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/mentions/get(Task_mentions)`.
+    func taskMentions(_ input: Operations.TaskMentions.Input) async throws -> Operations.TaskMentions.Output
     /// Get a task by its project key
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}`.
@@ -1440,6 +1445,21 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Key, title and status of the tasks among the given keys (task mentions)
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/mentions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/mentions/get(Task_mentions)`.
+    public func taskMentions(
+        path: Operations.TaskMentions.Input.Path,
+        query: Operations.TaskMentions.Input.Query,
+        headers: Operations.TaskMentions.Input.Headers = .init()
+    ) async throws -> Operations.TaskMentions.Output {
+        try await taskMentions(Operations.TaskMentions.Input(
+            path: path,
+            query: query,
+            headers: headers
         ))
     }
     /// Get a task by its project key
