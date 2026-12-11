@@ -297,6 +297,8 @@ extension Components {
             case invite_listForbidden = "invite.list_forbidden"
             case invite_revokeForbidden = "invite.revoke_forbidden"
             case invite_acceptForbidden = "invite.accept_forbidden"
+            case voice_unavailable = "voice.unavailable"
+            case voice_channelArchived = "voice.channel_archived"
         }
         /// Values for the placeholders of the translated text, e.g. `{ "minimum": 8 }`.
         ///
@@ -526,6 +528,66 @@ extension Components {
                     "message",
                     "retryAfterMs",
                     "statusCode"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse`.
+        public struct VoiceTokenResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse/room`.
+            public var room: Swift.String
+            /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse/token`.
+            public var token: Swift.String
+            /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse/url`.
+            public var url: Swift.String
+            /// Creates a new `VoiceTokenResponse`.
+            ///
+            /// - Parameters:
+            ///   - expiresAt:
+            ///   - room:
+            ///   - token:
+            ///   - url:
+            public init(
+                expiresAt: Foundation.Date,
+                room: Swift.String,
+                token: Swift.String,
+                url: Swift.String
+            ) {
+                self.expiresAt = expiresAt
+                self.room = room
+                self.token = token
+                self.url = url
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expiresAt
+                case room
+                case token
+                case url
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expiresAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .expiresAt
+                )
+                self.room = try container.decode(
+                    Swift.String.self,
+                    forKey: .room
+                )
+                self.token = try container.decode(
+                    Swift.String.self,
+                    forKey: .token
+                )
+                self.url = try container.decode(
+                    Swift.String.self,
+                    forKey: .url
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expiresAt",
+                    "room",
+                    "token",
+                    "url"
                 ])
             }
         }

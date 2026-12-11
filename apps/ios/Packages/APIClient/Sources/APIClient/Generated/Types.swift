@@ -408,6 +408,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/channels/{channelId}/members/{userId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/channels/{channelId}/members/{userId}/delete(Channel_removeMember)`.
     func channelRemoveMember(_ input: Operations.ChannelRemoveMember.Input) async throws -> Operations.ChannelRemoveMember.Output
+    /// Get a join token for the channel's voice room
+    ///
+    /// A LiveKit token for the room `<env>:ch_<channelId>` only, valid for 10 minutes: connect with it before `expiresAt` and ask for a new one to reconnect later. Issued to whoever may read the channel.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/channels/{channelId}/voice/token`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/channels/{channelId}/voice/token/post(Voice_createToken)`.
+    func voiceCreateToken(_ input: Operations.VoiceCreateToken.Input) async throws -> Operations.VoiceCreateToken.Output
     /// List direct messages
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/direct-messages`.
@@ -1487,6 +1494,21 @@ extension APIProtocol {
         headers: Operations.ChannelRemoveMember.Input.Headers = .init()
     ) async throws -> Operations.ChannelRemoveMember.Output {
         try await channelRemoveMember(Operations.ChannelRemoveMember.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Get a join token for the channel's voice room
+    ///
+    /// A LiveKit token for the room `<env>:ch_<channelId>` only, valid for 10 minutes: connect with it before `expiresAt` and ask for a new one to reconnect later. Issued to whoever may read the channel.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/channels/{channelId}/voice/token`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/channels/{channelId}/voice/token/post(Voice_createToken)`.
+    public func voiceCreateToken(
+        path: Operations.VoiceCreateToken.Input.Path,
+        headers: Operations.VoiceCreateToken.Input.Headers = .init()
+    ) async throws -> Operations.VoiceCreateToken.Output {
+        try await voiceCreateToken(Operations.VoiceCreateToken.Input(
             path: path,
             headers: headers
         ))
