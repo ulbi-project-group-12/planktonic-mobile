@@ -276,6 +276,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/config/mobile`.
     /// - Remark: Generated from `#/paths//api/config/mobile/get(Config_mobile)`.
     func configMobile(_ input: Operations.ConfigMobile.Input) async throws -> Operations.ConfigMobile.Output
+    /// - Remark: HTTP `POST /api/files/sign`.
+    /// - Remark: Generated from `#/paths//api/files/sign/post(Files_sign)`.
+    func filesSign(_ input: Operations.FilesSign.Input) async throws -> Operations.FilesSign.Output
+    /// - Remark: HTTP `POST /api/files/upload-url`.
+    /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)`.
+    func filesCreateUploadUrl(_ input: Operations.FilesCreateUploadUrl.Input) async throws -> Operations.FilesCreateUploadUrl.Output
+    /// - Remark: HTTP `POST /api/files/{fileId}/complete`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)`.
+    func filesComplete(_ input: Operations.FilesComplete.Input) async throws -> Operations.FilesComplete.Output
+    /// - Remark: HTTP `GET /api/files/{fileId}/download`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)`.
+    func filesDownload(_ input: Operations.FilesDownload.Input) async throws -> Operations.FilesDownload.Output
     /// - Remark: HTTP `GET /api/health`.
     /// - Remark: Generated from `#/paths//api/health/get(Health_live)`.
     func healthLive(_ input: Operations.HealthLive.Input) async throws -> Operations.HealthLive.Output
@@ -1150,6 +1162,52 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//api/config/mobile/get(Config_mobile)`.
     public func configMobile(headers: Operations.ConfigMobile.Input.Headers = .init()) async throws -> Operations.ConfigMobile.Output {
         try await configMobile(Operations.ConfigMobile.Input(headers: headers))
+    }
+    /// - Remark: HTTP `POST /api/files/sign`.
+    /// - Remark: Generated from `#/paths//api/files/sign/post(Files_sign)`.
+    public func filesSign(
+        headers: Operations.FilesSign.Input.Headers = .init(),
+        body: Operations.FilesSign.Input.Body
+    ) async throws -> Operations.FilesSign.Output {
+        try await filesSign(Operations.FilesSign.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `POST /api/files/upload-url`.
+    /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)`.
+    public func filesCreateUploadUrl(
+        headers: Operations.FilesCreateUploadUrl.Input.Headers = .init(),
+        body: Operations.FilesCreateUploadUrl.Input.Body
+    ) async throws -> Operations.FilesCreateUploadUrl.Output {
+        try await filesCreateUploadUrl(Operations.FilesCreateUploadUrl.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `POST /api/files/{fileId}/complete`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)`.
+    public func filesComplete(
+        path: Operations.FilesComplete.Input.Path,
+        headers: Operations.FilesComplete.Input.Headers = .init()
+    ) async throws -> Operations.FilesComplete.Output {
+        try await filesComplete(Operations.FilesComplete.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `GET /api/files/{fileId}/download`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)`.
+    public func filesDownload(
+        path: Operations.FilesDownload.Input.Path,
+        query: Operations.FilesDownload.Input.Query = .init(),
+        headers: Operations.FilesDownload.Input.Headers = .init()
+    ) async throws -> Operations.FilesDownload.Output {
+        try await filesDownload(Operations.FilesDownload.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
     }
     /// - Remark: HTTP `GET /api/health`.
     /// - Remark: Generated from `#/paths//api/health/get(Health_live)`.

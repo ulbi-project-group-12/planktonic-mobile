@@ -23,7 +23,7 @@ interface MessagesApi {
      * 
      * Responses:
      *  - 201: The stored message, new or retried
-     *  - 400: The channel id or the body failed its contract
+     *  - 400: The channel id or the body failed its contract, or a file cannot be attached
      *  - 403: Sending to this channel is forbidden
      *  - 404: No such channel
      *  - 409: clientMsgId was already used in another channel

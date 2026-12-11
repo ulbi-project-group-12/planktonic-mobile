@@ -23368,6 +23368,109 @@ public enum Operations {
                         public var hasMoreAfter: Swift.Bool?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload`.
                         public struct MessagesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload`.
+                            public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/fileId`.
+                                public var fileId: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/height`.
+                                public var height: Swift.Int?
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/mime`.
+                                public var mime: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/name`.
+                                public var name: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/size`.
+                                public var size: Swift.Int
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/status`.
+                                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                    case pending = "PENDING"
+                                    case ready = "READY"
+                                    case rejected = "REJECTED"
+                                }
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/status`.
+                                public var status: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayloadPayload.StatusPayload
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/AttachmentsPayload/width`.
+                                public var width: Swift.Int?
+                                /// Creates a new `AttachmentsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - fileId:
+                                ///   - height:
+                                ///   - mime:
+                                ///   - name:
+                                ///   - size:
+                                ///   - status:
+                                ///   - width:
+                                public init(
+                                    fileId: Swift.String,
+                                    height: Swift.Int? = nil,
+                                    mime: Swift.String,
+                                    name: Swift.String,
+                                    size: Swift.Int,
+                                    status: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayloadPayload.StatusPayload,
+                                    width: Swift.Int? = nil
+                                ) {
+                                    self.fileId = fileId
+                                    self.height = height
+                                    self.mime = mime
+                                    self.name = name
+                                    self.size = size
+                                    self.status = status
+                                    self.width = width
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case fileId
+                                    case height
+                                    case mime
+                                    case name
+                                    case size
+                                    case status
+                                    case width
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.fileId = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .fileId
+                                    )
+                                    self.height = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .height
+                                    )
+                                    self.mime = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .mime
+                                    )
+                                    self.name = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .name
+                                    )
+                                    self.size = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .size
+                                    )
+                                    self.status = try container.decode(
+                                        Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                        forKey: .status
+                                    )
+                                    self.width = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .width
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "fileId",
+                                        "height",
+                                        "mime",
+                                        "name",
+                                        "size",
+                                        "status",
+                                        "width"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/attachments`.
+                            public typealias AttachmentsPayload = [Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/attachments`.
+                            public var attachments: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/authorId`.
                             public var authorId: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/GET/responses/200/content/json/MessagesPayload/body`.
@@ -23577,6 +23680,7 @@ public enum Operations {
                             /// Creates a new `MessagesPayloadPayload`.
                             ///
                             /// - Parameters:
+                            ///   - attachments:
                             ///   - authorId:
                             ///   - body:
                             ///   - channelId:
@@ -23592,6 +23696,7 @@ public enum Operations {
                             ///   - thread:
                             ///   - version:
                             public init(
+                                attachments: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayload? = nil,
                                 authorId: Swift.String,
                                 body: Swift.String,
                                 channelId: Swift.String,
@@ -23607,6 +23712,7 @@ public enum Operations {
                                 thread: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.ThreadPayload? = nil,
                                 version: Swift.Int
                             ) {
+                                self.attachments = attachments
                                 self.authorId = authorId
                                 self.body = body
                                 self.channelId = channelId
@@ -23623,6 +23729,7 @@ public enum Operations {
                                 self.version = version
                             }
                             public enum CodingKeys: String, CodingKey {
+                                case attachments
                                 case authorId
                                 case body
                                 case channelId
@@ -23640,6 +23747,10 @@ public enum Operations {
                             }
                             public init(from decoder: any Swift.Decoder) throws {
                                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.attachments = try container.decodeIfPresent(
+                                    Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayload.self,
+                                    forKey: .attachments
+                                )
                                 self.authorId = try container.decode(
                                     Swift.String.self,
                                     forKey: .authorId
@@ -23697,6 +23808,7 @@ public enum Operations {
                                     forKey: .version
                                 )
                                 try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "attachments",
                                     "authorId",
                                     "body",
                                     "channelId",
@@ -24207,23 +24319,29 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/requestBody/json/attachmentIds`.
+                    public var attachmentIds: [Swift.String]?
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/requestBody/json/body`.
-                    public var body: Swift.String
+                    public var body: Swift.String?
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/requestBody/json/clientMsgId`.
                     public var clientMsgId: Swift.String
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - attachmentIds:
                     ///   - body:
                     ///   - clientMsgId:
                     public init(
-                        body: Swift.String,
+                        attachmentIds: [Swift.String]? = nil,
+                        body: Swift.String? = nil,
                         clientMsgId: Swift.String
                     ) {
+                        self.attachmentIds = attachmentIds
                         self.body = body
                         self.clientMsgId = clientMsgId
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case attachmentIds
                         case body
                         case clientMsgId
                     }
@@ -24254,6 +24372,109 @@ public enum Operations {
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json`.
                     public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload`.
+                        public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/fileId`.
+                            public var fileId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/height`.
+                            public var height: Swift.Int?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/mime`.
+                            public var mime: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/name`.
+                            public var name: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/size`.
+                            public var size: Swift.Int
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case pending = "PENDING"
+                                case ready = "READY"
+                                case rejected = "REJECTED"
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/status`.
+                            public var status: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/AttachmentsPayload/width`.
+                            public var width: Swift.Int?
+                            /// Creates a new `AttachmentsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - fileId:
+                            ///   - height:
+                            ///   - mime:
+                            ///   - name:
+                            ///   - size:
+                            ///   - status:
+                            ///   - width:
+                            public init(
+                                fileId: Swift.String,
+                                height: Swift.Int? = nil,
+                                mime: Swift.String,
+                                name: Swift.String,
+                                size: Swift.Int,
+                                status: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload,
+                                width: Swift.Int? = nil
+                            ) {
+                                self.fileId = fileId
+                                self.height = height
+                                self.mime = mime
+                                self.name = name
+                                self.size = size
+                                self.status = status
+                                self.width = width
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case fileId
+                                case height
+                                case mime
+                                case name
+                                case size
+                                case status
+                                case width
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.fileId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .fileId
+                                )
+                                self.height = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .height
+                                )
+                                self.mime = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .mime
+                                )
+                                self.name = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .name
+                                )
+                                self.size = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .size
+                                )
+                                self.status = try container.decode(
+                                    Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.width = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .width
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "fileId",
+                                    "height",
+                                    "mime",
+                                    "name",
+                                    "size",
+                                    "status",
+                                    "width"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/attachments`.
+                        public typealias AttachmentsPayload = [Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/attachments`.
+                        public var attachments: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/authorId`.
                         public var authorId: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/POST/responses/201/content/json/body`.
@@ -24463,6 +24684,7 @@ public enum Operations {
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
+                        ///   - attachments:
                         ///   - authorId:
                         ///   - body:
                         ///   - channelId:
@@ -24478,6 +24700,7 @@ public enum Operations {
                         ///   - thread:
                         ///   - version:
                         public init(
+                            attachments: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayload? = nil,
                             authorId: Swift.String,
                             body: Swift.String,
                             channelId: Swift.String,
@@ -24493,6 +24716,7 @@ public enum Operations {
                             thread: Operations.MessagesCreate.Output.Created.Body.JsonPayload.ThreadPayload? = nil,
                             version: Swift.Int
                         ) {
+                            self.attachments = attachments
                             self.authorId = authorId
                             self.body = body
                             self.channelId = channelId
@@ -24509,6 +24733,7 @@ public enum Operations {
                             self.version = version
                         }
                         public enum CodingKeys: String, CodingKey {
+                            case attachments
                             case authorId
                             case body
                             case channelId
@@ -24526,6 +24751,10 @@ public enum Operations {
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.attachments = try container.decodeIfPresent(
+                                Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayload.self,
+                                forKey: .attachments
+                            )
                             self.authorId = try container.decode(
                                 Swift.String.self,
                                 forKey: .authorId
@@ -24583,6 +24812,7 @@ public enum Operations {
                                 forKey: .version
                             )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "attachments",
                                 "authorId",
                                 "body",
                                 "channelId",
@@ -24820,7 +25050,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The channel id or the body failed its contract
+            /// The channel id or the body failed its contract, or a file cannot be attached
             ///
             /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/post(Messages_create)/responses/400`.
             ///
@@ -25433,6 +25663,109 @@ public enum Operations {
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json`.
                     public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload`.
+                        public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/fileId`.
+                            public var fileId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/height`.
+                            public var height: Swift.Int?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/mime`.
+                            public var mime: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/name`.
+                            public var name: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/size`.
+                            public var size: Swift.Int
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case pending = "PENDING"
+                                case ready = "READY"
+                                case rejected = "REJECTED"
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/status`.
+                            public var status: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/AttachmentsPayload/width`.
+                            public var width: Swift.Int?
+                            /// Creates a new `AttachmentsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - fileId:
+                            ///   - height:
+                            ///   - mime:
+                            ///   - name:
+                            ///   - size:
+                            ///   - status:
+                            ///   - width:
+                            public init(
+                                fileId: Swift.String,
+                                height: Swift.Int? = nil,
+                                mime: Swift.String,
+                                name: Swift.String,
+                                size: Swift.Int,
+                                status: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload,
+                                width: Swift.Int? = nil
+                            ) {
+                                self.fileId = fileId
+                                self.height = height
+                                self.mime = mime
+                                self.name = name
+                                self.size = size
+                                self.status = status
+                                self.width = width
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case fileId
+                                case height
+                                case mime
+                                case name
+                                case size
+                                case status
+                                case width
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.fileId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .fileId
+                                )
+                                self.height = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .height
+                                )
+                                self.mime = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .mime
+                                )
+                                self.name = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .name
+                                )
+                                self.size = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .size
+                                )
+                                self.status = try container.decode(
+                                    Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.width = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .width
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "fileId",
+                                    "height",
+                                    "mime",
+                                    "name",
+                                    "size",
+                                    "status",
+                                    "width"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/attachments`.
+                        public typealias AttachmentsPayload = [Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/attachments`.
+                        public var attachments: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/authorId`.
                         public var authorId: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/PATCH/responses/200/content/json/body`.
@@ -25642,6 +25975,7 @@ public enum Operations {
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
+                        ///   - attachments:
                         ///   - authorId:
                         ///   - body:
                         ///   - channelId:
@@ -25657,6 +25991,7 @@ public enum Operations {
                         ///   - thread:
                         ///   - version:
                         public init(
+                            attachments: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayload? = nil,
                             authorId: Swift.String,
                             body: Swift.String,
                             channelId: Swift.String,
@@ -25672,6 +26007,7 @@ public enum Operations {
                             thread: Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.ThreadPayload? = nil,
                             version: Swift.Int
                         ) {
+                            self.attachments = attachments
                             self.authorId = authorId
                             self.body = body
                             self.channelId = channelId
@@ -25688,6 +26024,7 @@ public enum Operations {
                             self.version = version
                         }
                         public enum CodingKeys: String, CodingKey {
+                            case attachments
                             case authorId
                             case body
                             case channelId
@@ -25705,6 +26042,10 @@ public enum Operations {
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.attachments = try container.decodeIfPresent(
+                                Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayload.self,
+                                forKey: .attachments
+                            )
                             self.authorId = try container.decode(
                                 Swift.String.self,
                                 forKey: .authorId
@@ -25762,6 +26103,7 @@ public enum Operations {
                                 forKey: .version
                             )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "attachments",
                                 "authorId",
                                 "body",
                                 "channelId",
@@ -26529,6 +26871,109 @@ public enum Operations {
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json`.
                     public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload`.
+                        public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/fileId`.
+                            public var fileId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/height`.
+                            public var height: Swift.Int?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/mime`.
+                            public var mime: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/name`.
+                            public var name: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/size`.
+                            public var size: Swift.Int
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case pending = "PENDING"
+                                case ready = "READY"
+                                case rejected = "REJECTED"
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/status`.
+                            public var status: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/AttachmentsPayload/width`.
+                            public var width: Swift.Int?
+                            /// Creates a new `AttachmentsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - fileId:
+                            ///   - height:
+                            ///   - mime:
+                            ///   - name:
+                            ///   - size:
+                            ///   - status:
+                            ///   - width:
+                            public init(
+                                fileId: Swift.String,
+                                height: Swift.Int? = nil,
+                                mime: Swift.String,
+                                name: Swift.String,
+                                size: Swift.Int,
+                                status: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload,
+                                width: Swift.Int? = nil
+                            ) {
+                                self.fileId = fileId
+                                self.height = height
+                                self.mime = mime
+                                self.name = name
+                                self.size = size
+                                self.status = status
+                                self.width = width
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case fileId
+                                case height
+                                case mime
+                                case name
+                                case size
+                                case status
+                                case width
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.fileId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .fileId
+                                )
+                                self.height = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .height
+                                )
+                                self.mime = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .mime
+                                )
+                                self.name = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .name
+                                )
+                                self.size = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .size
+                                )
+                                self.status = try container.decode(
+                                    Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.width = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .width
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "fileId",
+                                    "height",
+                                    "mime",
+                                    "name",
+                                    "size",
+                                    "status",
+                                    "width"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/attachments`.
+                        public typealias AttachmentsPayload = [Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/attachments`.
+                        public var attachments: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/authorId`.
                         public var authorId: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/DELETE/responses/200/content/json/body`.
@@ -26738,6 +27183,7 @@ public enum Operations {
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
+                        ///   - attachments:
                         ///   - authorId:
                         ///   - body:
                         ///   - channelId:
@@ -26753,6 +27199,7 @@ public enum Operations {
                         ///   - thread:
                         ///   - version:
                         public init(
+                            attachments: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayload? = nil,
                             authorId: Swift.String,
                             body: Swift.String,
                             channelId: Swift.String,
@@ -26768,6 +27215,7 @@ public enum Operations {
                             thread: Operations.MessagesDelete.Output.Ok.Body.JsonPayload.ThreadPayload? = nil,
                             version: Swift.Int
                         ) {
+                            self.attachments = attachments
                             self.authorId = authorId
                             self.body = body
                             self.channelId = channelId
@@ -26784,6 +27232,7 @@ public enum Operations {
                             self.version = version
                         }
                         public enum CodingKeys: String, CodingKey {
+                            case attachments
                             case authorId
                             case body
                             case channelId
@@ -26801,6 +27250,10 @@ public enum Operations {
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.attachments = try container.decodeIfPresent(
+                                Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayload.self,
+                                forKey: .attachments
+                            )
                             self.authorId = try container.decode(
                                 Swift.String.self,
                                 forKey: .authorId
@@ -26858,6 +27311,7 @@ public enum Operations {
                                 forKey: .version
                             )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "attachments",
                                 "authorId",
                                 "body",
                                 "channelId",
@@ -27523,6 +27977,109 @@ public enum Operations {
                 @frozen public enum Body: Sendable, Hashable {
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json`.
                     public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload`.
+                        public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/fileId`.
+                            public var fileId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/height`.
+                            public var height: Swift.Int?
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/mime`.
+                            public var mime: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/name`.
+                            public var name: Swift.String
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/size`.
+                            public var size: Swift.Int
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case pending = "PENDING"
+                                case ready = "READY"
+                                case rejected = "REJECTED"
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/status`.
+                            public var status: Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/AttachmentsPayload/width`.
+                            public var width: Swift.Int?
+                            /// Creates a new `AttachmentsPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - fileId:
+                            ///   - height:
+                            ///   - mime:
+                            ///   - name:
+                            ///   - size:
+                            ///   - status:
+                            ///   - width:
+                            public init(
+                                fileId: Swift.String,
+                                height: Swift.Int? = nil,
+                                mime: Swift.String,
+                                name: Swift.String,
+                                size: Swift.Int,
+                                status: Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload,
+                                width: Swift.Int? = nil
+                            ) {
+                                self.fileId = fileId
+                                self.height = height
+                                self.mime = mime
+                                self.name = name
+                                self.size = size
+                                self.status = status
+                                self.width = width
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case fileId
+                                case height
+                                case mime
+                                case name
+                                case size
+                                case status
+                                case width
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.fileId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .fileId
+                                )
+                                self.height = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .height
+                                )
+                                self.mime = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .mime
+                                )
+                                self.name = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .name
+                                )
+                                self.size = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .size
+                                )
+                                self.status = try container.decode(
+                                    Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.width = try container.decodeIfPresent(
+                                    Swift.Int.self,
+                                    forKey: .width
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "fileId",
+                                    "height",
+                                    "mime",
+                                    "name",
+                                    "size",
+                                    "status",
+                                    "width"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/attachments`.
+                        public typealias AttachmentsPayload = [Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/attachments`.
+                        public var attachments: Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayload?
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/authorId`.
                         public var authorId: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/forward/POST/responses/201/content/json/body`.
@@ -27732,6 +28289,7 @@ public enum Operations {
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
+                        ///   - attachments:
                         ///   - authorId:
                         ///   - body:
                         ///   - channelId:
@@ -27747,6 +28305,7 @@ public enum Operations {
                         ///   - thread:
                         ///   - version:
                         public init(
+                            attachments: Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayload? = nil,
                             authorId: Swift.String,
                             body: Swift.String,
                             channelId: Swift.String,
@@ -27762,6 +28321,7 @@ public enum Operations {
                             thread: Operations.MessagesForward.Output.Created.Body.JsonPayload.ThreadPayload? = nil,
                             version: Swift.Int
                         ) {
+                            self.attachments = attachments
                             self.authorId = authorId
                             self.body = body
                             self.channelId = channelId
@@ -27778,6 +28338,7 @@ public enum Operations {
                             self.version = version
                         }
                         public enum CodingKeys: String, CodingKey {
+                            case attachments
                             case authorId
                             case body
                             case channelId
@@ -27795,6 +28356,10 @@ public enum Operations {
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.attachments = try container.decodeIfPresent(
+                                Operations.MessagesForward.Output.Created.Body.JsonPayload.AttachmentsPayload.self,
+                                forKey: .attachments
+                            )
                             self.authorId = try container.decode(
                                 Swift.String.self,
                                 forKey: .authorId
@@ -27852,6 +28417,7 @@ public enum Operations {
                                 forKey: .version
                             )
                             try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "attachments",
                                 "authorId",
                                 "body",
                                 "channelId",
@@ -28878,6 +29444,109 @@ public enum Operations {
                         public var replies: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RepliesPayload
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root`.
                         public struct RootPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload`.
+                            public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/fileId`.
+                                public var fileId: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/height`.
+                                public var height: Swift.Int?
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/mime`.
+                                public var mime: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/name`.
+                                public var name: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/size`.
+                                public var size: Swift.Int
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/status`.
+                                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                    case pending = "PENDING"
+                                    case ready = "READY"
+                                    case rejected = "REJECTED"
+                                }
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/status`.
+                                public var status: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload.StatusPayload
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/AttachmentsPayload/width`.
+                                public var width: Swift.Int?
+                                /// Creates a new `AttachmentsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - fileId:
+                                ///   - height:
+                                ///   - mime:
+                                ///   - name:
+                                ///   - size:
+                                ///   - status:
+                                ///   - width:
+                                public init(
+                                    fileId: Swift.String,
+                                    height: Swift.Int? = nil,
+                                    mime: Swift.String,
+                                    name: Swift.String,
+                                    size: Swift.Int,
+                                    status: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload.StatusPayload,
+                                    width: Swift.Int? = nil
+                                ) {
+                                    self.fileId = fileId
+                                    self.height = height
+                                    self.mime = mime
+                                    self.name = name
+                                    self.size = size
+                                    self.status = status
+                                    self.width = width
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case fileId
+                                    case height
+                                    case mime
+                                    case name
+                                    case size
+                                    case status
+                                    case width
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.fileId = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .fileId
+                                    )
+                                    self.height = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .height
+                                    )
+                                    self.mime = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .mime
+                                    )
+                                    self.name = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .name
+                                    )
+                                    self.size = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .size
+                                    )
+                                    self.status = try container.decode(
+                                        Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                        forKey: .status
+                                    )
+                                    self.width = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .width
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "fileId",
+                                        "height",
+                                        "mime",
+                                        "name",
+                                        "size",
+                                        "status",
+                                        "width"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/attachments`.
+                            public typealias AttachmentsPayload = [Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/attachments`.
+                            public var attachments: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/authorId`.
                             public var authorId: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/GET/responses/200/content/json/root/body`.
@@ -29087,6 +29756,7 @@ public enum Operations {
                             /// Creates a new `RootPayload`.
                             ///
                             /// - Parameters:
+                            ///   - attachments:
                             ///   - authorId:
                             ///   - body:
                             ///   - channelId:
@@ -29102,6 +29772,7 @@ public enum Operations {
                             ///   - thread:
                             ///   - version:
                             public init(
+                                attachments: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayload? = nil,
                                 authorId: Swift.String,
                                 body: Swift.String,
                                 channelId: Swift.String,
@@ -29117,6 +29788,7 @@ public enum Operations {
                                 thread: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.ThreadPayload? = nil,
                                 version: Swift.Int
                             ) {
+                                self.attachments = attachments
                                 self.authorId = authorId
                                 self.body = body
                                 self.channelId = channelId
@@ -29133,6 +29805,7 @@ public enum Operations {
                                 self.version = version
                             }
                             public enum CodingKeys: String, CodingKey {
+                                case attachments
                                 case authorId
                                 case body
                                 case channelId
@@ -29150,6 +29823,10 @@ public enum Operations {
                             }
                             public init(from decoder: any Swift.Decoder) throws {
                                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.attachments = try container.decodeIfPresent(
+                                    Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayload.self,
+                                    forKey: .attachments
+                                )
                                 self.authorId = try container.decode(
                                     Swift.String.self,
                                     forKey: .authorId
@@ -29207,6 +29884,7 @@ public enum Operations {
                                     forKey: .version
                                 )
                                 try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "attachments",
                                     "authorId",
                                     "body",
                                     "channelId",
@@ -29722,23 +30400,29 @@ public enum Operations {
             @frozen public enum Body: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/POST/requestBody/json`.
                 public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/POST/requestBody/json/attachmentIds`.
+                    public var attachmentIds: [Swift.String]?
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/POST/requestBody/json/body`.
-                    public var body: Swift.String
+                    public var body: Swift.String?
                     /// - Remark: Generated from `#/paths/api/channels/{channelId}/messages/{messageId}/replies/POST/requestBody/json/clientMsgId`.
                     public var clientMsgId: Swift.String
                     /// Creates a new `JsonPayload`.
                     ///
                     /// - Parameters:
+                    ///   - attachmentIds:
                     ///   - body:
                     ///   - clientMsgId:
                     public init(
-                        body: Swift.String,
+                        attachmentIds: [Swift.String]? = nil,
+                        body: Swift.String? = nil,
                         clientMsgId: Swift.String
                     ) {
+                        self.attachmentIds = attachmentIds
                         self.body = body
                         self.clientMsgId = clientMsgId
                     }
                     public enum CodingKeys: String, CodingKey {
+                        case attachmentIds
                         case body
                         case clientMsgId
                     }
@@ -32598,6 +33282,109 @@ public enum Operations {
                             public var channelId: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message`.
                             public struct MessagePayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload`.
+                                public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/fileId`.
+                                    public var fileId: Swift.String
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/height`.
+                                    public var height: Swift.Int?
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/mime`.
+                                    public var mime: Swift.String
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/name`.
+                                    public var name: Swift.String
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/size`.
+                                    public var size: Swift.Int
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/status`.
+                                    @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                        case pending = "PENDING"
+                                        case ready = "READY"
+                                        case rejected = "REJECTED"
+                                    }
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/status`.
+                                    public var status: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload
+                                    /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/AttachmentsPayload/width`.
+                                    public var width: Swift.Int?
+                                    /// Creates a new `AttachmentsPayloadPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - fileId:
+                                    ///   - height:
+                                    ///   - mime:
+                                    ///   - name:
+                                    ///   - size:
+                                    ///   - status:
+                                    ///   - width:
+                                    public init(
+                                        fileId: Swift.String,
+                                        height: Swift.Int? = nil,
+                                        mime: Swift.String,
+                                        name: Swift.String,
+                                        size: Swift.Int,
+                                        status: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload,
+                                        width: Swift.Int? = nil
+                                    ) {
+                                        self.fileId = fileId
+                                        self.height = height
+                                        self.mime = mime
+                                        self.name = name
+                                        self.size = size
+                                        self.status = status
+                                        self.width = width
+                                    }
+                                    public enum CodingKeys: String, CodingKey {
+                                        case fileId
+                                        case height
+                                        case mime
+                                        case name
+                                        case size
+                                        case status
+                                        case width
+                                    }
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.fileId = try container.decode(
+                                            Swift.String.self,
+                                            forKey: .fileId
+                                        )
+                                        self.height = try container.decodeIfPresent(
+                                            Swift.Int.self,
+                                            forKey: .height
+                                        )
+                                        self.mime = try container.decode(
+                                            Swift.String.self,
+                                            forKey: .mime
+                                        )
+                                        self.name = try container.decode(
+                                            Swift.String.self,
+                                            forKey: .name
+                                        )
+                                        self.size = try container.decode(
+                                            Swift.Int.self,
+                                            forKey: .size
+                                        )
+                                        self.status = try container.decode(
+                                            Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                            forKey: .status
+                                        )
+                                        self.width = try container.decodeIfPresent(
+                                            Swift.Int.self,
+                                            forKey: .width
+                                        )
+                                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                            "fileId",
+                                            "height",
+                                            "mime",
+                                            "name",
+                                            "size",
+                                            "status",
+                                            "width"
+                                        ])
+                                    }
+                                }
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/attachments`.
+                                public typealias AttachmentsPayload = [Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayloadPayload]
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/attachments`.
+                                public var attachments: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayload?
                                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/authorId`.
                                 public var authorId: Swift.String
                                 /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/GET/responses/200/content/json/PinsPayload/message/body`.
@@ -32807,6 +33594,7 @@ public enum Operations {
                                 /// Creates a new `MessagePayload`.
                                 ///
                                 /// - Parameters:
+                                ///   - attachments:
                                 ///   - authorId:
                                 ///   - body:
                                 ///   - channelId:
@@ -32822,6 +33610,7 @@ public enum Operations {
                                 ///   - thread:
                                 ///   - version:
                                 public init(
+                                    attachments: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayload? = nil,
                                     authorId: Swift.String,
                                     body: Swift.String,
                                     channelId: Swift.String,
@@ -32837,6 +33626,7 @@ public enum Operations {
                                     thread: Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.ThreadPayload? = nil,
                                     version: Swift.Int
                                 ) {
+                                    self.attachments = attachments
                                     self.authorId = authorId
                                     self.body = body
                                     self.channelId = channelId
@@ -32853,6 +33643,7 @@ public enum Operations {
                                     self.version = version
                                 }
                                 public enum CodingKeys: String, CodingKey {
+                                    case attachments
                                     case authorId
                                     case body
                                     case channelId
@@ -32870,6 +33661,10 @@ public enum Operations {
                                 }
                                 public init(from decoder: any Swift.Decoder) throws {
                                     let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.attachments = try container.decodeIfPresent(
+                                        Operations.PinsList.Output.Ok.Body.JsonPayload.PinsPayloadPayload.MessagePayload.AttachmentsPayload.self,
+                                        forKey: .attachments
+                                    )
                                     self.authorId = try container.decode(
                                         Swift.String.self,
                                         forKey: .authorId
@@ -32927,6 +33722,7 @@ public enum Operations {
                                         forKey: .version
                                     )
                                     try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "attachments",
                                         "authorId",
                                         "body",
                                         "channelId",
@@ -33510,6 +34306,109 @@ public enum Operations {
                         public var channelId: Swift.String
                         /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message`.
                         public struct MessagePayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload`.
+                            public struct AttachmentsPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/fileId`.
+                                public var fileId: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/height`.
+                                public var height: Swift.Int?
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/mime`.
+                                public var mime: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/name`.
+                                public var name: Swift.String
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/size`.
+                                public var size: Swift.Int
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/status`.
+                                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                    case pending = "PENDING"
+                                    case ready = "READY"
+                                    case rejected = "REJECTED"
+                                }
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/status`.
+                                public var status: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload
+                                /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/AttachmentsPayload/width`.
+                                public var width: Swift.Int?
+                                /// Creates a new `AttachmentsPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - fileId:
+                                ///   - height:
+                                ///   - mime:
+                                ///   - name:
+                                ///   - size:
+                                ///   - status:
+                                ///   - width:
+                                public init(
+                                    fileId: Swift.String,
+                                    height: Swift.Int? = nil,
+                                    mime: Swift.String,
+                                    name: Swift.String,
+                                    size: Swift.Int,
+                                    status: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload,
+                                    width: Swift.Int? = nil
+                                ) {
+                                    self.fileId = fileId
+                                    self.height = height
+                                    self.mime = mime
+                                    self.name = name
+                                    self.size = size
+                                    self.status = status
+                                    self.width = width
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case fileId
+                                    case height
+                                    case mime
+                                    case name
+                                    case size
+                                    case status
+                                    case width
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.fileId = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .fileId
+                                    )
+                                    self.height = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .height
+                                    )
+                                    self.mime = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .mime
+                                    )
+                                    self.name = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .name
+                                    )
+                                    self.size = try container.decode(
+                                        Swift.Int.self,
+                                        forKey: .size
+                                    )
+                                    self.status = try container.decode(
+                                        Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayloadPayload.StatusPayload.self,
+                                        forKey: .status
+                                    )
+                                    self.width = try container.decodeIfPresent(
+                                        Swift.Int.self,
+                                        forKey: .width
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "fileId",
+                                        "height",
+                                        "mime",
+                                        "name",
+                                        "size",
+                                        "status",
+                                        "width"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/attachments`.
+                            public typealias AttachmentsPayload = [Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/attachments`.
+                            public var attachments: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayload?
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/authorId`.
                             public var authorId: Swift.String
                             /// - Remark: Generated from `#/paths/api/channels/{channelId}/pins/{messageId}/PUT/responses/200/content/json/message/body`.
@@ -33719,6 +34618,7 @@ public enum Operations {
                             /// Creates a new `MessagePayload`.
                             ///
                             /// - Parameters:
+                            ///   - attachments:
                             ///   - authorId:
                             ///   - body:
                             ///   - channelId:
@@ -33734,6 +34634,7 @@ public enum Operations {
                             ///   - thread:
                             ///   - version:
                             public init(
+                                attachments: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayload? = nil,
                                 authorId: Swift.String,
                                 body: Swift.String,
                                 channelId: Swift.String,
@@ -33749,6 +34650,7 @@ public enum Operations {
                                 thread: Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.ThreadPayload? = nil,
                                 version: Swift.Int
                             ) {
+                                self.attachments = attachments
                                 self.authorId = authorId
                                 self.body = body
                                 self.channelId = channelId
@@ -33765,6 +34667,7 @@ public enum Operations {
                                 self.version = version
                             }
                             public enum CodingKeys: String, CodingKey {
+                                case attachments
                                 case authorId
                                 case body
                                 case channelId
@@ -33782,6 +34685,10 @@ public enum Operations {
                             }
                             public init(from decoder: any Swift.Decoder) throws {
                                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.attachments = try container.decodeIfPresent(
+                                    Operations.PinsPin.Output.Ok.Body.JsonPayload.MessagePayload.AttachmentsPayload.self,
+                                    forKey: .attachments
+                                )
                                 self.authorId = try container.decode(
                                     Swift.String.self,
                                     forKey: .authorId
@@ -33839,6 +34746,7 @@ public enum Operations {
                                     forKey: .version
                                 )
                                 try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "attachments",
                                     "authorId",
                                     "body",
                                     "channelId",
@@ -35690,6 +36598,3435 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /api/files/sign`.
+    /// - Remark: Generated from `#/paths//api/files/sign/post(Files_sign)`.
+    public enum FilesSign {
+        public static let id: Swift.String = "Files_sign"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/files/sign/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesSign.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesSign.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.FilesSign.Input.Headers
+            /// - Remark: Generated from `#/paths/api/files/sign/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/sign/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/files/sign/POST/requestBody/json/ids`.
+                    public var ids: [Swift.String]
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - ids:
+                    public init(ids: [Swift.String]) {
+                        self.ids = ids
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case ids
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/files/sign/POST/requestBody/content/application\/json`.
+                case json(Operations.FilesSign.Input.Body.JsonPayload)
+            }
+            public var body: Operations.FilesSign.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.FilesSign.Input.Headers = .init(),
+                body: Operations.FilesSign.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/expiresAt`.
+                        public var expiresAt: Foundation.Date
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload`.
+                        @frozen public enum FilesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1`.
+                            public struct Case1Payload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/id`.
+                                public var id: Swift.String
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/previewUrl`.
+                                public var previewUrl: Swift.String?
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/status`.
+                                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                    case signed = "signed"
+                                }
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/status`.
+                                public var status: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case1Payload.StatusPayload
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/thumbUrl`.
+                                public var thumbUrl: Swift.String?
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1/url`.
+                                public var url: Swift.String
+                                /// Creates a new `Case1Payload`.
+                                ///
+                                /// - Parameters:
+                                ///   - id:
+                                ///   - previewUrl:
+                                ///   - status:
+                                ///   - thumbUrl:
+                                ///   - url:
+                                public init(
+                                    id: Swift.String,
+                                    previewUrl: Swift.String? = nil,
+                                    status: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case1Payload.StatusPayload,
+                                    thumbUrl: Swift.String? = nil,
+                                    url: Swift.String
+                                ) {
+                                    self.id = id
+                                    self.previewUrl = previewUrl
+                                    self.status = status
+                                    self.thumbUrl = thumbUrl
+                                    self.url = url
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case id
+                                    case previewUrl
+                                    case status
+                                    case thumbUrl
+                                    case url
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.id = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .id
+                                    )
+                                    self.previewUrl = try container.decodeIfPresent(
+                                        Swift.String.self,
+                                        forKey: .previewUrl
+                                    )
+                                    self.status = try container.decode(
+                                        Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case1Payload.StatusPayload.self,
+                                        forKey: .status
+                                    )
+                                    self.thumbUrl = try container.decodeIfPresent(
+                                        Swift.String.self,
+                                        forKey: .thumbUrl
+                                    )
+                                    self.url = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .url
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "id",
+                                        "previewUrl",
+                                        "status",
+                                        "thumbUrl",
+                                        "url"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case1`.
+                            case case1(Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case1Payload)
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2`.
+                            public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2/id`.
+                                public var id: Swift.String
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2/status`.
+                                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                    case unavailable = "unavailable"
+                                }
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2/status`.
+                                public var status: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case2Payload.StatusPayload
+                                /// Creates a new `Case2Payload`.
+                                ///
+                                /// - Parameters:
+                                ///   - id:
+                                ///   - status:
+                                public init(
+                                    id: Swift.String,
+                                    status: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case2Payload.StatusPayload
+                                ) {
+                                    self.id = id
+                                    self.status = status
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case id
+                                    case status
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.id = try container.decode(
+                                        Swift.String.self,
+                                        forKey: .id
+                                    )
+                                    self.status = try container.decode(
+                                        Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case2Payload.StatusPayload.self,
+                                        forKey: .status
+                                    )
+                                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                        "id",
+                                        "status"
+                                    ])
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2`.
+                            case case2(Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case2Payload)
+                            public init(from decoder: any Swift.Decoder) throws {
+                                var errors: [any Swift.Error] = []
+                                do {
+                                    self = .case1(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
+                                do {
+                                    self = .case2(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
+                                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                                    type: Self.self,
+                                    codingPath: decoder.codingPath,
+                                    errors: errors
+                                )
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                switch self {
+                                case let .case1(value):
+                                    try value.encode(to: encoder)
+                                case let .case2(value):
+                                    try value.encode(to: encoder)
+                                }
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/files`.
+                        public typealias FilesPayload = [Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/files`.
+                        public var files: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayload
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - expiresAt:
+                        ///   - files:
+                        public init(
+                            expiresAt: Foundation.Date,
+                            files: Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayload
+                        ) {
+                            self.expiresAt = expiresAt
+                            self.files = files
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case expiresAt
+                            case files
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.expiresAt = try container.decode(
+                                Foundation.Date.self,
+                                forKey: .expiresAt
+                            )
+                            self.files = try container.decode(
+                                Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayload.self,
+                                forKey: .files
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "expiresAt",
+                                "files"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/application\/json`.
+                    case json(Operations.FilesSign.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesSign.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesSign.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesSign.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Links for every requested file the caller may read; `unavailable` for the rest
+            ///
+            /// - Remark: Generated from `#/paths//api/files/sign/post(Files_sign)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.FilesSign.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.FilesSign.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/code`.
+                        public var code: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.FilesSign.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.FilesSign.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/400/content/application\/json`.
+                    case json(Operations.FilesSign.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesSign.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesSign.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesSign.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// The body failed its contract (at most FILE_SIGN_MAX_IDS ids)
+            ///
+            /// - Remark: Generated from `#/paths//api/files/sign/post(Files_sign)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.FilesSign.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.FilesSign.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /api/files/upload-url`.
+    /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)`.
+    public enum FilesCreateUploadUrl {
+        public static let id: Swift.String = "Files_createUploadUrl"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesCreateUploadUrl.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesCreateUploadUrl.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.FilesCreateUploadUrl.Input.Headers
+            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/json/channelId`.
+                    public var channelId: Swift.String
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/json/mime`.
+                    public var mime: Swift.String
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/json/name`.
+                    public var name: Swift.String
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/json/size`.
+                    public var size: Swift.Int
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - channelId:
+                    ///   - mime:
+                    ///   - name:
+                    ///   - size:
+                    public init(
+                        channelId: Swift.String,
+                        mime: Swift.String,
+                        name: Swift.String,
+                        size: Swift.Int
+                    ) {
+                        self.channelId = channelId
+                        self.mime = mime
+                        self.name = name
+                        self.size = size
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case channelId
+                        case mime
+                        case name
+                        case size
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/requestBody/content/application\/json`.
+                case json(Operations.FilesCreateUploadUrl.Input.Body.JsonPayload)
+            }
+            public var body: Operations.FilesCreateUploadUrl.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.FilesCreateUploadUrl.Input.Headers = .init(),
+                body: Operations.FilesCreateUploadUrl.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/expiresAt`.
+                        public var expiresAt: Foundation.Date
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file`.
+                        public struct FilePayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/channelId`.
+                            public var channelId: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/createdAt`.
+                            public var createdAt: Foundation.Date
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/id`.
+                            public var id: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/mime`.
+                            public var mime: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/name`.
+                            public var name: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/size`.
+                            public var size: Swift.Int
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/status`.
+                            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case pending = "PENDING"
+                                case ready = "READY"
+                                case rejected = "REJECTED"
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/status`.
+                            public var status: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload.StatusPayload
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file/uploaderId`.
+                            public var uploaderId: Swift.String
+                            /// Creates a new `FilePayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - channelId:
+                            ///   - createdAt:
+                            ///   - id:
+                            ///   - mime:
+                            ///   - name:
+                            ///   - size:
+                            ///   - status:
+                            ///   - uploaderId:
+                            public init(
+                                channelId: Swift.String,
+                                createdAt: Foundation.Date,
+                                id: Swift.String,
+                                mime: Swift.String,
+                                name: Swift.String,
+                                size: Swift.Int,
+                                status: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload.StatusPayload,
+                                uploaderId: Swift.String
+                            ) {
+                                self.channelId = channelId
+                                self.createdAt = createdAt
+                                self.id = id
+                                self.mime = mime
+                                self.name = name
+                                self.size = size
+                                self.status = status
+                                self.uploaderId = uploaderId
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case channelId
+                                case createdAt
+                                case id
+                                case mime
+                                case name
+                                case size
+                                case status
+                                case uploaderId
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.channelId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .channelId
+                                )
+                                self.createdAt = try container.decode(
+                                    Foundation.Date.self,
+                                    forKey: .createdAt
+                                )
+                                self.id = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .id
+                                )
+                                self.mime = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .mime
+                                )
+                                self.name = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .name
+                                )
+                                self.size = try container.decode(
+                                    Swift.Int.self,
+                                    forKey: .size
+                                )
+                                self.status = try container.decode(
+                                    Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload.StatusPayload.self,
+                                    forKey: .status
+                                )
+                                self.uploaderId = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .uploaderId
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "channelId",
+                                    "createdAt",
+                                    "id",
+                                    "mime",
+                                    "name",
+                                    "size",
+                                    "status",
+                                    "uploaderId"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/file`.
+                        public var file: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/uploadHeaders`.
+                        public struct UploadHeadersPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/uploadHeaders/Content-Type`.
+                            public var contentType: Swift.String
+                            /// Creates a new `UploadHeadersPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - contentType:
+                            public init(contentType: Swift.String) {
+                                self.contentType = contentType
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case contentType = "Content-Type"
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.contentType = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .contentType
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "Content-Type"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/uploadHeaders`.
+                        public var uploadHeaders: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.UploadHeadersPayload
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/json/uploadUrl`.
+                        public var uploadUrl: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - expiresAt:
+                        ///   - file:
+                        ///   - uploadHeaders:
+                        ///   - uploadUrl:
+                        public init(
+                            expiresAt: Foundation.Date,
+                            file: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload,
+                            uploadHeaders: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.UploadHeadersPayload,
+                            uploadUrl: Swift.String
+                        ) {
+                            self.expiresAt = expiresAt
+                            self.file = file
+                            self.uploadHeaders = uploadHeaders
+                            self.uploadUrl = uploadUrl
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case expiresAt
+                            case file
+                            case uploadHeaders
+                            case uploadUrl
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.expiresAt = try container.decode(
+                                Foundation.Date.self,
+                                forKey: .expiresAt
+                            )
+                            self.file = try container.decode(
+                                Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.FilePayload.self,
+                                forKey: .file
+                            )
+                            self.uploadHeaders = try container.decode(
+                                Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload.UploadHeadersPayload.self,
+                                forKey: .uploadHeaders
+                            )
+                            self.uploadUrl = try container.decode(
+                                Swift.String.self,
+                                forKey: .uploadUrl
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "expiresAt",
+                                "file",
+                                "uploadHeaders",
+                                "uploadUrl"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/201/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.Created.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.Created.Body) {
+                    self.body = body
+                }
+            }
+            /// A PENDING file and the presigned PUT for its bytes
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.FilesCreateUploadUrl.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.FilesCreateUploadUrl.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/code`.
+                        public var code: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/400/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// The body failed its contract
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.FilesCreateUploadUrl.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.FilesCreateUploadUrl.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/params`.
+                        public var params: Operations.FilesCreateUploadUrl.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesCreateUploadUrl.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesCreateUploadUrl.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/403/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Uploading to this channel is forbidden
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.FilesCreateUploadUrl.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.FilesCreateUploadUrl.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/params`.
+                        public var params: Operations.FilesCreateUploadUrl.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesCreateUploadUrl.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesCreateUploadUrl.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/404/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such channel
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.FilesCreateUploadUrl.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.FilesCreateUploadUrl.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct ContentTooLarge: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/params`.
+                        public var params: Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/413/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body
+                /// Creates a new `ContentTooLarge`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.ContentTooLarge.Body) {
+                    self.body = body
+                }
+            }
+            /// The declared size is over the limit
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Operations.FilesCreateUploadUrl.Output.ContentTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Operations.FilesCreateUploadUrl.Output.ContentTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct UnsupportedMediaType: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/params`.
+                        public var params: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/upload-url/POST/responses/415/content/application\/json`.
+                    case json(Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body
+                /// Creates a new `UnsupportedMediaType`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType.Body) {
+                    self.body = body
+                }
+            }
+            /// Files of the declared type are not allowed
+            ///
+            /// - Remark: Generated from `#/paths//api/files/upload-url/post(Files_createUploadUrl)/responses/415`.
+            ///
+            /// HTTP response code: `415 unsupportedMediaType`.
+            case unsupportedMediaType(Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType)
+            /// The associated value of the enum case if `self` is `.unsupportedMediaType`.
+            ///
+            /// - Throws: An error if `self` is not `.unsupportedMediaType`.
+            /// - SeeAlso: `.unsupportedMediaType`.
+            public var unsupportedMediaType: Operations.FilesCreateUploadUrl.Output.UnsupportedMediaType {
+                get throws {
+                    switch self {
+                    case let .unsupportedMediaType(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unsupportedMediaType",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /api/files/{fileId}/complete`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)`.
+    public enum FilesComplete {
+        public static let id: Swift.String = "Files_complete"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/path/fileId`.
+                public var fileId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - fileId:
+                public init(fileId: Swift.String) {
+                    self.fileId = fileId
+                }
+            }
+            public var path: Operations.FilesComplete.Input.Path
+            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesComplete.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesComplete.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.FilesComplete.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.FilesComplete.Input.Path,
+                headers: Operations.FilesComplete.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/channelId`.
+                        public var channelId: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/createdAt`.
+                        public var createdAt: Foundation.Date
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/id`.
+                        public var id: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/mime`.
+                        public var mime: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/name`.
+                        public var name: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/size`.
+                        public var size: Swift.Int
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/status`.
+                        @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case pending = "PENDING"
+                            case ready = "READY"
+                            case rejected = "REJECTED"
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/status`.
+                        public var status: Operations.FilesComplete.Output.Ok.Body.JsonPayload.StatusPayload
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/json/uploaderId`.
+                        public var uploaderId: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - channelId:
+                        ///   - createdAt:
+                        ///   - id:
+                        ///   - mime:
+                        ///   - name:
+                        ///   - size:
+                        ///   - status:
+                        ///   - uploaderId:
+                        public init(
+                            channelId: Swift.String,
+                            createdAt: Foundation.Date,
+                            id: Swift.String,
+                            mime: Swift.String,
+                            name: Swift.String,
+                            size: Swift.Int,
+                            status: Operations.FilesComplete.Output.Ok.Body.JsonPayload.StatusPayload,
+                            uploaderId: Swift.String
+                        ) {
+                            self.channelId = channelId
+                            self.createdAt = createdAt
+                            self.id = id
+                            self.mime = mime
+                            self.name = name
+                            self.size = size
+                            self.status = status
+                            self.uploaderId = uploaderId
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case channelId
+                            case createdAt
+                            case id
+                            case mime
+                            case name
+                            case size
+                            case status
+                            case uploaderId
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.channelId = try container.decode(
+                                Swift.String.self,
+                                forKey: .channelId
+                            )
+                            self.createdAt = try container.decode(
+                                Foundation.Date.self,
+                                forKey: .createdAt
+                            )
+                            self.id = try container.decode(
+                                Swift.String.self,
+                                forKey: .id
+                            )
+                            self.mime = try container.decode(
+                                Swift.String.self,
+                                forKey: .mime
+                            )
+                            self.name = try container.decode(
+                                Swift.String.self,
+                                forKey: .name
+                            )
+                            self.size = try container.decode(
+                                Swift.Int.self,
+                                forKey: .size
+                            )
+                            self.status = try container.decode(
+                                Operations.FilesComplete.Output.Ok.Body.JsonPayload.StatusPayload.self,
+                                forKey: .status
+                            )
+                            self.uploaderId = try container.decode(
+                                Swift.String.self,
+                                forKey: .uploaderId
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "channelId",
+                                "createdAt",
+                                "id",
+                                "mime",
+                                "name",
+                                "size",
+                                "status",
+                                "uploaderId"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/200/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The READY file
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.FilesComplete.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.FilesComplete.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/code`.
+                        public var code: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.FilesComplete.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/400/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// The file id failed its contract
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.FilesComplete.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.FilesComplete.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/params`.
+                        public var params: Operations.FilesComplete.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesComplete.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesComplete.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/403/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Uploading to this channel is no longer allowed
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.FilesComplete.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.FilesComplete.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/params`.
+                        public var params: Operations.FilesComplete.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesComplete.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesComplete.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/404/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such file of the caller
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.FilesComplete.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.FilesComplete.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Conflict: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/params`.
+                        public var params: Operations.FilesComplete.Output.Conflict.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesComplete.Output.Conflict.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesComplete.Output.Conflict.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/409/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.Conflict.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.Conflict.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.Conflict.Body
+                /// Creates a new `Conflict`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.Conflict.Body) {
+                    self.body = body
+                }
+            }
+            /// Not uploaded yet, another size than declared, or rejected earlier
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Operations.FilesComplete.Output.Conflict)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Operations.FilesComplete.Output.Conflict {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct ContentTooLarge: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/params`.
+                        public var params: Operations.FilesComplete.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesComplete.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesComplete.Output.ContentTooLarge.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/413/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.ContentTooLarge.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.ContentTooLarge.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.ContentTooLarge.Body
+                /// Creates a new `ContentTooLarge`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.ContentTooLarge.Body) {
+                    self.body = body
+                }
+            }
+            /// The stored object is over the limit
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Operations.FilesComplete.Output.ContentTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Operations.FilesComplete.Output.ContentTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct UnsupportedMediaType: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/params`.
+                        public var params: Operations.FilesComplete.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesComplete.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesComplete.Output.UnsupportedMediaType.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/complete/POST/responses/415/content/application\/json`.
+                    case json(Operations.FilesComplete.Output.UnsupportedMediaType.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesComplete.Output.UnsupportedMediaType.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesComplete.Output.UnsupportedMediaType.Body
+                /// Creates a new `UnsupportedMediaType`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesComplete.Output.UnsupportedMediaType.Body) {
+                    self.body = body
+                }
+            }
+            /// The content is not of the declared type
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/complete/post(Files_complete)/responses/415`.
+            ///
+            /// HTTP response code: `415 unsupportedMediaType`.
+            case unsupportedMediaType(Operations.FilesComplete.Output.UnsupportedMediaType)
+            /// The associated value of the enum case if `self` is `.unsupportedMediaType`.
+            ///
+            /// - Throws: An error if `self` is not `.unsupportedMediaType`.
+            /// - SeeAlso: `.unsupportedMediaType`.
+            public var unsupportedMediaType: Operations.FilesComplete.Output.UnsupportedMediaType {
+                get throws {
+                    switch self {
+                    case let .unsupportedMediaType(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unsupportedMediaType",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `GET /api/files/{fileId}/download`.
+    /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)`.
+    public enum FilesDownload {
+        public static let id: Swift.String = "Files_download"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/path/fileId`.
+                public var fileId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - fileId:
+                public init(fileId: Swift.String) {
+                    self.fileId = fileId
+                }
+            }
+            public var path: Operations.FilesDownload.Input.Path
+            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/query/as`.
+                public struct AsPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/query/as/value1`.
+                    public var value1: Components.Schemas.FileDownloadDisposition
+                    /// Creates a new `AsPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - value1:
+                    public init(value1: Components.Schemas.FileDownloadDisposition) {
+                        self.value1 = value1
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        self.value1 = try decoder.decodeFromSingleValueContainer()
+                    }
+                    public func encode(to encoder: any Swift.Encoder) throws {
+                        try encoder.encodeToSingleValueContainer(self.value1)
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/query/as`.
+                public var _as: Operations.FilesDownload.Input.Query.AsPayload?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - _as:
+                public init(_as: Operations.FilesDownload.Input.Query.AsPayload? = nil) {
+                    self._as = _as
+                }
+            }
+            public var query: Operations.FilesDownload.Input.Query
+            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.FilesDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.FilesDownload.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.FilesDownload.Input.Path,
+                query: Operations.FilesDownload.Input.Query = .init(),
+                headers: Operations.FilesDownload.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/200/content/json/expiresAt`.
+                        public var expiresAt: Foundation.Date
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/200/content/json/url`.
+                        public var url: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - expiresAt:
+                        ///   - url:
+                        public init(
+                            expiresAt: Foundation.Date,
+                            url: Swift.String
+                        ) {
+                            self.expiresAt = expiresAt
+                            self.url = url
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case expiresAt
+                            case url
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.expiresAt = try container.decode(
+                                Foundation.Date.self,
+                                forKey: .expiresAt
+                            )
+                            self.url = try container.decode(
+                                Swift.String.self,
+                                forKey: .url
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "expiresAt",
+                                "url"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/200/content/application\/json`.
+                    case json(Operations.FilesDownload.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesDownload.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesDownload.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesDownload.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// A presigned GET of the file, valid for FILE_DOWNLOAD_URL_TTL_SECONDS
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.FilesDownload.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.FilesDownload.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/code`.
+                        public var code: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/issues`.
+                        public var issues: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.FilesDownload.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/400/content/application\/json`.
+                    case json(Operations.FilesDownload.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesDownload.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesDownload.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesDownload.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// The file id failed its contract
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.FilesDownload.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.FilesDownload.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/params`.
+                        public var params: Operations.FilesDownload.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesDownload.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesDownload.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/403/content/application\/json`.
+                    case json(Operations.FilesDownload.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesDownload.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesDownload.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesDownload.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// The caller may not read the file's channel
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.FilesDownload.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.FilesDownload.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/params`.
+                        public var params: Operations.FilesDownload.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.FilesDownload.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.FilesDownload.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/files/{fileId}/download/GET/responses/404/content/application\/json`.
+                    case json(Operations.FilesDownload.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.FilesDownload.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.FilesDownload.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.FilesDownload.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// No such file attached to a live message
+            ///
+            /// - Remark: Generated from `#/paths//api/files/{fileId}/download/get(Files_download)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.FilesDownload.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.FilesDownload.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
                             response: self
                         )
                     }

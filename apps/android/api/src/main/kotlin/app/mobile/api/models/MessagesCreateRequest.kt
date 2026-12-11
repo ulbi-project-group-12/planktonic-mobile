@@ -29,18 +29,22 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param body
  * @param clientMsgId
+ * @param attachmentIds
+ * @param body
  */
 @Serializable
 
 data class MessagesCreateRequest (
 
-    @SerialName(value = "body")
-    val body: kotlin.String,
-
     @Contextual @SerialName(value = "clientMsgId")
-    val clientMsgId: java.util.UUID
+    val clientMsgId: java.util.UUID,
+
+    @SerialName(value = "attachmentIds")
+    val attachmentIds: kotlin.collections.List<@Contextual java.util.UUID>? = arrayListOf(),
+
+    @SerialName(value = "body")
+    val body: kotlin.String? = ""
 
 ) {
 
