@@ -143,6 +143,7 @@ extension Components {
             case request_invalid = "request.invalid"
             case request_conflict = "request.conflict"
             case request_tooMany = "request.too_many"
+            case request_rateLimited = "request.rate_limited"
             case request_tooLarge = "request.too_large"
             case request_failed = "request.failed"
             case resource_notFound = "resource.not_found"
@@ -421,6 +422,83 @@ extension Components {
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "minVersion",
                     "storeUrl"
+                ])
+            }
+        }
+        /// A per-user rate limit refused the request; retry after `retryAfterMs`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/RateLimitedResponse`.
+        public struct RateLimitedResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/code`.
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case request_rateLimited = "request.rate_limited"
+            }
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/code`.
+            public var code: Components.Schemas.RateLimitedResponse.CodePayload
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/error`.
+            public var error: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/message`.
+            public var message: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/retryAfterMs`.
+            public var retryAfterMs: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/RateLimitedResponse/statusCode`.
+            public var statusCode: Swift.Int
+            /// Creates a new `RateLimitedResponse`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - error:
+            ///   - message:
+            ///   - retryAfterMs:
+            ///   - statusCode:
+            public init(
+                code: Components.Schemas.RateLimitedResponse.CodePayload,
+                error: Swift.String,
+                message: Swift.String,
+                retryAfterMs: Swift.Int,
+                statusCode: Swift.Int
+            ) {
+                self.code = code
+                self.error = error
+                self.message = message
+                self.retryAfterMs = retryAfterMs
+                self.statusCode = statusCode
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case error
+                case message
+                case retryAfterMs
+                case statusCode
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.code = try container.decode(
+                    Components.Schemas.RateLimitedResponse.CodePayload.self,
+                    forKey: .code
+                )
+                self.error = try container.decode(
+                    Swift.String.self,
+                    forKey: .error
+                )
+                self.message = try container.decode(
+                    Swift.String.self,
+                    forKey: .message
+                )
+                self.retryAfterMs = try container.decode(
+                    Swift.Int.self,
+                    forKey: .retryAfterMs
+                )
+                self.statusCode = try container.decode(
+                    Swift.Int.self,
+                    forKey: .statusCode
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "code",
+                    "error",
+                    "message",
+                    "retryAfterMs",
+                    "statusCode"
                 ])
             }
         }

@@ -13,6 +13,7 @@ import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesUpdateRequest
+import app.mobile.api.models.RateLimitedResponse
 
 interface MessagesApi {
     /**
@@ -25,6 +26,7 @@ interface MessagesApi {
      *  - 403: Sending to this channel is forbidden
      *  - 404: No such channel
      *  - 409: clientMsgId was already used in another channel
+     *  - 429: Over the per-user send limit; `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param channelId 
      * @param messagesCreateRequest 
