@@ -143,13 +143,14 @@ src/main/kotlin/app/mobile/api/models/HealthReady200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200ResponseDetailsValue.kt
 src/main/kotlin/app/mobile/api/models/HealthReady503Response.kt
 src/main/kotlin/app/mobile/api/models/InviteAccept200Response.kt
+src/main/kotlin/app/mobile/api/models/InviteAccept404Response.kt
+src/main/kotlin/app/mobile/api/models/InviteAccept410Response.kt
+src/main/kotlin/app/mobile/api/models/InviteAcceptRequest.kt
 src/main/kotlin/app/mobile/api/models/InviteCreate201Response.kt
 src/main/kotlin/app/mobile/api/models/InviteCreateRequest.kt
-src/main/kotlin/app/mobile/api/models/InviteGet200Response.kt
-src/main/kotlin/app/mobile/api/models/InviteGet404Response.kt
-src/main/kotlin/app/mobile/api/models/InviteGet410Response.kt
 src/main/kotlin/app/mobile/api/models/InviteList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/InviteList200ResponseInnerCreatedBy.kt
+src/main/kotlin/app/mobile/api/models/InvitePreview200Response.kt
 src/main/kotlin/app/mobile/api/models/MessagesCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/MessagesForwardRequest.kt
 src/main/kotlin/app/mobile/api/models/MessagesList200Response.kt

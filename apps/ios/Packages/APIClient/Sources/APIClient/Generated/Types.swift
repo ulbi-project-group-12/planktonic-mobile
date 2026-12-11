@@ -268,21 +268,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/health/ready`.
     /// - Remark: Generated from `#/paths//api/health/ready/get(Health_ready)`.
     func healthReady(_ input: Operations.HealthReady.Input) async throws -> Operations.HealthReady.Output
+    /// Accept a workspace invitation
+    ///
+    /// - Remark: HTTP `POST /api/invites/accept`.
+    /// - Remark: Generated from `#/paths//api/invites/accept/post(Invite_accept)`.
+    func inviteAccept(_ input: Operations.InviteAccept.Input) async throws -> Operations.InviteAccept.Output
+    /// Preview a workspace invitation
+    ///
+    /// - Remark: HTTP `POST /api/invites/preview`.
+    /// - Remark: Generated from `#/paths//api/invites/preview/post(Invite_preview)`.
+    func invitePreview(_ input: Operations.InvitePreview.Input) async throws -> Operations.InvitePreview.Output
     /// Revoke a workspace invitation
     ///
     /// - Remark: HTTP `POST /api/invites/{inviteId}/revoke`.
     /// - Remark: Generated from `#/paths//api/invites/{inviteId}/revoke/post(Invite_revoke)`.
     func inviteRevoke(_ input: Operations.InviteRevoke.Input) async throws -> Operations.InviteRevoke.Output
-    /// Preview a workspace invitation
-    ///
-    /// - Remark: HTTP `GET /api/invites/{token}`.
-    /// - Remark: Generated from `#/paths//api/invites/{token}/get(Invite_get)`.
-    func inviteGet(_ input: Operations.InviteGet.Input) async throws -> Operations.InviteGet.Output
-    /// Accept a workspace invitation
-    ///
-    /// - Remark: HTTP `POST /api/invites/{token}/accept`.
-    /// - Remark: Generated from `#/paths//api/invites/{token}/accept/post(Invite_accept)`.
-    func inviteAccept(_ input: Operations.InviteAccept.Input) async throws -> Operations.InviteAccept.Output
     /// Update the current user profile
     ///
     /// - Remark: HTTP `PATCH /api/users/me`.
@@ -1063,6 +1063,32 @@ extension APIProtocol {
     public func healthReady(headers: Operations.HealthReady.Input.Headers = .init()) async throws -> Operations.HealthReady.Output {
         try await healthReady(Operations.HealthReady.Input(headers: headers))
     }
+    /// Accept a workspace invitation
+    ///
+    /// - Remark: HTTP `POST /api/invites/accept`.
+    /// - Remark: Generated from `#/paths//api/invites/accept/post(Invite_accept)`.
+    public func inviteAccept(
+        headers: Operations.InviteAccept.Input.Headers = .init(),
+        body: Operations.InviteAccept.Input.Body
+    ) async throws -> Operations.InviteAccept.Output {
+        try await inviteAccept(Operations.InviteAccept.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Preview a workspace invitation
+    ///
+    /// - Remark: HTTP `POST /api/invites/preview`.
+    /// - Remark: Generated from `#/paths//api/invites/preview/post(Invite_preview)`.
+    public func invitePreview(
+        headers: Operations.InvitePreview.Input.Headers = .init(),
+        body: Operations.InvitePreview.Input.Body
+    ) async throws -> Operations.InvitePreview.Output {
+        try await invitePreview(Operations.InvitePreview.Input(
+            headers: headers,
+            body: body
+        ))
+    }
     /// Revoke a workspace invitation
     ///
     /// - Remark: HTTP `POST /api/invites/{inviteId}/revoke`.
@@ -1072,32 +1098,6 @@ extension APIProtocol {
         headers: Operations.InviteRevoke.Input.Headers = .init()
     ) async throws -> Operations.InviteRevoke.Output {
         try await inviteRevoke(Operations.InviteRevoke.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Preview a workspace invitation
-    ///
-    /// - Remark: HTTP `GET /api/invites/{token}`.
-    /// - Remark: Generated from `#/paths//api/invites/{token}/get(Invite_get)`.
-    public func inviteGet(
-        path: Operations.InviteGet.Input.Path,
-        headers: Operations.InviteGet.Input.Headers = .init()
-    ) async throws -> Operations.InviteGet.Output {
-        try await inviteGet(Operations.InviteGet.Input(
-            path: path,
-            headers: headers
-        ))
-    }
-    /// Accept a workspace invitation
-    ///
-    /// - Remark: HTTP `POST /api/invites/{token}/accept`.
-    /// - Remark: Generated from `#/paths//api/invites/{token}/accept/post(Invite_accept)`.
-    public func inviteAccept(
-        path: Operations.InviteAccept.Input.Path,
-        headers: Operations.InviteAccept.Input.Headers = .init()
-    ) async throws -> Operations.InviteAccept.Output {
-        try await inviteAccept(Operations.InviteAccept.Input(
             path: path,
             headers: headers
         ))

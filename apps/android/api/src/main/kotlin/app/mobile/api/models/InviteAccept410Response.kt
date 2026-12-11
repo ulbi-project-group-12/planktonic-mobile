@@ -41,10 +41,10 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable
 
-data class InviteGet404Response (
+data class InviteAccept410Response (
 
     @SerialName(value = "code")
-    val code: InviteGet404Response.Code,
+    val code: InviteAccept410Response.Code,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -62,11 +62,13 @@ data class InviteGet404Response (
 ) {
 
     /**
-     * Values: INVITE_PERIOD_NOT_FOUND
+     * Values: INVITE_PERIOD_EXPIRED,INVITE_PERIOD_CONSUMED,INVITE_PERIOD_REVOKED
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "invite.not_found") INVITE_PERIOD_NOT_FOUND("invite.not_found");
+        @SerialName(value = "invite.expired") INVITE_PERIOD_EXPIRED("invite.expired"),
+        @SerialName(value = "invite.consumed") INVITE_PERIOD_CONSUMED("invite.consumed"),
+        @SerialName(value = "invite.revoked") INVITE_PERIOD_REVOKED("invite.revoked");
     }
 
 }

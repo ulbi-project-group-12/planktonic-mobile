@@ -11,43 +11,46 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthListSessions401Response
 import app.mobile.api.models.InviteAccept200Response
-import app.mobile.api.models.InviteGet200Response
-import app.mobile.api.models.InviteGet404Response
-import app.mobile.api.models.InviteGet410Response
+import app.mobile.api.models.InviteAccept404Response
+import app.mobile.api.models.InviteAccept410Response
+import app.mobile.api.models.InviteAcceptRequest
+import app.mobile.api.models.InvitePreview200Response
 
 interface InviteApi {
     /**
-     * POST api/invites/{token}/accept
+     * POST api/invites/accept
      * Accept a workspace invitation
      * 
      * Responses:
      *  - 200: Workspace to open
+     *  - 400: Invalid invitation token
      *  - 401: Authentication required
      *  - 403: Invitation acceptance forbidden
      *  - 404: Invite not found
      *  - 410: Invite is no longer valid
      *
-     * @param token 
+     * @param inviteAcceptRequest 
      * @return [InviteAccept200Response]
      */
-    @POST("api/invites/{token}/accept")
-    suspend fun inviteAccept(@Path("token") token: kotlin.String): InviteAccept200Response
+    @POST("api/invites/accept")
+    suspend fun inviteAccept(@Body inviteAcceptRequest: InviteAcceptRequest): InviteAccept200Response
 
     /**
-     * GET api/invites/{token}
+     * POST api/invites/preview
      * Preview a workspace invitation
      * 
      * Responses:
      *  - 200: Invitation details
+     *  - 400: Invalid invitation token
      *  - 401: Authentication required
      *  - 404: Invite not found
      *  - 410: Invite is no longer valid
      *
-     * @param token 
-     * @return [InviteGet200Response]
+     * @param inviteAcceptRequest 
+     * @return [InvitePreview200Response]
      */
-    @GET("api/invites/{token}")
-    suspend fun inviteGet(@Path("token") token: kotlin.String): InviteGet200Response
+    @POST("api/invites/preview")
+    suspend fun invitePreview(@Body inviteAcceptRequest: InviteAcceptRequest): InvitePreview200Response
 
     /**
      * POST api/invites/{inviteId}/revoke

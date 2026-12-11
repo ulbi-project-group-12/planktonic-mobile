@@ -39,10 +39,10 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable
 
-data class InviteGet200Response (
+data class InvitePreview200Response (
 
     @SerialName(value = "role")
-    val role: InviteGet200Response.Role,
+    val role: InvitePreview200Response.Role,
 
     @SerialName(value = "workspaceName")
     val workspaceName: kotlin.String,
