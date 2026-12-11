@@ -442,6 +442,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/columns`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/columns/get(BoardColumn_list)`.
     func boardColumnList(_ input: Operations.BoardColumnList.Input) async throws -> Operations.BoardColumnList.Output
+    /// List the decisions of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/get(Decision_list)`.
+    func decisionList(_ input: Operations.DecisionList.Input) async throws -> Operations.DecisionList.Output
+    /// Save a message as a decision of the project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/post(Decision_create)`.
+    func decisionCreate(_ input: Operations.DecisionCreate.Input) async throws -> Operations.DecisionCreate.Output
+    /// Get a decision by its id
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/get(Decision_getById)`.
+    func decisionGetById(_ input: Operations.DecisionGetById.Input) async throws -> Operations.DecisionGetById.Output
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -1519,6 +1534,47 @@ extension APIProtocol {
         headers: Operations.BoardColumnList.Input.Headers = .init()
     ) async throws -> Operations.BoardColumnList.Output {
         try await boardColumnList(Operations.BoardColumnList.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// List the decisions of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/get(Decision_list)`.
+    public func decisionList(
+        path: Operations.DecisionList.Input.Path,
+        headers: Operations.DecisionList.Input.Headers = .init()
+    ) async throws -> Operations.DecisionList.Output {
+        try await decisionList(Operations.DecisionList.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Save a message as a decision of the project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/post(Decision_create)`.
+    public func decisionCreate(
+        path: Operations.DecisionCreate.Input.Path,
+        headers: Operations.DecisionCreate.Input.Headers = .init(),
+        body: Operations.DecisionCreate.Input.Body
+    ) async throws -> Operations.DecisionCreate.Output {
+        try await decisionCreate(Operations.DecisionCreate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Get a decision by its id
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/get(Decision_getById)`.
+    public func decisionGetById(
+        path: Operations.DecisionGetById.Input.Path,
+        headers: Operations.DecisionGetById.Input.Headers = .init()
+    ) async throws -> Operations.DecisionGetById.Output {
+        try await decisionGetById(Operations.DecisionGetById.Input(
             path: path,
             headers: headers
         ))
