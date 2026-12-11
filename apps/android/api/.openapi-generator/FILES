@@ -15,6 +15,7 @@ src/main/kotlin/app/mobile/api/apis/LogoutApi.kt
 src/main/kotlin/app/mobile/api/apis/MeApi.kt
 src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
+src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
 src/main/kotlin/app/mobile/api/apis/SessionsApi.kt
@@ -117,12 +118,15 @@ src/main/kotlin/app/mobile/api/models/ChannelCreateInviteRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelGetById200Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelGetById200ResponseDirectMessagePeer.kt
+src/main/kotlin/app/mobile/api/models/ChannelList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelListDirectMessages200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelListGroupConversations200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelListInvites200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelListMembers200Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelListMembers200ResponseInviteCandidatesInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelListMembers200ResponseMembersInner.kt
+src/main/kotlin/app/mobile/api/models/ChannelMarkRead200Response.kt
+src/main/kotlin/app/mobile/api/models/ChannelMarkReadRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelOpenDirectMessage200Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelOpenDirectMessageRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelUpdate200Response.kt

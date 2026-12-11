@@ -64,11 +64,12 @@ interface MessagesApi {
      * @param channelId 
      * @param afterSeq  (optional)
      * @param beforeSeq  (optional)
+     * @param aroundSeq  (optional)
      * @param limit  (optional)
      * @return [MessagesList200Response]
      */
     @GET("api/channels/{channelId}/messages")
-    suspend fun messagesList(@Path("channelId") channelId: java.util.UUID, @Query("afterSeq") afterSeq: kotlin.String? = null, @Query("beforeSeq") beforeSeq: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null): MessagesList200Response
+    suspend fun messagesList(@Path("channelId") channelId: java.util.UUID, @Query("afterSeq") afterSeq: kotlin.String? = null, @Query("beforeSeq") beforeSeq: kotlin.String? = null, @Query("aroundSeq") aroundSeq: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null): MessagesList200Response
 
     /**
      * PATCH api/channels/{channelId}/messages/{messageId}

@@ -32,6 +32,7 @@ import kotlinx.serialization.Contextual
 /**
  * @param hasMore
  * @param messages
+ * @param hasMoreAfter
  */
 @Serializable
 
@@ -41,7 +42,10 @@ data class MessagesList200Response (
     val hasMore: kotlin.Boolean,
 
     @SerialName(value = "messages")
-    val messages: kotlin.collections.List<MessagesList200ResponseMessagesInner>
+    val messages: kotlin.collections.List<MessagesList200ResponseMessagesInner>,
+
+    @SerialName(value = "hasMoreAfter")
+    val hasMoreAfter: kotlin.Boolean? = null
 
 ) {
 

@@ -16,6 +16,7 @@ import app.mobile.api.models.ChannelCreateInvite201Response
 import app.mobile.api.models.ChannelCreateInviteRequest
 import app.mobile.api.models.ChannelCreateRequest
 import app.mobile.api.models.ChannelGetById200Response
+import app.mobile.api.models.ChannelList200ResponseInner
 import app.mobile.api.models.ChannelListDirectMessages200ResponseInner
 import app.mobile.api.models.ChannelListGroupConversations200ResponseInner
 import app.mobile.api.models.ChannelListInvites200ResponseInner
@@ -151,10 +152,10 @@ interface ChannelsApi {
      *
      * @param slug 
      * @param key 
-     * @return [kotlin.collections.List<ChannelUpdate200Response>]
+     * @return [kotlin.collections.List<ChannelList200ResponseInner>]
      */
     @GET("api/workspaces/{slug}/projects/{key}/channels")
-    suspend fun channelList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ChannelUpdate200Response>
+    suspend fun channelList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ChannelList200ResponseInner>
 
     /**
      * GET api/workspaces/{slug}/direct-messages
