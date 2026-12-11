@@ -7,10 +7,10 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+import app.mobile.api.models.AdminAudit400Response
+import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthRequestEmailLink202Response
-import app.mobile.api.models.AuthRequestEmailLink400Response
 import app.mobile.api.models.AuthRequestEmailLink429Response
-import app.mobile.api.models.AuthRequestEmailLink503Response
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.api.models.AuthVerifyEmailLink401Response

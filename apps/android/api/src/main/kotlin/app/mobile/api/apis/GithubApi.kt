@@ -7,6 +7,7 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLink409Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
@@ -14,7 +15,6 @@ import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubComplete400Response
 import app.mobile.api.models.AuthGithubComplete429Response
 import app.mobile.api.models.AuthGithubCompleteRequest
-import app.mobile.api.models.AuthRequestEmailLink503Response
 import app.mobile.api.models.AuthStartGithubLink200Response
 
 interface GithubApi {

@@ -7,9 +7,9 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AuthListSessions401Response
 import app.mobile.api.models.AuthMe200Response
-import app.mobile.api.models.AuthRequestEmailLink400Response
 import app.mobile.api.models.UsersUpdateMeRequest
 
 interface UsersApi {

@@ -33,27 +33,19 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * @param code
  * @param error
  * @param message
- * @param retryAfterSeconds
  * @param statusCode
  */
 @Serializable
 
-data class AuthTwoFactorSetupConfirm429Response (
-
-    @SerialName(value = "code")
-    val code: AuthTwoFactorSetupConfirm429Response.Code,
+data class AdminAudit401Response (
 
     @SerialName(value = "error")
-    val error: kotlin.String,
+    val error: AdminAudit401Response.Error,
 
     @SerialName(value = "message")
     val message: kotlin.String,
-
-    @SerialName(value = "retryAfterSeconds")
-    val retryAfterSeconds: kotlin.Int,
 
     @SerialName(value = "statusCode")
     val statusCode: kotlin.Int
@@ -61,11 +53,11 @@ data class AuthTwoFactorSetupConfirm429Response (
 ) {
 
     /**
-     * Values: AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS
+     * Values: UNAUTHORIZED
      */
     @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.too_many_two_factor_attempts") AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts");
+    enum class Error(val value: kotlin.String) {
+        @SerialName(value = "Unauthorized") UNAUTHORIZED("Unauthorized");
     }
 
 }

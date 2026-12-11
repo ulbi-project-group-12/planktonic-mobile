@@ -7,10 +7,10 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AuthRegister201Response
 import app.mobile.api.models.AuthRegister409Response
 import app.mobile.api.models.AuthRegisterRequest
-import app.mobile.api.models.AuthRequestEmailLink400Response
 
 interface RegisterApi {
     /**

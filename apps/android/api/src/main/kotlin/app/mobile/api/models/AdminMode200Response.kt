@@ -27,38 +27,25 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
- * @param error
- * @param message
- * @param statusCode
+ * @param active Platform routes serve this session right now.
+ * @param expiresAt When the mode ends on its own, UTC; null while it is closed.
  */
 @Serializable
 
-data class AuthTwoFactorLogin401Response (
+data class AdminMode200Response (
 
-    @SerialName(value = "error")
-    val error: AuthTwoFactorLogin401Response.Error,
+    /* Platform routes serve this session right now. */
+    @SerialName(value = "active")
+    val active: kotlin.Boolean,
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
-
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    /* When the mode ends on its own, UTC; null while it is closed. */
+    @Contextual @SerialName(value = "expiresAt")
+    val expiresAt: java.time.OffsetDateTime?
 
 ) {
 
-    /**
-     * Values: UNAUTHORIZED
-     */
-    @Serializable
-    enum class Error(val value: kotlin.String) {
-        @SerialName(value = "Unauthorized") UNAUTHORIZED("Unauthorized");
-    }
 
 }
 
