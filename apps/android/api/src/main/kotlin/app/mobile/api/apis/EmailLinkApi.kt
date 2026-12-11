@@ -9,11 +9,11 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf1
 import app.mobile.api.models.AuthRequestEmailLink202Response
 import app.mobile.api.models.AuthRequestEmailLink429Response
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthVerifyEmailLink200Response
-import app.mobile.api.models.AuthVerifyEmailLink401Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequest
 
 interface EmailLinkApi {

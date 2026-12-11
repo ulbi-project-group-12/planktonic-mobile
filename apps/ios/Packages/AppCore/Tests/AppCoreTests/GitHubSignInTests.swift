@@ -145,6 +145,8 @@ struct GitHubSignInTests {
             (400, #"{"statusCode":400,"code":"auth.github_state_invalid","message":"x"}"#, .githubStateInvalid),
             (403, #"{"statusCode":403,"code":"auth.github_account_taken","message":"x"}"#, .githubRefused(code: "auth.github_account_taken")),
             (401, #"{"statusCode":401,"message":"x"}"#, .accountDeactivated),
+            // An account with two-factor authentication (UL-495): the password sign-in's challenge.
+            (401, #"{"statusCode":401,"code":"auth.two_factor_required","message":"x","twoFactorTicket":"ticket-1"}"#, .twoFactorRequired(ticket: "ticket-1")),
             (502, #"{"statusCode":502,"code":"auth.github_upstream","message":"x"}"#, .githubUpstream),
             (503, #"{"statusCode":503,"message":"x"}"#, .githubUnavailable),
             (429, #"{"statusCode":429,"code":"auth.too_many_github_requests","message":"x","retryAfterSeconds":30}"#, .rateLimited(retryAfterSeconds: 30)),

@@ -184,6 +184,10 @@ public final class SessionStore {
     }
 
     private static func githubFailure(_ error: any Error) -> AuthFailure {
+        // An account with two-factor authentication gets the password sign-in's challenge
+        // (UL-495): `AuthFailure(error)` turns it into `.twoFactorRequired`; any other 401 here
+        // is the deactivated account.
+        if error.apiError?.code == "auth.two_factor_required" { return AuthFailure(error) }
         switch error.apiError?.status {
         case 401?: return .accountDeactivated
         case 503?: return .githubUnavailable

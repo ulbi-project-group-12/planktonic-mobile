@@ -8,7 +8,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AuthLogin200Response
+import app.mobile.api.models.AuthAppleSignIn200Response
 import app.mobile.api.models.AuthLogin401Response
 import app.mobile.api.models.AuthLogin429Response
 import app.mobile.api.models.AuthLogin503Response
@@ -27,9 +27,9 @@ interface LoginApi {
      *  - 503: Login is unavailable
      *
      * @param authLoginRequest 
-     * @return [AuthLogin200Response]
+     * @return [AuthAppleSignIn200Response]
      */
     @POST("api/auth/login")
-    suspend fun authLogin(@Body authLoginRequest: AuthLoginRequest): AuthLogin200Response
+    suspend fun authLogin(@Body authLoginRequest: AuthLoginRequest): AuthAppleSignIn200Response
 
 }

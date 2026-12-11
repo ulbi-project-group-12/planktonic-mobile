@@ -213,7 +213,12 @@ private struct SignInForm: View {
                 failure = .githubUnavailable
                 return
             }
-            failure = await session.completeGitHubSignIn(authorization, callback: redirect)
+            let result = await session.completeGitHubSignIn(authorization, callback: redirect)
+            if case .twoFactorRequired(let ticket) = result {
+                onTwoFactor(ticket)
+            } else {
+                failure = result
+            }
         }
     }
 }

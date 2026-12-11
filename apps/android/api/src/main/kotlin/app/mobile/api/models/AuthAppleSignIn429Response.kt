@@ -34,52 +34,34 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
- * @param error
  * @param message
+ * @param retryAfterSeconds
  * @param statusCode
- * @param twoFactorTicket
  */
 @Serializable
 
-data class AuthVerifyEmailLink401Response (
+data class AuthAppleSignIn429Response (
 
     @SerialName(value = "code")
-    val code: AuthVerifyEmailLink401Response.Code,
-
-    @SerialName(value = "error")
-    val error: AuthVerifyEmailLink401Response.Error,
+    val code: AuthAppleSignIn429Response.Code,
 
     @SerialName(value = "message")
-    val message: AuthVerifyEmailLink401Response.Message,
+    val message: kotlin.String,
+
+    @SerialName(value = "retryAfterSeconds")
+    val retryAfterSeconds: kotlin.Int,
 
     @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
-
-    @SerialName(value = "twoFactorTicket")
-    val twoFactorTicket: kotlin.String
+    val statusCode: kotlin.Int
 
 ) {
 
     /**
-     * Values: AUTH_PERIOD_TWO_FACTOR_REQUIRED
+     * Values: AUTH_PERIOD_TOO_MANY_EXTERNAL_REQUESTS
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.two_factor_required") AUTH_PERIOD_TWO_FACTOR_REQUIRED("auth.two_factor_required");
-    }
-    /**
-     * Values: UNAUTHORIZED
-     */
-    @Serializable
-    enum class Error(val value: kotlin.String) {
-        @SerialName(value = "Unauthorized") UNAUTHORIZED("Unauthorized");
-    }
-    /**
-     * Values: TWO_FACTOR_AUTHENTICATION_REQUIRED
-     */
-    @Serializable
-    enum class Message(val value: kotlin.String) {
-        @SerialName(value = "Two-factor authentication required") TWO_FACTOR_AUTHENTICATION_REQUIRED("Two-factor authentication required");
+        @SerialName(value = "auth.too_many_external_requests") AUTH_PERIOD_TOO_MANY_EXTERNAL_REQUESTS("auth.too_many_external_requests");
     }
 
 }
