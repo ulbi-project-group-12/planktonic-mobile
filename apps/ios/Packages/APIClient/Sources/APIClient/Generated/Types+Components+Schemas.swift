@@ -268,6 +268,7 @@ extension Components {
             case message_versionConflict = "message.version_conflict"
             case message_forwardForbidden = "message.forward_forbidden"
             case pin_forbidden = "pin.forbidden"
+            case thread_nestedReply = "thread.nested_reply"
             case invite_notFound = "invite.not_found"
             case invite_expired = "invite.expired"
             case invite_consumed = "invite.consumed"

@@ -27,6 +27,7 @@ import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.TaskList200ResponseInnerAssignee
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
+import app.mobile.api.models.TaskList200ResponseInnerThread
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -51,6 +52,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param title
  * @param version
  * @param sourceMessage
+ * @param thread
  */
 @Serializable
 
@@ -96,7 +98,10 @@ data class TaskList200ResponseInner (
     val version: kotlin.Int,
 
     @SerialName(value = "sourceMessage")
-    val sourceMessage: TaskList200ResponseInnerSourceMessage? = null
+    val sourceMessage: TaskList200ResponseInnerSourceMessage? = null,
+
+    @SerialName(value = "thread")
+    val thread: TaskList200ResponseInnerThread? = null
 
 ) {
 
