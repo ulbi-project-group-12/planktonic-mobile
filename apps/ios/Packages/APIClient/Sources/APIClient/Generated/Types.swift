@@ -288,6 +288,35 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/users/me`.
     /// - Remark: Generated from `#/paths//api/users/me/patch(Users_updateMe)`.
     func usersUpdateMe(_ input: Operations.UsersUpdateMe.Input) async throws -> Operations.UsersUpdateMe.Output
+    /// Read "do not disturb" of the current user
+    ///
+    /// - Remark: HTTP `GET /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/get(Dnd_get)`.
+    func dndGet(_ input: Operations.DndGet.Input) async throws -> Operations.DndGet.Output
+    /// Switch "do not disturb" on for a period
+    ///
+    /// Telegram and push wait until the period ends; the in-app notification center fills as usual. "morning" is the next 09:00 in the user time zone. A new period replaces the current one.
+    ///
+    /// - Remark: HTTP `PUT /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/put(Dnd_set)`.
+    func dndSet(_ input: Operations.DndSet.Input) async throws -> Operations.DndSet.Output
+    /// Switch "do not disturb" off
+    ///
+    /// - Remark: HTTP `DELETE /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/delete(Dnd_clear)`.
+    func dndClear(_ input: Operations.DndClear.Input) async throws -> Operations.DndClear.Output
+    /// Read the working hours of the current user
+    ///
+    /// - Remark: HTTP `GET /api/users/me/work-hours`.
+    /// - Remark: Generated from `#/paths//api/users/me/work-hours/get(WorkHours_get)`.
+    func workHoursGet(_ input: Operations.WorkHoursGet.Input) async throws -> Operations.WorkHoursGet.Output
+    /// Set or clear the working hours of the current user
+    ///
+    /// Times are wall-clock times in the user time zone. Outside them Telegram and push wait; the in-app notification center fills as usual. null clears them ("always allowed").
+    ///
+    /// - Remark: HTTP `PUT /api/users/me/work-hours`.
+    /// - Remark: Generated from `#/paths//api/users/me/work-hours/put(WorkHours_set)`.
+    func workHoursSet(_ input: Operations.WorkHoursSet.Input) async throws -> Operations.WorkHoursSet.Output
     /// List the current user’s workspaces
     ///
     /// - Remark: HTTP `GET /api/workspaces`.
@@ -1131,6 +1160,57 @@ extension APIProtocol {
         body: Operations.UsersUpdateMe.Input.Body
     ) async throws -> Operations.UsersUpdateMe.Output {
         try await usersUpdateMe(Operations.UsersUpdateMe.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Read "do not disturb" of the current user
+    ///
+    /// - Remark: HTTP `GET /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/get(Dnd_get)`.
+    public func dndGet(headers: Operations.DndGet.Input.Headers = .init()) async throws -> Operations.DndGet.Output {
+        try await dndGet(Operations.DndGet.Input(headers: headers))
+    }
+    /// Switch "do not disturb" on for a period
+    ///
+    /// Telegram and push wait until the period ends; the in-app notification center fills as usual. "morning" is the next 09:00 in the user time zone. A new period replaces the current one.
+    ///
+    /// - Remark: HTTP `PUT /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/put(Dnd_set)`.
+    public func dndSet(
+        headers: Operations.DndSet.Input.Headers = .init(),
+        body: Operations.DndSet.Input.Body
+    ) async throws -> Operations.DndSet.Output {
+        try await dndSet(Operations.DndSet.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Switch "do not disturb" off
+    ///
+    /// - Remark: HTTP `DELETE /api/users/me/dnd`.
+    /// - Remark: Generated from `#/paths//api/users/me/dnd/delete(Dnd_clear)`.
+    public func dndClear(headers: Operations.DndClear.Input.Headers = .init()) async throws -> Operations.DndClear.Output {
+        try await dndClear(Operations.DndClear.Input(headers: headers))
+    }
+    /// Read the working hours of the current user
+    ///
+    /// - Remark: HTTP `GET /api/users/me/work-hours`.
+    /// - Remark: Generated from `#/paths//api/users/me/work-hours/get(WorkHours_get)`.
+    public func workHoursGet(headers: Operations.WorkHoursGet.Input.Headers = .init()) async throws -> Operations.WorkHoursGet.Output {
+        try await workHoursGet(Operations.WorkHoursGet.Input(headers: headers))
+    }
+    /// Set or clear the working hours of the current user
+    ///
+    /// Times are wall-clock times in the user time zone. Outside them Telegram and push wait; the in-app notification center fills as usual. null clears them ("always allowed").
+    ///
+    /// - Remark: HTTP `PUT /api/users/me/work-hours`.
+    /// - Remark: Generated from `#/paths//api/users/me/work-hours/put(WorkHours_set)`.
+    public func workHoursSet(
+        headers: Operations.WorkHoursSet.Input.Headers = .init(),
+        body: Operations.WorkHoursSet.Input.Body
+    ) async throws -> Operations.WorkHoursSet.Output {
+        try await workHoursSet(Operations.WorkHoursSet.Input(
             headers: headers,
             body: body
         ))

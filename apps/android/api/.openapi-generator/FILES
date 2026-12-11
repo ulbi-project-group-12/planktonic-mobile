@@ -4,6 +4,7 @@ src/main/kotlin/app/mobile/api/apis/AdminSettingsApi.kt
 src/main/kotlin/app/mobile/api/apis/AuditLogApi.kt
 src/main/kotlin/app/mobile/api/apis/ChannelsApi.kt
 src/main/kotlin/app/mobile/api/apis/DecisionsApi.kt
+src/main/kotlin/app/mobile/api/apis/DndApi.kt
 src/main/kotlin/app/mobile/api/apis/EmailLinkApi.kt
 src/main/kotlin/app/mobile/api/apis/EmailVerificationApi.kt
 src/main/kotlin/app/mobile/api/apis/GithubApi.kt
@@ -26,6 +27,7 @@ src/main/kotlin/app/mobile/api/apis/TasksApi.kt
 src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
 src/main/kotlin/app/mobile/api/apis/TwoFactorApi.kt
 src/main/kotlin/app/mobile/api/apis/UsersApi.kt
+src/main/kotlin/app/mobile/api/apis/WorkHoursApi.kt
 src/main/kotlin/app/mobile/api/apis/WorkspaceApi.kt
 src/main/kotlin/app/mobile/api/auth/HttpBearerAuth.kt
 src/main/kotlin/app/mobile/api/infrastructure/AtomicBooleanAdapter.kt
@@ -141,6 +143,8 @@ src/main/kotlin/app/mobile/api/models/ChannelUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/DecisionCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerSourceMessage.kt
+src/main/kotlin/app/mobile/api/models/DndGet200Response.kt
+src/main/kotlin/app/mobile/api/models/DndSetRequest.kt
 src/main/kotlin/app/mobile/api/models/ErrorCode.kt
 src/main/kotlin/app/mobile/api/models/HealthLive200Response.kt
 src/main/kotlin/app/mobile/api/models/HealthReady200Response.kt
@@ -190,6 +194,10 @@ src/main/kotlin/app/mobile/api/models/TaskUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200Response.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200ResponseRepliesInner.kt
 src/main/kotlin/app/mobile/api/models/UsersUpdateMeRequest.kt
+src/main/kotlin/app/mobile/api/models/WorkHoursGet200Response.kt
+src/main/kotlin/app/mobile/api/models/WorkHoursGet200ResponseWorkHours.kt
+src/main/kotlin/app/mobile/api/models/WorkHoursSetRequest.kt
+src/main/kotlin/app/mobile/api/models/WorkHoursSetRequestWorkHours.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreateRequest.kt
