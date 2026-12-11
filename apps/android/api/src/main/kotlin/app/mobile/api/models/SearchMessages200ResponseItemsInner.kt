@@ -24,7 +24,7 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
-import app.mobile.api.models.SearchMessages200ResponseItemsInnerChannel
+import app.mobile.api.models.SavedMessageList200ResponseItemsInnerChannel
 import app.mobile.api.models.SearchMessages200ResponseItemsInnerFragmentsInner
 
 import kotlinx.serialization.Serializable
@@ -49,7 +49,7 @@ data class SearchMessages200ResponseItemsInner (
     val author: InviteList200ResponseInnerCreatedBy,
 
     @SerialName(value = "channel")
-    val channel: SearchMessages200ResponseItemsInnerChannel,
+    val channel: SavedMessageList200ResponseItemsInnerChannel,
 
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,

@@ -40,7 +40,7 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable
 
-data class SearchMessages200ResponseItemsInnerChannel (
+data class SavedMessageList200ResponseItemsInnerChannel (
 
     @Contextual @SerialName(value = "id")
     val id: java.util.UUID,
@@ -52,7 +52,7 @@ data class SearchMessages200ResponseItemsInnerChannel (
     val projectKey: kotlin.String?,
 
     @SerialName(value = "type")
-    val type: SearchMessages200ResponseItemsInnerChannel.Type
+    val type: SavedMessageList200ResponseItemsInnerChannel.Type
 
 ) {
 

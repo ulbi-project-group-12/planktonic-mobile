@@ -26,6 +26,7 @@ src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
 src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
+src/main/kotlin/app/mobile/api/apis/SavedMessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/SearchApi.kt
 src/main/kotlin/app/mobile/api/apis/SessionsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskEventsApi.kt
@@ -227,9 +228,12 @@ src/main/kotlin/app/mobile/api/models/PushTestResponse.kt
 src/main/kotlin/app/mobile/api/models/PushUnsubscribeRequest.kt
 src/main/kotlin/app/mobile/api/models/RateLimitedResponse.kt
 src/main/kotlin/app/mobile/api/models/RegisterPushDeviceRequest.kt
+src/main/kotlin/app/mobile/api/models/SavedMessageList200Response.kt
+src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInner.kt
+src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInnerChannel.kt
+src/main/kotlin/app/mobile/api/models/SavedMessageListInChannel200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
-src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerChannel.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerFragmentsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessagesChannelIdsParameter.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
