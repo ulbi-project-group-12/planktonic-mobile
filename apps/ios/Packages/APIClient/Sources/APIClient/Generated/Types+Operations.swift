@@ -48503,6 +48503,1117 @@ public enum Operations {
             }
         }
     }
+    /// Register this device for push notifications
+    ///
+    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+    ///
+    /// - Remark: HTTP `POST /api/me/push-devices`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)`.
+    public enum PushDevicesRegister {
+        public static let id: Swift.String = "PushDevices_register"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PushDevicesRegister.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PushDevicesRegister.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PushDevicesRegister.Input.Headers
+            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.RegisterPushDeviceRequest)
+            }
+            public var body: Operations.PushDevicesRegister.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.PushDevicesRegister.Input.Headers = .init(),
+                body: Operations.PushDevicesRegister.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PushDevice)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PushDevice {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRegister.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRegister.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Device registered
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PushDevicesRegister.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PushDevicesRegister.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/code`.
+                        public var code: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/400/content/application\/json`.
+                    case json(Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRegister.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRegister.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRegister.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Invalid platform, token or app version
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.PushDevicesRegister.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.PushDevicesRegister.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/401/content/application\/json`.
+                    case json(Operations.PushDevicesRegister.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRegister.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRegister.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRegister.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// Authentication required
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.PushDevicesRegister.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.PushDevicesRegister.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/params`.
+                        public var params: Operations.PushDevicesRegister.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.PushDevicesRegister.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.PushDevicesRegister.Output.Forbidden.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/POST/responses/403/content/application\/json`.
+                    case json(Operations.PushDevicesRegister.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRegister.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRegister.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRegister.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Not a live session of this app (a web session, the other platform, or just ended)
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.PushDevicesRegister.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.PushDevicesRegister.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Stop push notifications to a device
+    ///
+    /// For when the user turns notifications off in the app without signing out.
+    ///
+    /// - Remark: HTTP `DELETE /api/me/push-devices/{id}`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)`.
+    public enum PushDevicesRemove {
+        public static let id: Swift.String = "PushDevices_remove"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/path/id`.
+                public var id: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                public init(id: Swift.String) {
+                    self.id = id
+                }
+            }
+            public var path: Operations.PushDevicesRemove.Input.Path
+            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PushDevicesRemove.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PushDevicesRemove.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PushDevicesRemove.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.PushDevicesRemove.Input.Path,
+                headers: Operations.PushDevicesRemove.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// Creates a new `NoContent`.
+                public init() {}
+            }
+            /// Device removed
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.PushDevicesRemove.Output.NoContent)
+            /// Device removed
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            public static var noContent: Self {
+                .noContent(.init())
+            }
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.PushDevicesRemove.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case validation_failed = "validation.failed"
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/code`.
+                        public var code: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Components.Schemas.ErrorCode
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Components.Schemas.ErrorCode,
+                                message: Swift.String,
+                                params: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                let container = try decoder.container(keyedBy: CodingKeys.self)
+                                self.code = try container.decode(
+                                    Components.Schemas.ErrorCode.self,
+                                    forKey: .code
+                                )
+                                self.message = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .message
+                                )
+                                self.params = try container.decodeIfPresent(
+                                    Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload.self,
+                                    forKey: .params
+                                )
+                                self.path = try container.decode(
+                                    Swift.String.self,
+                                    forKey: .path
+                                )
+                                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                    "code",
+                                    "message",
+                                    "params",
+                                    "path"
+                                ])
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/issues`.
+                        public var issues: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.CodePayload,
+                            issues: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.issues = try container.decode(
+                                Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload.IssuesPayload.self,
+                                forKey: .issues
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "issues",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/400/content/application\/json`.
+                    case json(Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRemove.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRemove.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRemove.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Invalid device id
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.PushDevicesRemove.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.PushDevicesRemove.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case message
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Components.Schemas.ErrorCode.self,
+                                forKey: .code
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "message",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/401/content/application\/json`.
+                    case json(Operations.PushDevicesRemove.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRemove.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRemove.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRemove.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// Authentication required
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.PushDevicesRemove.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.PushDevicesRemove.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case pushDevice_notFound = "push_device.not_found"
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/code`.
+                        public var code: Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/params`.
+                        public var params: Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.CodePayload,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            let container = try decoder.container(keyedBy: CodingKeys.self)
+                            self.code = try container.decode(
+                                Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.CodePayload.self,
+                                forKey: .code
+                            )
+                            self.error = try container.decode(
+                                Swift.String.self,
+                                forKey: .error
+                            )
+                            self.message = try container.decode(
+                                Swift.String.self,
+                                forKey: .message
+                            )
+                            self.params = try container.decodeIfPresent(
+                                Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload.ParamsPayload.self,
+                                forKey: .params
+                            )
+                            self.statusCode = try container.decode(
+                                Swift.Int.self,
+                                forKey: .statusCode
+                            )
+                            try decoder.ensureNoAdditionalProperties(knownKeys: [
+                                "code",
+                                "error",
+                                "message",
+                                "params",
+                                "statusCode"
+                            ])
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/me/push-devices/{id}/DELETE/responses/404/content/application\/json`.
+                    case json(Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.PushDevicesRemove.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PushDevicesRemove.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PushDevicesRemove.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// Device not found
+            ///
+            /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.PushDevicesRemove.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.PushDevicesRemove.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// The VAPID public key browsers subscribe with
     ///
     /// - Remark: HTTP `GET /api/push/config`.

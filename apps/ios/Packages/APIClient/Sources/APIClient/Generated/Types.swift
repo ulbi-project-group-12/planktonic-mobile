@@ -351,6 +351,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/invites/{inviteId}/revoke`.
     /// - Remark: Generated from `#/paths//api/invites/{inviteId}/revoke/post(Invite_revoke)`.
     func inviteRevoke(_ input: Operations.InviteRevoke.Input) async throws -> Operations.InviteRevoke.Output
+    /// Register this device for push notifications
+    ///
+    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+    ///
+    /// - Remark: HTTP `POST /api/me/push-devices`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)`.
+    func pushDevicesRegister(_ input: Operations.PushDevicesRegister.Input) async throws -> Operations.PushDevicesRegister.Output
+    /// Stop push notifications to a device
+    ///
+    /// For when the user turns notifications off in the app without signing out.
+    ///
+    /// - Remark: HTTP `DELETE /api/me/push-devices/{id}`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)`.
+    func pushDevicesRemove(_ input: Operations.PushDevicesRemove.Input) async throws -> Operations.PushDevicesRemove.Output
     /// The VAPID public key browsers subscribe with
     ///
     /// - Remark: HTTP `GET /api/push/config`.
@@ -1401,6 +1415,36 @@ extension APIProtocol {
         headers: Operations.InviteRevoke.Input.Headers = .init()
     ) async throws -> Operations.InviteRevoke.Output {
         try await inviteRevoke(Operations.InviteRevoke.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Register this device for push notifications
+    ///
+    /// Send after every sign-in, on launch and whenever APNs or FCM issues a new token. Repeating it is safe: it only refreshes `lastSeenAt`. Only a native session of the same platform may register. The device belongs to the current session and is removed when the session ends (sign-out or revoke).
+    ///
+    /// - Remark: HTTP `POST /api/me/push-devices`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/post(PushDevices_register)`.
+    public func pushDevicesRegister(
+        headers: Operations.PushDevicesRegister.Input.Headers = .init(),
+        body: Operations.PushDevicesRegister.Input.Body
+    ) async throws -> Operations.PushDevicesRegister.Output {
+        try await pushDevicesRegister(Operations.PushDevicesRegister.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Stop push notifications to a device
+    ///
+    /// For when the user turns notifications off in the app without signing out.
+    ///
+    /// - Remark: HTTP `DELETE /api/me/push-devices/{id}`.
+    /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)`.
+    public func pushDevicesRemove(
+        path: Operations.PushDevicesRemove.Input.Path,
+        headers: Operations.PushDevicesRemove.Input.Headers = .init()
+    ) async throws -> Operations.PushDevicesRemove.Output {
+        try await pushDevicesRemove(Operations.PushDevicesRemove.Input(
             path: path,
             headers: headers
         ))

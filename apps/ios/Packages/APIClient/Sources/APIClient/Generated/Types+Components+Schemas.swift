@@ -241,6 +241,7 @@ extension Components {
             case impersonation_handoffInvalid = "impersonation.handoff_invalid"
             case impersonation_notFound = "impersonation.not_found"
             case platform_twoFactorLocked = "platform.two_factor_locked"
+            case pushDevice_notFound = "push_device.not_found"
             case workspace_notFound = "workspace.not_found"
             case workspace_slugInvalid = "workspace.slug_invalid"
             case workspace_slugReserved = "workspace.slug_reserved"
@@ -488,6 +489,83 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/PushDevice`.
+        public struct PushDevice: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PushDevice/appVersion`.
+            public var appVersion: Swift.String
+            /// Device id, for `DELETE /api/me/push-devices/:id`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PushDevice/id`.
+            public var id: Swift.String
+            /// When the token was last sent, UTC.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PushDevice/lastSeenAt`.
+            public var lastSeenAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/PushDevice/platform`.
+            public var platform: Components.Schemas.MobilePlatform
+            /// When this account first sent the token.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PushDevice/registeredAt`.
+            public var registeredAt: Foundation.Date
+            /// Creates a new `PushDevice`.
+            ///
+            /// - Parameters:
+            ///   - appVersion:
+            ///   - id: Device id, for `DELETE /api/me/push-devices/:id`.
+            ///   - lastSeenAt: When the token was last sent, UTC.
+            ///   - platform:
+            ///   - registeredAt: When this account first sent the token.
+            public init(
+                appVersion: Swift.String,
+                id: Swift.String,
+                lastSeenAt: Foundation.Date,
+                platform: Components.Schemas.MobilePlatform,
+                registeredAt: Foundation.Date
+            ) {
+                self.appVersion = appVersion
+                self.id = id
+                self.lastSeenAt = lastSeenAt
+                self.platform = platform
+                self.registeredAt = registeredAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case appVersion
+                case id
+                case lastSeenAt
+                case platform
+                case registeredAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.appVersion = try container.decode(
+                    Swift.String.self,
+                    forKey: .appVersion
+                )
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.lastSeenAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .lastSeenAt
+                )
+                self.platform = try container.decode(
+                    Components.Schemas.MobilePlatform.self,
+                    forKey: .platform
+                )
+                self.registeredAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .registeredAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "appVersion",
+                    "id",
+                    "lastSeenAt",
+                    "platform",
+                    "registeredAt"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest`.
         public struct PushSubscriptionRequest: Codable, Hashable, Sendable {
             /// The push service URL from `PushSubscription.endpoint`.
@@ -666,6 +744,39 @@ extension Components {
                     "retryAfterMs",
                     "statusCode"
                 ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/RegisterPushDeviceRequest`.
+        public struct RegisterPushDeviceRequest: Codable, Hashable, Sendable {
+            /// The app version sending the token, `major.minor.patch`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RegisterPushDeviceRequest/appVersion`.
+            public var appVersion: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RegisterPushDeviceRequest/platform`.
+            public var platform: Components.Schemas.MobilePlatform
+            /// APNs device token (ios) or FCM registration token (android).
+            ///
+            /// - Remark: Generated from `#/components/schemas/RegisterPushDeviceRequest/token`.
+            public var token: Swift.String
+            /// Creates a new `RegisterPushDeviceRequest`.
+            ///
+            /// - Parameters:
+            ///   - appVersion: The app version sending the token, `major.minor.patch`.
+            ///   - platform:
+            ///   - token: APNs device token (ios) or FCM registration token (android).
+            public init(
+                appVersion: Swift.String,
+                platform: Components.Schemas.MobilePlatform,
+                token: Swift.String
+            ) {
+                self.appVersion = appVersion
+                self.platform = platform
+                self.token = token
+            }
+            public enum CodingKeys: String, CodingKey {
+                case appVersion
+                case platform
+                case token
             }
         }
         /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse`.
