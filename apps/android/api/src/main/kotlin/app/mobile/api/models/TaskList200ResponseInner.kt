@@ -23,7 +23,9 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
+import app.mobile.api.models.TaskList200ResponseInnerAssignee
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
 
 import kotlinx.serialization.Serializable
@@ -35,12 +37,16 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
+ * @param assignee
  * @param author
+ * @param column
  * @param createdAt
  * @param description
+ * @param dueAt
  * @param id
  * @param key
  * @param number
+ * @param priority
  * @param status
  * @param title
  * @param version
@@ -50,14 +56,23 @@ import kotlinx.serialization.encoding.Encoder
 
 data class TaskList200ResponseInner (
 
+    @SerialName(value = "assignee")
+    val assignee: TaskList200ResponseInnerAssignee?,
+
     @SerialName(value = "author")
     val author: InviteList200ResponseInnerCreatedBy,
+
+    @SerialName(value = "column")
+    val column: BoardColumnList200ResponseInner,
 
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,
 
     @SerialName(value = "description")
     val description: kotlin.String,
+
+    @Contextual @SerialName(value = "dueAt")
+    val dueAt: java.time.OffsetDateTime?,
 
     @Contextual @SerialName(value = "id")
     val id: java.util.UUID,
@@ -67,6 +82,9 @@ data class TaskList200ResponseInner (
 
     @SerialName(value = "number")
     val number: kotlin.Int,
+
+    @SerialName(value = "priority")
+    val priority: TaskList200ResponseInner.Priority,
 
     @SerialName(value = "status")
     val status: TaskList200ResponseInner.Status,
@@ -82,6 +100,16 @@ data class TaskList200ResponseInner (
 
 ) {
 
+    /**
+     * Values: LOW,MEDIUM,HIGH,URGENT
+     */
+    @Serializable
+    enum class Priority(val value: kotlin.String) {
+        @SerialName(value = "LOW") LOW("LOW"),
+        @SerialName(value = "MEDIUM") MEDIUM("MEDIUM"),
+        @SerialName(value = "HIGH") HIGH("HIGH"),
+        @SerialName(value = "URGENT") URGENT("URGENT");
+    }
     /**
      * Values: TODO,IN_PROGRESS,REVIEW,DONE
      */

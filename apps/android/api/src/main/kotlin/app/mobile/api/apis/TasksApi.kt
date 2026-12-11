@@ -10,12 +10,33 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthListSessions401Response
+import app.mobile.api.models.BoardColumnList200ResponseInner
+import app.mobile.api.models.ChannelCreateGroupConversation400Response
+import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskUpdate409Response
 import app.mobile.api.models.TaskUpdateRequest
 
 interface TasksApi {
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/columns
+     * List the board columns a task of the project can be in
+     * 
+     * Responses:
+     *  - 200: Board columns
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Column list forbidden
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [kotlin.collections.List<BoardColumnList200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/columns")
+    suspend fun boardColumnList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<BoardColumnList200ResponseInner>
+
     /**
      * POST api/workspaces/{slug}/projects/{key}/tasks
      * Create a task in a project
@@ -73,12 +94,30 @@ interface TasksApi {
     suspend fun taskList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<TaskList200ResponseInner>
 
     /**
+     * GET api/workspaces/{slug}/projects/{key}/assignees
+     * List the people a task of the project may be assigned to
+     * Active project members, ordered by name.
+     * Responses:
+     *  - 200: Assignable members
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Task read forbidden
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [kotlin.collections.List<InviteList200ResponseInnerCreatedBy>]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/assignees")
+    suspend fun taskListAssignees(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<InviteList200ResponseInnerCreatedBy>
+
+    /**
      * PATCH api/workspaces/{slug}/projects/{key}/tasks/{taskKey}
      * Update mutable fields of a task
      * 
      * Responses:
      *  - 200: The updated or unchanged task
-     *  - 400: Invalid task fields, workspace slug, project key or task key
+     *  - 400: Invalid task fields, workspace slug, project key or task key, or a column of another project
      *  - 401: Authentication required
      *  - 403: Task update forbidden
      *  - 404: Project or task not found

@@ -109,6 +109,7 @@ src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf1.kt
+src/main/kotlin/app/mobile/api/models/BoardColumnList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateGroupConversation400Response.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateGroupConversationRequest.kt
 src/main/kotlin/app/mobile/api/models/ChannelCreateInvite201Response.kt
@@ -159,10 +160,10 @@ src/main/kotlin/app/mobile/api/models/ProjectList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerAssignee.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerSourceMessage.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInner.kt
-src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInnerActor.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdate409Response.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/UsersUpdateMeRequest.kt

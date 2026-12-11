@@ -27,10 +27,18 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param version
+ * @param assigneeId
+ * @param columnId
  * @param description
+ * @param dueAt
+ * @param priority
  * @param title
  */
 @Serializable
@@ -40,14 +48,36 @@ data class TaskUpdateRequest (
     @SerialName(value = "version")
     val version: kotlin.Int,
 
+    @Contextual @SerialName(value = "assigneeId")
+    val assigneeId: java.util.UUID? = null,
+
+    @Contextual @SerialName(value = "columnId")
+    val columnId: java.util.UUID? = null,
+
     @SerialName(value = "description")
     val description: kotlin.String? = null,
+
+    @Contextual @SerialName(value = "dueAt")
+    val dueAt: java.time.OffsetDateTime? = null,
+
+    @SerialName(value = "priority")
+    val priority: TaskUpdateRequest.Priority? = null,
 
     @SerialName(value = "title")
     val title: kotlin.String? = null
 
 ) {
 
+    /**
+     * Values: LOW,MEDIUM,HIGH,URGENT
+     */
+    @Serializable
+    enum class Priority(val value: kotlin.String) {
+        @SerialName(value = "LOW") LOW("LOW"),
+        @SerialName(value = "MEDIUM") MEDIUM("MEDIUM"),
+        @SerialName(value = "HIGH") HIGH("HIGH"),
+        @SerialName(value = "URGENT") URGENT("URGENT");
+    }
 
 }
 

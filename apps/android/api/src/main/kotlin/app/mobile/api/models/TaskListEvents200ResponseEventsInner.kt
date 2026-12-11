@@ -23,7 +23,7 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.TaskListEvents200ResponseEventsInnerActor
+import app.mobile.api.models.TaskList200ResponseInnerAssignee
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -48,7 +48,7 @@ import kotlinx.serialization.encoding.Encoder
 data class TaskListEvents200ResponseEventsInner (
 
     @SerialName(value = "actor")
-    val actor: TaskListEvents200ResponseEventsInnerActor?,
+    val actor: TaskList200ResponseInnerAssignee?,
 
     @SerialName(value = "actorType")
     val actorType: TaskListEvents200ResponseEventsInner.ActorType,
