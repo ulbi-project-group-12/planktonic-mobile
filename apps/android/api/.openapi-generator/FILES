@@ -244,6 +244,8 @@ src/main/kotlin/app/mobile/api/models/StandupChannel.kt
 src/main/kotlin/app/mobile/api/models/StandupConfig.kt
 src/main/kotlin/app/mobile/api/models/StandupConfigQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/StandupGetSettings200Response.kt
+src/main/kotlin/app/mobile/api/models/StandupListRuns200Response.kt
+src/main/kotlin/app/mobile/api/models/StandupRun.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt

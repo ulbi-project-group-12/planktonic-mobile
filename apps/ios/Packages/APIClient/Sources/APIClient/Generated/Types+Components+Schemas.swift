@@ -271,6 +271,7 @@ extension Components {
             case standup_channelInvalid = "standup.channel_invalid"
             case standup_localTimeInvalid = "standup.local_time_invalid"
             case standup_daysDuplicate = "standup.days_duplicate"
+            case standup_runNotFound = "standup.run_not_found"
             case channel_notFound = "channel.not_found"
             case channel_dmSelf = "channel.dm_self"
             case channel_nameTaken = "channel.name_taken"
@@ -963,6 +964,141 @@ extension Components {
                     "questions",
                     "tz",
                     "updatedAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupRun`.
+        public struct StandupRun: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupRun/answerCount`.
+            public var answerCount: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/StandupRun/channelId`.
+            public var channelId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/StandupRun/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StandupRun/id`.
+            public var id: Swift.String
+            /// Local date of the standup day, `YYYY-MM-DD`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StandupRun/localDate`.
+            public var localDate: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupRun/QuestionsPayload`.
+            public struct QuestionsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupRun/QuestionsPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/StandupRun/QuestionsPayload/text`.
+                public var text: Swift.String
+                /// Creates a new `QuestionsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                ///   - text:
+                public init(
+                    id: Swift.String,
+                    text: Swift.String
+                ) {
+                    self.id = id
+                    self.text = text
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case text
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.text = try container.decode(
+                        Swift.String.self,
+                        forKey: .text
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "id",
+                        "text"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupRun/questions`.
+            public typealias QuestionsPayload = [Components.Schemas.StandupRun.QuestionsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/StandupRun/questions`.
+            public var questions: Components.Schemas.StandupRun.QuestionsPayload
+            /// - Remark: Generated from `#/components/schemas/StandupRun/threadRootId`.
+            public var threadRootId: Swift.String?
+            /// Creates a new `StandupRun`.
+            ///
+            /// - Parameters:
+            ///   - answerCount:
+            ///   - channelId:
+            ///   - createdAt:
+            ///   - id:
+            ///   - localDate: Local date of the standup day, `YYYY-MM-DD`.
+            ///   - questions:
+            ///   - threadRootId:
+            public init(
+                answerCount: Swift.Int? = nil,
+                channelId: Swift.String? = nil,
+                createdAt: Foundation.Date,
+                id: Swift.String,
+                localDate: Swift.String,
+                questions: Components.Schemas.StandupRun.QuestionsPayload,
+                threadRootId: Swift.String? = nil
+            ) {
+                self.answerCount = answerCount
+                self.channelId = channelId
+                self.createdAt = createdAt
+                self.id = id
+                self.localDate = localDate
+                self.questions = questions
+                self.threadRootId = threadRootId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case answerCount
+                case channelId
+                case createdAt
+                case id
+                case localDate
+                case questions
+                case threadRootId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.answerCount = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .answerCount
+                )
+                self.channelId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .channelId
+                )
+                self.createdAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .createdAt
+                )
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.localDate = try container.decode(
+                    Swift.String.self,
+                    forKey: .localDate
+                )
+                self.questions = try container.decode(
+                    Components.Schemas.StandupRun.QuestionsPayload.self,
+                    forKey: .questions
+                )
+                self.threadRootId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .threadRootId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "answerCount",
+                    "channelId",
+                    "createdAt",
+                    "id",
+                    "localDate",
+                    "questions",
+                    "threadRootId"
                 ])
             }
         }

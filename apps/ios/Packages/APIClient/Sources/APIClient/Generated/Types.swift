@@ -631,6 +631,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/put(Standup_updateSettings)`.
     func standupUpdateSettings(_ input: Operations.StandupUpdateSettings.Input) async throws -> Operations.StandupUpdateSettings.Output
+    /// List the standup days of a project, newest first
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/get(Standup_listRuns)`.
+    func standupListRuns(_ input: Operations.StandupListRuns.Input) async throws -> Operations.StandupListRuns.Output
+    /// Get one standup day of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/get(Standup_getRun)`.
+    func standupGetRun(_ input: Operations.StandupGetRun.Input) async throws -> Operations.StandupGetRun.Output
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -2153,6 +2163,34 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// List the standup days of a project, newest first
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/get(Standup_listRuns)`.
+    public func standupListRuns(
+        path: Operations.StandupListRuns.Input.Path,
+        query: Operations.StandupListRuns.Input.Query = .init(),
+        headers: Operations.StandupListRuns.Input.Headers = .init()
+    ) async throws -> Operations.StandupListRuns.Output {
+        try await standupListRuns(Operations.StandupListRuns.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Get one standup day of a project
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/get(Standup_getRun)`.
+    public func standupGetRun(
+        path: Operations.StandupGetRun.Input.Path,
+        headers: Operations.StandupGetRun.Input.Headers = .init()
+    ) async throws -> Operations.StandupGetRun.Output {
+        try await standupGetRun(Operations.StandupGetRun.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// List the tasks of a project
