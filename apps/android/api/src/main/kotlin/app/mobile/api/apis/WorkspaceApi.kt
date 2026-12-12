@@ -17,6 +17,8 @@ import app.mobile.api.models.ProjectCreate409Response
 import app.mobile.api.models.ProjectCreateRequest
 import app.mobile.api.models.ProjectGetByKey200Response
 import app.mobile.api.models.ProjectList200ResponseInner
+import app.mobile.api.models.ProjectListMemberCandidates200ResponseInner
+import app.mobile.api.models.ProjectListMembers200ResponseInner
 import app.mobile.api.models.ProjectUpdateRequest
 import app.mobile.api.models.WorkspaceCreate409Response
 import app.mobile.api.models.WorkspaceCreateRequest
@@ -112,6 +114,42 @@ interface WorkspaceApi {
      */
     @GET("api/workspaces/{slug}/projects")
     suspend fun projectList(@Path("slug") slug: kotlin.String): kotlin.collections.List<ProjectList200ResponseInner>
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/member-candidates
+     * List project member candidates
+     * 
+     * Responses:
+     *  - 200: List project member candidates
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Permission denied
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [kotlin.collections.List<ProjectListMemberCandidates200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/member-candidates")
+    suspend fun projectListMemberCandidates(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ProjectListMemberCandidates200ResponseInner>
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/members
+     * List project members
+     * 
+     * Responses:
+     *  - 200: List project members
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Permission denied
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [kotlin.collections.List<ProjectListMembers200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/members")
+    suspend fun projectListMembers(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ProjectListMembers200ResponseInner>
 
     /**
      * PATCH api/workspaces/{slug}/projects/{key}

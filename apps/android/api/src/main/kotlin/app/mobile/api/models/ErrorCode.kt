@@ -394,6 +394,12 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "project.create_forbidden")
     PROJECT_PERIOD_CREATE_FORBIDDEN("project.create_forbidden"),
 
+    @SerialName(value = "project.member_list_forbidden")
+    PROJECT_PERIOD_MEMBER_LIST_FORBIDDEN("project.member_list_forbidden"),
+
+    @SerialName(value = "project.member_add_forbidden")
+    PROJECT_PERIOD_MEMBER_ADD_FORBIDDEN("project.member_add_forbidden"),
+
     @SerialName(value = "project.update_forbidden")
     PROJECT_PERIOD_UPDATE_FORBIDDEN("project.update_forbidden"),
 

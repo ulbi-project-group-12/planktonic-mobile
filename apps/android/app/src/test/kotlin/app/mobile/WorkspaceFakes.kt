@@ -11,6 +11,8 @@ import app.mobile.api.models.InvitePreview200Response
 import app.mobile.api.models.ProjectCreateRequest
 import app.mobile.api.models.ProjectGetByKey200Response
 import app.mobile.api.models.ProjectList200ResponseInner
+import app.mobile.api.models.ProjectListMemberCandidates200ResponseInner
+import app.mobile.api.models.ProjectListMembers200ResponseInner
 import app.mobile.api.models.ProjectUpdateRequest
 import app.mobile.api.models.WorkspaceCreateRequest
 import app.mobile.api.models.WorkspaceGetBySlug200Response
@@ -82,6 +84,11 @@ class FakeWorkspaceApi : WorkspaceApi {
     override suspend fun projectGetByKey(slug: String, key: String): ProjectGetByKey200Response = unused()
 
     override suspend fun projectList(slug: String): List<ProjectList200ResponseInner> = projects(slug)
+
+    override suspend fun projectListMemberCandidates(slug: String, key: String): List<ProjectListMemberCandidates200ResponseInner> =
+        unused()
+
+    override suspend fun projectListMembers(slug: String, key: String): List<ProjectListMembers200ResponseInner> = unused()
 
     override suspend fun projectUpdate(slug: String, key: String, projectUpdateRequest: ProjectUpdateRequest): ProjectList200ResponseInner =
         unused()

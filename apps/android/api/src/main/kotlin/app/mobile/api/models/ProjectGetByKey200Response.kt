@@ -27,13 +27,21 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param canCreateChannel
  * @param canEditProject
+ * @param canLeaveProject
+ * @param canManageMembers
+ * @param canReadTasks
  * @param description
  * @param id
  * @param key
+ * @param memberRole
  * @param name
  */
 @Serializable
@@ -46,6 +54,15 @@ data class ProjectGetByKey200Response (
     @SerialName(value = "canEditProject")
     val canEditProject: kotlin.Boolean,
 
+    @SerialName(value = "canLeaveProject")
+    val canLeaveProject: kotlin.Boolean,
+
+    @SerialName(value = "canManageMembers")
+    val canManageMembers: kotlin.Boolean,
+
+    @SerialName(value = "canReadTasks")
+    val canReadTasks: kotlin.Boolean,
+
     @SerialName(value = "description")
     val description: kotlin.String,
 
@@ -55,11 +72,22 @@ data class ProjectGetByKey200Response (
     @SerialName(value = "key")
     val key: kotlin.String,
 
+    @SerialName(value = "memberRole")
+    val memberRole: ProjectGetByKey200Response.MemberRole?,
+
     @SerialName(value = "name")
     val name: kotlin.String
 
 ) {
 
+    /**
+     * Values: ADMIN,MEMBER
+     */
+    @Serializable
+    enum class MemberRole(val value: kotlin.String) {
+        @SerialName(value = "ADMIN") ADMIN("ADMIN"),
+        @SerialName(value = "MEMBER") MEMBER("MEMBER");
+    }
 
 }
 

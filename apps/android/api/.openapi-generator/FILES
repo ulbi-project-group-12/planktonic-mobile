@@ -244,6 +244,8 @@ src/main/kotlin/app/mobile/api/models/ProjectCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/ProjectGetByKey200Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectList200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/ProjectListMemberCandidates200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/ProjectListMembers200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/PushConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/PushDevice.kt
