@@ -2,7 +2,7 @@
 // The generators themselves run in the ios and android CI jobs (`pnpm check:mobile`).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { normalizeSpec } from './gen-mobile.mjs';
+import { dropEnumValuesLine, normalizeSpec } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
   it('drops servers and keeps only the title and version of info', () => {
@@ -78,5 +78,41 @@ describe('normalizeSpec', () => {
 
   it('rejects a document that is not an object', () => {
     assert.throws(() => normalizeSpec([]), /JSON object/);
+  });
+});
+
+describe('dropEnumValuesLine', () => {
+  const generated = [
+    '/**',
+    ' * Stable machine code of an error.',
+    ' *',
+    ' * Values: A_PERIOD_B,C_PERIOD_D',
+    ' */',
+    '@Serializable',
+    'enum class ErrorCode(val value: kotlin.String) {',
+  ].join('\n');
+
+  it('drops the Values line and the empty line before it', () => {
+    assert.equal(
+      dropEnumValuesLine(generated),
+      [
+        '/**',
+        ' * Stable machine code of an error.',
+        ' */',
+        '@Serializable',
+        'enum class ErrorCode(val value: kotlin.String) {',
+      ].join('\n'),
+    );
+  });
+
+  it('drops a Values line that has no description above it', () => {
+    assert.equal(dropEnumValuesLine('/**\n * Values: X,Y\n */'), '/**\n */');
+  });
+
+  it('is idempotent and leaves other files alone', () => {
+    const once = dropEnumValuesLine(generated);
+    assert.equal(dropEnumValuesLine(once), once);
+    const plain = '/**\n * A model.\n */\ndata class A(val b: Int)';
+    assert.equal(dropEnumValuesLine(plain), plain);
   });
 });

@@ -20,10 +20,13 @@
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
 //   It compares the working tree with the index, so commit or stage the generated code first.
+// - Kotlin enums lose the generator's one-line `Values: A,B,C` KDoc line (dropEnumValuesLine).
+//   Every new error code rewrote that single ~5k-character line of ErrorCode.kt, so any two
+//   branches that added a code conflicted there; the enum body lists each value on its own lines.
 //
 // Zero dependencies: `node:` built-ins only.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -123,6 +126,31 @@ function fixSchemas(node, state) {
     state.jsonValue = true;
   }
   return out;
+}
+
+/**
+ * Drops the `Values: A,B,C` line the Kotlin generator writes into an enum's KDoc, with the empty
+ * ` *` line before it. The line repeats the enum body on one line, so every added value rewrote it
+ * and parallel branches always conflicted there (UL-583). Idempotent; other text is untouched.
+ *
+ * @param {string} source a generated Kotlin file
+ * @returns {string}
+ */
+export function dropEnumValuesLine(source) {
+  return source.replace(/(?:\n \*)?\n \* Values: [^\n]*/g, '');
+}
+
+/** Applies dropEnumValuesLine to every generated Kotlin model. */
+function postProcessKotlin() {
+  const packageDir = join(root, KOTLIN_MODULE, 'src/main/kotlin', ...KOTLIN_PACKAGE.split('.'));
+  const models = join(packageDir, 'models');
+  for (const name of readdirSync(models)) {
+    if (!name.endsWith('.kt')) continue;
+    const path = join(models, name);
+    const source = readFileSync(path, 'utf8');
+    const out = dropEnumValuesLine(source);
+    if (out !== source) writeFileSync(path, out);
+  }
 }
 
 /** @param {unknown} value @returns {unknown} */
@@ -246,6 +274,7 @@ function main() {
   }
   if (platform !== 'ios') {
     generateKotlin(normalized);
+    postProcessKotlin();
     outputs.push(KOTLIN_MODULE);
   }
 

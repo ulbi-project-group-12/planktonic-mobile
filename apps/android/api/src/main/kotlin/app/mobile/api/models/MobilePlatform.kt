@@ -30,8 +30,6 @@ import kotlinx.serialization.Serializable
 
 /**
  * Value of the `X-Client` header a native app sends.
- *
- * Values: IOS,ANDROID
  */
 @Serializable
 enum class MobilePlatform(val value: kotlin.String) {

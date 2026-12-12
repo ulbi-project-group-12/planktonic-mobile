@@ -29,7 +29,6 @@ import kotlinx.serialization.Serializable
 
 
 /**
- * Values: ATTACHMENT
  */
 @Serializable
 enum class FileDownloadDisposition(val value: kotlin.String) {
