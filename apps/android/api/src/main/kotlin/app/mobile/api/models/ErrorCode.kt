@@ -418,6 +418,12 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "task.assignee_not_member")
     TASK_PERIOD_ASSIGNEE_NOT_MEMBER("task.assignee_not_member"),
 
+    @SerialName(value = "task.link_message_forbidden")
+    TASK_PERIOD_LINK_MESSAGE_FORBIDDEN("task.link_message_forbidden"),
+
+    @SerialName(value = "task.linked_message_not_found")
+    TASK_PERIOD_LINKED_MESSAGE_NOT_FOUND("task.linked_message_not_found"),
+
     @SerialName(value = "decision.not_found")
     DECISION_PERIOD_NOT_FOUND("decision.not_found"),
 

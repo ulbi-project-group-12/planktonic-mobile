@@ -268,6 +268,8 @@ extension Components {
             case task_sourceMessageForbidden = "task.source_message_forbidden"
             case task_columnNotInProject = "task.column_not_in_project"
             case task_assigneeNotMember = "task.assignee_not_member"
+            case task_linkMessageForbidden = "task.link_message_forbidden"
+            case task_linkedMessageNotFound = "task.linked_message_not_found"
             case decision_notFound = "decision.not_found"
             case decision_readForbidden = "decision.read_forbidden"
             case decision_writeForbidden = "decision.write_forbidden"

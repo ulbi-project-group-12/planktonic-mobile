@@ -33,6 +33,7 @@ src/main/kotlin/app/mobile/api/apis/SearchApi.kt
 src/main/kotlin/app/mobile/api/apis/SessionsApi.kt
 src/main/kotlin/app/mobile/api/apis/StandupsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskEventsApi.kt
+src/main/kotlin/app/mobile/api/apis/TaskLinkedMessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/TasksApi.kt
 src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
 src/main/kotlin/app/mobile/api/apis/TwoFactorApi.kt
@@ -271,6 +272,7 @@ src/main/kotlin/app/mobile/api/models/StandupRun.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
+src/main/kotlin/app/mobile/api/models/TaskLinkedMessagesList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerAssignee.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerSourceMessage.kt
