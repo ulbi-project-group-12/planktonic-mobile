@@ -387,6 +387,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/channels/{channelId}/saved-messages`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/saved-messages/get(SavedMessage_listInChannel)`.
     func savedMessageListInChannel(_ input: Operations.SavedMessageListInChannel.Input) async throws -> Operations.SavedMessageListInChannel.Output
+    /// - Remark: HTTP `POST /api/channels/{channelId}/scheduled-messages`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/scheduled-messages/post(ScheduledMessages_create)`.
+    func scheduledMessagesCreate(_ input: Operations.ScheduledMessagesCreate.Input) async throws -> Operations.ScheduledMessagesCreate.Output
     /// Minimum version and store page of each native app
     ///
     /// - Remark: HTTP `GET /api/config/mobile`.
@@ -459,6 +462,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/push/unsubscribe`.
     /// - Remark: Generated from `#/paths//api/push/unsubscribe/post(Push_unsubscribe)`.
     func pushUnsubscribe(_ input: Operations.PushUnsubscribe.Input) async throws -> Operations.PushUnsubscribe.Output
+    /// - Remark: HTTP `GET /api/scheduled-messages`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/get(ScheduledMessages_list)`.
+    func scheduledMessagesList(_ input: Operations.ScheduledMessagesList.Input) async throws -> Operations.ScheduledMessagesList.Output
+    /// - Remark: HTTP `PATCH /api/scheduled-messages/{scheduledMessageId}`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/patch(ScheduledMessages_update)`.
+    func scheduledMessagesUpdate(_ input: Operations.ScheduledMessagesUpdate.Input) async throws -> Operations.ScheduledMessagesUpdate.Output
+    /// - Remark: HTTP `DELETE /api/scheduled-messages/{scheduledMessageId}`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/delete(ScheduledMessages_delete)`.
+    func scheduledMessagesDelete(_ input: Operations.ScheduledMessagesDelete.Input) async throws -> Operations.ScheduledMessagesDelete.Output
+    /// - Remark: HTTP `POST /api/scheduled-messages/{scheduledMessageId}/send`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/send/post(ScheduledMessages_sendNow)`.
+    func scheduledMessagesSendNow(_ input: Operations.ScheduledMessagesSendNow.Input) async throws -> Operations.ScheduledMessagesSendNow.Output
     /// Update the current user profile
     ///
     /// - Remark: HTTP `PATCH /api/users/me`.
@@ -1620,6 +1635,19 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// - Remark: HTTP `POST /api/channels/{channelId}/scheduled-messages`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/scheduled-messages/post(ScheduledMessages_create)`.
+    public func scheduledMessagesCreate(
+        path: Operations.ScheduledMessagesCreate.Input.Path,
+        headers: Operations.ScheduledMessagesCreate.Input.Headers = .init(),
+        body: Operations.ScheduledMessagesCreate.Input.Body
+    ) async throws -> Operations.ScheduledMessagesCreate.Output {
+        try await scheduledMessagesCreate(Operations.ScheduledMessagesCreate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
     /// Minimum version and store page of each native app
     ///
     /// - Remark: HTTP `GET /api/config/mobile`.
@@ -1790,6 +1818,52 @@ extension APIProtocol {
         try await pushUnsubscribe(Operations.PushUnsubscribe.Input(
             headers: headers,
             body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /api/scheduled-messages`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/get(ScheduledMessages_list)`.
+    public func scheduledMessagesList(
+        query: Operations.ScheduledMessagesList.Input.Query = .init(),
+        headers: Operations.ScheduledMessagesList.Input.Headers = .init()
+    ) async throws -> Operations.ScheduledMessagesList.Output {
+        try await scheduledMessagesList(Operations.ScheduledMessagesList.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `PATCH /api/scheduled-messages/{scheduledMessageId}`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/patch(ScheduledMessages_update)`.
+    public func scheduledMessagesUpdate(
+        path: Operations.ScheduledMessagesUpdate.Input.Path,
+        headers: Operations.ScheduledMessagesUpdate.Input.Headers = .init(),
+        body: Operations.ScheduledMessagesUpdate.Input.Body
+    ) async throws -> Operations.ScheduledMessagesUpdate.Output {
+        try await scheduledMessagesUpdate(Operations.ScheduledMessagesUpdate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `DELETE /api/scheduled-messages/{scheduledMessageId}`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/delete(ScheduledMessages_delete)`.
+    public func scheduledMessagesDelete(
+        path: Operations.ScheduledMessagesDelete.Input.Path,
+        headers: Operations.ScheduledMessagesDelete.Input.Headers = .init()
+    ) async throws -> Operations.ScheduledMessagesDelete.Output {
+        try await scheduledMessagesDelete(Operations.ScheduledMessagesDelete.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `POST /api/scheduled-messages/{scheduledMessageId}/send`.
+    /// - Remark: Generated from `#/paths//api/scheduled-messages/{scheduledMessageId}/send/post(ScheduledMessages_sendNow)`.
+    public func scheduledMessagesSendNow(
+        path: Operations.ScheduledMessagesSendNow.Input.Path,
+        headers: Operations.ScheduledMessagesSendNow.Input.Headers = .init()
+    ) async throws -> Operations.ScheduledMessagesSendNow.Output {
+        try await scheduledMessagesSendNow(Operations.ScheduledMessagesSendNow.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Update the current user profile

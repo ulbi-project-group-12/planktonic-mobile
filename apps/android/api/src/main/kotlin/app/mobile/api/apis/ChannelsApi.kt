@@ -10,7 +10,6 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthListSessions401Response
-import app.mobile.api.models.ChannelCreateGroupConversation400Response
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
 import app.mobile.api.models.ChannelCreateInvite201Response
 import app.mobile.api.models.ChannelCreateInviteRequest
@@ -28,6 +27,7 @@ import app.mobile.api.models.ChannelUpdate401Response
 import app.mobile.api.models.ChannelUpdate409Response
 import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.ChannelUpdateRequest
+import app.mobile.api.models.ScheduledMessagesCreate400Response
 
 interface ChannelsApi {
     /**

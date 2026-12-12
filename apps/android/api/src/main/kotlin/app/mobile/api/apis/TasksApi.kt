@@ -11,8 +11,8 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthListSessions401Response
 import app.mobile.api.models.BoardColumnList200ResponseInner
-import app.mobile.api.models.ChannelCreateGroupConversation400Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
+import app.mobile.api.models.ScheduledMessagesCreate400Response
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskMentions200ResponseInner

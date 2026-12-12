@@ -547,6 +547,18 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "pin.forbidden")
     PIN_PERIOD_FORBIDDEN("pin.forbidden"),
 
+    @SerialName(value = "scheduled_message.not_found")
+    SCHEDULED_MESSAGE_PERIOD_NOT_FOUND("scheduled_message.not_found"),
+
+    @SerialName(value = "scheduled_message.send_at_invalid")
+    SCHEDULED_MESSAGE_PERIOD_SEND_AT_INVALID("scheduled_message.send_at_invalid"),
+
+    @SerialName(value = "scheduled_message.sending")
+    SCHEDULED_MESSAGE_PERIOD_SENDING("scheduled_message.sending"),
+
+    @SerialName(value = "scheduled_message.expired")
+    SCHEDULED_MESSAGE_PERIOD_EXPIRED("scheduled_message.expired"),
+
     @SerialName(value = "file.not_found")
     FILE_PERIOD_NOT_FOUND("file.not_found"),
 

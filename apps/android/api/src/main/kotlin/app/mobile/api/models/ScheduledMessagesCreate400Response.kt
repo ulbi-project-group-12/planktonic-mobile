@@ -46,7 +46,7 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable
 
-data class ChannelCreateGroupConversation400Response (
+data class ScheduledMessagesCreate400Response (
 
     @Contextual @SerialName(value = "code")
     val code: ErrorCode,
