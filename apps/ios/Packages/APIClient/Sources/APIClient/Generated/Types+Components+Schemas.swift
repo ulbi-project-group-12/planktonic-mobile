@@ -219,6 +219,12 @@ extension Components {
             case auth_twoFactorNotEnabled = "auth.two_factor_not_enabled"
             case auth_twoFactorSetupNotStarted = "auth.two_factor_setup_not_started"
             case auth_tooManyTwoFactorAttempts = "auth.too_many_two_factor_attempts"
+            case auth_reauthRequired = "auth.reauth_required"
+            case auth_reauthInvalid = "auth.reauth_invalid"
+            case auth_reauthMethodUnavailable = "auth.reauth_method_unavailable"
+            case auth_reauthCodeUnavailable = "auth.reauth_code_unavailable"
+            case auth_tooManyReauthAttempts = "auth.too_many_reauth_attempts"
+            case auth_tooManyReauthCodes = "auth.too_many_reauth_codes"
             case auth_passkeyInvalid = "auth.passkey_invalid"
             case auth_recentSignInRequired = "auth.recent_sign_in_required"
             case auth_passkeyNotFound = "auth.passkey_not_found"
@@ -1431,6 +1437,13 @@ extension Components {
                     "statusCode"
                 ])
             }
+        }
+        /// `password` for an account with a password; `email_code` for a passwordless account (email link, GitHub, Google, Apple), which gets a 6-digit code at its profile address.
+        ///
+        /// - Remark: Generated from `#/components/schemas/ReauthMethod`.
+        @frozen public enum ReauthMethod: String, Codable, Hashable, Sendable, CaseIterable {
+            case password = "password"
+            case emailCode = "email_code"
         }
         /// - Remark: Generated from `#/components/schemas/RegisterPushDeviceRequest`.
         public struct RegisterPushDeviceRequest: Codable, Hashable, Sendable {

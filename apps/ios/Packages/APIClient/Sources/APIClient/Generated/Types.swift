@@ -244,6 +244,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/passkeys/{id}/delete`.
     /// - Remark: Generated from `#/paths//api/auth/passkeys/{id}/delete/post(Auth_passkeyDelete)`.
     func authPasskeyDelete(_ input: Operations.AuthPasskeyDelete.Input) async throws -> Operations.AuthPasskeyDelete.Output
+    /// How the account re-authenticates, and the current session window
+    ///
+    /// - Remark: HTTP `GET /api/auth/reauth`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/get(Auth_reauthStatus)`.
+    func authReauthStatus(_ input: Operations.AuthReauthStatus.Input) async throws -> Operations.AuthReauthStatus.Output
+    /// Re-authenticate the current session with the password or an emailed code
+    ///
+    /// - Remark: HTTP `POST /api/auth/reauth`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/post(Auth_reauth)`.
+    func authReauth(_ input: Operations.AuthReauth.Input) async throws -> Operations.AuthReauth.Output
+    /// Email a re-authentication code to a passwordless account
+    ///
+    /// - Remark: HTTP `POST /api/auth/reauth/code`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/code/post(Auth_reauthSendCode)`.
+    func authReauthSendCode(_ input: Operations.AuthReauthSendCode.Input) async throws -> Operations.AuthReauthSendCode.Output
     /// Refresh the access token
     ///
     /// Rotates the refresh token: the one sent stops working. The web sends it as the httpOnly cookie; a native app (`X-Client: ios|android`) sends it as `refreshToken` and gets the new one in the body. Reusing a replaced token ends the session, except that a native app may repeat a refresh whose response it lost within a few seconds.
@@ -1223,6 +1238,33 @@ extension APIProtocol {
             headers: headers,
             body: body
         ))
+    }
+    /// How the account re-authenticates, and the current session window
+    ///
+    /// - Remark: HTTP `GET /api/auth/reauth`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/get(Auth_reauthStatus)`.
+    public func authReauthStatus(headers: Operations.AuthReauthStatus.Input.Headers = .init()) async throws -> Operations.AuthReauthStatus.Output {
+        try await authReauthStatus(Operations.AuthReauthStatus.Input(headers: headers))
+    }
+    /// Re-authenticate the current session with the password or an emailed code
+    ///
+    /// - Remark: HTTP `POST /api/auth/reauth`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/post(Auth_reauth)`.
+    public func authReauth(
+        headers: Operations.AuthReauth.Input.Headers = .init(),
+        body: Operations.AuthReauth.Input.Body
+    ) async throws -> Operations.AuthReauth.Output {
+        try await authReauth(Operations.AuthReauth.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Email a re-authentication code to a passwordless account
+    ///
+    /// - Remark: HTTP `POST /api/auth/reauth/code`.
+    /// - Remark: Generated from `#/paths//api/auth/reauth/code/post(Auth_reauthSendCode)`.
+    public func authReauthSendCode(headers: Operations.AuthReauthSendCode.Input.Headers = .init()) async throws -> Operations.AuthReauthSendCode.Output {
+        try await authReauthSendCode(Operations.AuthReauthSendCode.Input(headers: headers))
     }
     /// Refresh the access token
     ///

@@ -26,6 +26,7 @@ src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
 src/main/kotlin/app/mobile/api/apis/ReactionsApi.kt
 src/main/kotlin/app/mobile/api/apis/ReadStateApi.kt
+src/main/kotlin/app/mobile/api/apis/ReauthApi.kt
 src/main/kotlin/app/mobile/api/apis/RefreshApi.kt
 src/main/kotlin/app/mobile/api/apis/RegisterApi.kt
 src/main/kotlin/app/mobile/api/apis/SavedMessagesApi.kt
@@ -130,6 +131,11 @@ src/main/kotlin/app/mobile/api/models/AuthPasskeyRegisterRequestCredentialRespon
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptions429Response.kt
 src/main/kotlin/app/mobile/api/models/AuthPasskeyRegistrationOptionsRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthReauth200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthReauth429Response.kt
+src/main/kotlin/app/mobile/api/models/AuthReauthRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthReauthSendCode200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthReauthStatus200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRefresh503Response.kt
@@ -257,6 +263,7 @@ src/main/kotlin/app/mobile/api/models/PushTestResponse.kt
 src/main/kotlin/app/mobile/api/models/PushUnsubscribeRequest.kt
 src/main/kotlin/app/mobile/api/models/RateLimitedResponse.kt
 src/main/kotlin/app/mobile/api/models/ReactionsAdd200Response.kt
+src/main/kotlin/app/mobile/api/models/ReauthMethod.kt
 src/main/kotlin/app/mobile/api/models/RegisterPushDeviceRequest.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageList200Response.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInner.kt

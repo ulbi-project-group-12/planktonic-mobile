@@ -82,7 +82,7 @@ interface TwoFactorApi {
      *  - 200: Two-factor authentication enabled
      *  - 400: Invalid code field
      *  - 401: Authentication required
-     *  - 403: Invalid authentication code
+     *  - 403: Invalid authentication code, or re-authentication required (auth.reauth_required)
      *  - 409: Setup state conflict
      *  - 429: Too many authentication code attempts
      *
@@ -99,6 +99,7 @@ interface TwoFactorApi {
      * Responses:
      *  - 200: TOTP secret and provisioning URL
      *  - 401: Authentication required
+     *  - 403: Re-authentication required (auth.reauth_required)
      *  - 409: Two-factor authentication is already enabled
      *
      * @return [AuthTwoFactorSetupStart200Response]

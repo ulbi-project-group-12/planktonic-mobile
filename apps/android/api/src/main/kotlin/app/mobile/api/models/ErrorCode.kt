@@ -271,6 +271,24 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "auth.too_many_two_factor_attempts")
     AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts"),
 
+    @SerialName(value = "auth.reauth_required")
+    AUTH_PERIOD_REAUTH_REQUIRED("auth.reauth_required"),
+
+    @SerialName(value = "auth.reauth_invalid")
+    AUTH_PERIOD_REAUTH_INVALID("auth.reauth_invalid"),
+
+    @SerialName(value = "auth.reauth_method_unavailable")
+    AUTH_PERIOD_REAUTH_METHOD_UNAVAILABLE("auth.reauth_method_unavailable"),
+
+    @SerialName(value = "auth.reauth_code_unavailable")
+    AUTH_PERIOD_REAUTH_CODE_UNAVAILABLE("auth.reauth_code_unavailable"),
+
+    @SerialName(value = "auth.too_many_reauth_attempts")
+    AUTH_PERIOD_TOO_MANY_REAUTH_ATTEMPTS("auth.too_many_reauth_attempts"),
+
+    @SerialName(value = "auth.too_many_reauth_codes")
+    AUTH_PERIOD_TOO_MANY_REAUTH_CODES("auth.too_many_reauth_codes"),
+
     @SerialName(value = "auth.passkey_invalid")
     AUTH_PERIOD_PASSKEY_INVALID("auth.passkey_invalid"),
 
