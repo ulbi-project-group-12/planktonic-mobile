@@ -219,6 +219,12 @@ extension Components {
             case auth_twoFactorNotEnabled = "auth.two_factor_not_enabled"
             case auth_twoFactorSetupNotStarted = "auth.two_factor_setup_not_started"
             case auth_tooManyTwoFactorAttempts = "auth.too_many_two_factor_attempts"
+            case auth_passkeyInvalid = "auth.passkey_invalid"
+            case auth_recentSignInRequired = "auth.recent_sign_in_required"
+            case auth_passkeyNotFound = "auth.passkey_not_found"
+            case auth_passkeyLimitReached = "auth.passkey_limit_reached"
+            case auth_passkeysUnavailable = "auth.passkeys_unavailable"
+            case auth_tooManyPasskeyRequests = "auth.too_many_passkey_requests"
             case user_timeZoneInvalid = "user.time_zone_invalid"
             case dnd_untilInPast = "dnd.until_in_past"
             case dnd_untilTooFar = "dnd.until_too_far"
@@ -387,6 +393,10 @@ extension Components {
         @frozen public enum FileDownloadDisposition: String, Codable, Hashable, Sendable, CaseIterable {
             case attachment = "attachment"
         }
+        /// Any JSON value.
+        ///
+        /// - Remark: Generated from `#/components/schemas/JsonValue`.
+        public typealias JsonValue = OpenAPIRuntime.OpenAPIValueContainer
         /// - Remark: Generated from `#/components/schemas/MobileConfigResponse`.
         public struct MobileConfigResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/MobileConfigResponse/android`.
@@ -467,6 +477,671 @@ extension Components {
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "minVersion",
                     "storeUrl"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/Passkey`.
+        public struct Passkey: Codable, Hashable, Sendable {
+            /// Synced by a passkey provider (iCloud Keychain, Google Password Manager…).
+            ///
+            /// - Remark: Generated from `#/components/schemas/Passkey/backedUp`.
+            public var backedUp: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/Passkey/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/Passkey/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/Passkey/lastUsedAt`.
+            public var lastUsedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/Passkey/name`.
+            public var name: Swift.String
+            /// Creates a new `Passkey`.
+            ///
+            /// - Parameters:
+            ///   - backedUp: Synced by a passkey provider (iCloud Keychain, Google Password Manager…).
+            ///   - createdAt:
+            ///   - id:
+            ///   - lastUsedAt:
+            ///   - name:
+            public init(
+                backedUp: Swift.Bool,
+                createdAt: Foundation.Date,
+                id: Swift.String,
+                lastUsedAt: Foundation.Date? = nil,
+                name: Swift.String
+            ) {
+                self.backedUp = backedUp
+                self.createdAt = createdAt
+                self.id = id
+                self.lastUsedAt = lastUsedAt
+                self.name = name
+            }
+            public enum CodingKeys: String, CodingKey {
+                case backedUp
+                case createdAt
+                case id
+                case lastUsedAt
+                case name
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.backedUp = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .backedUp
+                )
+                self.createdAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .createdAt
+                )
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.lastUsedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .lastUsedAt
+                )
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "backedUp",
+                    "createdAt",
+                    "id",
+                    "lastUsedAt",
+                    "name"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions`.
+        public struct PasskeyCreationOptions: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/attestation`.
+            @frozen public enum AttestationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case direct = "direct"
+                case enterprise = "enterprise"
+                case indirect = "indirect"
+                case none = "none"
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/attestation`.
+            public var attestation: Components.Schemas.PasskeyCreationOptions.AttestationPayload?
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection`.
+            public struct AuthenticatorSelectionPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/authenticatorAttachment`.
+                @frozen public enum AuthenticatorAttachmentPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case platform = "platform"
+                    case crossPlatform = "cross-platform"
+                }
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/authenticatorAttachment`.
+                public var authenticatorAttachment: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload?
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/requireResidentKey`.
+                public var requireResidentKey: Swift.Bool?
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/residentKey`.
+                @frozen public enum ResidentKeyPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case discouraged = "discouraged"
+                    case preferred = "preferred"
+                    case required = "required"
+                }
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/residentKey`.
+                public var residentKey: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload?
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/userVerification`.
+                @frozen public enum UserVerificationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case discouraged = "discouraged"
+                    case preferred = "preferred"
+                    case required = "required"
+                }
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/userVerification`.
+                public var userVerification: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload?
+                /// Creates a new `AuthenticatorSelectionPayload`.
+                ///
+                /// - Parameters:
+                ///   - authenticatorAttachment:
+                ///   - requireResidentKey:
+                ///   - residentKey:
+                ///   - userVerification:
+                public init(
+                    authenticatorAttachment: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload? = nil,
+                    requireResidentKey: Swift.Bool? = nil,
+                    residentKey: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload? = nil,
+                    userVerification: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload? = nil
+                ) {
+                    self.authenticatorAttachment = authenticatorAttachment
+                    self.requireResidentKey = requireResidentKey
+                    self.residentKey = residentKey
+                    self.userVerification = userVerification
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case authenticatorAttachment
+                    case requireResidentKey
+                    case residentKey
+                    case userVerification
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.authenticatorAttachment = try container.decodeIfPresent(
+                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload.self,
+                        forKey: .authenticatorAttachment
+                    )
+                    self.requireResidentKey = try container.decodeIfPresent(
+                        Swift.Bool.self,
+                        forKey: .requireResidentKey
+                    )
+                    self.residentKey = try container.decodeIfPresent(
+                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload.self,
+                        forKey: .residentKey
+                    )
+                    self.userVerification = try container.decodeIfPresent(
+                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload.self,
+                        forKey: .userVerification
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "authenticatorAttachment",
+                        "requireResidentKey",
+                        "residentKey",
+                        "userVerification"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection`.
+            public var authenticatorSelection: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload?
+            /// Bytes as base64url without padding.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/challenge`.
+            public var challenge: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/ExcludeCredentialsPayload`.
+            public struct ExcludeCredentialsPayloadPayload: Codable, Hashable, Sendable {
+                /// Bytes as base64url without padding.
+                ///
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/ExcludeCredentialsPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/ExcludeCredentialsPayload/transports`.
+                public var transports: [Swift.String]?
+                /// Always 'public-key' today.
+                ///
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/ExcludeCredentialsPayload/type`.
+                public var _type: Swift.String
+                /// Creates a new `ExcludeCredentialsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - id: Bytes as base64url without padding.
+                ///   - transports:
+                ///   - _type: Always 'public-key' today.
+                public init(
+                    id: Swift.String,
+                    transports: [Swift.String]? = nil,
+                    _type: Swift.String
+                ) {
+                    self.id = id
+                    self.transports = transports
+                    self._type = _type
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case transports
+                    case _type = "type"
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.transports = try container.decodeIfPresent(
+                        [Swift.String].self,
+                        forKey: .transports
+                    )
+                    self._type = try container.decode(
+                        Swift.String.self,
+                        forKey: ._type
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "id",
+                        "transports",
+                        "type"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/excludeCredentials`.
+            public typealias ExcludeCredentialsPayload = [Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/excludeCredentials`.
+            public var excludeCredentials: Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayload?
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/extensions`.
+            public struct ExtensionsPayload: Codable, Hashable, Sendable {
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Components.Schemas.JsonValue]
+                /// Creates a new `ExtensionsPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Components.Schemas.JsonValue] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/extensions`.
+            public var extensions: Components.Schemas.PasskeyCreationOptions.ExtensionsPayload?
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/hints`.
+            public var hints: [Swift.String]?
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload`.
+            public struct PubKeyCredParamsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/alg`.
+                public var alg: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/type`.
+                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case publicKey = "public-key"
+                }
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/type`.
+                public var _type: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload
+                /// Creates a new `PubKeyCredParamsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - alg:
+                ///   - _type:
+                public init(
+                    alg: Swift.Int,
+                    _type: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload
+                ) {
+                    self.alg = alg
+                    self._type = _type
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case alg
+                    case _type = "type"
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.alg = try container.decode(
+                        Swift.Int.self,
+                        forKey: .alg
+                    )
+                    self._type = try container.decode(
+                        Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload.self,
+                        forKey: ._type
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "alg",
+                        "type"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/pubKeyCredParams`.
+            public typealias PubKeyCredParamsPayload = [Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/pubKeyCredParams`.
+            public var pubKeyCredParams: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayload
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/rp`.
+            public struct RpPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/rp/id`.
+                public var id: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/rp/name`.
+                public var name: Swift.String
+                /// Creates a new `RpPayload`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                ///   - name:
+                public init(
+                    id: Swift.String? = nil,
+                    name: Swift.String
+                ) {
+                    self.id = id
+                    self.name = name
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case name
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.id = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.name = try container.decode(
+                        Swift.String.self,
+                        forKey: .name
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "id",
+                        "name"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/rp`.
+            public var rp: Components.Schemas.PasskeyCreationOptions.RpPayload
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/timeout`.
+            public var timeout: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user`.
+            public struct UserPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user/displayName`.
+                public var displayName: Swift.String
+                /// Bytes as base64url without padding.
+                ///
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user/name`.
+                public var name: Swift.String
+                /// Creates a new `UserPayload`.
+                ///
+                /// - Parameters:
+                ///   - displayName:
+                ///   - id: Bytes as base64url without padding.
+                ///   - name:
+                public init(
+                    displayName: Swift.String,
+                    id: Swift.String,
+                    name: Swift.String
+                ) {
+                    self.displayName = displayName
+                    self.id = id
+                    self.name = name
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case displayName
+                    case id
+                    case name
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.displayName = try container.decode(
+                        Swift.String.self,
+                        forKey: .displayName
+                    )
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.name = try container.decode(
+                        Swift.String.self,
+                        forKey: .name
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "displayName",
+                        "id",
+                        "name"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user`.
+            public var user: Components.Schemas.PasskeyCreationOptions.UserPayload
+            /// Creates a new `PasskeyCreationOptions`.
+            ///
+            /// - Parameters:
+            ///   - attestation:
+            ///   - authenticatorSelection:
+            ///   - challenge: Bytes as base64url without padding.
+            ///   - excludeCredentials:
+            ///   - extensions:
+            ///   - hints:
+            ///   - pubKeyCredParams:
+            ///   - rp:
+            ///   - timeout:
+            ///   - user:
+            public init(
+                attestation: Components.Schemas.PasskeyCreationOptions.AttestationPayload? = nil,
+                authenticatorSelection: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload? = nil,
+                challenge: Swift.String,
+                excludeCredentials: Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayload? = nil,
+                extensions: Components.Schemas.PasskeyCreationOptions.ExtensionsPayload? = nil,
+                hints: [Swift.String]? = nil,
+                pubKeyCredParams: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayload,
+                rp: Components.Schemas.PasskeyCreationOptions.RpPayload,
+                timeout: Swift.Int? = nil,
+                user: Components.Schemas.PasskeyCreationOptions.UserPayload
+            ) {
+                self.attestation = attestation
+                self.authenticatorSelection = authenticatorSelection
+                self.challenge = challenge
+                self.excludeCredentials = excludeCredentials
+                self.extensions = extensions
+                self.hints = hints
+                self.pubKeyCredParams = pubKeyCredParams
+                self.rp = rp
+                self.timeout = timeout
+                self.user = user
+            }
+            public enum CodingKeys: String, CodingKey {
+                case attestation
+                case authenticatorSelection
+                case challenge
+                case excludeCredentials
+                case extensions
+                case hints
+                case pubKeyCredParams
+                case rp
+                case timeout
+                case user
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.attestation = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyCreationOptions.AttestationPayload.self,
+                    forKey: .attestation
+                )
+                self.authenticatorSelection = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.self,
+                    forKey: .authenticatorSelection
+                )
+                self.challenge = try container.decode(
+                    Swift.String.self,
+                    forKey: .challenge
+                )
+                self.excludeCredentials = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayload.self,
+                    forKey: .excludeCredentials
+                )
+                self.extensions = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyCreationOptions.ExtensionsPayload.self,
+                    forKey: .extensions
+                )
+                self.hints = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .hints
+                )
+                self.pubKeyCredParams = try container.decode(
+                    Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayload.self,
+                    forKey: .pubKeyCredParams
+                )
+                self.rp = try container.decode(
+                    Components.Schemas.PasskeyCreationOptions.RpPayload.self,
+                    forKey: .rp
+                )
+                self.timeout = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .timeout
+                )
+                self.user = try container.decode(
+                    Components.Schemas.PasskeyCreationOptions.UserPayload.self,
+                    forKey: .user
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "attestation",
+                    "authenticatorSelection",
+                    "challenge",
+                    "excludeCredentials",
+                    "extensions",
+                    "hints",
+                    "pubKeyCredParams",
+                    "rp",
+                    "timeout",
+                    "user"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions`.
+        public struct PasskeyRequestOptions: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/AllowCredentialsPayload`.
+            public struct AllowCredentialsPayloadPayload: Codable, Hashable, Sendable {
+                /// Bytes as base64url without padding.
+                ///
+                /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/AllowCredentialsPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/AllowCredentialsPayload/transports`.
+                public var transports: [Swift.String]?
+                /// Always 'public-key' today.
+                ///
+                /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/AllowCredentialsPayload/type`.
+                public var _type: Swift.String
+                /// Creates a new `AllowCredentialsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - id: Bytes as base64url without padding.
+                ///   - transports:
+                ///   - _type: Always 'public-key' today.
+                public init(
+                    id: Swift.String,
+                    transports: [Swift.String]? = nil,
+                    _type: Swift.String
+                ) {
+                    self.id = id
+                    self.transports = transports
+                    self._type = _type
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case transports
+                    case _type = "type"
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.id = try container.decode(
+                        Swift.String.self,
+                        forKey: .id
+                    )
+                    self.transports = try container.decodeIfPresent(
+                        [Swift.String].self,
+                        forKey: .transports
+                    )
+                    self._type = try container.decode(
+                        Swift.String.self,
+                        forKey: ._type
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "id",
+                        "transports",
+                        "type"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/allowCredentials`.
+            public typealias AllowCredentialsPayload = [Components.Schemas.PasskeyRequestOptions.AllowCredentialsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/allowCredentials`.
+            public var allowCredentials: Components.Schemas.PasskeyRequestOptions.AllowCredentialsPayload?
+            /// Bytes as base64url without padding.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/challenge`.
+            public var challenge: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/extensions`.
+            public struct ExtensionsPayload: Codable, Hashable, Sendable {
+                /// A container of undocumented properties.
+                public var additionalProperties: [String: Components.Schemas.JsonValue]
+                /// Creates a new `ExtensionsPayload`.
+                ///
+                /// - Parameters:
+                ///   - additionalProperties: A container of undocumented properties.
+                public init(additionalProperties: [String: Components.Schemas.JsonValue] = .init()) {
+                    self.additionalProperties = additionalProperties
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [])
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try encoder.encodeAdditionalProperties(additionalProperties)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/extensions`.
+            public var extensions: Components.Schemas.PasskeyRequestOptions.ExtensionsPayload?
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/hints`.
+            public var hints: [Swift.String]?
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/rpId`.
+            public var rpId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/timeout`.
+            public var timeout: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/userVerification`.
+            @frozen public enum UserVerificationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case discouraged = "discouraged"
+                case preferred = "preferred"
+                case required = "required"
+            }
+            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/userVerification`.
+            public var userVerification: Components.Schemas.PasskeyRequestOptions.UserVerificationPayload?
+            /// Creates a new `PasskeyRequestOptions`.
+            ///
+            /// - Parameters:
+            ///   - allowCredentials:
+            ///   - challenge: Bytes as base64url without padding.
+            ///   - extensions:
+            ///   - hints:
+            ///   - rpId:
+            ///   - timeout:
+            ///   - userVerification:
+            public init(
+                allowCredentials: Components.Schemas.PasskeyRequestOptions.AllowCredentialsPayload? = nil,
+                challenge: Swift.String,
+                extensions: Components.Schemas.PasskeyRequestOptions.ExtensionsPayload? = nil,
+                hints: [Swift.String]? = nil,
+                rpId: Swift.String? = nil,
+                timeout: Swift.Int? = nil,
+                userVerification: Components.Schemas.PasskeyRequestOptions.UserVerificationPayload? = nil
+            ) {
+                self.allowCredentials = allowCredentials
+                self.challenge = challenge
+                self.extensions = extensions
+                self.hints = hints
+                self.rpId = rpId
+                self.timeout = timeout
+                self.userVerification = userVerification
+            }
+            public enum CodingKeys: String, CodingKey {
+                case allowCredentials
+                case challenge
+                case extensions
+                case hints
+                case rpId
+                case timeout
+                case userVerification
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.allowCredentials = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyRequestOptions.AllowCredentialsPayload.self,
+                    forKey: .allowCredentials
+                )
+                self.challenge = try container.decode(
+                    Swift.String.self,
+                    forKey: .challenge
+                )
+                self.extensions = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyRequestOptions.ExtensionsPayload.self,
+                    forKey: .extensions
+                )
+                self.hints = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .hints
+                )
+                self.rpId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .rpId
+                )
+                self.timeout = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .timeout
+                )
+                self.userVerification = try container.decodeIfPresent(
+                    Components.Schemas.PasskeyRequestOptions.UserVerificationPayload.self,
+                    forKey: .userVerification
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "allowCredentials",
+                    "challenge",
+                    "extensions",
+                    "hints",
+                    "rpId",
+                    "timeout",
+                    "userVerification"
                 ])
             }
         }

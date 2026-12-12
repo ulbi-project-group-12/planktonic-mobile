@@ -52,7 +52,12 @@ const KOTLIN_GENERATOR_IMAGE =
  * 4. On an object that declares `properties`, `additionalProperties` (other than `false`) is
  *    dropped. openapi-generator turns such an object into a data class that also extends HashMap,
  *    which does not compile. Both clients ignore unknown keys, so nothing that decodes today is lost.
- * 5. Object keys are sorted, so the same API always produces byte-identical generator input,
+ * 5. A free-form map (no `properties`, `additionalProperties` of `{}` or `true`) gets the value
+ *    schema `JsonValue`, added to `components.schemas` as any JSON. openapi-generator makes such a
+ *    map `Map<String, Any>`, which the kotlinx.serialization compiler plugin cannot build; the
+ *    Kotlin client maps `JsonValue` to `JsonElement` (`--schema-mappings` in generateKotlin). The
+ *    WebAuthn extension objects (UL-530) are the maps this is for.
+ * 6. Object keys are sorted, so the same API always produces byte-identical generator input,
  *    whatever order the exporter emitted them in. Arrays keep their order (it is meaningful).
  *
  * @param {unknown} spec
@@ -65,16 +70,32 @@ export function normalizeSpec(spec) {
   const { info, ...rest } = /** @type {Record<string, unknown>} */ (spec);
   delete rest.servers;
   const { title, version } = /** @type {{ title?: unknown, version?: unknown }} */ (info ?? {});
-  return sortKeys(fixSchemas({ ...rest, info: { title, version } }));
+  const state = { jsonValue: false };
+  const fixed = /** @type {Record<string, any>} */ (
+    fixSchemas({ ...rest, info: { title, version } }, state)
+  );
+  if (state.jsonValue) {
+    fixed.components = {
+      ...fixed.components,
+      schemas: { ...fixed.components?.schemas, [JSON_VALUE]: { description: 'Any JSON value.' } },
+    };
+  }
+  return sortKeys(fixed);
 }
 
-/** Rules 3 and 4, on every node of the document. @param {unknown} node @returns {unknown} */
-function fixSchemas(node) {
-  if (Array.isArray(node)) return node.map(fixSchemas);
+/** The schema name rule 5 gives a free-form map's values. */
+const JSON_VALUE = 'JsonValue';
+
+/**
+ * Rules 3 to 5, on every node of the document. `state.jsonValue` records that rule 5 applied.
+ * @param {unknown} node @param {{ jsonValue: boolean }} state @returns {unknown}
+ */
+function fixSchemas(node, state) {
+  if (Array.isArray(node)) return node.map((item) => fixSchemas(item, state));
   if (node === null || typeof node !== 'object') return node;
   /** @type {Record<string, unknown>} */
   const out = Object.fromEntries(
-    Object.entries(node).map(([key, value]) => [key, fixSchemas(value)]),
+    Object.entries(node).map(([key, value]) => [key, fixSchemas(value, state)]),
   );
   if ((out.type === 'number' || out.type === 'integer') && Array.isArray(out.enum)) {
     if (out.enum.every((value) => Number.isInteger(value))) out.type = 'integer';
@@ -87,6 +108,19 @@ function fixSchemas(node) {
     out.additionalProperties !== false
   ) {
     delete out.additionalProperties;
+  }
+  const values = out.additionalProperties;
+  if (
+    out.type === 'object' &&
+    !('properties' in out) &&
+    (values === true ||
+      (values !== null &&
+        typeof values === 'object' &&
+        !Array.isArray(values) &&
+        Object.keys(values).length === 0))
+  ) {
+    out.additionalProperties = { $ref: `#/components/schemas/${JSON_VALUE}` };
+    state.jsonValue = true;
   }
   return out;
 }
@@ -169,8 +203,9 @@ function generateKotlin(spec) {
     // `ErrorParams` values are `string | number`. Swift decodes the union; the Kotlin generator
     // makes it a class with fields and fails on every error that has `params` (UL-493 found it on
     // the 426). kotlinx's JsonPrimitive holds either kind, so the inline schema maps to it.
+    // Rule 5's JsonValue (any JSON) is a JsonElement, not `Any`.
     '--schema-mappings',
-    'ErrorParams_value=kotlinx.serialization.json.JsonPrimitive',
+    `ErrorParams_value=kotlinx.serialization.json.JsonPrimitive,${JSON_VALUE}=kotlinx.serialization.json.JsonElement`,
     '--global-property',
     'apis,models,supportingFiles,modelTests=false,apiTests=false,modelDocs=false,apiDocs=false',
   ]);

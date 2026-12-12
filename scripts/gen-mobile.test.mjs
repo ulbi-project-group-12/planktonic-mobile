@@ -47,6 +47,25 @@ describe('normalizeSpec', () => {
     assert.deepEqual(out.map.additionalProperties, { type: 'string' });
   });
 
+  it('gives a free-form map JsonValue values, and only then adds the JsonValue schema', () => {
+    const input = {
+      components: { schemas: { Other: { type: 'string' } } },
+      a: { type: 'object', additionalProperties: {} },
+      b: { type: 'object', additionalProperties: true },
+      c: { type: 'object', additionalProperties: { type: 'string' } },
+      d: { type: 'object', properties: {}, additionalProperties: {} },
+    };
+    const out = /** @type {any} */ (normalizeSpec(input));
+    const ref = { $ref: '#/components/schemas/JsonValue' };
+    assert.deepEqual(out.a.additionalProperties, ref);
+    assert.deepEqual(out.b.additionalProperties, ref);
+    assert.deepEqual(out.c.additionalProperties, { type: 'string' });
+    assert.equal('additionalProperties' in out.d, false);
+    assert.deepEqual(Object.keys(out.components.schemas), ['JsonValue', 'Other']);
+    assert.equal(JSON.stringify(normalizeSpec(out)), JSON.stringify(out));
+    assert.equal('components' in /** @type {any} */ (normalizeSpec({ paths: {} })), false);
+  });
+
   it('sorts object keys, keeps array order, is idempotent and does not mutate its input', () => {
     const input = { z: 1, a: { y: [3, 1, 2], b: true } };
     const snapshot = structuredClone(input);
