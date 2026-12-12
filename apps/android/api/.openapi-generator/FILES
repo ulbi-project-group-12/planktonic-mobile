@@ -35,6 +35,7 @@ src/main/kotlin/app/mobile/api/apis/StandupsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskEventsApi.kt
 src/main/kotlin/app/mobile/api/apis/TaskLinkedMessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/TasksApi.kt
+src/main/kotlin/app/mobile/api/apis/TelegramSettingsApi.kt
 src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
 src/main/kotlin/app/mobile/api/apis/TwoFactorApi.kt
 src/main/kotlin/app/mobile/api/apis/UsersApi.kt
@@ -286,6 +287,8 @@ src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskMentions200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdate409Response.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdateRequest.kt
+src/main/kotlin/app/mobile/api/models/TelegramLinkStartResponse.kt
+src/main/kotlin/app/mobile/api/models/TelegramLinkStatus.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200Response.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200ResponseRepliesInner.kt
 src/main/kotlin/app/mobile/api/models/UsersUpdateMeRequest.kt

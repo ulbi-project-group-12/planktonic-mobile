@@ -466,6 +466,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/users/me/dnd`.
     /// - Remark: Generated from `#/paths//api/users/me/dnd/delete(Dnd_clear)`.
     func dndClear(_ input: Operations.DndClear.Input) async throws -> Operations.DndClear.Output
+    /// Whether the current user linked Telegram
+    ///
+    /// - Remark: HTTP `GET /api/users/me/telegram`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/get(Telegram_status)`.
+    func telegramStatus(_ input: Operations.TelegramStatus.Input) async throws -> Operations.TelegramStatus.Output
+    /// Unlink Telegram
+    ///
+    /// - Remark: HTTP `DELETE /api/users/me/telegram`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/delete(Telegram_unlink)`.
+    func telegramUnlink(_ input: Operations.TelegramUnlink.Input) async throws -> Operations.TelegramUnlink.Output
+    /// Create a one-time Telegram link address
+    ///
+    /// - Remark: HTTP `POST /api/users/me/telegram/link`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/link/post(Telegram_startLink)`.
+    func telegramStartLink(_ input: Operations.TelegramStartLink.Input) async throws -> Operations.TelegramStartLink.Output
     /// Read the working hours of the current user
     ///
     /// - Remark: HTTP `GET /api/users/me/work-hours`.
@@ -1776,6 +1791,27 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//api/users/me/dnd/delete(Dnd_clear)`.
     public func dndClear(headers: Operations.DndClear.Input.Headers = .init()) async throws -> Operations.DndClear.Output {
         try await dndClear(Operations.DndClear.Input(headers: headers))
+    }
+    /// Whether the current user linked Telegram
+    ///
+    /// - Remark: HTTP `GET /api/users/me/telegram`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/get(Telegram_status)`.
+    public func telegramStatus(headers: Operations.TelegramStatus.Input.Headers = .init()) async throws -> Operations.TelegramStatus.Output {
+        try await telegramStatus(Operations.TelegramStatus.Input(headers: headers))
+    }
+    /// Unlink Telegram
+    ///
+    /// - Remark: HTTP `DELETE /api/users/me/telegram`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/delete(Telegram_unlink)`.
+    public func telegramUnlink(headers: Operations.TelegramUnlink.Input.Headers = .init()) async throws -> Operations.TelegramUnlink.Output {
+        try await telegramUnlink(Operations.TelegramUnlink.Input(headers: headers))
+    }
+    /// Create a one-time Telegram link address
+    ///
+    /// - Remark: HTTP `POST /api/users/me/telegram/link`.
+    /// - Remark: Generated from `#/paths//api/users/me/telegram/link/post(Telegram_startLink)`.
+    public func telegramStartLink(headers: Operations.TelegramStartLink.Input.Headers = .init()) async throws -> Operations.TelegramStartLink.Output {
+        try await telegramStartLink(Operations.TelegramStartLink.Input(headers: headers))
     }
     /// Read the working hours of the current user
     ///

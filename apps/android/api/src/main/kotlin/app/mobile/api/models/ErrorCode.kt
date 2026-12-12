@@ -292,6 +292,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "user.time_zone_invalid")
     USER_PERIOD_TIME_ZONE_INVALID("user.time_zone_invalid"),
 
+    @SerialName(value = "telegram.unavailable")
+    TELEGRAM_PERIOD_UNAVAILABLE("telegram.unavailable"),
+
     @SerialName(value = "dnd.until_in_past")
     DND_PERIOD_UNTIL_IN_PAST("dnd.until_in_past"),
 
