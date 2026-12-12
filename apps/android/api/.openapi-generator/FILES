@@ -4,6 +4,7 @@ src/main/kotlin/app/mobile/api/apis/AdminSettingsApi.kt
 src/main/kotlin/app/mobile/api/apis/AppleApi.kt
 src/main/kotlin/app/mobile/api/apis/AuditLogApi.kt
 src/main/kotlin/app/mobile/api/apis/ChannelsApi.kt
+src/main/kotlin/app/mobile/api/apis/ChecklistApi.kt
 src/main/kotlin/app/mobile/api/apis/DecisionsApi.kt
 src/main/kotlin/app/mobile/api/apis/DndApi.kt
 src/main/kotlin/app/mobile/api/apis/EmailLinkApi.kt
@@ -286,10 +287,13 @@ src/main/kotlin/app/mobile/api/models/StandupListRuns200Response.kt
 src/main/kotlin/app/mobile/api/models/StandupRun.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
+src/main/kotlin/app/mobile/api/models/TaskChecklistAddRequest.kt
+src/main/kotlin/app/mobile/api/models/TaskChecklistUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskLinkedMessagesList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerAssignee.kt
+src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerChecklistInner.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerSourceMessage.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThread.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf.kt

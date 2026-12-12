@@ -759,6 +759,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/patch(Task_update)`.
     func taskUpdate(_ input: Operations.TaskUpdate.Input) async throws -> Operations.TaskUpdate.Output
+    /// Append an item to the checklist of a task
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/post(TaskChecklist_add)`.
+    func taskChecklistAdd(_ input: Operations.TaskChecklistAdd.Input) async throws -> Operations.TaskChecklistAdd.Output
+    /// Mark or unmark a checklist item
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}/patch(TaskChecklist_update)`.
+    func taskChecklistUpdate(_ input: Operations.TaskChecklistUpdate.Input) async throws -> Operations.TaskChecklistUpdate.Output
+    /// Delete a checklist item
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}/delete(TaskChecklist_delete)`.
+    func taskChecklistDelete(_ input: Operations.TaskChecklistDelete.Input) async throws -> Operations.TaskChecklistDelete.Output
     /// List the change history of a task, newest first
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/events`.
@@ -2579,6 +2594,49 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Append an item to the checklist of a task
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/post(TaskChecklist_add)`.
+    public func taskChecklistAdd(
+        path: Operations.TaskChecklistAdd.Input.Path,
+        headers: Operations.TaskChecklistAdd.Input.Headers = .init(),
+        body: Operations.TaskChecklistAdd.Input.Body
+    ) async throws -> Operations.TaskChecklistAdd.Output {
+        try await taskChecklistAdd(Operations.TaskChecklistAdd.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Mark or unmark a checklist item
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}/patch(TaskChecklist_update)`.
+    public func taskChecklistUpdate(
+        path: Operations.TaskChecklistUpdate.Input.Path,
+        headers: Operations.TaskChecklistUpdate.Input.Headers = .init(),
+        body: Operations.TaskChecklistUpdate.Input.Body
+    ) async throws -> Operations.TaskChecklistUpdate.Output {
+        try await taskChecklistUpdate(Operations.TaskChecklistUpdate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Delete a checklist item
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/checklist/{itemId}/delete(TaskChecklist_delete)`.
+    public func taskChecklistDelete(
+        path: Operations.TaskChecklistDelete.Input.Path,
+        headers: Operations.TaskChecklistDelete.Input.Headers = .init()
+    ) async throws -> Operations.TaskChecklistDelete.Output {
+        try await taskChecklistDelete(Operations.TaskChecklistDelete.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// List the change history of a task, newest first

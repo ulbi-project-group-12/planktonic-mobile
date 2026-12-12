@@ -275,6 +275,8 @@ extension Components {
             case task_writeForbidden = "task.write_forbidden"
             case task_versionConflict = "task.version_conflict"
             case task_sourceMessageForbidden = "task.source_message_forbidden"
+            case task_checklistItemNotFound = "task.checklist_item_not_found"
+            case task_checklistFull = "task.checklist_full"
             case task_columnNotInProject = "task.column_not_in_project"
             case task_assigneeNotMember = "task.assignee_not_member"
             case task_linkMessageForbidden = "task.link_message_forbidden"

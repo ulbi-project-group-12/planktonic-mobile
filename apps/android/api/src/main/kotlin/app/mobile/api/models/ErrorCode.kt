@@ -439,6 +439,12 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "task.source_message_forbidden")
     TASK_PERIOD_SOURCE_MESSAGE_FORBIDDEN("task.source_message_forbidden"),
 
+    @SerialName(value = "task.checklist_item_not_found")
+    TASK_PERIOD_CHECKLIST_ITEM_NOT_FOUND("task.checklist_item_not_found"),
+
+    @SerialName(value = "task.checklist_full")
+    TASK_PERIOD_CHECKLIST_FULL("task.checklist_full"),
+
     @SerialName(value = "task.column_not_in_project")
     TASK_PERIOD_COLUMN_NOT_IN_PROJECT("task.column_not_in_project"),
 
