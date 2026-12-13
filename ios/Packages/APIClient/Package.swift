@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// The generated API client. Sources/APIClient/Generated is produced by `pnpm gen:mobile`
+// The generated API client. Sources/APIClient/Generated is produced by `npm run gen:mobile`
 // (swift-openapi-generator, scripts/gen-mobile.mjs) and never hand-edited. Static product: the app
 // links it once and hosted unit tests inherit that linkage. HTTPTypes is declared because the
 // generated Client.swift imports it. Exact pins, none younger than 14 days (STACK §15);

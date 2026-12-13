@@ -1,4 +1,4 @@
-# iOS app tasks. Run from the repo root as `pnpm ios:build`, or `make -C ios <target>`.
+# iOS app tasks. Run from the repo root as `npm run ios:build`, or `make -C ios <target>`.
 # GNU Make 3.81-safe (the macOS default). Paths may contain spaces: every path is quoted.
 .DEFAULT_GOAL := build
 

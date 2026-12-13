@@ -1,5 +1,5 @@
-// Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `pnpm test`.
-// The generators themselves run in the ios and android CI jobs (`pnpm check:mobile`).
+// Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
+// The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { dropEnumValuesLine, normalizeSpec } from './gen-mobile.mjs';

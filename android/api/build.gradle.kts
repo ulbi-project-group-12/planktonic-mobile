@@ -1,4 +1,4 @@
-// Generated-only API module: src/main/kotlin is produced by `pnpm gen:mobile` (openapi-generator,
+// Generated-only API module: src/main/kotlin is produced by `npm run gen:mobile` (openapi-generator,
 // scripts/gen-mobile.mjs). Only this build file and src/test are hand-written. Never hand-edit the
 // generated sources.
 plugins {

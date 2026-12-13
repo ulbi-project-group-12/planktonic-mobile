@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// Pins swift-openapi-generator for `pnpm gen:mobile` (scripts/gen-mobile.mjs). The Placeholder
+// Pins swift-openapi-generator for `npm run gen:mobile` (scripts/gen-mobile.mjs). The Placeholder
 // target only exists so SwiftPM accepts a package that has dependencies but no code. Yams is a
 // transitive dependency of the generator, pinned here because its newest release is younger than
 // 14 days (STACK §15); Package.resolved holds every other transitive pin.

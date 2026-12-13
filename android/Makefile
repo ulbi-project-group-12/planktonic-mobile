@@ -1,4 +1,4 @@
-# Android app tasks. Run from the repo root as `pnpm android:build` / `pnpm android:run`, or
+# Android app tasks. Run from the repo root as `npm run android:build` / `npm run android:run`, or
 # `make -C android <target>`.
 # Without make (Windows): `gradlew.bat :app:assembleDebug` in this directory does the same build.
 # GNU Make 3.81-safe. Paths may contain spaces: every path is quoted.
