@@ -1,7 +1,7 @@
 // Generated API clients for the native apps (UL-491). Run from the repo root:
 //
-//   pnpm gen:mobile                             # regenerate both clients from openapi/openapi.json
-//   pnpm check:mobile [--platform ios|android]  # the same, then fail if the committed code changed
+//   npm run gen:mobile                                # regenerate both clients from openapi/openapi.json
+//   npm run check:mobile -- [--platform ios|android]  # the same, then fail if the committed code changed
 //
 // The input is openapi/openapi.json: a pinned copy of the API's OpenAPI document, exported from
 // ulbi-project-group-12/planktonic by the sync-api workflow (openapi/SOURCE names the commit).
@@ -281,7 +281,7 @@ function main() {
   if (values.check) {
     const changes = drift(outputs);
     if (changes) {
-      console.error('Generated mobile API client is stale. Run `pnpm gen:mobile` and commit:');
+      console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
       console.error(changes);
       process.exit(1);
     }

@@ -36,7 +36,7 @@ import javax.inject.Singleton
 
 /**
  * The passkey routes, written by hand until the generated Kotlin client is regenerated
- * (`pnpm gen:mobile`). The WebAuthn payloads stay JSON objects: the app never reads them.
+ * (`npm run gen:mobile`). The WebAuthn payloads stay JSON objects: the app never reads them.
  */
 interface PasskeyApi {
     @POST("api/auth/login/passkey/options")

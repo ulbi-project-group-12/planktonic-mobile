@@ -34,7 +34,7 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   on the same branch.
 - Locally, to try an API branch before it merges: in a planktonic checkout run
   `pnpm openapi:export`, then here
-  `node scripts/sync-api.mjs --from <planktonic checkout> --sha <its commit> && pnpm gen:mobile`.
+  `node scripts/sync-api.mjs --from <planktonic checkout> --sha <its commit> && npm run gen:mobile`.
 
 Regenerating needs macOS with Xcode for Swift and Docker for Kotlin (`scripts/gen-mobile.mjs`).
 Nobody has to regenerate by hand: the workflow does both on GitHub's runners.

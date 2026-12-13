@@ -35,13 +35,13 @@ ad-hoc signed.
 From the repository root:
 
 ```sh
-pnpm ios:build
+npm run ios:build
 ```
 
 or `make -C ios build`. One command from a clean checkout to the app on a simulator:
 
 ```sh
-pnpm ios:run
+npm run ios:run
 ```
 
 It builds, boots the simulator that is already running (or the newest iPhone), installs and
@@ -211,9 +211,9 @@ document"). `Sources/APIClient/Generated` is
 generated code: never edit it by hand.
 
 ```sh
-pnpm gen:mobile                        # regenerate the Swift and Kotlin clients from openapi/openapi.json
-pnpm check:mobile --platform ios       # regenerate and fail if the committed client changed
-make -C ios test                  # AppCore tests, then the client tests (decode packages/contracts/fixtures)
+npm run gen:mobile                      # regenerate the Swift and Kotlin clients from openapi/openapi.json
+npm run check:mobile -- --platform ios  # regenerate and fail if the committed client changed
+make -C ios test                        # AppCore tests, then the client tests (decode packages/contracts/fixtures)
 ```
 
 `scripts/gen-mobile.mjs` normalizes the document first (the rules are in that file). The generator

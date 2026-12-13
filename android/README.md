@@ -22,7 +22,7 @@ No Google Play account or signing key is needed: the release build is unsigned f
 ## Run
 
 ```sh
-pnpm android:run      # or: make -C android run
+npm run android:run      # or: make -C android run
 ```
 
 One command: it starts an emulator when no device is connected (the first AVD from Android Studio's
@@ -186,8 +186,8 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   Without the server setup the button answers "not available". The relay's docs arrive with the
   api's UL-525 PR (`docs/apple-android.md`).
 - **Theme**: light and dark after the system setting, colors from the web tokens
-  (`ui/theme/Theme.kt`). **Strings**: English in `res/values`, Russian in `res/values-ru` (the only
-  place under `apps/` where the Cyrillic guard allows Russian here); the app's language follows the
+  (`ui/theme/Theme.kt`). **Strings**: English in `res/values`, Russian in `res/values-ru` (the
+  Russian strings live there and nowhere else in the code); the app's language follows the
   system or the per-app language setting.
 - **Icon and mark**: vector drawables drawn from the brand kit (the web's `BrandMark` outline and
   colors): an adaptive launcher icon with a themed (monochrome) layer, and `brand_mark` with a
@@ -198,7 +198,7 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
 From the repository root:
 
 ```sh
-pnpm android:build
+npm run android:build
 ```
 
 or `make -C android build`. The debug APK lands in `app/build/outputs/apk/debug/`.
@@ -228,9 +228,9 @@ README, "API document"). Everything under
 generated `ApiClient.kt` is excluded on purpose: it logs request bodies, tokens included.
 
 ```sh
-pnpm gen:mobile                          # regenerate the Swift and Kotlin clients from openapi/openapi.json
-pnpm check:mobile --platform android     # regenerate and fail if the committed client changed
-make -C android test                # unit tests: the client decodes packages/contracts/fixtures
+npm run gen:mobile                          # regenerate the Swift and Kotlin clients from openapi/openapi.json
+npm run check:mobile -- --platform android  # regenerate and fail if the committed client changed
+make -C android test                        # unit tests: the client decodes packages/contracts/fixtures
 ```
 
 The generator runs in Docker (an image pinned by digest in `scripts/gen-mobile.mjs`), so regenerating

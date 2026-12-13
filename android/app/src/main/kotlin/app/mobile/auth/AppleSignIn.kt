@@ -24,7 +24,7 @@ import javax.inject.Singleton
  *    never sent to Apple.
  */
 
-/** The two routes, by hand until the generated Kotlin client is regenerated (`pnpm gen:mobile`). */
+/** The two routes, by hand until the generated Kotlin client is regenerated (`npm run gen:mobile`). */
 interface AppleAndroidApi {
     @POST("api/auth/apple/android/start")
     suspend fun start(@Body body: AppleAndroidStartRequest): AppleAndroidStartResponse

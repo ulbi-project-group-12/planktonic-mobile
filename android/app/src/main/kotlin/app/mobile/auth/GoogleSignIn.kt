@@ -35,7 +35,7 @@ import retrofit2.http.POST
  * Google button (app/build.gradle.kts).
  */
 
-/** The two routes, by hand until the generated Kotlin client is regenerated (`pnpm gen:mobile`). */
+/** The two routes, by hand until the generated Kotlin client is regenerated (`npm run gen:mobile`). */
 interface GoogleApi {
     @POST("api/auth/google/nonce")
     suspend fun nonce(): GoogleNonceResponse
