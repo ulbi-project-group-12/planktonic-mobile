@@ -1,0 +1,55 @@
+# The repo scripts' unit tests (sync-api, gen-mobile normalization, product-xcconfig) and the
+# pinned API document's presence.
+# Runs only when a path below changed: the other platform's changes never wait for this one.
+# workflow_dispatch lets the sync-api workflow start it on its branch (a pull request opened with
+# GITHUB_TOKEN fires no pull_request workflows by itself; a dispatch does, and its check shows on
+# the pull request's commit). Not a required check, so a skipped run blocks nothing.
+name: scripts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'ios/scripts/**'
+      - 'openapi/**'
+      - 'package.json'
+      - '.nvmrc'
+      - '.github/workflows/scripts.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'ios/scripts/**'
+      - 'openapi/**'
+      - 'package.json'
+      - '.nvmrc'
+      - '.github/workflows/scripts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scripts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  scripts:
+    name: scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm test
+      - name: The pinned API document is there
+        run: |
+          test -s openapi/openapi.json || {
+            echo "::error::openapi/openapi.json is missing: run the sync-api workflow (README)"
+            exit 1
+          }
+          grep -Eq '^[0-9a-f]{40}$' openapi/SOURCE
