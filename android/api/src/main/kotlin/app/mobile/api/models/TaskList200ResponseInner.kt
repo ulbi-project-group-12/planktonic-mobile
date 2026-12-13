@@ -25,7 +25,7 @@ package app.mobile.api.models
 
 import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
-import app.mobile.api.models.TaskList200ResponseInnerAssignee
+import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.TaskList200ResponseInnerChecklistInner
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
 import app.mobile.api.models.TaskList200ResponseInnerThread
@@ -61,7 +61,7 @@ import kotlinx.serialization.encoding.Encoder
 data class TaskList200ResponseInner (
 
     @SerialName(value = "assignee")
-    val assignee: TaskList200ResponseInnerAssignee?,
+    val assignee: NotificationList200ResponseItemsInnerActor?,
 
     @SerialName(value = "author")
     val author: InviteList200ResponseInnerCreatedBy,

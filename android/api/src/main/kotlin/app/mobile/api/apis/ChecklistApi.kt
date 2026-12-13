@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AuthListSessions401Response
+import app.mobile.api.models.AiRequestCreate401Response
 import app.mobile.api.models.TaskChecklistAddRequest
 import app.mobile.api.models.TaskChecklistUpdateRequest
 import app.mobile.api.models.TaskList200ResponseInnerChecklistInner
