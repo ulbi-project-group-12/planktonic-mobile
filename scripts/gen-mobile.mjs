@@ -1,15 +1,15 @@
 // Generated API clients for the native apps (UL-491). Run from the repo root:
 //
-//   pnpm gen:mobile                          # export the OpenAPI document, regenerate both clients
+//   pnpm gen:mobile                             # regenerate both clients from openapi/openapi.json
 //   pnpm check:mobile [--platform ios|android]  # the same, then fail if the committed code changed
 //
-// Both scripts run `pnpm openapi:export` first, the same document orval builds the web client from
-// (apps/api/dist/openapi.json), then this file:
+// The input is openapi/openapi.json: a pinned copy of the API's OpenAPI document, exported from
+// ulbi-project-group-12/planktonic by the sync-api workflow (openapi/SOURCE names the commit).
 //
 //   node scripts/gen-mobile.mjs [--platform ios|android|all] [--check] [--spec <path>]
 //
-// - The document is normalized (normalizeSpec below) into apps/api/dist/openapi.mobile.json, the
-//   input of both generators.
+// - The document is normalized (normalizeSpec below) into openapi/openapi.mobile.json
+//   (git-ignored), the input of both generators.
 // - iOS: swift-openapi-generator, pinned in apps/ios/tools, writes the Swift sources of the
 //   APIClient package (apps/ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
 //   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
@@ -252,7 +252,7 @@ function main() {
     options: {
       platform: { type: 'string', default: 'all' },
       check: { type: 'boolean', default: false },
-      spec: { type: 'string', default: 'apps/api/dist/openapi.json' },
+      spec: { type: 'string', default: 'openapi/openapi.json' },
     },
   });
   const platform = values.platform;
@@ -260,7 +260,7 @@ function main() {
     console.error('gen-mobile: --platform must be ios, android or all');
     process.exit(2);
   }
-  const normalized = 'apps/api/dist/openapi.mobile.json';
+  const normalized = 'openapi/openapi.mobile.json';
   const spec = JSON.parse(readFileSync(join(root, values.spec), 'utf8'));
   mkdirSync(dirname(join(root, normalized)), { recursive: true });
   writeFileSync(join(root, normalized), `${JSON.stringify(normalizeSpec(spec), null, 2)}\n`);

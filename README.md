@@ -1,0 +1,71 @@
+# planktonic-mobile
+
+Native apps of [planktonic](https://github.com/ulbi-project-group-12/planktonic): the iOS app
+(SwiftUI) and the Android app (Kotlin, Jetpack Compose). They lived in planktonic as `apps/ios` and
+`apps/android` until 2026-12-13 and moved here with their history, so that a web or API pull
+request there no longer has to regenerate the Swift and Kotlin clients.
+
+| Path                         | What                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `apps/ios`                   | iOS app ([README](apps/ios/README.md))                                   |
+| `apps/android`               | Android app ([README](apps/android/README.md))                           |
+| `openapi/openapi.json`       | pinned copy of planktonic's OpenAPI document; `openapi/SOURCE` its commit |
+| `packages/contracts/fixtures` | response fixtures both clients' tests decode, copied from planktonic     |
+| `packages/config/product.ts` | product name and slug both apps read, copied from planktonic             |
+| `scripts/gen-mobile.mjs`     | generates both API clients from `openapi/openapi.json`                    |
+| `scripts/sync-api.mjs`       | copies the three items above out of a planktonic checkout                |
+
+The layout keeps planktonic's paths (`apps/…`, `packages/…`), so the apps' relative paths work
+unchanged. Paths the code comments mention that are not in this repo (`packages/contracts/src/…`,
+`apps/api/…`, `apps/web/…`, `docs/…`, `pnpm dev`, `check:cyrillic`, `name-guard`) are in planktonic.
+Never edit the copied files here: change them in planktonic, then sync.
+
+## API document
+
+The apps talk to planktonic's API through clients generated from its OpenAPI document. This repo
+holds a copy of that document, so a build never needs a planktonic checkout:
+
+- The **sync-api** workflow (`.github/workflows/sync-api.yml`) runs every night and on demand
+  (Actions → sync-api → Run workflow; a planktonic branch, tag or commit may be given, `main` by
+  default). It exports the document from planktonic (`pnpm openapi:export`), copies the document,
+  the fixtures and the product file, regenerates both clients, and opens a pull request
+  `sync/api-<planktonic sha>`. When nothing changed it does nothing.
+- If hand-written code uses an operation that changed, ci fails on that pull request: fix the app
+  on the same branch.
+- Locally, to try an API branch before it merges: in a planktonic checkout run
+  `pnpm openapi:export`, then here
+  `node scripts/sync-api.mjs --from <planktonic checkout> --sha <its commit> && pnpm gen:mobile`.
+
+Regenerating needs macOS with Xcode for Swift and Docker for Kotlin (`scripts/gen-mobile.mjs`).
+Nobody has to regenerate by hand: the workflow does both on GitHub's runners.
+
+## Commands
+
+Node 26 (`.nvmrc`); no `npm install` is needed, the scripts use Node built-ins only.
+
+```sh
+npm test                                   # the scripts' unit tests
+npm run check:mobile -- --platform ios     # Swift client matches openapi/openapi.json
+npm run check:mobile -- --platform android # Kotlin client matches it
+make -C apps/ios test && make -C apps/ios build
+make -C apps/android check
+```
+
+## CI
+
+`.github/workflows/ci.yml`, on every pull request and push to `main`:
+
+- `scripts`: the scripts' tests, and that the pinned document is there.
+- `ios` (macOS): Swift client check, package tests, Debug and Release simulator builds.
+- `android` (Ubuntu): Kotlin client check, unit tests, all three build types, Android lint.
+
+Android releases: a tag `android-vX.Y.Z` on `main` uploads to Google Play's internal testing track
+(`.github/workflows/android-release.yml`, [docs/android-release.md](docs/android-release.md)).
+
+## Repository settings (lead)
+
+- Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests": on,
+  or sync-api cannot open its pull requests.
+- The tag ruleset `.github/rulesets/android-release-tags.json` (only an org admin creates
+  `android-v*` tags) and the `play` environment with the Play secrets
+  (docs/android-release.md), before the first release from this repo.

@@ -1,0 +1,196 @@
+# Brings the API document from ulbi-project-group-12/planktonic into this repo and regenerates
+# both clients (README "API document"). Every night and on demand (Actions -> sync-api -> Run
+# workflow, optionally with a planktonic branch, tag or commit):
+#
+# 1. export  - checks out planktonic, runs `pnpm openapi:export` there, keeps the document, the
+#              shared response fixtures and the product file as an artifact.
+# 2. kotlin  - copies them in (scripts/sync-api.mjs), regenerates the Kotlin client (Docker).
+# 3. swift   - the same on macOS for the Swift client (swift-openapi-generator needs Xcode).
+# 4. pr      - puts everything on a new branch sync/api-<planktonic sha>, opens a pull request,
+#              closes the older sync pull requests, and dispatches ci on the branch (a pull
+#              request opened with GITHUB_TOKEN fires no pull_request workflows by itself).
+#              Nothing changed: no branch, no pull request.
+#
+# planktonic is public, so reading it needs no secret. Opening pull requests with GITHUB_TOKEN
+# needs Settings -> Actions -> General -> "Allow GitHub Actions to create and approve pull
+# requests".
+name: sync-api
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: planktonic branch, tag or commit to take the API from
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-api
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ulbi-project-group-12/planktonic
+          ref: ${{ inputs.ref || 'main' }}
+          persist-credentials: false
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # planktonic's own setup (.github/actions/setup there): pnpm from packageManager, Node from
+      # .nvmrc, a frozen install without pnpmfile hooks.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-pnpmfile
+      - run: pnpm openapi:export
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: planktonic
+          path: |
+            apps/api/dist/openapi.json
+            packages/contracts/fixtures/
+            packages/config/product.ts
+          if-no-files-found: error
+          retention-days: 3
+
+  kotlin:
+    needs: export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: planktonic
+          path: ${{ runner.temp }}/planktonic
+      - env:
+          SHA: ${{ needs.export.outputs.sha }}
+        run: node scripts/sync-api.mjs --from "$RUNNER_TEMP/planktonic" --sha "$SHA"
+      - run: node scripts/gen-mobile.mjs --platform android
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlin
+          path: |
+            apps/android/api/
+            !apps/android/api/build/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  swift:
+    needs: export
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            apps/ios/tools/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('apps/ios/tools/Package.resolved', 'apps/ios/Packages/APIClient/Package.resolved', 'apps/ios/Packages/AppCore/Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: planktonic
+          path: ${{ runner.temp }}/planktonic
+      - env:
+          SHA: ${{ needs.export.outputs.sha }}
+        run: node scripts/sync-api.mjs --from "$RUNNER_TEMP/planktonic" --sha "$SHA"
+      - run: node scripts/gen-mobile.mjs --platform ios
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift
+          path: apps/ios/Packages/APIClient/Sources/APIClient/Generated/
+          if-no-files-found: error
+          retention-days: 3
+
+  pr:
+    needs: [export, kotlin, swift]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: planktonic
+          path: ${{ runner.temp }}/planktonic
+      - env:
+          SHA: ${{ needs.export.outputs.sha }}
+        run: node scripts/sync-api.mjs --from "$RUNNER_TEMP/planktonic" --sha "$SHA"
+      # The generators replace their output wholesale, so a removed operation leaves no file.
+      - name: Drop the old generated code
+        run: |
+          rm -rf apps/android/api/src/main/kotlin/app/mobile/api
+          rm -rf apps/ios/Packages/APIClient/Sources/APIClient/Generated
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kotlin
+          path: apps/android/api
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swift
+          path: apps/ios/Packages/APIClient/Sources/APIClient/Generated
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.export.outputs.sha }}
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed since the last sync: no pull request." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          short="${SHA:0:10}"
+          branch="sync/api-$short"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists: this commit was synced before." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "chore(api): sync the API from planktonic $short" \
+              -m "The OpenAPI document, response fixtures and product file of ulbi-project-group-12/planktonic@$SHA, and both clients regenerated from it."
+          git push -q origin "$branch"
+          old=$(gh pr list --state open --base main --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("sync/api-")) | .number')
+          url=$(gh pr create --base main --head "$branch" \
+            --title "chore(api): sync the API from planktonic $short" \
+            --body "Generated by the sync-api workflow from ulbi-project-group-12/planktonic@$SHA: openapi/openapi.json, packages/contracts/fixtures, packages/config/product.ts and both regenerated clients. Hand-written code that uses a changed operation may need a fix on this branch before ci passes.")
+          for n in $old; do
+            gh pr close "$n" --delete-branch --comment "Superseded by $url."
+          done
+          gh workflow run ci.yml --ref "$branch"
+          echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"

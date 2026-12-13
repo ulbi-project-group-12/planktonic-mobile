@@ -1,4 +1,4 @@
-// Tests for apps/ios/scripts/product-xcconfig.sh (UL-490). Run: `pnpm test:root`.
+// Tests for apps/ios/scripts/product-xcconfig.sh (UL-490). Run: `pnpm test`.
 // The escaping is checked on the text; that Xcode reads it back literally was checked by building
 // the app with such a name (PR #163).
 import assert from 'node:assert/strict';
