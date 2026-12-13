@@ -115,7 +115,7 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/upload.jks"
       - name: build the release bundle
-        working-directory: apps/android
+        working-directory: android/
         env:
           ANDROID_VERSION_NAME: ${{ needs.verify.outputs.version }}
           ANDROID_UPLOAD_KEYSTORE_FILE: ${{ runner.temp }}/upload.jks
@@ -135,8 +135,8 @@ jobs:
           PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME }}
           STATUS: ${{ vars.PLAY_RELEASE_STATUS || 'completed' }}
         run: |
-          node apps/android/scripts/play-upload.mjs "$PLAY_PACKAGE_NAME" \
-            apps/android/app/build/outputs/bundle/release/app-release.aab internal "$STATUS"
+          node android/scripts/play-upload.mjs "$PLAY_PACKAGE_NAME" \
+            android/app/build/outputs/bundle/release/app-release.aab internal "$STATUS"
       - name: remove the upload key
         if: always()
         run: rm -f "$RUNNER_TEMP/upload.jks"

@@ -5,19 +5,19 @@ Native apps of [planktonic](https://github.com/ulbi-project-group-12/planktonic)
 `apps/android` until 2026-12-13 and moved here with their history, so that a web or API pull
 request there no longer has to regenerate the Swift and Kotlin clients.
 
-| Path                         | What                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------ |
-| `apps/ios`                   | iOS app ([README](apps/ios/README.md))                                   |
-| `apps/android`               | Android app ([README](apps/android/README.md))                           |
-| `openapi/openapi.json`       | pinned copy of planktonic's OpenAPI document; `openapi/SOURCE` its commit |
-| `packages/contracts/fixtures` | response fixtures both clients' tests decode, copied from planktonic     |
-| `packages/config/product.ts` | product name and slug both apps read, copied from planktonic             |
-| `scripts/gen-mobile.mjs`     | generates both API clients from `openapi/openapi.json`                    |
-| `scripts/sync-api.mjs`       | copies the three items above out of a planktonic checkout                |
+| Path                          | What                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `ios/`                        | iOS app ([README](ios/README.md))                                          |
+| `android/`                    | Android app ([README](android/README.md))                                  |
+| `openapi/openapi.json`        | pinned copy of planktonic's OpenAPI document; `openapi/SOURCE` its commit  |
+| `packages/contracts/fixtures` | response fixtures both clients' tests decode, copied from planktonic       |
+| `packages/config/product.ts`  | product name and slug both apps read, copied from planktonic               |
+| `scripts/gen-mobile.mjs`      | generates both API clients from `openapi/openapi.json`                     |
+| `scripts/sync-api.mjs`        | copies the three items above out of a planktonic checkout                  |
 
-The layout keeps planktonic's paths (`apps/…`, `packages/…`), so the apps' relative paths work
-unchanged. Paths the code comments mention that are not in this repo (`packages/contracts/src/…`,
-`apps/api/…`, `apps/web/…`, `docs/…`, `pnpm dev`, `check:cyrillic`, `name-guard`) are in planktonic.
+The copied planktonic files keep their paths (`packages/…`). Paths the code comments mention that
+are not in this repo (`packages/contracts/src/…`, `apps/api/…`, `apps/web/…`, `docs/…`, `pnpm dev`,
+`check:cyrillic`, `name-guard`) are in planktonic.
 Never edit the copied files here: change them in planktonic, then sync.
 
 ## API document
@@ -47,25 +47,34 @@ Node 26 (`.nvmrc`); no `npm install` is needed, the scripts use Node built-ins o
 npm test                                   # the scripts' unit tests
 npm run check:mobile -- --platform ios     # Swift client matches openapi/openapi.json
 npm run check:mobile -- --platform android # Kotlin client matches it
-make -C apps/ios test && make -C apps/ios build
-make -C apps/android check
+make -C ios test && make -C ios build
+make -C android check
 ```
 
 ## CI
 
-`.github/workflows/ci.yml`, on every pull request and push to `main`:
+One workflow per platform, each with path filters, so an Android change never waits for the macOS
+runner and the other way round:
 
-- `scripts`: the scripts' tests, and that the pinned document is there.
-- `ios` (macOS): Swift client check, package tests, Debug and Release simulator builds.
-- `android` (Ubuntu): Kotlin client check, unit tests, all three build types, Android lint.
+- `ios` (`.github/workflows/ios.yml`, macOS): Swift client check, package tests, Debug and Release
+  simulator builds. Runs for `ios/`, the API document, `packages/`, the generator.
+- `android` (`.github/workflows/android.yml`, Ubuntu): Kotlin client check, unit tests, all three
+  build types, Android lint. Runs for `android/`, the API document, `packages/`, the generator.
+- `scripts` (`.github/workflows/scripts.yml`): the scripts' tests, and that the pinned document is
+  there.
 
-Android releases: a tag `android-vX.Y.Z` on `main` uploads to Google Play's internal testing track
-(`.github/workflows/android-release.yml`, [docs/android-release.md](docs/android-release.md)).
+## Releases
+
+Tags, one prefix per platform, each guarded by a tag ruleset in `.github/rulesets/`:
+
+- `android-vX.Y.Z` on `main`: uploads to Google Play's internal testing track
+  (`.github/workflows/android-release.yml`, [docs/android-release.md](docs/android-release.md)).
+- `ios-vX.Y.Z`: reserved for the TestFlight workflow (UL-509), not written yet.
 
 ## Repository settings (lead)
 
 - Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests": on,
   or sync-api cannot open its pull requests.
-- The tag ruleset `.github/rulesets/android-release-tags.json` (only an org admin creates
-  `android-v*` tags) and the `play` environment with the Play secrets
-  (docs/android-release.md), before the first release from this repo.
+- The tag rulesets `.github/rulesets/android-release-tags.json` and `ios-release-tags.json` (only an
+  org admin creates `android-v*` / `ios-v*` tags), and the `play` environment with the Play
+  secrets (docs/android-release.md), before the first release from this repo.

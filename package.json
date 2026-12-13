@@ -8,10 +8,10 @@
   "scripts": {
     "gen:mobile": "node scripts/gen-mobile.mjs",
     "check:mobile": "node scripts/gen-mobile.mjs --check",
-    "test": "node --test --test-reporter=tap scripts/gen-mobile.test.mjs scripts/sync-api.test.mjs apps/ios/scripts/product-xcconfig.test.mjs",
-    "ios:build": "make -C apps/ios build",
-    "ios:run": "make -C apps/ios run",
-    "android:build": "make -C apps/android build",
-    "android:run": "make -C apps/android run"
+    "test": "node --test --test-reporter=tap scripts/gen-mobile.test.mjs scripts/sync-api.test.mjs ios/scripts/product-xcconfig.test.mjs",
+    "ios:build": "make -C ios build",
+    "ios:run": "make -C ios run",
+    "android:build": "make -C android build",
+    "android:run": "make -C android run"
   }
 }

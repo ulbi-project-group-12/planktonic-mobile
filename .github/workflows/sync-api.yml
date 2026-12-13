@@ -7,7 +7,8 @@
 # 2. kotlin  - copies them in (scripts/sync-api.mjs), regenerates the Kotlin client (Docker).
 # 3. swift   - the same on macOS for the Swift client (swift-openapi-generator needs Xcode).
 # 4. pr      - puts everything on a new branch sync/api-<planktonic sha>, opens a pull request,
-#              closes the older sync pull requests, and dispatches ci on the branch (a pull
+#              closes the older sync pull requests, and dispatches the scripts, ios and android
+#              workflows on the branch (a pull
 #              request opened with GITHUB_TOKEN fires no pull_request workflows by itself).
 #              Nothing changed: no branch, no pull request.
 #
@@ -89,8 +90,8 @@ jobs:
         with:
           name: kotlin
           path: |
-            apps/android/api/
-            !apps/android/api/build/
+            android/api/
+            !android/api/build/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -110,8 +111,8 @@ jobs:
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
-            apps/ios/tools/.build
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('apps/ios/tools/Package.resolved', 'apps/ios/Packages/APIClient/Package.resolved', 'apps/ios/Packages/AppCore/Package.resolved') }}
+            ios/tools/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('ios/tools/Package.resolved', 'ios/Packages/APIClient/Package.resolved', 'ios/Packages/AppCore/Package.resolved') }}
           restore-keys: |
             swiftpm-${{ runner.os }}-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -125,7 +126,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swift
-          path: apps/ios/Packages/APIClient/Sources/APIClient/Generated/
+          path: ios/Packages/APIClient/Sources/APIClient/Generated/
           if-no-files-found: error
           retention-days: 3
 
@@ -152,16 +153,16 @@ jobs:
       # The generators replace their output wholesale, so a removed operation leaves no file.
       - name: Drop the old generated code
         run: |
-          rm -rf apps/android/api/src/main/kotlin/app/mobile/api
-          rm -rf apps/ios/Packages/APIClient/Sources/APIClient/Generated
+          rm -rf android/api/src/main/kotlin/app/mobile/api
+          rm -rf ios/Packages/APIClient/Sources/APIClient/Generated
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: kotlin
-          path: apps/android/api
+          path: android/api
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: swift
-          path: apps/ios/Packages/APIClient/Sources/APIClient/Generated
+          path: ios/Packages/APIClient/Sources/APIClient/Generated
       - name: Open the pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,5 +193,5 @@ jobs:
           for n in $old; do
             gh pr close "$n" --delete-branch --comment "Superseded by $url."
           done
-          gh workflow run ci.yml --ref "$branch"
+          for wf in scripts.yml ios.yml android.yml; do gh workflow run "$wf" --ref "$branch"; done
           echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"

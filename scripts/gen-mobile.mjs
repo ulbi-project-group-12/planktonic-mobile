@@ -10,12 +10,12 @@
 //
 // - The document is normalized (normalizeSpec below) into openapi/openapi.mobile.json
 //   (git-ignored), the input of both generators.
-// - iOS: swift-openapi-generator, pinned in apps/ios/tools, writes the Swift sources of the
-//   APIClient package (apps/ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
+// - iOS: swift-openapi-generator, pinned in ios/tools, writes the Swift sources of the
+//   APIClient package (ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
 //   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
-//   apps/ios/Makefile.
+//   ios/Makefile.
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
-//   :api module (apps/android/api). The package directory is removed first, so a deleted
+//   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker.
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
@@ -33,8 +33,8 @@ import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-export const SWIFT_OUTPUT = 'apps/ios/Packages/APIClient/Sources/APIClient/Generated';
-export const KOTLIN_MODULE = 'apps/android/api';
+export const SWIFT_OUTPUT = 'ios/Packages/APIClient/Sources/APIClient/Generated';
+export const KOTLIN_MODULE = 'android/api';
 const KOTLIN_PACKAGE = 'app.mobile.api';
 // openapi-generator v7.27.0 (v7.28.0 is younger than 14 days, STACK §15), pinned by digest.
 const KOTLIN_GENERATOR_IMAGE =
@@ -182,11 +182,11 @@ function generateSwift(spec) {
     [
       'run',
       '--package-path',
-      'apps/ios/tools',
+      'ios/tools',
       'swift-openapi-generator',
       'generate',
       '--config',
-      'apps/ios/tools/openapi-generator-config.yaml',
+      'ios/tools/openapi-generator-config.yaml',
       '--output-directory',
       SWIFT_OUTPUT,
       spec,

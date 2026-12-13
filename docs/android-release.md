@@ -8,7 +8,7 @@ A tag `android-vX.Y.Z` on a commit on `main` runs `.github/workflows/android-rel
    - builds `:app:bundleRelease` with `versionName = X.Y.Z` and `versionCode = <run number> + 100`, so
      every upload is higher than the one before;
    - signs it with the **upload key**;
-   - uploads it to the **internal testing** track with `apps/android/scripts/play-upload.mjs`.
+   - uploads it to the **internal testing** track with `android/scripts/play-upload.mjs`.
 
    The script uses the Play Developer API through a service account and has no dependencies. It
    inserts an edit, uploads the bundle, sets the track's release and commits.
@@ -68,10 +68,10 @@ A run with any of the first seven missing fails with the list of missing names; 
    bundle by hand to internal testing, built locally with the same upload key:
 
    ```bash
-   cd apps/android && ANDROID_UPLOAD_KEYSTORE_FILE=/absolute/path/upload.jks ANDROID_UPLOAD_STORE_PASSWORD=… ANDROID_UPLOAD_KEY_ALIAS=upload ANDROID_UPLOAD_KEY_PASSWORD=… ANDROID_VERSION_CODE=1 APP_DOMAIN=… ./gradlew :app:bundleRelease
+   cd android/ && ANDROID_UPLOAD_KEYSTORE_FILE=/absolute/path/upload.jks ANDROID_UPLOAD_STORE_PASSWORD=… ANDROID_UPLOAD_KEY_ALIAS=upload ANDROID_UPLOAD_KEY_PASSWORD=… ANDROID_VERSION_CODE=1 APP_DOMAIN=… ./gradlew :app:bundleRelease
    ```
 
-   The bundle is `apps/android/app/build/outputs/bundle/release/app-release.aab`. CI uploads
+   The bundle is `android/app/build/outputs/bundle/release/app-release.aab`. CI uploads
    from version code 101 (run number + 100), so the first tag never collides with it.
 
 4. **Testers.** Add the testers' list to the internal track.
