@@ -27,23 +27,38 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
- * @param id
- * @param name
+ * @param projectKey
+ * @param type
+ * @param workspaceSlug
  */
 @Serializable
 
-data class TaskList200ResponseInnerAssignee (
+data class AiScopeOneOf1 (
 
-    @Contextual @SerialName(value = "id")
-    val id: java.util.UUID,
+    @SerialName(value = "projectKey")
+    val projectKey: kotlin.String,
 
-    @SerialName(value = "name")
-    val name: kotlin.String
+    @SerialName(value = "type")
+    val type: AiScopeOneOf1.Type,
+
+    @SerialName(value = "workspaceSlug")
+    val workspaceSlug: kotlin.String
 
 ) {
 
+    /**
+     * Values: PROJECT
+     */
+    @Serializable
+    enum class Type(val value: kotlin.String) {
+        @SerialName(value = "PROJECT") PROJECT("PROJECT");
+    }
 
 }
 

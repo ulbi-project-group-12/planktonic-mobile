@@ -626,7 +626,34 @@ enum class ErrorCode(val value: kotlin.String) {
     VOICE_PERIOD_UNAVAILABLE("voice.unavailable"),
 
     @SerialName(value = "voice.channel_archived")
-    VOICE_PERIOD_CHANNEL_ARCHIVED("voice.channel_archived");
+    VOICE_PERIOD_CHANNEL_ARCHIVED("voice.channel_archived"),
+
+    @SerialName(value = "ai.request_not_found")
+    AI_PERIOD_REQUEST_NOT_FOUND("ai.request_not_found"),
+
+    @SerialName(value = "ai.request_already_finished")
+    AI_PERIOD_REQUEST_ALREADY_FINISHED("ai.request_already_finished"),
+
+    @SerialName(value = "ai.quota_exhausted")
+    AI_PERIOD_QUOTA_EXHAUSTED("ai.quota_exhausted"),
+
+    @SerialName(value = "ai.queue_timeout")
+    AI_PERIOD_QUEUE_TIMEOUT("ai.queue_timeout"),
+
+    @SerialName(value = "ai.generation_failed")
+    AI_PERIOD_GENERATION_FAILED("ai.generation_failed"),
+
+    @SerialName(value = "ai.provider_unauthorized")
+    AI_PERIOD_PROVIDER_UNAUTHORIZED("ai.provider_unauthorized"),
+
+    @SerialName(value = "ai.provider_unreachable")
+    AI_PERIOD_PROVIDER_UNREACHABLE("ai.provider_unreachable"),
+
+    @SerialName(value = "ai.provider_model_not_found")
+    AI_PERIOD_PROVIDER_MODEL_NOT_FOUND("ai.provider_model_not_found"),
+
+    @SerialName(value = "ai.provider_timeout")
+    AI_PERIOD_PROVIDER_TIMEOUT("ai.provider_timeout");
 
     /**
      * Override [toString()] to avoid using the enum variable name as the value, and instead use

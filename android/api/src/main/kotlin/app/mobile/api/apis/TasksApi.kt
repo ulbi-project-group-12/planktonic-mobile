@@ -9,8 +9,9 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AuthListSessions401Response
+import app.mobile.api.models.AiRequestCreate401Response
 import app.mobile.api.models.BoardColumnList200ResponseInner
+import app.mobile.api.models.BoardGet200Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.ScheduledMessagesCreate400Response
 import app.mobile.api.models.TaskCreateRequest
@@ -37,6 +38,24 @@ interface TasksApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/columns")
     suspend fun boardColumnList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<BoardColumnList200ResponseInner>
+
+    /**
+     * GET api/workspaces/{slug}/projects/{key}/board
+     * The board of a project: columns and their tasks in board order
+     * 
+     * Responses:
+     *  - 200: The board
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Board read forbidden
+     *  - 404: Project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [BoardGet200Response]
+     */
+    @GET("api/workspaces/{slug}/projects/{key}/board")
+    suspend fun boardGet(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): BoardGet200Response
 
     /**
      * POST api/workspaces/{slug}/projects/{key}/tasks

@@ -23,33 +23,24 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.ErrorCode
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
- * @param code
- * @param message
- * @param statusCode
+ * @param id
+ * @param name
  */
 @Serializable
 
-data class AuthListSessions401Response (
+data class NotificationList200ResponseItemsInnerActor (
 
-    @Contextual @SerialName(value = "code")
-    val code: ErrorCode,
+    @Contextual @SerialName(value = "id")
+    val id: java.util.UUID,
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
-
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    @SerialName(value = "name")
+    val name: kotlin.String
 
 ) {
 

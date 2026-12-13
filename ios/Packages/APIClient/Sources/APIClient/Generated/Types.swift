@@ -54,6 +54,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /api/admin/settings/{key}`.
     /// - Remark: Generated from `#/paths//api/admin/settings/{key}/put(Admin_updateSetting)`.
     func adminUpdateSetting(_ input: Operations.AdminUpdateSetting.Input) async throws -> Operations.AdminUpdateSetting.Output
+    /// Ask the AI assistant: queue a request over a scope the caller may read
+    ///
+    /// - Remark: HTTP `POST /api/ai/requests`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)`.
+    func aiRequestCreate(_ input: Operations.AiRequestCreate.Input) async throws -> Operations.AiRequestCreate.Output
+    /// Get an AI request of the caller with its status and result
+    ///
+    /// - Remark: HTTP `GET /api/ai/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/{requestId}/get(AiRequest_get)`.
+    func aiRequestGet(_ input: Operations.AiRequestGet.Input) async throws -> Operations.AiRequestGet.Output
+    /// Cancel a queued or running AI request of the caller
+    ///
+    /// - Remark: HTTP `POST /api/ai/requests/{requestId}/cancel`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/{requestId}/cancel/post(AiRequest_cancel)`.
+    func aiRequestCancel(_ input: Operations.AiRequestCancel.Input) async throws -> Operations.AiRequestCancel.Output
     /// Sign in with an Apple identity token
     ///
     /// Verifies the identity token (ES256 signature, issuer, audience, expiry, nonce) and signs the Apple account in: by its link, else by a verified matching address (a private relay address included), else as a new account named by `name`. The authorization code is exchanged for the refresh token Apple needs to revoke the authorization on account deletion. The web gets the refresh token as the cookie, a native app (`X-Client`) in the body. An account with two-factor authentication answers the 401 challenge of the password sign-in.
@@ -442,6 +457,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/me/push-devices/{id}`.
     /// - Remark: Generated from `#/paths//api/me/push-devices/{id}/delete(PushDevices_remove)`.
     func pushDevicesRemove(_ input: Operations.PushDevicesRemove.Input) async throws -> Operations.PushDevicesRemove.Output
+    /// Your notifications, newest first
+    ///
+    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable. Page with `nextCursor`.
+    ///
+    /// - Remark: HTTP `GET /api/notifications`.
+    /// - Remark: Generated from `#/paths//api/notifications/get(Notification_list)`.
+    func notificationList(_ input: Operations.NotificationList.Input) async throws -> Operations.NotificationList.Output
     /// The VAPID public key browsers subscribe with
     ///
     /// - Remark: HTTP `GET /api/push/config`.
@@ -674,6 +696,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/assignees`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/assignees/get(Task_listAssignees)`.
     func taskListAssignees(_ input: Operations.TaskListAssignees.Input) async throws -> Operations.TaskListAssignees.Output
+    /// The board of a project: columns and their tasks in board order
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/board`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/board/get(Board_get)`.
+    func boardGet(_ input: Operations.BoardGet.Input) async throws -> Operations.BoardGet.Output
     /// List the project channels the user may read
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/channels`.
@@ -907,6 +934,45 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Ask the AI assistant: queue a request over a scope the caller may read
+    ///
+    /// - Remark: HTTP `POST /api/ai/requests`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)`.
+    public func aiRequestCreate(
+        headers: Operations.AiRequestCreate.Input.Headers = .init(),
+        body: Operations.AiRequestCreate.Input.Body
+    ) async throws -> Operations.AiRequestCreate.Output {
+        try await aiRequestCreate(Operations.AiRequestCreate.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Get an AI request of the caller with its status and result
+    ///
+    /// - Remark: HTTP `GET /api/ai/requests/{requestId}`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/{requestId}/get(AiRequest_get)`.
+    public func aiRequestGet(
+        path: Operations.AiRequestGet.Input.Path,
+        headers: Operations.AiRequestGet.Input.Headers = .init()
+    ) async throws -> Operations.AiRequestGet.Output {
+        try await aiRequestGet(Operations.AiRequestGet.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Cancel a queued or running AI request of the caller
+    ///
+    /// - Remark: HTTP `POST /api/ai/requests/{requestId}/cancel`.
+    /// - Remark: Generated from `#/paths//api/ai/requests/{requestId}/cancel/post(AiRequest_cancel)`.
+    public func aiRequestCancel(
+        path: Operations.AiRequestCancel.Input.Path,
+        headers: Operations.AiRequestCancel.Input.Headers = .init()
+    ) async throws -> Operations.AiRequestCancel.Output {
+        try await aiRequestCancel(Operations.AiRequestCancel.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Sign in with an Apple identity token
@@ -1795,6 +1861,21 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Your notifications, newest first
+    ///
+    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable. Page with `nextCursor`.
+    ///
+    /// - Remark: HTTP `GET /api/notifications`.
+    /// - Remark: Generated from `#/paths//api/notifications/get(Notification_list)`.
+    public func notificationList(
+        query: Operations.NotificationList.Input.Query = .init(),
+        headers: Operations.NotificationList.Input.Headers = .init()
+    ) async throws -> Operations.NotificationList.Output {
+        try await notificationList(Operations.NotificationList.Input(
+            query: query,
+            headers: headers
+        ))
+    }
     /// The VAPID public key browsers subscribe with
     ///
     /// - Remark: HTTP `GET /api/push/config`.
@@ -2357,6 +2438,19 @@ extension APIProtocol {
         headers: Operations.TaskListAssignees.Input.Headers = .init()
     ) async throws -> Operations.TaskListAssignees.Output {
         try await taskListAssignees(Operations.TaskListAssignees.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// The board of a project: columns and their tasks in board order
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/board`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/board/get(Board_get)`.
+    public func boardGet(
+        path: Operations.BoardGet.Input.Path,
+        headers: Operations.BoardGet.Input.Headers = .init()
+    ) async throws -> Operations.BoardGet.Output {
+        try await boardGet(Operations.BoardGet.Input(
             path: path,
             headers: headers
         ))

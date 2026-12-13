@@ -10,6 +10,928 @@ public import Foundation
 extension Components {
     /// Types generated from the `#/components/schemas` section of the OpenAPI document.
     public enum Schemas {
+        /// - Remark: Generated from `#/components/schemas/AiCitation`.
+        @frozen public enum AiCitation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/n`.
+                public var n: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceId`.
+                public var sourceId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceType`.
+                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case message = "MESSAGE"
+                    case task = "TASK"
+                    case decision = "DECISION"
+                    case standupAnswer = "STANDUP_ANSWER"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceType`.
+                public var sourceType: Components.Schemas.AiCitation.Case1Payload.SourceTypePayload
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/state`.
+                @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case available = "AVAILABLE"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/state`.
+                public var state: Components.Schemas.AiCitation.Case1Payload.StatePayload
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/text`.
+                public var text: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/url`.
+                public var url: Swift.String
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - n:
+                ///   - sourceId:
+                ///   - sourceType:
+                ///   - state:
+                ///   - text:
+                ///   - url:
+                public init(
+                    n: Swift.Int,
+                    sourceId: Swift.String,
+                    sourceType: Components.Schemas.AiCitation.Case1Payload.SourceTypePayload,
+                    state: Components.Schemas.AiCitation.Case1Payload.StatePayload,
+                    text: Swift.String,
+                    url: Swift.String
+                ) {
+                    self.n = n
+                    self.sourceId = sourceId
+                    self.sourceType = sourceType
+                    self.state = state
+                    self.text = text
+                    self.url = url
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case n
+                    case sourceId
+                    case sourceType
+                    case state
+                    case text
+                    case url
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.n = try container.decode(
+                        Swift.Int.self,
+                        forKey: .n
+                    )
+                    self.sourceId = try container.decode(
+                        Swift.String.self,
+                        forKey: .sourceId
+                    )
+                    self.sourceType = try container.decode(
+                        Components.Schemas.AiCitation.Case1Payload.SourceTypePayload.self,
+                        forKey: .sourceType
+                    )
+                    self.state = try container.decode(
+                        Components.Schemas.AiCitation.Case1Payload.StatePayload.self,
+                        forKey: .state
+                    )
+                    self.text = try container.decode(
+                        Swift.String.self,
+                        forKey: .text
+                    )
+                    self.url = try container.decode(
+                        Swift.String.self,
+                        forKey: .url
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "n",
+                        "sourceId",
+                        "sourceType",
+                        "state",
+                        "text",
+                        "url"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case1`.
+            case case1(Components.Schemas.AiCitation.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/n`.
+                public var n: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceId`.
+                public var sourceId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceType`.
+                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case message = "MESSAGE"
+                    case task = "TASK"
+                    case decision = "DECISION"
+                    case standupAnswer = "STANDUP_ANSWER"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceType`.
+                public var sourceType: Components.Schemas.AiCitation.Case2Payload.SourceTypePayload
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/state`.
+                @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case deleted = "DELETED"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/state`.
+                public var state: Components.Schemas.AiCitation.Case2Payload.StatePayload
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - n:
+                ///   - sourceId:
+                ///   - sourceType:
+                ///   - state:
+                public init(
+                    n: Swift.Int,
+                    sourceId: Swift.String,
+                    sourceType: Components.Schemas.AiCitation.Case2Payload.SourceTypePayload,
+                    state: Components.Schemas.AiCitation.Case2Payload.StatePayload
+                ) {
+                    self.n = n
+                    self.sourceId = sourceId
+                    self.sourceType = sourceType
+                    self.state = state
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case n
+                    case sourceId
+                    case sourceType
+                    case state
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.n = try container.decode(
+                        Swift.Int.self,
+                        forKey: .n
+                    )
+                    self.sourceId = try container.decode(
+                        Swift.String.self,
+                        forKey: .sourceId
+                    )
+                    self.sourceType = try container.decode(
+                        Components.Schemas.AiCitation.Case2Payload.SourceTypePayload.self,
+                        forKey: .sourceType
+                    )
+                    self.state = try container.decode(
+                        Components.Schemas.AiCitation.Case2Payload.StatePayload.self,
+                        forKey: .state
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "n",
+                        "sourceId",
+                        "sourceType",
+                        "state"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case2`.
+            case case2(Components.Schemas.AiCitation.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/n`.
+                public var n: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceId`.
+                public var sourceId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceType`.
+                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case message = "MESSAGE"
+                    case task = "TASK"
+                    case decision = "DECISION"
+                    case standupAnswer = "STANDUP_ANSWER"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceType`.
+                public var sourceType: Components.Schemas.AiCitation.Case3Payload.SourceTypePayload
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/state`.
+                @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case noAccess = "NO_ACCESS"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/state`.
+                public var state: Components.Schemas.AiCitation.Case3Payload.StatePayload
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - n:
+                ///   - sourceId:
+                ///   - sourceType:
+                ///   - state:
+                public init(
+                    n: Swift.Int,
+                    sourceId: Swift.String,
+                    sourceType: Components.Schemas.AiCitation.Case3Payload.SourceTypePayload,
+                    state: Components.Schemas.AiCitation.Case3Payload.StatePayload
+                ) {
+                    self.n = n
+                    self.sourceId = sourceId
+                    self.sourceType = sourceType
+                    self.state = state
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case n
+                    case sourceId
+                    case sourceType
+                    case state
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.n = try container.decode(
+                        Swift.Int.self,
+                        forKey: .n
+                    )
+                    self.sourceId = try container.decode(
+                        Swift.String.self,
+                        forKey: .sourceId
+                    )
+                    self.sourceType = try container.decode(
+                        Components.Schemas.AiCitation.Case3Payload.SourceTypePayload.self,
+                        forKey: .sourceType
+                    )
+                    self.state = try container.decode(
+                        Components.Schemas.AiCitation.Case3Payload.StatePayload.self,
+                        forKey: .state
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "n",
+                        "sourceId",
+                        "sourceType",
+                        "state"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiCitation/case3`.
+            case case3(Components.Schemas.AiCitation.Case3Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// The shared daily AI quota is spent; it resets at `resetAt`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse`.
+        public struct AiQuotaExhaustedResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/code`.
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case ai_quotaExhausted = "ai.quota_exhausted"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/code`.
+            public var code: Components.Schemas.AiQuotaExhaustedResponse.CodePayload
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/error`.
+            public var error: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/message`.
+            public var message: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/resetAt`.
+            public var resetAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/retryAfterMs`.
+            public var retryAfterMs: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/AiQuotaExhaustedResponse/statusCode`.
+            public var statusCode: Swift.Int
+            /// Creates a new `AiQuotaExhaustedResponse`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - error:
+            ///   - message:
+            ///   - resetAt:
+            ///   - retryAfterMs:
+            ///   - statusCode:
+            public init(
+                code: Components.Schemas.AiQuotaExhaustedResponse.CodePayload,
+                error: Swift.String,
+                message: Swift.String,
+                resetAt: Foundation.Date,
+                retryAfterMs: Swift.Int,
+                statusCode: Swift.Int
+            ) {
+                self.code = code
+                self.error = error
+                self.message = message
+                self.resetAt = resetAt
+                self.retryAfterMs = retryAfterMs
+                self.statusCode = statusCode
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case error
+                case message
+                case resetAt
+                case retryAfterMs
+                case statusCode
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.code = try container.decode(
+                    Components.Schemas.AiQuotaExhaustedResponse.CodePayload.self,
+                    forKey: .code
+                )
+                self.error = try container.decode(
+                    Swift.String.self,
+                    forKey: .error
+                )
+                self.message = try container.decode(
+                    Swift.String.self,
+                    forKey: .message
+                )
+                self.resetAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .resetAt
+                )
+                self.retryAfterMs = try container.decode(
+                    Swift.Int.self,
+                    forKey: .retryAfterMs
+                )
+                self.statusCode = try container.decode(
+                    Swift.Int.self,
+                    forKey: .statusCode
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "code",
+                    "error",
+                    "message",
+                    "resetAt",
+                    "retryAfterMs",
+                    "statusCode"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AiRequest`.
+        public struct AiRequest: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiRequest/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AiRequest/error`.
+            public struct _ErrorPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiRequest/error/value1`.
+                public var value1: Components.Schemas.AiRequestError
+                /// Creates a new `_ErrorPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.AiRequestError) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiRequest/error`.
+            public var error: Components.Schemas.AiRequest._ErrorPayload?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/etaMs`.
+            public var etaMs: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/finishedAt`.
+            public var finishedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiRequest/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case catchup = "CATCHUP"
+                case qa = "QA"
+                case tasks = "TASKS"
+                case projectSummary = "PROJECT_SUMMARY"
+                case weekly = "WEEKLY"
+                case standup = "STANDUP"
+                case decision = "DECISION"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiRequest/kind`.
+            public var kind: Components.Schemas.AiRequest.KindPayload
+            /// - Remark: Generated from `#/components/schemas/AiRequest/position`.
+            public var position: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/question`.
+            public var question: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/result`.
+            public struct ResultPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiRequest/result/value1`.
+                public var value1: Components.Schemas.AiResult
+                /// Creates a new `ResultPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.AiResult) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiRequest/result`.
+            public var result: Components.Schemas.AiRequest.ResultPayload?
+            /// - Remark: Generated from `#/components/schemas/AiRequest/scope`.
+            public var scope: Components.Schemas.AiScope
+            /// - Remark: Generated from `#/components/schemas/AiRequest/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case queued = "QUEUED"
+                case running = "RUNNING"
+                case done = "DONE"
+                case error = "ERROR"
+                case cancelled = "CANCELLED"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiRequest/status`.
+            public var status: Components.Schemas.AiRequest.StatusPayload
+            /// Creates a new `AiRequest`.
+            ///
+            /// - Parameters:
+            ///   - createdAt:
+            ///   - error:
+            ///   - etaMs:
+            ///   - finishedAt:
+            ///   - id:
+            ///   - kind:
+            ///   - position:
+            ///   - question:
+            ///   - result:
+            ///   - scope:
+            ///   - status:
+            public init(
+                createdAt: Foundation.Date,
+                error: Components.Schemas.AiRequest._ErrorPayload? = nil,
+                etaMs: Swift.Int? = nil,
+                finishedAt: Foundation.Date? = nil,
+                id: Swift.String,
+                kind: Components.Schemas.AiRequest.KindPayload,
+                position: Swift.Int? = nil,
+                question: Swift.String? = nil,
+                result: Components.Schemas.AiRequest.ResultPayload? = nil,
+                scope: Components.Schemas.AiScope,
+                status: Components.Schemas.AiRequest.StatusPayload
+            ) {
+                self.createdAt = createdAt
+                self.error = error
+                self.etaMs = etaMs
+                self.finishedAt = finishedAt
+                self.id = id
+                self.kind = kind
+                self.position = position
+                self.question = question
+                self.result = result
+                self.scope = scope
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case createdAt
+                case error
+                case etaMs
+                case finishedAt
+                case id
+                case kind
+                case position
+                case question
+                case result
+                case scope
+                case status
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.createdAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .createdAt
+                )
+                self.error = try container.decodeIfPresent(
+                    Components.Schemas.AiRequest._ErrorPayload.self,
+                    forKey: .error
+                )
+                self.etaMs = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .etaMs
+                )
+                self.finishedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .finishedAt
+                )
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.kind = try container.decode(
+                    Components.Schemas.AiRequest.KindPayload.self,
+                    forKey: .kind
+                )
+                self.position = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .position
+                )
+                self.question = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .question
+                )
+                self.result = try container.decodeIfPresent(
+                    Components.Schemas.AiRequest.ResultPayload.self,
+                    forKey: .result
+                )
+                self.scope = try container.decode(
+                    Components.Schemas.AiScope.self,
+                    forKey: .scope
+                )
+                self.status = try container.decode(
+                    Components.Schemas.AiRequest.StatusPayload.self,
+                    forKey: .status
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "createdAt",
+                    "error",
+                    "etaMs",
+                    "finishedAt",
+                    "id",
+                    "kind",
+                    "position",
+                    "question",
+                    "result",
+                    "scope",
+                    "status"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AiRequestError`.
+        public struct AiRequestError: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiRequestError/code`.
+            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case ai_queueTimeout = "ai.queue_timeout"
+                case ai_generationFailed = "ai.generation_failed"
+                case ai_providerUnauthorized = "ai.provider_unauthorized"
+                case ai_providerUnreachable = "ai.provider_unreachable"
+                case ai_providerModelNotFound = "ai.provider_model_not_found"
+                case ai_providerTimeout = "ai.provider_timeout"
+            }
+            /// - Remark: Generated from `#/components/schemas/AiRequestError/code`.
+            public var code: Components.Schemas.AiRequestError.CodePayload
+            /// - Remark: Generated from `#/components/schemas/AiRequestError/message`.
+            public var message: Swift.String
+            /// Creates a new `AiRequestError`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - message:
+            public init(
+                code: Components.Schemas.AiRequestError.CodePayload,
+                message: Swift.String
+            ) {
+                self.code = code
+                self.message = message
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case message
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.code = try container.decode(
+                    Components.Schemas.AiRequestError.CodePayload.self,
+                    forKey: .code
+                )
+                self.message = try container.decode(
+                    Swift.String.self,
+                    forKey: .message
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "code",
+                    "message"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AiResult`.
+        public struct AiResult: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiResult/citations`.
+            public var citations: [Components.Schemas.AiCitation]
+            /// - Remark: Generated from `#/components/schemas/AiResult/sufficient`.
+            public var sufficient: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/AiResult/text`.
+            public var text: Swift.String
+            /// Creates a new `AiResult`.
+            ///
+            /// - Parameters:
+            ///   - citations:
+            ///   - sufficient:
+            ///   - text:
+            public init(
+                citations: [Components.Schemas.AiCitation],
+                sufficient: Swift.Bool,
+                text: Swift.String
+            ) {
+                self.citations = citations
+                self.sufficient = sufficient
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case citations
+                case sufficient
+                case text
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.citations = try container.decode(
+                    [Components.Schemas.AiCitation].self,
+                    forKey: .citations
+                )
+                self.sufficient = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .sufficient
+                )
+                self.text = try container.decode(
+                    Swift.String.self,
+                    forKey: .text
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "citations",
+                    "sufficient",
+                    "text"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AiScope`.
+        @frozen public enum AiScope: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiScope/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiScope/case1/type`.
+                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case workspace = "WORKSPACE"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiScope/case1/type`.
+                public var _type: Components.Schemas.AiScope.Case1Payload._TypePayload
+                /// - Remark: Generated from `#/components/schemas/AiScope/case1/workspaceSlug`.
+                public var workspaceSlug: Swift.String
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - _type:
+                ///   - workspaceSlug:
+                public init(
+                    _type: Components.Schemas.AiScope.Case1Payload._TypePayload,
+                    workspaceSlug: Swift.String
+                ) {
+                    self._type = _type
+                    self.workspaceSlug = workspaceSlug
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case _type = "type"
+                    case workspaceSlug
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self._type = try container.decode(
+                        Components.Schemas.AiScope.Case1Payload._TypePayload.self,
+                        forKey: ._type
+                    )
+                    self.workspaceSlug = try container.decode(
+                        Swift.String.self,
+                        forKey: .workspaceSlug
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "type",
+                        "workspaceSlug"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiScope/case1`.
+            case case1(Components.Schemas.AiScope.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/AiScope/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiScope/case2/projectKey`.
+                public var projectKey: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiScope/case2/type`.
+                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case project = "PROJECT"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiScope/case2/type`.
+                public var _type: Components.Schemas.AiScope.Case2Payload._TypePayload
+                /// - Remark: Generated from `#/components/schemas/AiScope/case2/workspaceSlug`.
+                public var workspaceSlug: Swift.String
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - projectKey:
+                ///   - _type:
+                ///   - workspaceSlug:
+                public init(
+                    projectKey: Swift.String,
+                    _type: Components.Schemas.AiScope.Case2Payload._TypePayload,
+                    workspaceSlug: Swift.String
+                ) {
+                    self.projectKey = projectKey
+                    self._type = _type
+                    self.workspaceSlug = workspaceSlug
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case projectKey
+                    case _type = "type"
+                    case workspaceSlug
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.projectKey = try container.decode(
+                        Swift.String.self,
+                        forKey: .projectKey
+                    )
+                    self._type = try container.decode(
+                        Components.Schemas.AiScope.Case2Payload._TypePayload.self,
+                        forKey: ._type
+                    )
+                    self.workspaceSlug = try container.decode(
+                        Swift.String.self,
+                        forKey: .workspaceSlug
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "projectKey",
+                        "type",
+                        "workspaceSlug"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiScope/case2`.
+            case case2(Components.Schemas.AiScope.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/AiScope/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiScope/case3/channelId`.
+                public var channelId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiScope/case3/type`.
+                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case channel = "CHANNEL"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiScope/case3/type`.
+                public var _type: Components.Schemas.AiScope.Case3Payload._TypePayload
+                /// - Remark: Generated from `#/components/schemas/AiScope/case3/workspaceSlug`.
+                public var workspaceSlug: Swift.String
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - channelId:
+                ///   - _type:
+                ///   - workspaceSlug:
+                public init(
+                    channelId: Swift.String,
+                    _type: Components.Schemas.AiScope.Case3Payload._TypePayload,
+                    workspaceSlug: Swift.String
+                ) {
+                    self.channelId = channelId
+                    self._type = _type
+                    self.workspaceSlug = workspaceSlug
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case channelId
+                    case _type = "type"
+                    case workspaceSlug
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.channelId = try container.decode(
+                        Swift.String.self,
+                        forKey: .channelId
+                    )
+                    self._type = try container.decode(
+                        Components.Schemas.AiScope.Case3Payload._TypePayload.self,
+                        forKey: ._type
+                    )
+                    self.workspaceSlug = try container.decode(
+                        Swift.String.self,
+                        forKey: .workspaceSlug
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "channelId",
+                        "type",
+                        "workspaceSlug"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiScope/case3`.
+            case case3(Components.Schemas.AiScope.Case3Payload)
+            /// - Remark: Generated from `#/components/schemas/AiScope/case4`.
+            public struct Case4Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AiScope/case4/channelId`.
+                public var channelId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiScope/case4/rootMessageId`.
+                public var rootMessageId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AiScope/case4/type`.
+                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case thread = "THREAD"
+                }
+                /// - Remark: Generated from `#/components/schemas/AiScope/case4/type`.
+                public var _type: Components.Schemas.AiScope.Case4Payload._TypePayload
+                /// - Remark: Generated from `#/components/schemas/AiScope/case4/workspaceSlug`.
+                public var workspaceSlug: Swift.String
+                /// Creates a new `Case4Payload`.
+                ///
+                /// - Parameters:
+                ///   - channelId:
+                ///   - rootMessageId:
+                ///   - _type:
+                ///   - workspaceSlug:
+                public init(
+                    channelId: Swift.String,
+                    rootMessageId: Swift.String,
+                    _type: Components.Schemas.AiScope.Case4Payload._TypePayload,
+                    workspaceSlug: Swift.String
+                ) {
+                    self.channelId = channelId
+                    self.rootMessageId = rootMessageId
+                    self._type = _type
+                    self.workspaceSlug = workspaceSlug
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case channelId
+                    case rootMessageId
+                    case _type = "type"
+                    case workspaceSlug
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.channelId = try container.decode(
+                        Swift.String.self,
+                        forKey: .channelId
+                    )
+                    self.rootMessageId = try container.decode(
+                        Swift.String.self,
+                        forKey: .rootMessageId
+                    )
+                    self._type = try container.decode(
+                        Components.Schemas.AiScope.Case4Payload._TypePayload.self,
+                        forKey: ._type
+                    )
+                    self.workspaceSlug = try container.decode(
+                        Swift.String.self,
+                        forKey: .workspaceSlug
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "channelId",
+                        "rootMessageId",
+                        "type",
+                        "workspaceSlug"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AiScope/case4`.
+            case case4(Components.Schemas.AiScope.Case4Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case4(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
+                    try value.encode(to: encoder)
+                case let .case4(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse`.
         public struct AppUpdateRequiredResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/code`.
@@ -338,6 +1260,15 @@ extension Components {
             case invite_acceptForbidden = "invite.accept_forbidden"
             case voice_unavailable = "voice.unavailable"
             case voice_channelArchived = "voice.channel_archived"
+            case ai_requestNotFound = "ai.request_not_found"
+            case ai_requestAlreadyFinished = "ai.request_already_finished"
+            case ai_quotaExhausted = "ai.quota_exhausted"
+            case ai_queueTimeout = "ai.queue_timeout"
+            case ai_generationFailed = "ai.generation_failed"
+            case ai_providerUnauthorized = "ai.provider_unauthorized"
+            case ai_providerUnreachable = "ai.provider_unreachable"
+            case ai_providerModelNotFound = "ai.provider_model_not_found"
+            case ai_providerTimeout = "ai.provider_timeout"
         }
         /// Values for the placeholders of the translated text, e.g. `{ "minimum": 8 }`.
         ///
