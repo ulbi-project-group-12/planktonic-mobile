@@ -13,6 +13,7 @@ import app.mobile.api.models.AiRequestCreate401Response
 import app.mobile.api.models.InviteCreate201Response
 import app.mobile.api.models.InviteCreateRequest
 import app.mobile.api.models.InviteList200ResponseInner
+import app.mobile.api.models.ProjectAddMemberRequest
 import app.mobile.api.models.ProjectCreate409Response
 import app.mobile.api.models.ProjectCreateRequest
 import app.mobile.api.models.ProjectGetByKey200Response
@@ -62,6 +63,26 @@ interface WorkspaceApi {
      */
     @GET("api/workspaces/{slug}/invites")
     suspend fun inviteList(@Path("slug") slug: kotlin.String): kotlin.collections.List<InviteList200ResponseInner>
+
+    /**
+     * POST api/workspaces/{slug}/projects/{key}/members
+     * Add a workspace member to a project
+     * 
+     * Responses:
+     *  - 201: Member added
+     *  - 400: Invalid workspace slug, project key or user ID
+     *  - 401: Authentication required
+     *  - 403: Adding project members forbidden
+     *  - 404: Project or target workspace member not found
+     *  - 409: User is already a project member
+     *
+     * @param slug 
+     * @param key 
+     * @param projectAddMemberRequest 
+     * @return [ProjectListMembers200ResponseInner]
+     */
+    @POST("api/workspaces/{slug}/projects/{key}/members")
+    suspend fun projectAddMember(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Body projectAddMemberRequest: ProjectAddMemberRequest): ProjectListMembers200ResponseInner
 
     /**
      * POST api/workspaces/{slug}/projects
