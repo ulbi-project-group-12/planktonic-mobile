@@ -741,6 +741,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/get(Project_listMembers)`.
     func projectListMembers(_ input: Operations.ProjectListMembers.Input) async throws -> Operations.ProjectListMembers.Output
+    /// Add a workspace member to a project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/members`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/post(Project_addMember)`.
+    func projectAddMember(_ input: Operations.ProjectAddMember.Input) async throws -> Operations.ProjectAddMember.Output
     /// Get the standup settings of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
@@ -2561,6 +2566,21 @@ extension APIProtocol {
         try await projectListMembers(Operations.ProjectListMembers.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Add a workspace member to a project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/members`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/post(Project_addMember)`.
+    public func projectAddMember(
+        path: Operations.ProjectAddMember.Input.Path,
+        headers: Operations.ProjectAddMember.Input.Headers = .init(),
+        body: Operations.ProjectAddMember.Input.Body
+    ) async throws -> Operations.ProjectAddMember.Output {
+        try await projectAddMember(Operations.ProjectAddMember.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// Get the standup settings of a project

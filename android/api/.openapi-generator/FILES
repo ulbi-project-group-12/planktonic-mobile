@@ -272,6 +272,7 @@ src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsUser.kt
 src/main/kotlin/app/mobile/api/models/PasskeyRequestOptions.kt
 src/main/kotlin/app/mobile/api/models/PinsList200Response.kt
 src/main/kotlin/app/mobile/api/models/PinsList200ResponsePinsInner.kt
+src/main/kotlin/app/mobile/api/models/ProjectAddMemberRequest.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreate409ResponseIssuesInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectCreateRequest.kt

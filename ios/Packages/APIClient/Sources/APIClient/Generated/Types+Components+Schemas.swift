@@ -1191,6 +1191,7 @@ extension Components {
             case project_createForbidden = "project.create_forbidden"
             case project_memberListForbidden = "project.member_list_forbidden"
             case project_memberAddForbidden = "project.member_add_forbidden"
+            case project_alreadyMember = "project.already_member"
             case project_updateForbidden = "project.update_forbidden"
             case task_notFound = "task.not_found"
             case task_readForbidden = "task.read_forbidden"
