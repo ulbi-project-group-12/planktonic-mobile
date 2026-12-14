@@ -33378,7 +33378,7 @@
             }
           },
           "403": {
-            "description": "The assistant is not available to this session",
+            "description": "The assistant is not available to this session, or the caller sees the project but may not read its content",
             "content": {
               "application/json": {
                 "schema": {
@@ -33418,7 +33418,7 @@
             }
           },
           "404": {
-            "description": "Scope not found",
+            "description": "Scope not found, or not visible to the caller",
             "content": {
               "application/json": {
                 "schema": {

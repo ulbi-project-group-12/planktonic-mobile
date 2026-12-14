@@ -40,8 +40,8 @@ interface AiRequestsApi {
      *  - 201: Request queued, or the one already stored for this clientRequestId
      *  - 400: Invalid kind, scope or question
      *  - 401: Authentication required
-     *  - 403: The assistant is not available to this session
-     *  - 404: Scope not found
+     *  - 403: The assistant is not available to this session, or the caller sees the project but may not read its content
+     *  - 404: Scope not found, or not visible to the caller
      *  - 429: Over the per-user limit (`request.rate_limited`) or the shared daily quota (`ai.quota_exhausted`); `Retry-After` and `retryAfterMs` say when to retry
      *
      * @param aiRequestCreateRequest 
