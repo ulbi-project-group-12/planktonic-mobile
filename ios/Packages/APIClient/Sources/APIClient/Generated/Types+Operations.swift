@@ -7156,7 +7156,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The assistant is not available to this session
+            /// The assistant is not available to this session, or the caller sees the project but may not read its content
             ///
             /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)/responses/403`.
             ///
@@ -7296,7 +7296,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// Scope not found
+            /// Scope not found, or not visible to the caller
             ///
             /// - Remark: Generated from `#/paths//api/ai/requests/post(AiRequest_create)/responses/404`.
             ///
