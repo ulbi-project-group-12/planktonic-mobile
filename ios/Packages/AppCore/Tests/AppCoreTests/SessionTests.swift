@@ -318,6 +318,26 @@ struct SessionStoreTests {
         #expect(store.user?.locale == appLanguage.rawValue)
     }
 
+
+    @Test func aFailedLanguageBackfillDoesNotBlockSaving() async {
+        let withoutLanguage = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":null"#)
+        let transport = ScriptedTransport { path, _, body in
+            if path == "/api/users/me" && body.contains(#""name""#) {
+                return (200, meBody)
+            }
+            if path == "/api/users/me" { return (500, "{}") }
+            return (200, withoutLanguage)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        await store.refreshProfile()
+        #expect(store.user?.locale == nil)
+
+        #expect(await store.updateProfile(name: "Ada", tz: "UTC", locale: "en") == nil)
+
+        #expect(store.user?.locale == "en")
+    }
+
     @Test func profileLanguageWritesTheAppsLanguageList() throws {
         let suite = "ProfileLanguageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

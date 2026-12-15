@@ -132,9 +132,10 @@ public final class SessionStore {
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
     private var sessionGeneration = 0
-    /// Bumped by every profile save: only the newest save's answer is applied, so an automatic
-    /// language backfill cannot undo a later explicit save.
+    /// Bumped by every explicit profile save: only the newest save's answer is applied.
     private var profileWriteGeneration = 0
+    /// Explicit saves in flight right now; the automatic language backfill yields to them.
+    private var explicitWritesInFlight = 0
 
     public init(client: Client, tokens: any TokenStore) {
         self.client = client
@@ -335,8 +336,27 @@ public final class SessionStore {
         } else {
             // Accounts from before UL-451 have no saved language. Use the app's language once so
             // letters and pushes follow what the user is reading.
-            _ = await updateProfile(locale: ProfileLanguage.current.rawValue)
+            await backfillProfileLocale(ProfileLanguage.current)
         }
+    }
+
+    /// The one automatic profile write: backfills a missing locale with the app's language. Unlike
+    /// an explicit save it does not advance `profileWriteGeneration`, so it can neither overwrite
+    /// nor suppress a save the user typed; if one is in flight or starts meanwhile, the backfill's
+    /// answer is simply dropped.
+    private func backfillProfileLocale(_ language: ProfileLanguage) async {
+        let write = profileWriteGeneration
+        let session = sessionGeneration
+        guard let locale = Operations.UsersUpdateMe.Input.Body.JsonPayload.LocalePayload(rawValue: language.rawValue),
+            let answer = try? await client.usersUpdateMe(body: .json(.init(locale: locale))).ok.body.json,
+            tokens.tokens != nil, sessionGeneration == session,
+            profileWriteGeneration == write, explicitWritesInFlight == 0
+        else { return }
+        state = .signedIn(
+            CurrentUser(
+                id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
+                tz: answer.tz, locale: answer.locale?.rawValue))
+        ProfileLanguage.apply(language)
     }
 
     /// Saves the editable profile fields (UL-712). Every argument left nil keeps its server value;
@@ -344,6 +364,8 @@ public final class SessionStore {
     @discardableResult
     public func updateProfile(name: String? = nil, tz: String? = nil, locale: String? = nil) async -> AuthFailure? {
         profileWriteGeneration += 1
+        explicitWritesInFlight += 1
+        defer { explicitWritesInFlight -= 1 }
         let write = profileWriteGeneration
         let session = sessionGeneration
         return await perform {

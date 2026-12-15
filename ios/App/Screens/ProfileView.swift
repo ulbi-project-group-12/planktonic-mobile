@@ -168,8 +168,8 @@ private struct EditProfileView: View {
     }
 
     private var nameProblem: LocalizedStringKey? {
-        if trimmedName.count < 2 { return "Use at least 2 characters." }
-        if trimmedName.count > 15 { return "Use at most 15 characters." }
+        if trimmedName.unicodeScalars.count < 2 { return "Use at least 2 characters." }
+        if trimmedName.unicodeScalars.count > 15 { return "Use at most 15 characters." }
         if trimmedName.contains("\0") { return "The name cannot contain a null character." }
         return nil
     }
