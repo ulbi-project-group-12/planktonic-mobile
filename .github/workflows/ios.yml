@@ -77,10 +77,11 @@ jobs:
       - name: Dump test crash reports
         if: failure()
         run: |
-          ls -t "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | head -8 || true
-          for f in $(find "$HOME/Library/Logs/DiagnosticReports" -newermt '-10 minutes' -type f 2>/dev/null | head -3); do
+          sleep 20
+          ls -lt "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | head -10 || true
+          for f in $(find "$HOME/Library/Logs/DiagnosticReports" -newermt '-10 minutes' -type f -name '*.ips' 2>/dev/null | head -2); do
             echo "=== $f"
-            head -120 "$f"
+            cat "$f"
           done
       - run: make -C ios build
       # Staging and Release share the optimized settings: one Release build proves both compile.
