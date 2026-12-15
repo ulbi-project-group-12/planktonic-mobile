@@ -26,12 +26,13 @@ private func readAnswer(_ seq: Int, unread: Int = 0) -> String {
 private func unreadFeed(
     _ transport: ScriptedTransport,
     unread: ChannelUnread? = nil,
+    readPause: Duration = .milliseconds(20),
     onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
 ) -> MessageFeed {
     MessageFeed(
         client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
         workspaceSlug: "team", channelID: unreadChannel, authorID: unreadAda,
-        unread: unread, readPause: .milliseconds(20), onRead: onRead)
+        unread: unread, readPause: readPause, onRead: onRead)
 }
 
 private func unreadServer() -> ScriptedTransport {
@@ -72,6 +73,23 @@ struct UnreadFeedTests {
         feed.noteHidden(seq: 12)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(await transport.count(readPath) == 0)
+    }
+
+    @Test func theHighestRowLeavingHandsTheMarkingToTheNextOne() async {
+        let transport = unreadServer()
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5), readPause: .milliseconds(50))
+        feed.noteVisible(seq: 11)
+        try? await Task.sleep(for: .milliseconds(20))
+        feed.noteVisible(seq: 12)
+        // 11's pause ends while 12 is the highest visible row, so 11's own timer posts nothing;
+        // 12 then leaves before its own pause ends. The duty must pass to the new highest visible
+        // row rather than leaving 11 unread forever.
+        try? await Task.sleep(for: .milliseconds(40))
+        feed.noteHidden(seq: 12)
+        #expect(await eventually { await transport.count(readPath) == 1 })
+        let request = await transport.sent.first { $0.path == readPath }
+        #expect(request?.body.contains(#""seq":"11""#) == true)
     }
 
     @Test func timeInTheBackgroundDoesNotCountTowardThePause() async {

@@ -354,6 +354,31 @@ struct RealtimeStoreTests {
         #expect(directory.totalUnreadCount == 0)
     }
 
+    @Test func messageEventsWaitForTheUserIdAndFlushInOrder() async {
+        let transport = serverWithUnreadChannel()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        var userID: String?
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { userID }, token: { "a1" }, refreshToken: {})
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+
+        // The profile refresh has not named the user: whose message it is is unknown, so an own
+        // message must not raise the counter by a wrong guess — it waits.
+        let own = wireMessage(seq: 11).replacingOccurrences(of: grace, with: ada)
+        await store.handle(event("message:new", #"{"message":\#(own)}"#))
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+
+        // Once the user is named, the next event flushes the buffer in order: the own message
+        // marks read, the foreign one after it raises the counter again.
+        userID = ada
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 12))}"#))
+        #expect(directory.unread(for: channel)?.lastReadSeq == 11)
+        #expect(directory.unread(for: channel)?.unreadCount == 1)
+    }
+
     @Test func aRemovedChannelLosesItsFeed() async {
         let (store, directory, _) = await openChannel(server())
         await store.handle(event("channel:removed", #"{"channelIds":["\#(channel)"]}"#))

@@ -179,9 +179,12 @@ public final class ChannelDirectory {
             var merged: [String: ChannelUnread] = [:]
             for (id, state) in unread { merged[id] = Self.mergedUnread(loaded: state, current: unreadStates[id]) }
             unreadStates = merged
-            propagateReadStates()
             projects = loadedProjects
             conversations = loadedConversations
+            // The rows came with the server's counts of list-read time; a mark or a live message
+            // since has already moved them, so the rows take the merged counts, not the raw ones.
+            for (id, state) in merged { updateListUnread(channelID: id, count: state.unreadCount) }
+            propagateReadStates()
             loadedSlug = slug
             loadFailure = nil
         } catch {

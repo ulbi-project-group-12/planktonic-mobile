@@ -161,6 +161,10 @@ public final class MessageFeed {
         visibleSeqs.remove(seq)
         markTasks[seq]?.cancel()
         markTasks[seq] = nil
+        // The row that leaves may have been the one whose timer would have posted for every row
+        // below it; rows whose own timers already fired while it was highest would otherwise
+        // never be marked. The new highest visible row picks the duty up.
+        if readingActive, let top = visibleSeqs.max() { scheduleMark(top) }
     }
 
     /// The app's foreground state. Time in the background does not count toward the second.

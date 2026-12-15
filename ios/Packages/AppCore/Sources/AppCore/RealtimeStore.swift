@@ -241,7 +241,22 @@ public final class RealtimeStore {
         catchUpRetry = nil
     }
 
+    /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).
+    private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+
+    private func flushPendingMessages(userID: String) {
+        guard !pendingMessages.isEmpty else { return }
+        let buffered = pendingMessages
+        pendingMessages = []
+        for pending in buffered {
+            directory.applyMessage(
+                channelID: pending.channelID, seq: pending.seq,
+                own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+        }
+    }
+
     func handle(_ event: SocketEvent) async {
+        if let userID = currentUserID() { flushPendingMessages(userID: userID) }
         switch event.name {
         case "message:new":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage,
@@ -251,6 +266,12 @@ public final class RealtimeStore {
                 directory.applyMessage(
                     channelID: message.channelId, seq: seq,
                     own: message.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+            } else {
+                // The profile refresh has not named the user yet: whose message it is decides
+                // whether the counter moves, so the event waits rather than guessing.
+                if pendingMessages.count < 500 {
+                    pendingMessages.append((channelID: message.channelId, seq: seq, authorId: message.authorId))
+                }
             }
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {
                 scheduleCatchUpRetry(attempt: 1)
