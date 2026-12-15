@@ -455,7 +455,8 @@ struct RealtimeStoreTests {
         await store.start()
 
         // The profile has not named the user yet, so this foreign message waits in the buffer.
-        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 10))}"#))
+        // Seq 11 is past what the list's unread state already counts, so applying it would show.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
         // The channel goes away before the answer; the list reload brings its state back fresh.
         await store.handle(event("channel:removed", #"{"channelIds":["\#(channel)"]}"#))
         #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
