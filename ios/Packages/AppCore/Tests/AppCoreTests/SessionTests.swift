@@ -66,7 +66,7 @@ let configuration = AppConfiguration(
     apiBaseURL: URL(string: "http://localhost:3001")!,
     appVersion: AppVersion(major: 1, minor: 0, patch: 0))
 
-let meBody = #"{"id":"00000000-0000-4000-8000-000000000001","email":"ada@example.com","name":"Ada","emailVerified":false,"locale":null,"tz":"UTC"}"#
+let meBody = #"{"id":"00000000-0000-4000-8000-000000000001","email":"ada@example.com","name":"Ada","emailVerified":false,"locale":"en","tz":"UTC"}"#
 private let unauthorized = #"{"statusCode":401,"message":"Unauthorized","error":"Unauthorized"}"#
 
 func client(_ transport: any ClientTransport, _ tokens: any TokenStore, ended: Flag = Flag()) -> Client {
@@ -201,6 +201,7 @@ struct APIErrorTests {
     }
 }
 
+@Suite(.serialized)
 @MainActor
 struct SessionStoreTests {
     @Test func signInStoresThePairAndLoadsTheProfile() async {
@@ -218,7 +219,11 @@ struct SessionStoreTests {
         #expect(await store.signIn(email: " ada@example.com ", password: "correct horse") == nil)
 
         #expect(tokens.tokens == SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        #expect(store.user == CurrentUser(id: "00000000-0000-4000-8000-000000000001", email: "ada@example.com", name: "Ada", emailVerified: false))
+        #expect(
+            store.user
+                == CurrentUser(
+                    id: "00000000-0000-4000-8000-000000000001", email: "ada@example.com", name: "Ada",
+                    emailVerified: false, tz: "UTC", locale: "en"))
     }
 
     @Test func signInFailuresAreExplainedNotThrown() async {
@@ -269,6 +274,78 @@ struct SessionStoreTests {
                 name: "Ada", email: "ada@example.com", password: "p", confirmPassword: "p", language: "en")
                 == .emailTaken)
         #expect(await transport.count("/api/auth/login") == 0)
+    }
+
+    @Test func profileUpdateSavesTheNameZoneAndLanguage() async {
+        let updated = #"{"id":"00000000-0000-4000-8000-000000000001","email":"ada@example.com","name":"Grace","emailVerified":false,"locale":"ru","tz":"Europe/Berlin"}"#
+        let transport = ScriptedTransport { path, _, body in
+            if path == "/api/users/me" {
+                #expect(body.contains(#""name":"Grace""#))
+                #expect(body.contains(#""tz":"Europe\/Berlin""#) || body.contains(#""tz":"Europe/Berlin""#))
+                #expect(body.contains(#""locale":"ru""#))
+                return (200, updated)
+            }
+            return (200, meBody)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        #expect(await store.updateProfile(name: "Grace", tz: "Europe/Berlin", locale: "ru") == nil)
+
+        #expect(store.user?.name == "Grace")
+        #expect(store.user?.tz == "Europe/Berlin")
+        #expect(store.user?.locale == "ru")
+    }
+
+    @Test func aProfileWithoutALanguageTakesTheAppsLanguageOnce() async {
+        let appLanguage = ProfileLanguage.current
+        let withoutLanguage = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":null"#)
+        let saved = meBody.replacingOccurrences(
+            of: #""locale":"en""#, with: "\"locale\":\"\(appLanguage.rawValue)\"")
+        let transport = ScriptedTransport { path, _, body in
+            if path == "/api/users/me" {
+                #expect(body.contains("\"locale\":\"\(appLanguage.rawValue)\""))
+                return (200, saved)
+            }
+            return (200, withoutLanguage)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        await store.refreshProfile()
+
+        #expect(await transport.count("/api/users/me") == 1)
+        #expect(store.user?.locale == appLanguage.rawValue)
+    }
+
+
+    @Test func aFailedLanguageBackfillDoesNotBlockSaving() async {
+        let withoutLanguage = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":null"#)
+        let transport = ScriptedTransport { path, _, body in
+            if path == "/api/users/me" && body.contains(#""name""#) {
+                return (200, meBody)
+            }
+            if path == "/api/users/me" { return (500, "{}") }
+            return (200, withoutLanguage)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        await store.refreshProfile()
+        #expect(store.user?.locale == nil)
+
+        #expect(await store.updateProfile(name: "Ada", tz: "UTC", locale: "en") == nil)
+
+        #expect(store.user?.locale == "en")
+    }
+
+    @Test func profileLanguageWritesTheAppsLanguageList() throws {
+        let suite = "ProfileLanguageTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        ProfileLanguage.apply(.ru, defaults: defaults)
+
+        #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
     @Test func signOutRevokesTheSessionAndForgetsThePair() async {

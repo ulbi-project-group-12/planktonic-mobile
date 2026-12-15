@@ -8,6 +8,9 @@ struct SettingsView: View {
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .system
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    /// Signed-in users change the language in their profile; signed-out users (the sign-in
+    /// screen's sheet) cannot reach it, so they keep iOS's per-app language setting.
+    var signedIn = true
 
     var body: some View {
         NavigationStack {
@@ -22,16 +25,21 @@ struct SettingsView: View {
                     .labelsHidden()
                 }
                 Section {
-                    // iOS keeps the per-app language in the Settings app.
-                    Button("Change language") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
+                    if signedIn {
+                        Text("The app language follows your profile. Change it on the Profile screen.")
+                    } else {
+                        Button("Change language") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                openURL(url)
+                            }
                         }
                     }
                 } header: {
                     Text("Language")
                 } footer: {
-                    Text("The app follows the language of your device. You can pick another one for this app in Settings.")
+                    if !signedIn {
+                        Text("The app follows the language of your device. You can pick another one for this app in Settings.")
+                    }
                 }
                 Section("About") {
                     LabeledContent("Version", value: Self.versionText)

@@ -9,12 +9,40 @@ public struct CurrentUser: Equatable, Sendable {
     public let email: String
     public let name: String
     public let emailVerified: Bool
+    /// IANA time zone id (`Europe/Berlin`); dates and reminder times use the server's value.
+    public let tz: String
+    /// The interface, letter and push language (`en` or `ru`); nil only on old accounts.
+    public let locale: String?
 
-    public init(id: String, email: String, name: String, emailVerified: Bool) {
+    public init(
+        id: String, email: String, name: String, emailVerified: Bool, tz: String = "UTC", locale: String? = nil
+    ) {
         self.id = id
         self.email = email
         self.name = name
         self.emailVerified = emailVerified
+        self.tz = tz
+        self.locale = locale
+    }
+}
+
+/// The two languages the product speaks, and the bridge to the app's own language setting.
+public enum ProfileLanguage: String, CaseIterable, Sendable {
+    case en
+    case ru
+
+    /// The language this app is using now, narrowed to what the api knows.
+    public static var current: ProfileLanguage {
+        // The app's own localization, not the user's language list: with preferred languages
+        // `[fr, ru, en]` the en/ru app runs Russian, and the backfill must match what is shown.
+        Bundle.main.preferredLocalizations.first == "ru" ? .ru : .en
+    }
+
+    /// iOS reads `AppleLanguages` for this app's localizations. Saving the profile language here
+    /// keeps the interface, letters and pushes on the same language; already visible screens can
+    /// need one more redraw or launch before every string follows it.
+    public static func apply(_ language: ProfileLanguage, defaults: UserDefaults = .standard) {
+        defaults.set([language.rawValue], forKey: "AppleLanguages")
     }
 }
 
@@ -101,6 +129,13 @@ public final class SessionStore {
 
     private let client: Client
     private let tokens: any TokenStore
+    /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
+    /// session is discarded instead of replacing that session's user.
+    private var sessionGeneration = 0
+    /// Bumped by every explicit profile save: only the newest save's answer is applied.
+    private var profileWriteGeneration = 0
+    /// Explicit saves in flight right now; the automatic language backfill yields to them.
+    private var explicitWritesInFlight = 0
 
     public init(client: Client, tokens: any TokenStore) {
         self.client = client
@@ -293,7 +328,62 @@ public final class SessionStore {
         // Signed out while the request was out: do not bring the session back.
         guard tokens.tokens != nil else { return }
         state = .signedIn(
-            CurrentUser(id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified))
+            CurrentUser(
+                id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified,
+                tz: me.tz, locale: me.locale?.rawValue))
+        if let locale = me.locale?.rawValue, let language = ProfileLanguage(rawValue: locale) {
+            ProfileLanguage.apply(language)
+        } else {
+            // Accounts from before UL-451 have no saved language. Use the app's language once so
+            // letters and pushes follow what the user is reading.
+            await backfillProfileLocale(ProfileLanguage.current)
+        }
+    }
+
+    /// The one automatic profile write: backfills a missing locale with the app's language. Unlike
+    /// an explicit save it does not advance `profileWriteGeneration`, so it can neither overwrite
+    /// nor suppress a save the user typed; if one is in flight or starts meanwhile, the backfill's
+    /// answer is simply dropped.
+    private func backfillProfileLocale(_ language: ProfileLanguage) async {
+        let write = profileWriteGeneration
+        let session = sessionGeneration
+        guard let locale = Operations.UsersUpdateMe.Input.Body.JsonPayload.LocalePayload(rawValue: language.rawValue),
+            let answer = try? await client.usersUpdateMe(body: .json(.init(locale: locale))).ok.body.json,
+            tokens.tokens != nil, sessionGeneration == session,
+            profileWriteGeneration == write, explicitWritesInFlight == 0
+        else { return }
+        state = .signedIn(
+            CurrentUser(
+                id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
+                tz: answer.tz, locale: answer.locale?.rawValue))
+        ProfileLanguage.apply(language)
+    }
+
+    /// Saves the editable profile fields (UL-712). Every argument left nil keeps its server value;
+    /// a saved language also becomes this app's language.
+    @discardableResult
+    public func updateProfile(name: String? = nil, tz: String? = nil, locale: String? = nil) async -> AuthFailure? {
+        profileWriteGeneration += 1
+        explicitWritesInFlight += 1
+        defer { explicitWritesInFlight -= 1 }
+        let write = profileWriteGeneration
+        let session = sessionGeneration
+        return await perform {
+            let language = locale.flatMap(Operations.UsersUpdateMe.Input.Body.JsonPayload.LocalePayload.init(rawValue:))
+            let answer = try await self.client.usersUpdateMe(
+                body: .json(.init(locale: language, name: name, tz: tz))
+            ).ok.body.json
+            // Signed out, signed back in, or a newer save started while this one was out: this
+            // answer is stale and must neither change the shown user nor the app's language.
+            guard tokens.tokens != nil, sessionGeneration == session, profileWriteGeneration == write else { return }
+            state = .signedIn(
+                CurrentUser(
+                    id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
+                    tz: answer.tz, locale: answer.locale?.rawValue))
+            if let saved = answer.locale?.rawValue, let language = ProfileLanguage(rawValue: saved) {
+                ProfileLanguage.apply(language)
+            }
+        }
     }
 
     /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
@@ -302,18 +392,21 @@ public final class SessionStore {
         if let refreshToken = tokens.tokens?.refreshToken {
             _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
         }
+        sessionGeneration += 1
         tokens.save(nil)
         state = .signedOut
     }
 
     /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
     public func sessionEnded() {
+        sessionGeneration += 1
         state = .signedOut
     }
 
     private func startSession(accessToken: String, refreshToken: String?, next: String? = nil) async throws {
         // A native client always gets the refresh token in the body (X-Client, UL-492).
         guard let refreshToken else { throw APIError(status: 502, code: "app.refresh_token_missing") }
+        sessionGeneration += 1
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         destination = next.map { AppDestination(next: $0) }
