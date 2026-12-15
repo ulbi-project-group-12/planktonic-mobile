@@ -52,9 +52,10 @@ struct UnreadFeedTests {
     @Test func aVisibleMessageIsMarkedReadOnlyAfterThePause() async {
         let transport = unreadServer()
         let marked = Flag()
+        // No #expect in here: the callback fires from the feed's own task, possibly after the
+        // test body has finished — recording an issue from there is not safe. The body asserts.
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5)) { state in
-            #expect(state.lastReadSeq == 12)
-            Task { await marked.raise() }
+            if state.lastReadSeq == 12 { Task { await marked.raise() } }
         }
 
         feed.noteVisible(seq: 12)
