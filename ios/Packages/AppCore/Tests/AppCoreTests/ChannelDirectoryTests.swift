@@ -79,6 +79,22 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
     }
 
+    @Test func aReloadPublishesTheMergedCountsNotTheStaleSnapshot() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        // Live traffic after the list was read: five messages behind the pointer of the snapshot.
+        directory.applyMessage(channelID: channelID, seq: 5, own: false)
+        #expect(directory.projects[0].channels[0].unreadCount == 5)
+
+        // The reload's snapshot is the stale one the server captured earlier (lastReadSeq 0,
+        // unread 0): the rows must keep the merged count, not fall back to it.
+        await directory.load(workspace: "team")
+        #expect(directory.loadFailure == nil)
+        #expect(directory.projects[0].channels[0].unreadCount == 5)
+        #expect(directory.totalUnreadCount == 5)
+    }
+
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {
         let transport = workspaceServer()
         let directory = ChannelDirectory(client: client(transport, signedIn()))
