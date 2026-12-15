@@ -11,6 +11,16 @@
         }
       }
     },
+    "2–15 characters, as on the web.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2–15 символов, как в веб-версии."
+          }
+        }
+      }
+    },
     "A new letter is on its way.": {
       "localizations": {
         "ru": {
@@ -147,6 +157,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Выберите канал"
+          }
+        }
+      }
+    },
+    "Choose a valid IANA time zone.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите корректный часовой пояс IANA."
           }
         }
       }
@@ -321,12 +341,42 @@
         }
       }
     },
+    "Edit": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить"
+          }
+        }
+      }
+    },
+    "Edit profile": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Редактировать профиль"
+          }
+        }
+      }
+    },
     "Email": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Email"
+          }
+        }
+      }
+    },
+    "English": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "English"
           }
         }
       }
@@ -447,6 +497,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Язык"
+          }
+        }
+      }
+    },
+    "Letters, pushes and the interface use this language. The interface fully applies the next time the app opens.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Письма, push-уведомления и интерфейс используют этот язык. Интерфейс полностью переключится после следующего запуска приложения."
           }
         }
       }
@@ -712,6 +772,26 @@
         }
       }
     },
+    "Russian": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Русский"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить"
+          }
+        }
+      }
+    },
     "Search": {
       "localizations": {
         "ru": {
@@ -912,12 +992,32 @@
         }
       }
     },
+    "The app language follows your profile. Change it on the Profile screen.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Язык приложения следует языку профиля. Изменить его можно на экране профиля."
+          }
+        }
+      }
+    },
     "The email addresses of this GitHub account belong to more than one account here, so we can’t tell which one to sign in to. Sign in another way and link GitHub in the settings.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Адреса этого аккаунта GitHub принадлежат нескольким аккаунтам здесь, поэтому непонятно, в какой из них войти. Войдите другим способом и привяжите GitHub в настройках."
+          }
+        }
+      }
+    },
+    "The name cannot contain a null character.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Имя не может содержать нулевой символ."
           }
         }
       }
@@ -1172,6 +1272,16 @@
         }
       }
     },
+    "Time zone": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часовой пояс"
+          }
+        }
+      }
+    },
     "Too many attempts. Try again in %lld h.": {
       "localizations": {
         "ru": {
@@ -1282,12 +1392,42 @@
         }
       }
     },
+    "Use at least 2 characters.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте не меньше 2 символов."
+          }
+        }
+      }
+    },
+    "Use at most 15 characters.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте не больше 15 символов."
+          }
+        }
+      }
+    },
     "Use the authenticator code": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Ввести код из приложения"
+          }
+        }
+      }
+    },
+    "Used for dates, reminders and meeting times.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используется для дат, напоминаний и времени встреч."
           }
         }
       }

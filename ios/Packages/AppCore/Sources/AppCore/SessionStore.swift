@@ -9,12 +9,38 @@ public struct CurrentUser: Equatable, Sendable {
     public let email: String
     public let name: String
     public let emailVerified: Bool
+    /// IANA time zone id (`Europe/Berlin`); dates and reminder times use the server's value.
+    public let tz: String
+    /// The interface, letter and push language (`en` or `ru`); nil only on old accounts.
+    public let locale: String?
 
-    public init(id: String, email: String, name: String, emailVerified: Bool) {
+    public init(
+        id: String, email: String, name: String, emailVerified: Bool, tz: String = "UTC", locale: String? = nil
+    ) {
         self.id = id
         self.email = email
         self.name = name
         self.emailVerified = emailVerified
+        self.tz = tz
+        self.locale = locale
+    }
+}
+
+/// The two languages the product speaks, and the bridge to the app's own language setting.
+public enum ProfileLanguage: String, CaseIterable, Sendable {
+    case en
+    case ru
+
+    /// The language this app is using now, narrowed to what the api knows.
+    public static var current: ProfileLanguage {
+        Locale.preferredLanguages.first?.hasPrefix("ru") == true ? .ru : .en
+    }
+
+    /// iOS reads `AppleLanguages` for this app's localizations. Saving the profile language here
+    /// keeps the interface, letters and pushes on the same language; already visible screens can
+    /// need one more redraw or launch before every string follows it.
+    public static func apply(_ language: ProfileLanguage, defaults: UserDefaults = .standard) {
+        defaults.set([language.rawValue], forKey: "AppleLanguages")
     }
 }
 
@@ -293,7 +319,37 @@ public final class SessionStore {
         // Signed out while the request was out: do not bring the session back.
         guard tokens.tokens != nil else { return }
         state = .signedIn(
-            CurrentUser(id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified))
+            CurrentUser(
+                id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified,
+                tz: me.tz, locale: me.locale?.rawValue))
+        if let locale = me.locale?.rawValue, let language = ProfileLanguage(rawValue: locale) {
+            ProfileLanguage.apply(language)
+        } else {
+            // Accounts from before UL-451 have no saved language. Use the app's language once so
+            // letters and pushes follow what the user is reading.
+            _ = await updateProfile(locale: ProfileLanguage.current.rawValue)
+        }
+    }
+
+    /// Saves the editable profile fields (UL-712). Every argument left nil keeps its server value;
+    /// a saved language also becomes this app's language.
+    @discardableResult
+    public func updateProfile(name: String? = nil, tz: String? = nil, locale: String? = nil) async -> AuthFailure? {
+        await perform {
+            let language = locale.flatMap(Operations.UsersUpdateMe.Input.Body.JsonPayload.LocalePayload.init(rawValue:))
+            let answer = try await self.client.usersUpdateMe(
+                body: .json(.init(locale: language, name: name, tz: tz))
+            ).ok.body.json
+            // Signed out while the save was out: do not bring the session back.
+            guard tokens.tokens != nil else { return }
+            state = .signedIn(
+                CurrentUser(
+                    id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
+                    tz: answer.tz, locale: answer.locale?.rawValue))
+            if let saved = answer.locale?.rawValue, let language = ProfileLanguage(rawValue: saved) {
+                ProfileLanguage.apply(language)
+            }
+        }
     }
 
     /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
