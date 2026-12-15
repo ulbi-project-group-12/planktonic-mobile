@@ -189,4 +189,20 @@ struct ChannelDirectoryRaceTests {
         #expect(directory.loadedSlug == "team")
         #expect(directory.projects.first?.channels.count == 2)
     }
+
+    @Test func feedLookupUsesTheSameLowercasedKeyEverywhere() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        guard let feed = directory.feed(for: channelID.uppercased(), authorID: "u1") else {
+            Issue.record("the feed must open by the case-insensitive channel id")
+            return
+        }
+        #expect(feed.channelID == channelID)
+        #expect(directory.openFeed(channelID.uppercased()) === feed)
+        directory.forget(channels: [channelID.uppercased()])
+        #expect(directory.openFeed(channelID) == nil)
+        #expect(directory.unread(for: channelID) == nil)
+    }
+
 }

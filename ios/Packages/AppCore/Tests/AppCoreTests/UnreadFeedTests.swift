@@ -109,24 +109,23 @@ struct UnreadFeedTests {
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5),
             sleep: { _ in await gate.wait() })
         feed.noteVisible(seq: 11)
-        #expect(await eventually { await gate.pending == 1 })
         feed.noteVisible(seq: 12)
         #expect(await eventually { await gate.pending == 2 })
 
         // 11's pause ends while 12 is the highest visible row, so 11's own timer posts nothing.
-        // The timer task is MainActor-isolated and its post-pause path has no suspension before
-        // the visibility check, so one yield of the main actor lets it finish completely.
-        await gate.releaseFirst()
-        try? await Task.sleep(for: .milliseconds(1))
+        // Completing it through the feed itself is exact: no wall-clock scheduling race.
+        await feed.completeMarkWait(11)
         #expect(await transport.count(readPath) == 0)
 
         // 12 leaves before its own pause ends. The duty must pass to the new highest visible
-        // row rather than leaving 11 unread forever.
+        // row rather than leaving 11 unread forever; the replacement pause is a third sleeper.
         feed.noteHidden(seq: 12)
-        await gate.open()
+        #expect(await eventually { await gate.pending == 3 })
+        await feed.completeMarkWait(11)
         #expect(await eventually { await transport.count(readPath) == 1 })
         let request = await transport.sent.first { $0.path == readPath }
         #expect(request?.body.contains(#""seq":"11""#) == true)
+        await gate.open()
     }
 
     @Test func timeInTheBackgroundDoesNotCountTowardThePause() async {
@@ -140,6 +139,129 @@ struct UnreadFeedTests {
         // The row is still on screen when the app returns: its second starts again.
         feed.setReadingActive(true)
         #expect(await eventually { await transport.count(readPath) == 1 })
+    }
+
+
+    @Test func firstUnreadOpensInAWindowAroundItsSeq() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.hasPrefix(unreadMessagesPath + "?"), path.contains("aroundSeq=41") {
+                return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true))
+            }
+            if path.hasPrefix(unreadMessagesPath + "?afterSeq=66") {
+                return (200, unreadPage(67...116, hasMore: false))
+            }
+            if path == "/api/workspaces/team/channels/\(unreadChannel)/members" {
+                return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+            }
+            return (200, unreadPage(151...200, hasMore: true))
+        }
+        let unread = ChannelUnread(lastReadSeq: 40, unreadCount: 100)
+        let feed = unreadFeed(transport, unread: unread)
+
+        #expect(MessageFeed.firstUnreadTarget(unread) == 41)
+        await feed.beginVisit(unread: unread)
+        #expect(feed.firstUnreadSeq == 41)
+        #expect(feed.messages.first?.seq == 17)
+        #expect(feed.messages.last?.seq == 66)
+        #expect(feed.hasOlder)
+        #expect(feed.hasNewer)
+        let windowRequest = await transport.sent.first { $0.path.contains("aroundSeq=41") }
+        #expect(windowRequest?.path.contains("limit=50") == true)
+
+        await feed.loadNewer()
+        #expect(feed.messages.last?.seq == 116)
+        #expect(!feed.hasNewer)
+    }
+
+    @Test func unreadThatFitsTheNewestPageOpensAtTheLatest() async {
+        let transport = ScriptedTransport { path, _, _ in
+            path == unreadMessagesPath
+                ? (200, unreadPage(101...150, hasMore: true))
+                : (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let unread = ChannelUnread(lastReadSeq: 100, unreadCount: MessageFeed.livePageSize)
+        let feed = unreadFeed(transport, unread: unread)
+        #expect(MessageFeed.firstUnreadTarget(unread) == nil)
+        await feed.beginVisit(unread: unread)
+        #expect(feed.messages.last?.seq == 150)
+        #expect(await transport.sent.allSatisfy { !$0.path.contains("aroundSeq=") })
+    }
+
+    @Test func liveMessagesWaitBelowAHistoryWindowAndDoNotCountTwice() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=41") { return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let unread = ChannelUnread(lastReadSeq: 40, unreadCount: 100)
+        let feed = unreadFeed(transport, unread: unread)
+        await feed.beginVisit(unread: unread)
+
+        func arrival(_ seq: Int64) -> FeedMessage {
+            FeedMessage(
+                id: "id-\(seq)", clientMsgId: "key-\(seq)", seq: seq, authorId: unreadGrace, body: "live",
+                createdAt: .now, version: 1)
+        }
+        #expect(await feed.receive(arrival(70)))
+        #expect(feed.newBelowCount == 4) // 67, 68, 69 and 70 wait below the window.
+        #expect(await feed.receive(arrival(69)))
+        #expect(feed.newBelowCount == 4)
+        #expect(feed.messages.last?.seq == 66)
+    }
+
+    @Test func jumpToSeqUsesTheSameWindowMechanism() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=25") { return (200, unreadPage(1...50, hasMore: false, hasMoreAfter: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport)
+        let token = feed.jumpToken
+        #expect(await feed.jumpTo(seq: 25))
+        #expect(feed.jumpSeq == 25)
+        #expect(feed.jumpToken == token + 1)
+        #expect(feed.messages.contains { $0.seq == 25 })
+    }
+
+    @Test func anOwnSendFromAWindowReturnsToTheLiveEnd() async throws {
+        let transport = ScriptedTransport { path, _, body in
+            if path == unreadMessagesPath, !body.isEmpty {
+                return (201, unreadMessage(seq: 120, author: unreadAda))
+            }
+            if path.contains("aroundSeq=41") { return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true)) }
+            if path == unreadMessagesPath { return (200, unreadPage(71...120, hasMore: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 40, unreadCount: 100))
+        await feed.beginVisit(unread: ChannelUnread(lastReadSeq: 40, unreadCount: 100))
+        #expect(feed.hasNewer)
+
+        let key = try #require(feed.enqueue("back live"))
+        await feed.deliver(key)
+        #expect(!feed.hasNewer)
+        #expect(feed.newBelowCount == 0)
+        #expect(feed.messages.last?.seq == 120)
+        #expect(feed.outbox.isEmpty)
+    }
+
+    @Test func visibleRowsRetryAFailedReadAsAfterReconnect() async {
+        let attempts = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            if path == readPath {
+                await attempts.raise()
+                return await attempts.raised == 1
+                    ? (503, #"{"statusCode":503,"message":"Unavailable"}"#)
+                    : (200, readAnswer(12))
+            }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5), readPause: .milliseconds(5))
+        feed.noteVisible(seq: 12)
+        #expect(await eventually { await transport.count(readPath) == 1 })
+        #expect(feed.lastReadSeq == 10)
+
+        // The reconnect catch-up calls this for rows that stayed visible.
+        feed.retryVisibleReads()
+        #expect(await eventually { await transport.count(readPath) == 2 })
+        #expect(feed.lastReadSeq == 12)
     }
 
 }

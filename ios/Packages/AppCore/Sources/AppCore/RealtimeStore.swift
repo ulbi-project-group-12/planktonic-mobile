@@ -164,6 +164,9 @@ public final class RealtimeStore {
         running = false
         cancelCatchUpRetry()
         socketGeneration += 1
+        pendingMessagesFlush?.cancel()
+        pendingMessagesFlush = nil
+        pendingMessages = []
         let old = socket
         socket = nil
         refused = false
@@ -242,7 +245,8 @@ public final class RealtimeStore {
     }
 
     /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).
-    private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+    @ObservationIgnored private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+    @ObservationIgnored private var pendingMessagesFlush: Task<Void, Never>?
 
     private func flushPendingMessages(userID: String) {
         guard !pendingMessages.isEmpty else { return }
@@ -252,6 +256,25 @@ public final class RealtimeStore {
             directory.applyMessage(
                 channelID: pending.channelID, seq: pending.seq,
                 own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+        }
+    }
+
+
+    /// The own/foreign answer can arrive after the event that needs it. Poll only while such an
+    /// event is buffered: once the profile names the user, the buffer is applied without waiting
+    /// for another socket event.
+    private func schedulePendingMessagesFlush() {
+        guard pendingMessagesFlush == nil else { return }
+        pendingMessagesFlush = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let userID = self.currentUserID() {
+                    self.flushPendingMessages(userID: userID)
+                    self.pendingMessagesFlush = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
         }
     }
 
@@ -271,6 +294,7 @@ public final class RealtimeStore {
                 // whether the counter moves, so the event waits rather than guessing.
                 if pendingMessages.count < 500 {
                     pendingMessages.append((channelID: message.channelId, seq: seq, authorId: message.authorId))
+                    schedulePendingMessagesFlush()
                 }
             }
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {

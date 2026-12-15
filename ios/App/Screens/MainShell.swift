@@ -25,12 +25,6 @@ struct MainShell: View {
     /// tall, and keeps its tabs.
     private var columns: Bool { sizeClass == .regular && verticalSizeClass == .regular }
 
-    /// Sets the launcher badge to the workspace's unread total, serialized through [badge]: a
-    /// newer count can never be overwritten by a stale update that merely finished later.
-    private static func updateAppBadge(_ count: Int) async {
-        await AppBadgeUpdater.shared.set(count)
-    }
-
     var body: some View {
         // A real container, not a Group: the modifiers below must stay on this view, so a layout
         // switch neither reruns `.task` nor dismisses an open sheet.
@@ -79,7 +73,7 @@ struct MainShell: View {
             if old != nil, old != new { navigation.workspaceChanged() }
         }
         .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
-            Task { await Self.updateAppBadge(count) }
+            Task { await AppBadgeUpdater.shared.set(count) }
         }
         .sheet(isPresented: $showsCreate) {
             CreateWorkspaceSheet(workspaces: workspaces)
@@ -471,39 +465,4 @@ private struct MainShellPreview: View {
 
 #Preview("iPad", traits: .landscapeLeft) {
     MainShellPreview().environment(\.horizontalSizeClass, .regular)
-}
-
-/// One coalescing writer for the launcher badge: only the newest count is ever applied, however
-/// many updates race. The badge permission is asked once, on the first write; a refusal simply
-/// keeps the icon clean.
-private actor AppBadgeUpdater {
-    static let shared = AppBadgeUpdater()
-
-    private var latest: Int?
-    private var writing = false
-
-    func set(_ count: Int) {
-        latest = count
-        guard !writing else { return }
-        writing = true
-        Task { await self.writeLoop() }
-    }
-
-    private func writeLoop() async {
-        let center = UNUserNotificationCenter.current()
-        var settings = await center.notificationSettings()
-        if settings.authorizationStatus == .notDetermined {
-            _ = try? await center.requestAuthorization(options: [.badge])
-            settings = await center.notificationSettings()
-        }
-        while let count = latest {
-            latest = nil
-            if settings.authorizationStatus == .authorized {
-                try? await center.setBadgeCount(count)
-            }
-        }
-        writing = false
-        // A count that arrived between the last read and the flag reset starts a new loop.
-        if latest != nil { set(latest!) }
-    }
 }
