@@ -1,5 +1,6 @@
 import AppCore
 import SwiftUI
+import UserNotifications
 
 /// Picks the first screen: the update screen wins over everything once the api says this version is
 /// too old.
@@ -26,6 +27,8 @@ struct RootView: View {
                         workspaces.reset()
                         directory.reset()
                         Task { await realtime.reset() }
+                        // The shell that owned the badge observer is gone; the icon is cleared here.
+                        Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
                     }
             }
         }

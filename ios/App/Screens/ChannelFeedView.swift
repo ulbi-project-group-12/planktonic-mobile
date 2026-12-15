@@ -11,7 +11,7 @@ struct ChannelFeedView: View {
     var body: some View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
-                FeedContent(feed: feed, userID: user.id)
+                FeedContent(feed: feed, userID: user.id, unread: directory.unread(for: channelID))
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -26,7 +26,10 @@ struct ChannelFeedView: View {
 private struct FeedContent: View {
     let feed: MessageFeed
     let userID: String
+    /// The unread state of the moment the channel opens; the feed keeps its own copy afterwards.
+    let unread: ChannelUnread?
     @Environment(RealtimeStore.self) private var realtime
+    @Environment(\.scenePhase) private var scenePhase
     /// The message kept in place while an older page is put above it.
     @State private var anchor: String?
     /// The first page is laid out at the bottom: only then may the top row ask for older ones
@@ -52,6 +55,8 @@ private struct FeedContent: View {
                         message: message, author: author(of: message),
                         onRetry: { feed.retry(message.clientMsgId) },
                         onDiscard: { feed.discard(message.clientMsgId) })
+                    .onAppear { rowVisible(message) }
+                    .onDisappear { rowHidden(message) }
                 }
             }
             .scrollTargetLayout()
@@ -85,10 +90,21 @@ private struct FeedContent: View {
             }
         }
         .task {
-            await feed.loadLatest()
+            await feed.beginVisit(unread: unread)
             try? await Task.sleep(for: .milliseconds(400))
             settled = true
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            feed.setReadingActive(phase == .active)
+        }
+    }
+
+    private func rowVisible(_ message: FeedMessage) {
+        if let seq = message.seq { feed.noteVisible(seq: seq) }
+    }
+
+    private func rowHidden(_ message: FeedMessage) {
+        if let seq = message.seq { feed.noteHidden(seq: seq) }
     }
 
     private func author(of message: FeedMessage) -> String {

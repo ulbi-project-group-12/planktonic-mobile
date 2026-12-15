@@ -38,6 +38,11 @@ struct RealtimeMessage: Decodable, Sendable {
 
 private struct MessageEvent: Decodable { let message: RealtimeMessage }
 private struct ChannelsRemovedEvent: Decodable { let channelIds: [String] }
+private struct ReadUpdatedEvent: Decodable {
+    let channelId: String
+    let lastReadSeq: String
+    let mentionCount: Int?
+}
 private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
@@ -55,6 +60,7 @@ public final class RealtimeStore {
     public private(set) var refused = false
 
     private let directory: ChannelDirectory
+    @ObservationIgnored private let currentUserID: () -> String?
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -75,9 +81,11 @@ public final class RealtimeStore {
     public init(
         apiBaseURL: URL, directory: ChannelDirectory, connector: any WebSocketConnector = URLSessionWebSocketConnector(),
         timing: RealtimeSocket.Timing = .live,
+        currentUserID: @escaping () -> String? = { nil },
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
+        self.currentUserID = currentUserID
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -205,6 +213,8 @@ public final class RealtimeStore {
             for await done in group where !done { all = false }
             return all
         }
+        // Rows that stayed on screen through the reconnect retry a mark whose request failed.
+        for feed in directory.openFeeds { feed.retryVisibleReads() }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
         if complete {
@@ -231,13 +241,44 @@ public final class RealtimeStore {
         catchUpRetry = nil
     }
 
+    /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).
+    private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+
+    private func flushPendingMessages(userID: String) {
+        guard !pendingMessages.isEmpty else { return }
+        let buffered = pendingMessages
+        pendingMessages = []
+        for pending in buffered {
+            directory.applyMessage(
+                channelID: pending.channelID, seq: pending.seq,
+                own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+        }
+    }
+
     func handle(_ event: SocketEvent) async {
+        if let userID = currentUserID() { flushPendingMessages(userID: userID) }
         switch event.name {
         case "message:new":
-            guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
+            guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage,
+                let seq = feed.seq
+            else { return }
+            if let userID = currentUserID() {
+                directory.applyMessage(
+                    channelID: message.channelId, seq: seq,
+                    own: message.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+            } else {
+                // The profile refresh has not named the user yet: whose message it is decides
+                // whether the counter moves, so the event waits rather than guessing.
+                if pendingMessages.count < 500 {
+                    pendingMessages.append((channelID: message.channelId, seq: seq, authorId: message.authorId))
+                }
+            }
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {
                 scheduleCatchUpRetry(attempt: 1)
             }
+        case "read:updated":
+            guard let read = try? event.argument(ReadUpdatedEvent.self), let seq = Int64(read.lastReadSeq) else { return }
+            directory.applyRead(channelID: read.channelId, lastReadSeq: seq, mentionCount: read.mentionCount)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
             directory.openFeed(message.channelId)?.replace(feed)
