@@ -36,20 +36,47 @@ struct ChannelDirectoryTests {
         #expect(directory.projects.map(\.key) == ["BE", "MOB"])
         #expect(
             directory.projects[0].channels == [
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public),
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public, unreadCount: 0),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private, unreadCount: 0),
             ])
         #expect(directory.projects[1].channels.isEmpty)
         #expect(
             directory.conversations == [
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true),
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true, unreadCount: 0),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true, unreadCount: 0),
             ])
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000c2") == "ops")
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000e1") == "Grace, Linus")
         #expect(directory.title(for: "unknown") == nil)
-        // The server counts unread messages now (UL-229); the app does not show them yet (UL-504).
-        #expect(directory.projects[0].channels.allSatisfy { $0.unreadCount == nil })
+        #expect(directory.totalUnreadCount == 0)
+    }
+
+    @Test func liveUnreadCountersMoveForwardAndNeverBack() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 5)
+
+        // A message at 16 makes the gap 10...16 six long; a repeated older event changes nothing.
+        directory.applyMessage(channelID: channelID, seq: 16, own: false)
+        #expect(directory.unread(for: channelID)?.unreadCount == 6)
+        directory.applyMessage(channelID: channelID, seq: 14, own: false)
+        #expect(directory.unread(for: channelID)?.unreadCount == 6)
+        #expect(directory.projects[0].channels[0].unreadCount == 6)
+        #expect(directory.totalUnreadCount == 6)
+
+        // Reading 11...14 leaves 15 and 16. An older mark or event never moves the pointer back.
+        directory.applyRead(channelID: channelID, lastReadSeq: 14, unreadCount: 0)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 14)
+        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+        directory.applyRead(channelID: channelID, lastReadSeq: 12, unreadCount: 0)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 14)
+        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+
+        // The author's own message is read by definition.
+        directory.applyMessage(channelID: channelID, seq: 15, own: true)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 15)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
     }
 
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {

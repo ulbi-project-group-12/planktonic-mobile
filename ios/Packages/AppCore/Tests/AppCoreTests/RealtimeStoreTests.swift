@@ -74,6 +74,23 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
     SocketEvent(payload: #"["\#(name)",\#(argument)]"#)!
 }
 
+/// The same server, but with [channel] listed and unread up to 9 of 10.
+private func serverWithUnreadChannel() -> ScriptedTransport {
+    let base = server()
+    return ScriptedTransport { path, authorization, body in
+        switch path {
+        case "/api/workspaces/team/projects":
+            return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
+        case "/api/workspaces/team/projects/BE/channels":
+            return (200, #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":1,"mentionCount":0}]"#)
+        case "/api/workspaces/team/direct-messages", "/api/workspaces/team/group-conversations":
+            return (200, "[]")
+        default:
+            return await base.answer(path, authorization, body)
+        }
+    }
+}
+
 @MainActor
 struct RealtimeStoreTests {
     @Test func aNewMessageJoinsTheOpenFeed() async {
@@ -304,6 +321,37 @@ struct RealtimeStoreTests {
         #expect(store.state == .reconnecting)
         #expect(attempts.value == 1)
         await store.stop()
+    }
+
+    @Test func unreadCountersFollowReadAndMessageEvents() async {
+        let transport = serverWithUnreadChannel()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+
+        // Another device read message 10: the counter drops and an older event cannot bring it back.
+        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"10","mentionCount":0}"#))
+        #expect(directory.unread(for: channel)?.lastReadSeq == 10)
+        #expect(directory.unread(for: channel)?.unreadCount == 0)
+        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"8","mentionCount":0}"#))
+        #expect(directory.unread(for: channel)?.lastReadSeq == 10)
+
+        // Somebody else's message raises the count by the gap from the pointer, idempotently.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
+        #expect(directory.unread(for: channel)?.unreadCount == 1)
+        #expect(directory.projects[0].channels[0].unreadCount == 1)
+
+        // The author's own message is already read, as it is on the server.
+        let own = wireMessage(seq: 12).replacingOccurrences(of: grace, with: ada)
+        await store.handle(event("message:new", #"{"message":\#(own)}"#))
+        #expect(directory.unread(for: channel)?.lastReadSeq == 12)
+        #expect(directory.unread(for: channel)?.unreadCount == 0)
+        #expect(directory.totalUnreadCount == 0)
     }
 
     @Test func aRemovedChannelLosesItsFeed() async {

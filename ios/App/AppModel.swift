@@ -45,6 +45,7 @@ enum AppModel {
         // is renewed by an authenticated request, whose 401 refreshes through the middleware.
         let realtime = RealtimeStore(
             apiBaseURL: configuration.apiBaseURL, directory: directory,
+            currentUserID: { session.user?.id },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)

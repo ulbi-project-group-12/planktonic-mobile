@@ -1,5 +1,6 @@
 import AppCore
 import SwiftUI
+import UserNotifications
 
 /// Signed in (UL-535): the navigation shell every screen from UL-504 on stands in. A compact
 /// width (iPhone, or a narrow Split View window on iPad) gets tabs; a regular width gets three
@@ -23,6 +24,19 @@ struct MainShell: View {
     /// Three columns need room both ways: a large iPhone in landscape is regular wide but compact
     /// tall, and keeps its tabs.
     private var columns: Bool { sizeClass == .regular && verticalSizeClass == .regular }
+
+    /// Sets the launcher badge to the workspace's unread total. The badge permission is asked
+    /// once, the first time the shell sees the count; a refusal simply keeps the icon clean.
+    private static func updateAppBadge(_ count: Int) async {
+        let center = UNUserNotificationCenter.current()
+        var settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.badge])
+            settings = await center.notificationSettings()
+        }
+        guard settings.authorizationStatus == .authorized else { return }
+        try? await center.setBadgeCount(count)
+    }
 
     var body: some View {
         // A real container, not a Group: the modifiers below must stay on this view, so a layout
@@ -70,6 +84,9 @@ struct MainShell: View {
             navigation.canCompose = new != nil
             // Another workspace, not the first settling of the list at launch.
             if old != nil, old != new { navigation.workspaceChanged() }
+        }
+        .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
+            Task { await Self.updateAppBadge(count) }
         }
         .sheet(isPresented: $showsCreate) {
             CreateWorkspaceSheet(workspaces: workspaces)
