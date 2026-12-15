@@ -80,6 +80,8 @@ public final class ChannelDirectory {
     /// observed: a view asks for its feed while it draws.
     @ObservationIgnored private var conversationNames: [String: [String: String]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// Unread state by channel id, lowercased, from the loaded lists and the live events.
+    @ObservationIgnored private var unreadStates: [String: ChannelUnread] = [:]
     /// An answer for an older load (another workspace, or a sign-out since) is dropped.
     private var generation = 0
 
@@ -107,7 +109,8 @@ public final class ChannelDirectory {
             projects = []
             conversations = []
             feeds = [:]
-        conversationNames = [:]
+            conversationNames = [:]
+            unreadStates = [:]
             workspaceSlug = slug
             loadedSlug = nil
             loadFailure = nil
@@ -119,36 +122,48 @@ public final class ChannelDirectory {
             async let groups = client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
 
             let listed = try await projectList
-            let channels = try await withThrowingTaskGroup(of: (Int, [ChannelSummary]).self) { group in
+            let channels = try await withThrowingTaskGroup(of: (Int, [(ChannelSummary, ChannelUnread)]).self) { group in
                 for (index, project) in listed.enumerated() {
                     group.addTask {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
-                            return (index, answer.compactMap(Self.summary))
+                            return (index, answer.compactMap(Self.summaryWithUnread))
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
                             return (index, [])
                         }
                     }
                 }
-                var byIndex: [Int: [ChannelSummary]] = [:]
+                var byIndex: [Int: [(ChannelSummary, ChannelUnread)]] = [:]
                 for try await (index, summaries) in group { byIndex[index] = summaries }
                 return byIndex
             }
             let loadedProjects = listed.enumerated().map { index, project in
-                ProjectChannels(id: project.id, key: project.key, name: project.name, channels: channels[index] ?? [])
+                ProjectChannels(
+                    id: project.id, key: project.key, name: project.name,
+                    channels: (channels[index] ?? []).map(\.0))
+            }
+            var unread: [String: ChannelUnread] = [:]
+            for entries in channels.values {
+                for (channel, state) in entries { unread[channel.id.lowercased()] = state }
             }
             let (dms, groupList) = try await (directMessages, groups)
             let loadedConversations =
                 dms.map {
-                    Conversation(id: $0.channelId, people: [$0.peer.name], isGroup: false, active: $0.peer.active)
+                    Conversation(
+                        id: $0.channelId, people: [$0.peer.name], isGroup: false, active: $0.peer.active,
+                        unreadCount: $0.unreadCount)
                 }
                 + groupList.map { group in
                     Conversation(
                         id: group.channelId, people: group.participants.map(\.name), isGroup: true,
-                        active: group.participants.contains(where: \.active))
+                        active: group.participants.contains(where: \.active), unreadCount: group.unreadCount)
                 }
+            for dm in dms { unread[dm.channelId.lowercased()] = Self.unread(dm.lastReadSeq, dm.unreadCount, dm.mentionCount) }
+            for group in groupList {
+                unread[group.channelId.lowercased()] = Self.unread(group.lastReadSeq, group.unreadCount, group.mentionCount)
+            }
             // The members list serves project channels only: a conversation's feed takes its
             // people's names from here.
             var names: [String: [String: String]] = [:]
@@ -159,6 +174,12 @@ public final class ChannelDirectory {
             }
             guard started == generation else { return }
             conversationNames = names
+            // A list answer can have been read before a live event or a mark that already changed
+            // the local state. Keep the further pointer and the larger end of the two snapshots.
+            var merged: [String: ChannelUnread] = [:]
+            for (id, state) in unread { merged[id] = Self.mergedUnread(loaded: state, current: unreadStates[id]) }
+            unreadStates = merged
+            propagateReadStates()
             projects = loadedProjects
             conversations = loadedConversations
             loadedSlug = slug
@@ -176,7 +197,12 @@ public final class ChannelDirectory {
         if let feed = feeds[channelID] { return feed }
         let feed = MessageFeed(
             client: client, workspaceSlug: workspaceSlug, channelID: channelID, authorID: authorID,
-            conversationNames: conversationNames[channelID])
+            conversationNames: conversationNames[channelID], unread: unreadStates[channelID.lowercased()],
+            onRead: { [weak self] state in
+                self?.applyRead(
+                    channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
+                    mentionCount: state.mentionCount)
+            })
         feeds[channelID] = feed
         return feed
     }
@@ -187,9 +213,85 @@ public final class ChannelDirectory {
     /// The feed of [channelID] if it is open.
     public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID] }
 
+    /// The unread state of a listed channel; nil until the lists have brought it.
+    public func unread(for channelID: String) -> ChannelUnread? {
+        unreadStates[channelID.lowercased()]
+    }
+
+    /// Every unread badge of the workspace together, for the app icon badge.
+    public var totalUnreadCount: Int {
+        projects.reduce(0) { total, project in
+            total + project.channels.reduce(0) { $0 + ($1.unreadCount ?? 0) }
+        } + conversations.reduce(0) { $0 + ($1.unreadCount ?? 0) }
+    }
+
+    /// The channel was read up to [lastReadSeq]: this device's mark, or `read:updated` from
+    /// another one. Monotonic; a server count is a floor because a message can arrive after it was counted.
+    public func applyRead(
+        channelID: String, lastReadSeq: Int64, unreadCount serverUnread: Int? = nil,
+        mentionCount serverMentions: Int? = nil
+    ) {
+        let id = channelID.lowercased()
+        guard let state = unreadStates[id], lastReadSeq > state.lastReadSeq else { return }
+        let moved = max(0, state.unreadCount - Int(lastReadSeq - state.lastReadSeq))
+        let unread = max(serverUnread ?? 0, moved)
+        let mentions = min(serverMentions ?? state.mentionCount, unread)
+        let next = ChannelUnread(lastReadSeq: lastReadSeq, unreadCount: unread, mentionCount: mentions)
+        unreadStates[id] = next
+        updateListUnread(channelID: id, count: unread)
+        feeds[id]?.updateReadState(next)
+    }
+
+    /// A message arrived while its channel may be closed. Own messages are read by their author;
+    /// someone else's raise the counter to `seq − lastReadSeq` unless it already says more.
+    public func applyMessage(channelID: String, seq: Int64, own: Bool) {
+        if own {
+            applyRead(channelID: channelID, lastReadSeq: seq)
+            return
+        }
+        let id = channelID.lowercased()
+        guard let state = unreadStates[id], seq > state.lastReadSeq else { return }
+        let unread = max(state.unreadCount, Int(seq - state.lastReadSeq))
+        guard unread != state.unreadCount else { return }
+        let next = ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: unread, mentionCount: state.mentionCount)
+        unreadStates[id] = next
+        updateListUnread(channelID: id, count: unread)
+    }
+
+    private func updateListUnread(channelID id: String, count: Int) {
+        for projectIndex in projects.indices {
+            var channels = projects[projectIndex].channels
+            var changed = false
+            for index in channels.indices where channels[index].id.lowercased() == id {
+                let channel = channels[index]
+                channels[index] = ChannelSummary(
+                    id: channel.id, name: channel.name, access: channel.access, unreadCount: count)
+                changed = true
+            }
+            if changed {
+                let project = projects[projectIndex]
+                projects[projectIndex] = ProjectChannels(
+                    id: project.id, key: project.key, name: project.name, channels: channels)
+            }
+        }
+        for index in conversations.indices where conversations[index].id.lowercased() == id {
+            let conversation = conversations[index]
+            conversations[index] = Conversation(
+                id: conversation.id, people: conversation.people, isGroup: conversation.isGroup,
+                active: conversation.active, unreadCount: count)
+        }
+    }
+
+    private func propagateReadStates() {
+        for (id, state) in unreadStates { feeds[id]?.updateReadState(state) }
+    }
+
     /// Channels the user can no longer read (`channel:removed`): their feeds go.
     public func forget(channels: [String]) {
-        for id in channels { feeds[id] = nil }
+        for id in channels {
+            feeds[id] = nil
+            unreadStates[id.lowercased()] = nil
+        }
     }
 
     /// Signed out, or no workspace: nothing to list.
@@ -197,6 +299,7 @@ public final class ChannelDirectory {
         generation += 1
         feeds = [:]
         conversationNames = [:]
+        unreadStates = [:]
         projects = []
         conversations = []
         workspaceSlug = nil
@@ -211,14 +314,38 @@ public final class ChannelDirectory {
     }
 
     /// Open project channels; archived ones and conversation types (listed apart) are left out.
-    private nonisolated static func summary(
+    private nonisolated static func summaryWithUnread(
         _ channel: Operations.ChannelList.Output.Ok.Body.JsonPayloadPayload
-    ) -> ChannelSummary? {
+    ) -> (ChannelSummary, ChannelUnread)? {
         guard channel.archivedAt == nil else { return nil }
+        let summary: ChannelSummary
         switch channel._type {
-        case ._public: return ChannelSummary(id: channel.id, name: channel.name, access: .public)
-        case ._private: return ChannelSummary(id: channel.id, name: channel.name, access: .private)
+        case ._public:
+            summary = ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount)
+        case ._private:
+            summary = ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount)
         case .dm, .group: return nil
         }
+        return (summary, unread(channel.lastReadSeq, channel.unreadCount, channel.mentionCount))
+    }
+
+    private nonisolated static func unread(_ lastReadSeq: String, _ unreadCount: Int, _ mentionCount: Int) -> ChannelUnread {
+        ChannelUnread(lastReadSeq: Int64(lastReadSeq) ?? 0, unreadCount: unreadCount, mentionCount: mentionCount)
+    }
+
+    private nonisolated static func mergedUnread(loaded: ChannelUnread, current: ChannelUnread?) -> ChannelUnread {
+        guard let current else { return loaded }
+        guard current.lastReadSeq != loaded.lastReadSeq else {
+            return ChannelUnread(
+                lastReadSeq: loaded.lastReadSeq, unreadCount: max(loaded.unreadCount, current.unreadCount),
+                mentionCount: max(loaded.mentionCount, current.mentionCount))
+        }
+        guard current.lastReadSeq > loaded.lastReadSeq else { return loaded }
+        let end = max(
+            loaded.lastReadSeq + Int64(loaded.unreadCount),
+            current.lastReadSeq + Int64(current.unreadCount))
+        return ChannelUnread(
+            lastReadSeq: current.lastReadSeq, unreadCount: Int(max(0, end - current.lastReadSeq)),
+            mentionCount: max(loaded.mentionCount, current.mentionCount))
     }
 }

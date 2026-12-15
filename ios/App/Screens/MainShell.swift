@@ -1,5 +1,6 @@
 import AppCore
 import SwiftUI
+import UserNotifications
 
 /// Signed in (UL-535): the navigation shell every screen from UL-504 on stands in. A compact
 /// width (iPhone, or a narrow Split View window on iPad) gets tabs; a regular width gets three
@@ -70,6 +71,9 @@ struct MainShell: View {
             navigation.canCompose = new != nil
             // Another workspace, not the first settling of the list at launch.
             if old != nil, old != new { navigation.workspaceChanged() }
+        }
+        .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
+            Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
         }
         .sheet(isPresented: $showsCreate) {
             CreateWorkspaceSheet(workspaces: workspaces)

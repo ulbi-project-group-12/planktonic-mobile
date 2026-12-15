@@ -68,19 +68,33 @@ public final class MessageFeed {
     public private(set) var outbox: [FeedMessage] = []
     /// Older messages exist before the first one shown.
     public private(set) var hasOlder = false
+    /// The feed is a window in the middle of the history: newer messages exist after its last one.
+    public private(set) var hasNewer = false
     public private(set) var loadedOnce = false
     public private(set) var loadingOlder = false
+    public private(set) var loadingNewer = false
     /// The last attempt at an older page failed: the feed offers to try again.
     public private(set) var olderFailed = false
+    /// The last attempt at a newer page failed (window mode).
+    public private(set) var newerFailed = false
     public private(set) var loadFailure: WorkspaceFailure?
+    /// The first seq unread when this visit opened, frozen while reading moves the pointer.
+    public private(set) var firstUnreadSeq: Int64?
+    /// Where a shared jump-to-seq opened the feed; the view scrolls there when [jumpToken] changes.
+    public private(set) var jumpSeq: Int64?
+    public private(set) var jumpToken = 0
+    /// Live arrivals kept out of a middle-of-history window.
+    public private(set) var newBelowCount = 0
+    /// How far this device knows the channel is read; nil while the sidebar lists have not said.
+    public private(set) var lastReadSeq: Int64?
     /// Names by user id (the channel's members), for the author line.
     public private(set) var names: [String: String] = [:]
     /// What is typed in the composer, kept across a layout switch or a trip to another channel.
     public var draft = ""
 
     public let channelID: String
+    public let authorID: String
     private let workspaceSlug: String
-    private let authorID: String
     private let client: Client
     /// A DM or group: its people's names came with the conversation list, and the members
     /// endpoint (project channels only) is not asked.
@@ -92,10 +106,21 @@ public final class MessageFeed {
     /// before the change) cannot bring the old copy back. Applied when that id arrives.
     private var pendingChanges: [String: FeedMessage] = [:]
     private static let pendingChangesLimit = 500
+    /// Rows on screen, whether or not their unread state is known yet.
+    private var visibleSeqs: Set<Int64> = []
+    private var markTasks: [Int64: Task<Void, Never>] = [:]
+    private var readingActive = true
+    private var highestArrivalSeq: Int64?
+    private let readPause: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let onRead: @MainActor (ChannelUnread) -> Void
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
-        conversationNames: [String: String]? = nil
+        conversationNames: [String: String]? = nil, unread: ChannelUnread? = nil,
+        readPause: Duration = .seconds(1),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
     ) {
         self.client = client
         self.workspaceSlug = workspaceSlug
@@ -103,10 +128,186 @@ public final class MessageFeed {
         self.authorID = authorID
         isConversation = conversationNames != nil
         names = conversationNames ?? [:]
+        lastReadSeq = unread?.lastReadSeq
+        self.readPause = readPause
+        self.sleep = sleep
+        self.onRead = onRead
     }
 
     /// Everything to show, oldest first: the stored messages, then the outbox.
     public var timeline: [FeedMessage] { messages + outbox }
+
+    /// Messages on the newest page. Matches the web's rule for whether unread messages fit there.
+    public static let livePageSize = 50
+
+    /// Where the feed opens for unread messages that do not fit on the newest page (UL-233).
+    public static func firstUnreadTarget(_ unread: ChannelUnread?, livePageSize: Int = livePageSize) -> Int64? {
+        guard let unread, unread.unreadCount > livePageSize else { return nil }
+        return unread.lastReadSeq + 1
+    }
+
+    /// Starts a visit: freezes the «New» divider and opens around the first unread message when it
+    /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
+    @discardableResult
+    public func beginVisit(unread: ChannelUnread?) async -> Bool {
+        if let unread { updateReadState(unread) }
+        firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
+        if let unread, let target = Self.firstUnreadTarget(unread) {
+            return await jumpTo(seq: target)
+        }
+        return await loadLatest()
+    }
+
+    /// The shared jump-to-seq mechanism (UL-593): pins, saved messages, search and notifications
+    /// open the same history window around their target. A jump replaces the shown pages.
+    @discardableResult
+    public func jumpTo(seq: Int64) async -> Bool {
+        guard seq > 0, await loadAround(seq) else { return false }
+        jumpSeq = seq
+        jumpToken += 1
+        return true
+    }
+
+    /// Back to the live end from a history window.
+    @discardableResult
+    public func jumpToLatest() async -> Bool {
+        let fetched = await loadLatest()
+        if fetched {
+            hasNewer = false
+            newBelowCount = 0
+        }
+        return fetched
+    }
+
+    /// The page after the newest row of a middle-of-history window.
+    public func loadNewer() async {
+        guard hasNewer, !loadingNewer, let last = messages.last?.seq else { return }
+        loadingNewer = true
+        defer { loadingNewer = false }
+        let started = historyGeneration
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(afterSeq: String(last))
+            ).ok.body.json
+            guard started == historyGeneration else { return }
+            merge(page.messages.compactMap(Self.message))
+            hasNewer = page.hasMore
+            newerFailed = false
+            highestArrivalSeq = max(highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
+            if !hasNewer { newBelowCount = 0 }
+        } catch {
+            if !Self.isCancellation(error) { newerFailed = true }
+        }
+    }
+
+    private func loadAround(_ seq: Int64) async -> Bool {
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
+            ).ok.body.json
+            historyGeneration += 1
+            messages = []
+            merge(page.messages.compactMap(Self.message))
+            hasOlder = page.hasMore
+            hasNewer = page.hasMoreAfter ?? false
+            newerFailed = false
+            newBelowCount = 0
+            highestArrivalSeq = messages.last?.seq
+            loadedOnce = true
+            loadFailure = nil
+            if !isConversation, !namesRequested { await loadNames() }
+            return true
+        } catch {
+            if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            return Self.isCancellation(error)
+        }
+    }
+
+    /// The directory learned how far the channel is read. The pointer only moves forward.
+    public func updateReadState(_ state: ChannelUnread) {
+        if lastReadSeq == nil || state.lastReadSeq > (lastReadSeq ?? 0) {
+            lastReadSeq = state.lastReadSeq
+        }
+        guard let lastReadSeq else { return }
+        for seq in markTasks.keys where seq <= lastReadSeq {
+            markTasks[seq]?.cancel()
+            markTasks[seq] = nil
+        }
+        if readingActive {
+            for seq in visibleSeqs { scheduleMark(seq) }
+        }
+    }
+
+    /// A stored message entered the viewport. It is read only after staying there for a second
+    /// while the app is active (UL-231).
+    public func noteVisible(seq: Int64) {
+        // The pointer only moves forward, so a message at or below it can never become unread again.
+        guard lastReadSeq == nil || seq > (lastReadSeq ?? 0) else { return }
+        visibleSeqs.insert(seq)
+        scheduleMark(seq)
+    }
+
+    public func noteHidden(seq: Int64) {
+        visibleSeqs.remove(seq)
+        markTasks[seq]?.cancel()
+        markTasks[seq] = nil
+    }
+
+    /// The app's foreground state. Time in the background does not count toward the second.
+    public func setReadingActive(_ active: Bool) {
+        guard readingActive != active else { return }
+        readingActive = active
+        if active {
+            for seq in visibleSeqs { scheduleMark(seq) }
+        } else {
+            for task in markTasks.values { task.cancel() }
+            markTasks = [:]
+        }
+    }
+
+    private func scheduleMark(_ seq: Int64) {
+        guard readingActive, let lastReadSeq, seq > lastReadSeq, markTasks[seq] == nil else { return }
+        let sleep = sleep
+        let pause = readPause
+        markTasks[seq] = Task { [weak self] in
+            try? await sleep(pause)
+            guard let self, !Task.isCancelled else { return }
+            self.markTasks[seq] = nil
+            await self.markIfStillVisible(seq)
+        }
+    }
+
+    private func markIfStillVisible(_ seq: Int64) async {
+        // Only the highest visible row posts: reading it covers every visible row below it, so a
+        // screenful of new messages costs one request rather than one per row.
+        guard readingActive, visibleSeqs.contains(seq), visibleSeqs.max() == seq,
+            let lastReadSeq, seq > lastReadSeq
+        else { return }
+        do {
+            let answer = try await client.channelMarkRead(
+                path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
+            ).ok.body.json
+            guard let pointer = Int64(answer.lastReadSeq) else { return }
+            let state = ChannelUnread(
+                lastReadSeq: pointer, unreadCount: answer.unreadCount, mentionCount: answer.mentionCount)
+            updateReadState(state)
+            onRead(state)
+        } catch {
+            // A failed mark is not retried in a loop: the row entering the viewport again, a
+            // reconnect or a newer message will try again. The server keeps the older pointer.
+        }
+    }
+
+    /// Rows still visible after a reconnect try a failed mark again.
+    public func retryVisibleReads() {
+        guard readingActive else { return }
+        for seq in visibleSeqs { scheduleMark(seq) }
+    }
+
+    /// Clears the pill's count when the reader returns to the newest end.
+    public func clearNewBelow() {
+        newBelowCount = 0
+    }
 
     /// The newest page (on open, and again on return). Keeps older pages already loaded when the
     /// new page overlaps them. False when the page could not be fetched.
@@ -128,6 +329,10 @@ public final class MessageFeed {
                 if !loadedOnce || wasEmpty { hasOlder = page.hasMore }
             }
             loadedOnce = true
+            hasNewer = false
+            newerFailed = false
+            newBelowCount = 0
+            highestArrivalSeq = messages.last?.seq
             loadFailure = nil
             fetched = true
         } catch {
@@ -177,12 +382,24 @@ public final class MessageFeed {
             missedWhileLoading = true
             return true
         }
+        if hasNewer {
+            // A window is a snapshot: a live row is never appended across the gap below it. Its
+            // seq counts what waits below; repeated or out-of-order events do not count twice.
+            let countedThrough = highestArrivalSeq ?? messages.last?.seq ?? 0
+            if seq > countedThrough {
+                newBelowCount += Int(seq - countedThrough)
+                highestArrivalSeq = seq
+            }
+            return true
+        }
         if let end = catchUpEnd, seq > end + 1 {
             if await catchUp() { return true }
             merge([message])
+            highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
             return false
         }
         merge([message])
+        highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
         return true
     }
 
@@ -204,6 +421,8 @@ public final class MessageFeed {
     /// newest page replaces the feed. False when a request failed: the caller tries again.
     @discardableResult
     public func catchUp() async -> Bool {
+        // A history window is deliberately a snapshot; leaving it fetches the newest page.
+        if hasNewer { return true }
         guard loadedOnce, let end = catchUpEnd else {
             return await loadLatest()
         }
@@ -297,6 +516,18 @@ public final class MessageFeed {
             ).created.body.json
             outbox.removeAll { $0.clientMsgId == clientMsgId }
             guard let message = Self.message(stored), let seq = message.seq else { return }
+            if hasNewer {
+                // An own send belongs to the live end: writing leaves the history window. Keep the
+                // stored copy even if that fetch fails, rather than losing it with the outbox row.
+                historyGeneration += 1
+                messages = []
+                hasOlder = true
+                merge([message])
+                await loadLatest()
+                hasNewer = false
+                newBelowCount = 0
+                return
+            }
             let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
             merge([message])
             // Others wrote in between: fetch the newest page so no hole is left above the message.

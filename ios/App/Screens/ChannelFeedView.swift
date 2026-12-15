@@ -11,7 +11,7 @@ struct ChannelFeedView: View {
     var body: some View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
-                FeedContent(feed: feed, userID: user.id)
+                FeedContent(feed: feed, userID: user.id, unread: directory.unread(for: channelID))
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -26,74 +26,191 @@ struct ChannelFeedView: View {
 private struct FeedContent: View {
     let feed: MessageFeed
     let userID: String
+    /// The unread state of the moment the channel opens; the feed keeps its own copy afterwards.
+    let unread: ChannelUnread?
     @Environment(RealtimeStore.self) private var realtime
+    @Environment(\.scenePhase) private var scenePhase
     /// The message kept in place while an older page is put above it.
     @State private var anchor: String?
     /// The first page is laid out at the bottom: only then may the top row ask for older ones
     /// (a lazy stack lays out its top rows while it settles).
     @State private var settled = false
+    @State private var atBottom = true
+    @State private var unseenBelow = 0
+    @State private var newestSeenSeq: Int64?
     @FocusState private var composing: Bool
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if feed.hasOlder, settled {
-                    if feed.olderFailed {
-                        Button("Load earlier messages", systemImage: "arrow.clockwise") { loadOlder() }
-                            .frame(maxWidth: .infinity)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if feed.hasOlder, settled {
+                        if feed.olderFailed {
+                            Button("Load earlier messages", systemImage: "arrow.clockwise") { loadOlder() }
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { loadOlder() }
+                        }
+                    }
+                    ForEach(feed.timeline) { message in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if message.id == dividerMessageID {
+                                NewMessagesDivider()
+                            }
+                            MessageRow(
+                                message: message, author: author(of: message),
+                                onRetry: { feed.retry(message.clientMsgId) },
+                                onDiscard: { feed.discard(message.clientMsgId) })
+                        }
+                        .id(message.id)
+                        .onAppear { rowVisible(message) }
+                        .onDisappear { rowHidden(message) }
+                    }
+                    if feed.hasNewer, settled {
+                        if feed.newerFailed {
+                            Button("Load newer messages", systemImage: "arrow.clockwise") { Task { await feed.loadNewer() } }
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .onAppear { Task { await feed.loadNewer() } }
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            }
+            .scrollPosition(id: $anchor, anchor: .top)
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if !feed.loadedOnce {
+                    if feed.loadFailure != nil {
+                        VStack(spacing: 12) {
+                            FeedFailureText(failure: feed.loadFailure)
+                            Button("Try again") { Task { await feed.loadLatest() } }
+                        }
+                        .padding()
                     } else {
                         ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .onAppear { loadOlder() }
                     }
-                }
-                ForEach(feed.timeline) { message in
-                    MessageRow(
-                        message: message, author: author(of: message),
-                        onRetry: { feed.retry(message.clientMsgId) },
-                        onDiscard: { feed.discard(message.clientMsgId) })
+                } else if feed.timeline.isEmpty {
+                    ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 }
             }
-            .scrollTargetLayout()
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-        }
-        .scrollPosition(id: $anchor, anchor: .top)
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
-        .overlay {
-            if !feed.loadedOnce {
-                if feed.loadFailure != nil {
-                    VStack(spacing: 12) {
-                        FeedFailureText(failure: feed.loadFailure)
-                        Button("Try again") { Task { await feed.loadLatest() } }
+            .overlay(alignment: .bottom) {
+                if feed.hasNewer || unseenBelow > 0 || feed.newBelowCount > 0 {
+                    NewMessagesPill(count: max(unseenBelow, feed.newBelowCount), backOnly: unseenBelow == 0 && feed.newBelowCount == 0) {
+                        Task {
+                            if feed.hasNewer { await feed.jumpToLatest() }
+                            unseenBelow = 0
+                            feed.clearNewBelow()
+                            scrollToNewest(using: proxy)
+                        }
                     }
-                    .padding()
-                } else {
-                    ProgressView()
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-            } else if feed.timeline.isEmpty {
-                ContentUnavailableView("No messages yet", systemImage: "text.bubble")
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ConnectionBanner(state: realtime.state, refused: realtime.refused)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Composer(feed: feed, focused: $composing) { sentID in
+                    withAnimation { anchor = sentID }
+                }
+            }
+            .task {
+                await feed.beginVisit(unread: unread)
+                // Let the rows of an unread window lay out before bringing its first unread message
+                // to the middle; then older pages may start loading at the top.
+                try? await Task.sleep(for: .milliseconds(100))
+                scrollToJump(using: proxy)
+                try? await Task.sleep(for: .milliseconds(300))
+                settled = true
+            }
+            .onChange(of: feed.jumpToken) { _, _ in
+                scrollToJump(using: proxy)
+            }
+            .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
+                newestChanged(from: old, to: new, using: proxy)
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                feed.setReadingActive(phase == .active)
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            ConnectionBanner(state: realtime.state, refused: realtime.refused)
+    }
+
+    /// The row above which the frozen «New» divider stands. It is shown only once the boundary is
+    /// inside the loaded history, never above a page that merely starts later.
+    private var dividerMessageID: String? {
+        guard let boundary = feed.firstUnreadSeq else { return nil }
+        var olderLoaded = false
+        for message in feed.messages {
+            guard let seq = message.seq else { continue }
+            if seq >= boundary { return olderLoaded || !feed.hasOlder ? message.id : nil }
+            olderLoaded = true
         }
-        .safeAreaInset(edge: .bottom) {
-            Composer(feed: feed, focused: $composing) { sentID in
-                withAnimation { anchor = sentID }
-            }
-        }
-        .task {
-            await feed.loadLatest()
-            try? await Task.sleep(for: .milliseconds(400))
-            settled = true
-        }
+        return nil
     }
 
     private func author(of message: FeedMessage) -> String {
         if message.authorId == userID { return String(localized: "You") }
         return feed.names[message.authorId] ?? String(localized: "Member", comment: "The author of a message whose name is not known")
+    }
+
+    private func rowVisible(_ message: FeedMessage) {
+        if let seq = message.seq { feed.noteVisible(seq: seq) }
+        if message.id == feed.timeline.last?.id {
+            atBottom = true
+            unseenBelow = 0
+            feed.clearNewBelow()
+        }
+    }
+
+    private func rowHidden(_ message: FeedMessage) {
+        if let seq = message.seq { feed.noteHidden(seq: seq) }
+        if message.id == feed.timeline.last?.id { atBottom = false }
+    }
+
+    /// Counts arrivals while the reader is up in the history. Seqs are gapless, so the distance
+    /// between the last two newest seqs is exactly how many messages arrived.
+    private func newestChanged(from old: Int64?, to new: Int64?, using proxy: ScrollViewProxy) {
+        guard let new else { return }
+        guard let seen = newestSeenSeq else {
+            newestSeenSeq = new
+            return
+        }
+        guard new != seen else { return }
+        if new < seen {
+            // A jump or a reload replaced the shown history.
+            newestSeenSeq = new
+            unseenBelow = 0
+            return
+        }
+        let arrivals = Int(new - seen)
+        newestSeenSeq = new
+        if atBottom || feed.timeline.last?.authorId == userID {
+            unseenBelow = 0
+            scrollToNewest(using: proxy)
+        } else {
+            unseenBelow += arrivals
+        }
+    }
+
+    private func scrollToNewest(using proxy: ScrollViewProxy) {
+        guard let id = feed.timeline.last?.id else { return }
+        atBottom = true
+        withAnimation { proxy.scrollTo(id, anchor: .bottom) }
+    }
+
+    private func scrollToJump(using proxy: ScrollViewProxy) {
+        guard let seq = feed.jumpSeq else { return }
+        guard let target = feed.messages.first(where: { ($0.seq ?? 0) >= seq })?.id else { return }
+        withAnimation { proxy.scrollTo(target, anchor: .center) }
     }
 
     private func loadOlder() {
@@ -104,6 +221,49 @@ private struct FeedContent: View {
             // not if the reader has scrolled away meanwhile.
             if let first, anchor == nil || anchor == first { anchor = first }
         }
+    }
+}
+
+/// The frozen boundary above the messages that were unread when the channel opened.
+private struct NewMessagesDivider: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(.tint).frame(height: 1)
+            Text("New")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tint)
+            Rectangle().fill(.tint).frame(height: 1)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("New messages")
+    }
+}
+
+/// Floating way back down: with a count while new messages wait below, otherwise out of a window.
+private struct NewMessagesPill: View {
+    let count: Int
+    let backOnly: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down")
+                if backOnly {
+                    Text("Back to latest")
+                } else {
+                    Text("\(count) new")
+                }
+            }
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .shadow(radius: 3, y: 1)
+        .accessibilityHint("Returns to the newest messages")
     }
 }
 
