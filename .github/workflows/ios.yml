@@ -72,6 +72,16 @@ jobs:
       # UL-491: fails when the committed Swift client no longer matches openapi/openapi.json.
       - run: node scripts/gen-mobile.mjs --check --platform ios
       - run: make -C ios test
+      # TEMPORARY DIAGNOSIS (remove before merge): surface the crash report of the flaky
+      # signal-6 test-helper death that never reproduces locally.
+      - name: Dump test crash reports
+        if: failure()
+        run: |
+          ls -t "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | head -8 || true
+          for f in $(find "$HOME/Library/Logs/DiagnosticReports" -newermt '-10 minutes' -type f 2>/dev/null | head -3); do
+            echo "=== $f"
+            head -120 "$f"
+          done
       - run: make -C ios build
       # Staging and Release share the optimized settings: one Release build proves both compile.
       - run: make -C ios build CONFIGURATION=Release
