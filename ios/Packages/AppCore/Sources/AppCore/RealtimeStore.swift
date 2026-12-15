@@ -100,6 +100,7 @@ public final class RealtimeStore {
     /// Signed in and in the foreground.
     public func start() async {
         running = true
+        if !pendingMessages.isEmpty { schedulePendingMessagesFlush() }
         if socket == nil { socket = makeSocket(socketHooks()) }
         await socket?.start()
     }
@@ -128,6 +129,8 @@ public final class RealtimeStore {
     public func stop() async {
         running = false
         cancelCatchUpRetry()
+        pendingMessagesFlush?.cancel()
+        pendingMessagesFlush = nil
         await socket?.stop()
     }
 
@@ -275,7 +278,7 @@ public final class RealtimeStore {
                     self.pendingMessagesFlush = nil
                     return
                 }
-                try? await Task.sleep(for: self.running ? pause : .seconds(1))
+                try? await Task.sleep(for: pause)
                 if pause < .seconds(2) { pause *= 2 }
             }
         }

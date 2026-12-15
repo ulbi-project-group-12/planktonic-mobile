@@ -426,6 +426,7 @@ struct RealtimeStoreTests {
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
             currentUserID: { box.value }, token: { "a1" }, refreshToken: {})
 
+        await store.start()
         // The author's id is the signed-in user's, but the profile answer has not arrived yet.
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 10, author: ada))}"#))
         #expect(directory.unread(for: channel)?.lastReadSeq == 9)
