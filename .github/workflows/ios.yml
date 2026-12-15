@@ -71,24 +71,7 @@ jobs:
             swiftpm-${{ runner.os }}-
       # UL-491: fails when the committed Swift client no longer matches openapi/openapi.json.
       - run: node scripts/gen-mobile.mjs --check --platform ios
-      # TEMPORARY DIAGNOSIS (remove before merge): the flaky signal-6 death never reproduces
-      # locally (Xcode 27.2, testing library 2403) but hits often on this image (Xcode 26.6,
-      # library 1902). Looped: the rebuild is a no-op, so each round costs the tests alone.
-      - name: Run tests in a crash-hunting loop
-        run: |
-          for round in 1 2 3 4 5; do
-            echo "== round $round"
-            swift test --package-path ios/Packages/AppCore && swift test --package-path ios/Packages/APIClient || exit 1
-          done
-      - name: Dump test crash reports
-        if: failure()
-        run: |
-          sleep 20
-          ls -lt "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | head -10 || true
-          for f in $(find "$HOME/Library/Logs/DiagnosticReports" -newermt '-10 minutes' -type f -name '*.ips' 2>/dev/null | head -2); do
-            echo "=== $f"
-            cat "$f"
-          done
+      - run: make -C ios test
       - run: make -C ios build
       # Staging and Release share the optimized settings: one Release build proves both compile.
       - run: make -C ios build CONFIGURATION=Release

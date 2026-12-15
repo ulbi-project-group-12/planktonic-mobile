@@ -95,6 +95,35 @@ struct ChannelDirectoryTests {
         #expect(directory.totalUnreadCount == 5)
     }
 
+    @Test func aReloadAheadOfThePointerKeepsTheLiveUnreadTail() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        // The server's answer changes between loads: first the channel is fully read at 10,
+        // then another device reads 11 — while a live message at 12 lands between the two.
+        let read11 = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await read11.raised > 0 {
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
+
+        // The live tail: 11 and 12 unread here while the other device reads 11 alone.
+        directory.applyMessage(channelID: channelID, seq: 12, own: false)
+        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+
+        await read11.raise()
+        await directory.load(workspace: "team")
+        // The loaded pointer is ahead (11) but the live endpoint (12) survives the merge:
+        // exactly one message — 12 — is unread.
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 11)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
+        #expect(directory.projects[0].channels[0].unreadCount == 1)
+    }
+
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {
         let transport = workspaceServer()
         let directory = ChannelDirectory(client: client(transport, signedIn()))

@@ -343,7 +343,17 @@ public final class ChannelDirectory {
                 lastReadSeq: loaded.lastReadSeq, unreadCount: max(loaded.unreadCount, current.unreadCount),
                 mentionCount: max(loaded.mentionCount, current.mentionCount))
         }
-        guard current.lastReadSeq > loaded.lastReadSeq else { return loaded }
+        // Whichever pointer is ahead wins, but the unread tail is a contiguous end of messages:
+        // a live message that arrived while the page was in flight must survive the merge even
+        // when the loaded pointer moved past it, so the endpoint is the larger of the two.
+        guard current.lastReadSeq > loaded.lastReadSeq else {
+            let end = max(
+                loaded.lastReadSeq + Int64(loaded.unreadCount),
+                current.lastReadSeq + Int64(current.unreadCount))
+            return ChannelUnread(
+                lastReadSeq: loaded.lastReadSeq, unreadCount: Int(max(0, end - loaded.lastReadSeq)),
+                mentionCount: max(loaded.mentionCount, current.mentionCount))
+        }
         let end = max(
             loaded.lastReadSeq + Int64(loaded.unreadCount),
             current.lastReadSeq + Int64(current.unreadCount))
