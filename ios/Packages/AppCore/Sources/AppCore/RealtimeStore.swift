@@ -253,13 +253,19 @@ public final class RealtimeStore {
 
     private func flushPendingMessages(userID: String) {
         guard !pendingMessages.isEmpty else { return }
-        let buffered = pendingMessages
-        pendingMessages = []
-        for pending in buffered {
+        var waiting: [(channelID: String, seq: Int64, authorId: String)] = []
+        for pending in pendingMessages {
+            // A list snapshot can still be on its way. Without its unread state the event would
+            // be dropped, so keep it buffered until that channel exists.
+            guard directory.unread(for: pending.channelID) != nil else {
+                waiting.append(pending)
+                continue
+            }
             directory.applyMessage(
                 channelID: pending.channelID, seq: pending.seq,
                 own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
         }
+        pendingMessages = waiting
     }
 
 
@@ -275,11 +281,13 @@ public final class RealtimeStore {
                 guard let self, self.socketGeneration == generation else { return }
                 if let userID = self.currentUserID() {
                     self.flushPendingMessages(userID: userID)
-                    self.pendingMessagesFlush = nil
-                    return
+                    if self.pendingMessages.isEmpty {
+                        self.pendingMessagesFlush = nil
+                        return
+                    }
                 }
                 try? await Task.sleep(for: pause)
-                if pause < .seconds(2) { pause *= 2 }
+                pause = min(pause * 2, .seconds(2))
             }
         }
     }

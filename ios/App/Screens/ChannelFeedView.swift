@@ -156,7 +156,8 @@ private struct FeedContent: View {
         var olderLoaded = false
         for message in feed.messages {
             guard let seq = message.seq else { continue }
-            if seq >= boundary { return olderLoaded || !feed.hasOlder ? message.id : nil }
+            if seq == boundary { return message.id }
+            if seq > boundary { return olderLoaded || !feed.hasOlder ? message.id : nil }
             olderLoaded = true
         }
         return nil

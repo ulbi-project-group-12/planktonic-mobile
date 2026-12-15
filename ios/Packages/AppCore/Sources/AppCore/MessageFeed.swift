@@ -112,6 +112,7 @@ public final class MessageFeed {
     private var readingActive = true
     private var highestArrivalSeq: Int64?
     private var missedArrivalSeq: Int64?
+    private var windowLoadInProgress = false
     private var openTarget: Int64?
     private let readPause: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -189,6 +190,7 @@ public final class MessageFeed {
         if fetched {
             hasNewer = false
             newBelowCount = 0
+            jumpSeq = nil
         }
         return fetched
     }
@@ -223,11 +225,18 @@ public final class MessageFeed {
     }
 
     private func loadAround(_ seq: Int64) async -> Bool {
+        historyGeneration += 1
+        let started = historyGeneration
+        windowLoadInProgress = true
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
             ).ok.body.json
-            historyGeneration += 1
+            guard started == historyGeneration else {
+                windowLoadInProgress = false
+                return false
+            }
+            windowLoadInProgress = false
             messages = []
             merge(page.messages.compactMap(Self.message))
             hasOlder = page.hasMore
@@ -244,9 +253,10 @@ public final class MessageFeed {
             missedWhileLoading = false
             loadedOnce = true
             loadFailure = nil
-            if !isConversation, !namesRequested { await loadNames() }
+            if !isConversation, !namesRequested { Task { await loadNames() } }
             return true
         } catch {
+            windowLoadInProgress = false
             if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
             return false
         }
@@ -354,6 +364,7 @@ public final class MessageFeed {
     @discardableResult
     public func loadLatest() async -> Bool {
         var fetched = false
+        historyGeneration += 1
         let started = historyGeneration
         do {
             let page = try await client.messagesList(path: .init(channelId: channelID)).ok.body.json
@@ -436,6 +447,7 @@ public final class MessageFeed {
             missedArrivalSeq = max(missedArrivalSeq ?? 0, seq)
             return true
         }
+        if windowLoadInProgress { missedArrivalSeq = max(missedArrivalSeq ?? 0, seq) }
         if hasNewer {
             // A window is a snapshot: a live row is never appended across the gap below it. Its
             // seq counts what waits below; repeated or out-of-order events do not count twice.
@@ -577,7 +589,7 @@ public final class MessageFeed {
                 messages = []
                 hasOlder = true
                 merge([message])
-                await loadLatest()
+                if await loadLatest() { jumpSeq = nil }
                 hasNewer = false
                 newBelowCount = 0
                 return
