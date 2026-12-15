@@ -38,6 +38,8 @@ private struct FeedContent: View {
     @State private var atBottom = true
     @State private var unseenBelow = 0
     @State private var newestSeenSeq: Int64?
+    /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
+    @State private var openFailed = false
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -91,7 +93,7 @@ private struct FeedContent: View {
                     if feed.loadFailure != nil {
                         VStack(spacing: 12) {
                             FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { Task { await feed.retryOpen() } }
+                            Button("Try again") { retryOpen() }
                         }
                         .padding()
                     } else {
@@ -121,7 +123,25 @@ private struct FeedContent: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                ConnectionBanner(state: realtime.state, refused: realtime.refused)
+                VStack(spacing: 0) {
+                    ConnectionBanner(state: realtime.state, refused: realtime.refused)
+                    // Cached rows stay visible when the window or the newest page this visit
+                    // opened with could not be fetched; the retry aims at the same destination,
+                    // and its jump token positions the feed once it succeeds.
+                    if openFailed, feed.loadedOnce, feed.loadFailure != nil {
+                        HStack(spacing: 10) {
+                            FeedFailureText(failure: feed.loadFailure)
+                            Button("Try again") { retryOpen() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity)
+                        .background(.bar)
+                    }
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 Composer(feed: feed, focused: $composing) { sentID in
@@ -130,6 +150,9 @@ private struct FeedContent: View {
             }
             .task {
                 await feed.beginVisit(unread: unread)
+                // A feed with cached rows reports its opening failure through the banner instead
+                // of the first-load overlay; the retry there re-aims at the same destination.
+                openFailed = feed.loadFailure != nil
                 // Let the rows of an unread window lay out before bringing its first unread message
                 // to the middle; then older pages may start loading at the top.
                 try? await Task.sleep(for: .milliseconds(100))
@@ -219,6 +242,14 @@ private struct FeedContent: View {
         guard let seq = feed.jumpSeq else { return }
         guard let target = feed.messages.first(where: { ($0.seq ?? 0) >= seq })?.id else { return }
         withAnimation { proxy.scrollTo(target, anchor: .center) }
+    }
+
+    /// Retries the destination this visit chose and re-reads its outcome for the banner.
+    private func retryOpen() {
+        Task {
+            await feed.retryOpen()
+            openFailed = feed.loadFailure != nil
+        }
     }
 
     /// A forward page is history the reader asked for, not a fresh arrival. Once it reaches the

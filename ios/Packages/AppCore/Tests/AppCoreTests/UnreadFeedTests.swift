@@ -61,6 +61,13 @@ private actor SleepGate {
     }
 }
 
+/// Starts closed: requests pass until the test arms it, then they wait on the gate.
+private actor Switch {
+    private var on = false
+    var isOn: Bool { on }
+    func turnOn() { on = true }
+}
+
 private func unreadServer() -> ScriptedTransport {
     ScriptedTransport { path, _, _ in
         switch path {
@@ -262,6 +269,97 @@ struct UnreadFeedTests {
         feed.retryVisibleReads()
         #expect(await eventually { await transport.count(readPath) == 2 })
         #expect(await eventually { await MainActor.run { feed.lastReadSeq == 12 } })
+    }
+
+
+    /// A window-window race: the stale answer of the first jump must not switch off the second
+    /// jump's arrival capture while that request is still on its way (UL-763).
+    @Test func aStaleWindowAnswerKeepsTheNewerWindowLoadCapturing() async {
+        let gateA = SleepGate()
+        let gateB = SleepGate()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=30") {
+                await gateA.wait()
+                return (200, unreadPage(6...55, hasMore: true, hasMoreAfter: true))
+            }
+            if path.contains("aroundSeq=40") {
+                await gateB.wait()
+                return (200, unreadPage(16...65, hasMore: true, hasMoreAfter: true))
+            }
+            if path == unreadMessagesPath { return (200, unreadPage(151...200, hasMore: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport)
+        await feed.beginVisit(unread: nil)
+        #expect(feed.messages.last?.seq == 200)
+
+        let first = Task { await feed.jumpTo(seq: 30) }
+        #expect(await eventually { await transport.sent.contains { $0.path.contains("aroundSeq=30") } })
+        let second = Task { await feed.jumpTo(seq: 40) }
+        #expect(await eventually { await transport.sent.contains { $0.path.contains("aroundSeq=40") } })
+
+        // The first jump's answer arrives second-hand late: it is stale and loses, but the
+        // window load still in flight must keep counting what arrives now.
+        await gateA.open()
+        #expect(await first.value == false)
+        _ = await feed.receive(
+            FeedMessage(
+                id: "id-201", clientMsgId: "key-201", seq: 201, authorId: unreadGrace, body: "live",
+                createdAt: .now, version: 1))
+
+        await gateB.open()
+        #expect(await second.value == true)
+        #expect(feed.messages.last?.seq == 65)
+        #expect(feed.hasNewer)
+        #expect(feed.newBelowCount == 201 - 65)
+    }
+
+    /// A return to the live end whose reconciliation is still in flight when a jump wins the
+    /// navigation must not clear the jump's target and forward controls (UL-763).
+    @Test func aSupersededReturnToLatestKeepsTheWindowItLostTo() async {
+        let gateLatest = SleepGate()
+        let gateNewer = SleepGate()
+        let arm = Switch()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=41") { return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true)) }
+            if path.contains("aroundSeq=30") { return (200, unreadPage(6...55, hasMore: true, hasMoreAfter: true)) }
+            if path.hasPrefix(unreadMessagesPath + "?afterSeq=200") {
+                await gateNewer.wait()
+                return (200, unreadPage(201...201, hasMore: false))
+            }
+            if path == unreadMessagesPath {
+                // The first page opens the feed; once armed, the return journey's page is held.
+                if await arm.isOn { await gateLatest.wait() }
+                return (200, unreadPage(151...200, hasMore: true))
+            }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport)
+        await feed.beginVisit(unread: nil)
+        #expect(feed.messages.last?.seq == 200)
+        #expect(await feed.jumpTo(seq: 41))
+        #expect(feed.hasNewer)
+
+        // The return journey starts; while its page is held, a live message arrives below.
+        await arm.turnOn()
+        let returning = Task { await feed.jumpToLatest() }
+        #expect(await eventually { await transport.count(unreadMessagesPath) >= 2 })
+        _ = await feed.receive(
+            FeedMessage(
+                id: "id-201", clientMsgId: "key-201", seq: 201, authorId: unreadGrace, body: "live",
+                createdAt: .now, version: 1))
+        await gateLatest.open()
+        // The page commits without 201, so the return fetches it; that fetch is held back too.
+        #expect(await eventually { await transport.sent.contains { $0.path.contains("afterSeq=200") } })
+
+        // A jump to another window wins the navigation before the reconciliation answers.
+        #expect(await feed.jumpTo(seq: 30))
+        #expect(feed.jumpSeq == 30)
+        await gateNewer.open()
+        #expect(await returning.value == false)
+        #expect(feed.jumpSeq == 30)
+        #expect(feed.messages.last?.seq == 55)
+        #expect(feed.hasNewer)
     }
 
 }

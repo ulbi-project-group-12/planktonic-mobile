@@ -232,10 +232,9 @@ public final class MessageFeed {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
             ).ok.body.json
-            guard started == historyGeneration else {
-                windowLoadInProgress = false
-                return false
-            }
+            // A newer navigation owns the flag now: this stale answer must not clear it, or the
+            // request still in flight loses its arrival capture.
+            guard started == historyGeneration else { return false }
             windowLoadInProgress = false
             messages = []
             merge(page.messages.compactMap(Self.message))
@@ -256,7 +255,9 @@ public final class MessageFeed {
             if !isConversation, !namesRequested { Task { await loadNames() } }
             return true
         } catch {
-            windowLoadInProgress = false
+            // Only the request that still owns the navigation clears the flag; a newer window
+            // load in flight keeps capturing what arrives while it is on its way.
+            if started == historyGeneration { windowLoadInProgress = false }
             if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
             return false
         }
@@ -365,16 +366,23 @@ public final class MessageFeed {
     public func loadLatest() async -> Bool {
         var fetched = false
         historyGeneration += 1
-        let started = historyGeneration
+        // This load owns the navigation while the generation stays at its own increment. The
+        // gap branch advances it once more for itself; anyone else's advance means the rows and
+        // the window state now belong to a newer navigation, however this page turned out.
+        var ownership = historyGeneration
         do {
             let page = try await client.messagesList(path: .init(channelId: channelID)).ok.body.json
             // A window requested after this page must not be replaced by the older answer.
-            guard started == historyGeneration else { return false }
+            guard ownership == historyGeneration else { return false }
+            // No window load in flight can still commit over this page, so none may keep the
+            // arrival capture switched on either.
+            windowLoadInProgress = false
             let arrivalBeforeCommit = highestArrivalSeq
             let latest = page.messages.compactMap(Self.message)
             if let oldestNew = latest.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
                 // A gap: what was shown is no longer contiguous with the newest page.
                 historyGeneration += 1
+                ownership = historyGeneration
                 messages = []
                 merge(latest)
                 hasOlder = page.hasMore
@@ -388,6 +396,9 @@ public final class MessageFeed {
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
+            // What arrived before this commit is either in the page or reconciled below: a
+            // capture left over from an abandoned window load must not leak into the next one.
+            missedArrivalSeq = nil
             if let arrival = arrivalBeforeCommit, let end = messages.last?.seq, arrival > end {
                 // A live event arrived while this page was in flight. Fetch it now instead of
                 // hiding it until another event or reconnect.
@@ -411,7 +422,10 @@ public final class MessageFeed {
                 fetched = false
             }
         }
-        return fetched
+        // True only while this load still owns the outcome: the awaits above give a newer
+        // navigation (a jump, or this feed's own catch-up chain) the chance to supersede it,
+        // and the caller clears window state only for the navigation that is still in charge.
+        return fetched && ownership == historyGeneration
     }
 
     /// A `message:new` arrived before the first page: caught up once that page is in.
@@ -589,9 +603,13 @@ public final class MessageFeed {
                 messages = []
                 hasOlder = true
                 merge([message])
-                if await loadLatest() { jumpSeq = nil }
-                hasNewer = false
-                newBelowCount = 0
+                // The window state is cleared only when this return to the live end still owns
+                // the navigation: a jump that superseded it keeps its target and its controls.
+                if await loadLatest() {
+                    jumpSeq = nil
+                    hasNewer = false
+                    newBelowCount = 0
+                }
                 return
             }
             let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true

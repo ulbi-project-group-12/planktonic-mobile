@@ -323,6 +323,10 @@ public final class RealtimeStore {
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.forget(channels: removed.channelIds)
+            // Events buffered for a removed channel can never be applied: keeping them would
+            // only hold the flush task polling. Ones whose list is still loading stay buffered.
+            let gone = Set(removed.channelIds.map { $0.lowercased() })
+            pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
             await reloadLists()
         case "direct-messages:changed", "channel:updated", "channel:changed":
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug

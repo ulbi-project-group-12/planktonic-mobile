@@ -440,4 +440,32 @@ struct RealtimeStoreTests {
         await store.reset()
     }
 
+
+    @Test func aRemovedChannelDropsItsBufferedEvents() async {
+        final class UserBox: @unchecked Sendable {
+            var value: String?
+        }
+        let box = UserBox()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens))
+        await directory.load(workspace: "team")
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { box.value }, token: { "a1" }, refreshToken: {})
+        await store.start()
+
+        // The profile has not named the user yet, so this foreign message waits in the buffer.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 10))}"#))
+        // The channel goes away before the answer; the list reload brings its state back fresh.
+        await store.handle(event("channel:removed", #"{"channelIds":["\#(channel)"]}"#))
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+
+        // The user is named now. The removed channel's event was dropped rather than applied to
+        // its reloaded state; the first flush passes twice before the assertion.
+        box.value = ada
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+        await store.reset()
+    }
+
 }
