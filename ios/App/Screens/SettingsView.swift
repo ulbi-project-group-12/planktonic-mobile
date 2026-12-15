@@ -1,11 +1,16 @@
 import AppCore
 import SwiftUI
+import UIKit
 
 /// Theme, language and what this build is.
 struct SettingsView: View {
     let configuration: AppConfiguration
     @AppStorage(Appearance.storageKey) private var appearance: Appearance = .system
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    /// Signed-in users change the language in their profile; signed-out users (the sign-in
+    /// screen's sheet) cannot reach it, so they keep iOS's per-app language setting.
+    var signedIn = true
 
     var body: some View {
         NavigationStack {
@@ -19,8 +24,22 @@ struct SettingsView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
-                Section("Language") {
-                    Text("The app language follows your profile. Change it on the Profile screen.")
+                Section {
+                    if signedIn {
+                        Text("The app language follows your profile. Change it on the Profile screen.")
+                    } else {
+                        Button("Change language") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                openURL(url)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Language")
+                } footer: {
+                    if !signedIn {
+                        Text("The app follows the language of your device. You can pick another one for this app in Settings.")
+                    }
                 }
                 Section("About") {
                     LabeledContent("Version", value: Self.versionText)

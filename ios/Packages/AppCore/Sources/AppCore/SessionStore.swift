@@ -33,7 +33,9 @@ public enum ProfileLanguage: String, CaseIterable, Sendable {
 
     /// The language this app is using now, narrowed to what the api knows.
     public static var current: ProfileLanguage {
-        Locale.preferredLanguages.first?.hasPrefix("ru") == true ? .ru : .en
+        // The app's own localization, not the user's language list: with preferred languages
+        // `[fr, ru, en]` the en/ru app runs Russian, and the backfill must match what is shown.
+        Bundle.main.preferredLocalizations.first == "ru" ? .ru : .en
     }
 
     /// iOS reads `AppleLanguages` for this app's localizations. Saving the profile language here
@@ -127,6 +129,12 @@ public final class SessionStore {
 
     private let client: Client
     private let tokens: any TokenStore
+    /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
+    /// session is discarded instead of replacing that session's user.
+    private var sessionGeneration = 0
+    /// Bumped by every profile save: only the newest save's answer is applied, so an automatic
+    /// language backfill cannot undo a later explicit save.
+    private var profileWriteGeneration = 0
 
     public init(client: Client, tokens: any TokenStore) {
         self.client = client
@@ -335,13 +343,17 @@ public final class SessionStore {
     /// a saved language also becomes this app's language.
     @discardableResult
     public func updateProfile(name: String? = nil, tz: String? = nil, locale: String? = nil) async -> AuthFailure? {
-        await perform {
+        profileWriteGeneration += 1
+        let write = profileWriteGeneration
+        let session = sessionGeneration
+        return await perform {
             let language = locale.flatMap(Operations.UsersUpdateMe.Input.Body.JsonPayload.LocalePayload.init(rawValue:))
             let answer = try await self.client.usersUpdateMe(
                 body: .json(.init(locale: language, name: name, tz: tz))
             ).ok.body.json
-            // Signed out while the save was out: do not bring the session back.
-            guard tokens.tokens != nil else { return }
+            // Signed out, signed back in, or a newer save started while this one was out: this
+            // answer is stale and must neither change the shown user nor the app's language.
+            guard tokens.tokens != nil, sessionGeneration == session, profileWriteGeneration == write else { return }
             state = .signedIn(
                 CurrentUser(
                     id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
@@ -358,18 +370,21 @@ public final class SessionStore {
         if let refreshToken = tokens.tokens?.refreshToken {
             _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
         }
+        sessionGeneration += 1
         tokens.save(nil)
         state = .signedOut
     }
 
     /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
     public func sessionEnded() {
+        sessionGeneration += 1
         state = .signedOut
     }
 
     private func startSession(accessToken: String, refreshToken: String?, next: String? = nil) async throws {
         // A native client always gets the refresh token in the body (X-Client, UL-492).
         guard let refreshToken else { throw APIError(status: 502, code: "app.refresh_token_missing") }
+        sessionGeneration += 1
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         destination = next.map { AppDestination(next: $0) }

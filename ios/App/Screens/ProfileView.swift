@@ -20,7 +20,7 @@ struct ProfileView: View {
                             Text(verbatim: user.name).font(.title2.bold())
                             Text(verbatim: user.email).foregroundStyle(.secondary)
                             Text(verbatim: user.tz).font(.callout).foregroundStyle(.secondary)
-                            Text(user.locale == "ru" ? "Russian" : "English")
+                            Text((user.locale ?? ProfileLanguage.current.rawValue) == "ru" ? "Russian" : "English")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -100,6 +100,7 @@ private struct EditProfileView: View {
                     TextField("Name", text: $name)
                         .textContentType(.name)
                         .autocorrectionDisabled()
+                        .disabled(busy)
                     if let nameProblem {
                         Text(nameProblem).font(.callout).foregroundStyle(.red)
                     }
@@ -113,6 +114,7 @@ private struct EditProfileView: View {
                         }
                     }
                     .pickerStyle(.navigationLink)
+                    .disabled(busy)
                 } footer: {
                     Text("Used for dates, reminders and meeting times.")
                 }
@@ -123,6 +125,7 @@ private struct EditProfileView: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                    .disabled(busy)
                 } header: {
                     Text("Language")
                 } footer: {
@@ -134,9 +137,11 @@ private struct EditProfileView: View {
             }
             .navigationTitle("Edit profile")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }

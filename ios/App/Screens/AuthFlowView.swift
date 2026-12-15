@@ -112,7 +112,7 @@ struct AuthFlowView: View {
                 }
             }
             .sheet(isPresented: $showsSettings) {
-                SettingsView(configuration: configuration)
+                SettingsView(configuration: configuration, signedIn: false)
             }
         }
     }
@@ -569,8 +569,8 @@ struct FailureText: View {
         case "auth.password_compromised": return "This password appeared in a data breach. Choose another one."
         case "auth.passwords_mismatch": return "The passwords do not match."
         case "auth.email_verification_invalid": return "This link is invalid or has expired. Send a new letter."
-        case "too_small": return "Use at least 2 characters."
-        case "too_big": return "Use at most 15 characters."
+        case "validation.too_small": return "Use at least 2 characters."
+        case "validation.too_big": return "Use at most 15 characters."
         case "validation.null_character": return "The name cannot contain a null character."
         case "user.time_zone_invalid": return "Choose a valid IANA time zone."
         default: return "Check the fields and try again."
