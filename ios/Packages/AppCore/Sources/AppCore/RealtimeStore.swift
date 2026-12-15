@@ -265,15 +265,18 @@ public final class RealtimeStore {
     /// for another socket event.
     private func schedulePendingMessagesFlush() {
         guard pendingMessagesFlush == nil else { return }
+        let generation = socketGeneration
         pendingMessagesFlush = Task { [weak self] in
+            var pause: Duration = .milliseconds(100)
             while !Task.isCancelled {
-                guard let self else { return }
+                guard let self, self.socketGeneration == generation else { return }
                 if let userID = self.currentUserID() {
                     self.flushPendingMessages(userID: userID)
                     self.pendingMessagesFlush = nil
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: self.running ? pause : .seconds(1))
+                if pause < .seconds(2) { pause *= 2 }
             }
         }
     }

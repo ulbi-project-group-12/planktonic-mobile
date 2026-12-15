@@ -111,6 +111,8 @@ public final class MessageFeed {
     private var markTasks: [Int64: Task<Void, Never>] = [:]
     private var readingActive = true
     private var highestArrivalSeq: Int64?
+    private var missedArrivalSeq: Int64?
+    private var openTarget: Int64?
     private let readPause: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let onRead: @MainActor (ChannelUnread) -> Void
@@ -152,7 +154,19 @@ public final class MessageFeed {
         if let unread { updateReadState(unread) }
         firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let unread, let target = Self.firstUnreadTarget(unread) {
+            openTarget = target
             _ = await jumpTo(seq: target)
+        } else {
+            openTarget = nil
+            jumpSeq = nil
+            _ = await loadLatest()
+        }
+    }
+
+    /// Retries the destination this visit chose: its unread window, or the latest page.
+    public func retryOpen() async {
+        if let openTarget {
+            _ = await jumpTo(seq: openTarget)
         } else {
             _ = await loadLatest()
         }
@@ -221,6 +235,13 @@ public final class MessageFeed {
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
+            if let missed = missedArrivalSeq, let end = messages.last?.seq, missed > end {
+                hasNewer = true
+                newBelowCount = Int(missed - end)
+                highestArrivalSeq = missed
+            }
+            missedArrivalSeq = nil
+            missedWhileLoading = false
             loadedOnce = true
             loadFailure = nil
             if !isConversation, !namesRequested { await loadNames() }
@@ -333,8 +354,12 @@ public final class MessageFeed {
     @discardableResult
     public func loadLatest() async -> Bool {
         var fetched = false
+        let started = historyGeneration
         do {
             let page = try await client.messagesList(path: .init(channelId: channelID)).ok.body.json
+            // A window requested after this page must not be replaced by the older answer.
+            guard started == historyGeneration else { return false }
+            let arrivalBeforeCommit = highestArrivalSeq
             let latest = page.messages.compactMap(Self.message)
             if let oldestNew = latest.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
                 // A gap: what was shown is no longer contiguous with the newest page.
@@ -352,6 +377,14 @@ public final class MessageFeed {
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
+            if let arrival = arrivalBeforeCommit, let end = messages.last?.seq, arrival > end {
+                // A live event arrived while this page was in flight. Fetch it now instead of
+                // hiding it until another event or reconnect.
+                hasNewer = true
+                newBelowCount = max(newBelowCount, Int(arrival - end))
+                highestArrivalSeq = arrival
+                await loadNewer()
+            }
             loadFailure = nil
             fetched = true
         } catch {
@@ -361,6 +394,7 @@ public final class MessageFeed {
         // A live message that came while the first page was on its way.
         if loadedOnce, missedWhileLoading {
             missedWhileLoading = false
+            missedArrivalSeq = nil
             if !(await catchUp()) {
                 missedWhileLoading = true
                 fetched = false
@@ -399,6 +433,7 @@ public final class MessageFeed {
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true
+            missedArrivalSeq = max(missedArrivalSeq ?? 0, seq)
             return true
         }
         if hasNewer {

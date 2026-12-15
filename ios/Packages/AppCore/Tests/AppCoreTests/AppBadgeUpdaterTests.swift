@@ -66,4 +66,19 @@ struct AppBadgeUpdaterTests {
         #expect(await writes.values.isEmpty)
         #expect(await requests.raised == 0)
     }
+
+    @Test func signedOutZeroDoesNotAskForPermission() async {
+        let writes = Writes()
+        let requests = Flag()
+        let updater = AppBadgeUpdater(
+            authorization: { .notDetermined },
+            requestAuthorization: { await requests.raise() },
+            write: { count in await writes.append(count) })
+
+        await updater.set(0)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await requests.raised == 0)
+        #expect(await writes.values.isEmpty)
+    }
+
 }

@@ -261,7 +261,7 @@ struct UnreadFeedTests {
         // The reconnect catch-up calls this for rows that stayed visible.
         feed.retryVisibleReads()
         #expect(await eventually { await transport.count(readPath) == 2 })
-        #expect(feed.lastReadSeq == 12)
+        #expect(await eventually { await MainActor.run { feed.lastReadSeq == 12 } })
     }
 
 }

@@ -50,13 +50,15 @@ public actor AppBadgeUpdater {
     }
 
     private func writeLoop() async {
-        var status = await authorization()
-        if status == .notDetermined {
-            await requestAuthorization()
-            status = await authorization()
-        }
         while let count = latest {
             latest = nil
+            var status = await authorization()
+            // Counts are the product's reason to ask. A signed-out zero is only cleanup and
+            // must not put a system prompt in front of a signed-out user.
+            if status == .notDetermined, count != 0 {
+                await requestAuthorization()
+                status = await authorization()
+            }
             if status == .authorized {
                 await write(count)
             }

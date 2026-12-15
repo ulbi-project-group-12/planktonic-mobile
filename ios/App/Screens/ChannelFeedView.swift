@@ -91,7 +91,7 @@ private struct FeedContent: View {
                     if feed.loadFailure != nil {
                         VStack(spacing: 12) {
                             FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { Task { await feed.loadLatest() } }
+                            Button("Try again") { Task { await feed.retryOpen() } }
                         }
                         .padding()
                     } else {
@@ -108,7 +108,9 @@ private struct FeedContent: View {
                         backOnly: unseenBelow == 0 && feed.newBelowCount == 0
                     ) {
                         Task {
-                            if feed.hasNewer { await feed.jumpToLatest() }
+                            var returned = true
+                            if feed.hasNewer { returned = await feed.jumpToLatest() }
+                            guard returned else { return } // the pill stays up as the retry affordance
                             unseenBelow = 0
                             feed.clearNewBelow()
                             scrollToNewest(using: proxy)
@@ -169,8 +171,10 @@ private struct FeedContent: View {
         if let seq = message.seq { feed.noteVisible(seq: seq) }
         if message.id == feed.timeline.last?.id {
             atBottom = true
-            unseenBelow = 0
-            feed.clearNewBelow()
+            if !feed.hasNewer {
+                unseenBelow = 0
+                feed.clearNewBelow()
+            }
         }
     }
 
