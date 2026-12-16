@@ -160,6 +160,15 @@ public final class MessageFeed {
         withMentionLabels(roster.filter { $0.userId.lowercased() != authorID.lowercased() })
     }
 
+    /// A reloaded conversation list changed who is in this DM or group: suggestions and names
+    /// follow it. The draft and its picks stay; a pick of someone gone still encodes, and the
+    /// server decides whether it notifies. Project channels keep the members endpoint's roster.
+    public func updateConversationRoster(_ members: [MentionCandidate], names newNames: [String: String]) {
+        guard isConversation else { return }
+        roster = members
+        names.merge(newNames) { _, new in new }
+    }
+
     /// Keeps only picks whose exact label is still present, after any edit of the draft.
     public func pruneMentionPicks() {
         mentionPicks = keepPresentPicks(draft, picks: mentionPicks)

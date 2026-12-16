@@ -192,6 +192,10 @@ public final class ChannelDirectory {
             guard started == generation else { return }
             conversationNames = names
             conversationMembers = members
+            // An open conversation feed keeps its draft; only who it can name changes.
+            for (id, feed) in feeds {
+                if let roster = members[id] { feed.updateConversationRoster(roster, names: names[id] ?? [:]) }
+            }
             // A list answer can have been read before a live event or a mark that already changed
             // the local state. Keep the further pointer and the larger end of the two snapshots.
             var merged: [String: ChannelUnread] = [:]

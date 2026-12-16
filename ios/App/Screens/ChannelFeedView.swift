@@ -521,7 +521,7 @@ private struct Composer: View {
                             MentionSuggestionRow(candidate: option)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(option.userId == mentionHerePickID ? "@here" : option.name)
+                        .accessibilityLabel(option.userId == mentionHerePickID ? "@here" : (option.label ?? option.name))
                     }
                 }
                 .padding(4)
@@ -609,7 +609,7 @@ private struct MentionSuggestionRow: View {
                     .background(.fill.secondary, in: Circle())
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: here ? "@here" : candidate.name)
+                Text(verbatim: here ? "@here" : (candidate.label ?? candidate.name))
                     .font(.callout)
                     .foregroundStyle(.primary)
                 if here {

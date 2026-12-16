@@ -48,18 +48,29 @@ private let maximumQueryLength = 40
 private let maximumSuggestions = 8
 
 /// Gives every candidate a label no one else has, so a pick always points at one person: two
-/// people named `Ann` become `Ann (1)` and `Ann (2)`, in list order.
+/// people named `Ann` become `Ann (1)` and `Ann (2)`, in list order. A generated label skips any
+/// label already taken (a member really named `Ann (1)`), and `here` is reserved for `@here`.
 public func withMentionLabels(_ candidates: [MentionCandidate]) -> [MentionCandidate] {
     var counts: [String: Int] = [:]
     for candidate in candidates { counts[candidate.name, default: 0] += 1 }
-    var seen: [String: Int] = [:]
+    func reserved(_ name: String) -> Bool { name.lowercased() == mentionHerePickID }
+    func keepsName(_ name: String) -> Bool { counts[name] == 1 && !reserved(name) }
+    var taken = Set(candidates.map(\.name).filter(keepsName))
+    taken.insert(mentionHerePickID)
+    var next: [String: Int] = [:]
     return candidates.map { candidate in
-        guard (counts[candidate.name] ?? 0) > 1 else {
+        guard !keepsName(candidate.name) else {
             return MentionCandidate(userId: candidate.userId, name: candidate.name, label: candidate.name)
         }
-        let index = (seen[candidate.name] ?? 0) + 1
-        seen[candidate.name] = index
-        return MentionCandidate(userId: candidate.userId, name: candidate.name, label: "\(candidate.name) (\(index))")
+        var index = next[candidate.name] ?? 1
+        var label = "\(candidate.name) (\(index))"
+        while taken.contains(label) {
+            index += 1
+            label = "\(candidate.name) (\(index))"
+        }
+        next[candidate.name] = index + 1
+        taken.insert(label)
+        return MentionCandidate(userId: candidate.userId, name: candidate.name, label: label)
     }
 }
 
@@ -109,6 +120,43 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
         return (spaces, cursor < line.contentEnd && units[cursor] == 9, cursor)
     }
 
+    /// Where a line's content starts past quote markers (`>`) and one list marker, with the
+    /// spaces after them, so a fence inside a quote or a list item is still a fence.
+    func containerContent(of line: (start: Int, end: Int, contentEnd: Int)) -> (spaces: Int, tab: Bool, first: Int) {
+        var cursor = line.start
+        func skipSpaces() -> Int {
+            var spaces = 0
+            while cursor < line.contentEnd, units[cursor] == 32 {
+                spaces += 1
+                cursor += 1
+            }
+            return spaces
+        }
+        var spaces = skipSpaces()
+        while spaces <= 3, cursor < line.contentEnd, units[cursor] == 62 {
+            cursor += 1
+            spaces = skipSpaces()
+        }
+        if spaces <= 3, cursor < line.contentEnd {
+            var marker = cursor
+            if units[marker] == 45 || units[marker] == 42 || units[marker] == 43 {
+                marker += 1
+            } else {
+                while marker < line.contentEnd, marker - cursor < 9, (48...57).contains(units[marker]) { marker += 1 }
+                if marker > cursor, marker < line.contentEnd, units[marker] == 46 || units[marker] == 41 {
+                    marker += 1
+                } else {
+                    marker = cursor
+                }
+            }
+            if marker > cursor, marker < line.contentEnd, units[marker] == 32 {
+                cursor = marker
+                spaces = skipSpaces()
+            }
+        }
+        return (spaces, cursor < line.contentEnd && units[cursor] == 9, cursor)
+    }
+
     func fenceRun(in line: (start: Int, end: Int, contentEnd: Int), from first: Int) -> (character: UInt16, length: Int)? {
         guard first < line.contentEnd, units[first] == 96 || units[first] == 126 else { return nil }
         let character = units[first]
@@ -134,13 +182,14 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
             lineIndex += 1
             continue
         }
-        if indent.spaces <= 3, let opener = fenceRun(in: line, from: indent.first) {
+        let content = containerContent(of: line)
+        if content.spaces <= 3, let opener = fenceRun(in: line, from: content.first) {
             var closeIndex = lineIndex + 1
             var closeEnd = units.count
             var closed = false
             while closeIndex < lines.count {
                 let candidate = lines[closeIndex]
-                let closeIndent = indentation(of: candidate)
+                let closeIndent = containerContent(of: candidate)
                 if closeIndent.spaces <= 3, !closeIndent.tab,
                     let closing = fenceRun(in: candidate, from: closeIndent.first),
                     closing.character == opener.character, closing.length >= opener.length,
@@ -184,7 +233,8 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
                 probe = block.upperBound
                 continue
             }
-            if units[probe] == 96, !isEscaped(probe) {
+            // Backslashes are literal inside a code span: only the opener can be escaped.
+            if units[probe] == 96 {
                 var end = probe
                 while end < units.count, units[end] == 96 { end += 1 }
                 if end - probe == length {

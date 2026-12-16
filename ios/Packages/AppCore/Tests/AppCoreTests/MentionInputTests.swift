@@ -59,6 +59,29 @@ struct MentionInputTests {
         #expect(labelled.map(\.label) == ["Ann (1)", "Ivan", "Ann (2)"])
     }
 
+    @Test func generatedLabelsSkipTakenNamesAndReserveHere() {
+        let labelled = withMentionLabels([
+            MentionCandidate(userId: ann, name: "Ann"),
+            MentionCandidate(userId: annLee, name: "Ann"),
+            MentionCandidate(userId: ivan, name: "Ann (1)"),
+            MentionCandidate(userId: "0190a6f2-7c4e-7a10-8b2a-bbbbbbbbbbbb", name: "here"),
+        ])
+        #expect(labelled.map(\.label) == ["Ann (2)", "Ann (3)", "Ann (1)", "here (1)"])
+        #expect(Set(labelled.compactMap(\.label)).count == labelled.count)
+    }
+
+    @Test func fencesInsideQuotesAndListsAreCode() {
+        let picks = [MentionPick(label: "Ann", userId: ann)]
+        #expect(encodeMentions("> ~~~\n> @Ann\n> ~~~\n@Ann", picks: picks) == "> ~~~\n> @Ann\n> ~~~\n<@\(ann)>")
+        #expect(encodeMentions("- ```\n  @Ann\n  ```", picks: picks) == "- ```\n  @Ann\n  ```")
+        #expect(findMentionTrigger("> ```\n> @An", caret: 11) == nil)
+    }
+
+    @Test func aBackslashBeforeTheClosingBacktickDoesNotEscapeIt() {
+        let picks = [MentionPick(label: "Ann", userId: ann)]
+        #expect(encodeMentions("`@Ann\\` @Ann", picks: picks) == "`@Ann\\` <@\(ann)>")
+    }
+
     @Test func insertingReplacesTheQueryAndAddsOneSpace() {
         let text = "hi @Iv"
         let trigger = findMentionTrigger(text, caret: 6)!

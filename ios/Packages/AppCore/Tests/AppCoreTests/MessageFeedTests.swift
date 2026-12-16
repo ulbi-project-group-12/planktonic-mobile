@@ -204,6 +204,19 @@ struct MessageFeedTests {
         #expect(await transport.count("/api/workspaces/team/channels/\(channel)/members") == 0)
     }
 
+    @Test func aReloadedConversationRosterReachesTheOpenFeedAndKeepsTheDraft() {
+        let feed = MessageFeed(
+            client: client(historyServer(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+            workspaceSlug: "team", channelID: channel, authorID: ada, conversationNames: [grace: "Grace H."],
+            conversationMembers: [MentionCandidate(userId: grace, name: "Grace H.")], conversationIsGroup: true)
+        feed.draft = "hi @Grace H."
+        feed.recordMentionPick(label: "Grace H.", userId: grace)
+        feed.updateConversationRoster([MentionCandidate(userId: ada, name: "Ada")], names: [ada: "Ada"])
+        #expect(feed.mentionCandidates.isEmpty)
+        #expect(feed.draft == "hi @Grace H.")
+        #expect(feed.mentionPicks.count == 1)
+    }
+
     @Test func aFailedOlderPageCanBeAskedAgain() async {
         let down = Flag()
         let transport = ScriptedTransport { path, _, _ in
