@@ -246,6 +246,8 @@ public final class MessageFeed {
             // first newer page corrects it if the window was in fact at the live end.
             hasNewer = page.hasMoreAfter ?? true
             newerFailed = false
+            // A failed older page belonged to the replaced window.
+            olderFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
             if let missed = missedArrivalSeq, let end = messages.last?.seq, missed > end {
@@ -393,6 +395,7 @@ public final class MessageFeed {
                 messages = []
                 merge(latest)
                 hasOlder = page.hasMore
+                olderFailed = false
             } else {
                 let wasEmpty = messages.isEmpty
                 merge(latest)

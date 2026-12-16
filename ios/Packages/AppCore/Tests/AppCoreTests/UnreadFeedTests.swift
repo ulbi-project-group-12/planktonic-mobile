@@ -149,6 +149,30 @@ struct UnreadFeedTests {
     }
 
 
+    @Test func aJumpedWindowDropsTheOlderPageFailureOfTheWindowItReplaced() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("beforeSeq") {
+                return (503, #"{"statusCode":503,"message":"Unavailable"}"#)
+            }
+            if path.hasPrefix(unreadMessagesPath + "?"), path.contains("aroundSeq=41") {
+                return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true))
+            }
+            if path == "/api/workspaces/team/channels/\(unreadChannel)/members" {
+                return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+            }
+            return (200, unreadPage(151...200, hasMore: true))
+        }
+        let feed = unreadFeed(transport)
+        _ = await feed.loadLatest()
+        await feed.loadOlder()
+        #expect(feed.olderFailed)
+
+        #expect(await feed.jumpTo(seq: 41))
+        #expect(feed.messages.first?.seq == 17)
+        #expect(feed.hasOlder)
+        #expect(!feed.olderFailed)
+    }
+
     @Test func firstUnreadOpensInAWindowAroundItsSeq() async {
         let transport = ScriptedTransport { path, _, _ in
             if path.hasPrefix(unreadMessagesPath + "?"), path.contains("aroundSeq=41") {
