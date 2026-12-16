@@ -8,12 +8,12 @@ private let ada = "00000000-0000-4000-8000-000000000001"
 private let grace = "00000000-0000-4000-8000-000000000002"
 private let messagesPath = "/api/channels/\(channel)/messages"
 
-private func wireMessage(seq: Int, body: String = "hi", deleted: Bool = false, edited: Bool = false) -> String {
+private func wireMessage(seq: Int, body: String = "hi", author: String = grace, deleted: Bool = false, edited: Bool = false) -> String {
     let id = String(format: "0190f5c4-0000-7000-9000-%012d", seq)
     let key = String(format: "0190f5c4-0000-7000-8000-%012d", seq)
     let deletedAt = deleted ? #""2026-12-10T10:05:00.000Z""# : "null"
     let editedAt = edited ? #""2026-12-10T10:04:00.000Z""# : "null"
-    return #"{"id":"\#(id)","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"\#(key)","body":"\#(body)","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":\#(editedAt),"deletedAt":\#(deletedAt),"deletedByModerator":false}"#
+    return #"{"id":"\#(id)","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(author)","clientMsgId":"\#(key)","body":"\#(body)","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":\#(editedAt),"deletedAt":\#(deletedAt),"deletedByModerator":false}"#
 }
 
 private func page(_ seqs: ClosedRange<Int>, hasMore: Bool) -> String {
@@ -405,4 +405,68 @@ struct RealtimeStoreTests {
         store.apply(.refused)
         #expect(store.refused)
     }
+
+    @Test func readUpdatedWhileTheChannelFeedIsOpenMovesTheOpenPointer() async {
+        let (store, _, feed) = await openChannel(serverWithUnreadChannel())
+        #expect(feed.lastReadSeq == 9)
+
+        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"11","mentionCount":0}"#))
+        #expect(feed.lastReadSeq == 11)
+    }
+
+    @Test func aBufferedMessageIsAppliedWhenTheUserIdBecomesKnown() async {
+        final class UserBox: @unchecked Sendable {
+            var value: String?
+        }
+        let box = UserBox()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens))
+        await directory.load(workspace: "team")
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { box.value }, token: { "a1" }, refreshToken: {})
+
+        await store.start()
+        // The author's id is the signed-in user's, but the profile answer has not arrived yet.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 10, author: ada))}"#))
+        #expect(directory.unread(for: channel)?.lastReadSeq == 9)
+
+        // No second socket event: the profile finishes and the buffered own/foreign decision applies.
+        box.value = ada
+        #expect(await eventually {
+            let state = await directory.unread(for: channel)
+            return state?.lastReadSeq == 10 && state?.unreadCount == 0
+        })
+        await store.reset()
+    }
+
+
+    @Test func aRemovedChannelDropsItsBufferedEvents() async {
+        final class UserBox: @unchecked Sendable {
+            var value: String?
+        }
+        let box = UserBox()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(serverWithUnreadChannel(), tokens))
+        await directory.load(workspace: "team")
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { box.value }, token: { "a1" }, refreshToken: {})
+        await store.start()
+
+        // The profile has not named the user yet, so this foreign message waits in the buffer.
+        // Seq 11 is past what the list's unread state already counts, so applying it would show.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
+        // The channel goes away before the answer; the list reload brings its state back fresh.
+        await store.handle(event("channel:removed", #"{"channelIds":["\#(channel)"]}"#))
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+
+        // The user is named now. The removed channel's event was dropped rather than applied to
+        // its reloaded state; the first flush passes twice before the assertion.
+        box.value = ada
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
+        await store.reset()
+    }
+
 }

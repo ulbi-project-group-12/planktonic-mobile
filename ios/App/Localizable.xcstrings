@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld new": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "новых: %lld"
+          }
+        }
+      }
+    },
     "(edited)": {
       "localizations": {
         "ru": {
@@ -87,6 +97,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не меньше %lld символов."
+          }
+        }
+      }
+    },
+    "Back to latest": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "К последним"
           }
         }
       }
@@ -541,6 +561,16 @@
         }
       }
     },
+    "Load newer messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузить более новые сообщения"
+          }
+        }
+      }
+    },
     "Lowercase Latin letters, digits and hyphens, up to 40 characters.": {
       "localizations": {
         "ru": {
@@ -602,12 +632,32 @@
         }
       }
     },
+    "New": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новые"
+          }
+        }
+      }
+    },
     "New message": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Новое сообщение"
+          }
+        }
+      }
+    },
+    "New messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новые сообщения"
           }
         }
       }
@@ -768,6 +818,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Повторить"
+          }
+        }
+      }
+    },
+    "Returns to the newest messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возвращает к последним сообщениям"
           }
         }
       }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// How far the signed-in user has read one channel (UL-593): the server's pointer and counters.
+/// How far the signed-in user has read one channel (UL-762): the server's pointer and counters.
 /// `unreadCount` is `lastSeq − lastReadSeq` on the server, not a count of rows.
 public struct ChannelUnread: Equatable, Sendable {
     public let lastReadSeq: Int64

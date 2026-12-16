@@ -167,9 +167,9 @@ public final class ChannelDirectory {
             // The members list serves project channels only: a conversation's feed takes its
             // people's names from here.
             var names: [String: [String: String]] = [:]
-            for dm in dms { names[dm.channelId] = [dm.peer.userId: dm.peer.name] }
+            for dm in dms { names[dm.channelId.lowercased()] = [dm.peer.userId: dm.peer.name] }
             for group in groupList {
-                names[group.channelId] = Dictionary(
+                names[group.channelId.lowercased()] = Dictionary(
                     group.participants.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
             }
             guard started == generation else { return }
@@ -197,16 +197,17 @@ public final class ChannelDirectory {
     /// The feed of [channelID] in the current workspace, made once and kept while the workspace is.
     public func feed(for channelID: String, authorID: String) -> MessageFeed? {
         guard let workspaceSlug else { return nil }
-        if let feed = feeds[channelID] { return feed }
+        let id = channelID.lowercased()
+        if let feed = feeds[id] { return feed }
         let feed = MessageFeed(
-            client: client, workspaceSlug: workspaceSlug, channelID: channelID, authorID: authorID,
-            conversationNames: conversationNames[channelID], unread: unreadStates[channelID.lowercased()],
+            client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
+            conversationNames: conversationNames[id], unread: unreadStates[id],
             onRead: { [weak self] state in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount)
             })
-        feeds[channelID] = feed
+        feeds[id] = feed
         return feed
     }
 
@@ -214,7 +215,7 @@ public final class ChannelDirectory {
     public var openFeeds: [MessageFeed] { Array(feeds.values) }
 
     /// The feed of [channelID] if it is open.
-    public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID] }
+    public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
     /// The unread state of a listed channel; nil until the lists have brought it.
     public func unread(for channelID: String) -> ChannelUnread? {
@@ -291,9 +292,10 @@ public final class ChannelDirectory {
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go.
     public func forget(channels: [String]) {
-        for id in channels {
+        for channelID in channels {
+            let id = channelID.lowercased()
             feeds[id] = nil
-            unreadStates[id.lowercased()] = nil
+            unreadStates[id] = nil
         }
     }
 

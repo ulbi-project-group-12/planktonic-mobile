@@ -68,11 +68,23 @@ public final class MessageFeed {
     public private(set) var outbox: [FeedMessage] = []
     /// Older messages exist before the first one shown.
     public private(set) var hasOlder = false
+    /// The feed is a window in the middle of the history: newer messages exist after its last one.
+    public private(set) var hasNewer = false
     public private(set) var loadedOnce = false
     public private(set) var loadingOlder = false
+    public private(set) var loadingNewer = false
     /// The last attempt at an older page failed: the feed offers to try again.
     public private(set) var olderFailed = false
+    /// The last attempt at a newer page failed (window mode).
+    public private(set) var newerFailed = false
     public private(set) var loadFailure: WorkspaceFailure?
+    /// The first seq unread when this visit opened, frozen while reading moves the pointer.
+    public private(set) var firstUnreadSeq: Int64?
+    /// Where a shared jump-to-seq opened the feed; the view scrolls there when [jumpToken] changes.
+    public private(set) var jumpSeq: Int64?
+    public private(set) var jumpToken = 0
+    /// Live arrivals kept out of a middle-of-history window.
+    public private(set) var newBelowCount = 0
     /// How far this device knows the channel is read; nil while the sidebar lists have not said.
     public private(set) var lastReadSeq: Int64?
     /// Names by user id (the channel's members), for the author line.
@@ -81,7 +93,7 @@ public final class MessageFeed {
     public var draft = ""
 
     public let channelID: String
-    public let authorID: String
+    private let authorID: String
     private let workspaceSlug: String
     private let client: Client
     /// A DM or group: its people's names came with the conversation list, and the members
@@ -98,6 +110,10 @@ public final class MessageFeed {
     private var visibleSeqs: Set<Int64> = []
     private var markTasks: [Int64: Task<Void, Never>] = [:]
     private var readingActive = true
+    private var highestArrivalSeq: Int64?
+    private var missedArrivalSeq: Int64?
+    private var windowLoadInProgress = false
+    private var openTarget: Int64?
     private let readPause: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let onRead: @MainActor (ChannelUnread) -> Void
@@ -124,12 +140,136 @@ public final class MessageFeed {
     /// Everything to show, oldest first: the stored messages, then the outbox.
     public var timeline: [FeedMessage] { messages + outbox }
 
-    /// Starts a visit: the directory's read state flows in and the feed opens at its newest
-    /// end. Opening on the first unread message, in a window around it, is UL-763.
-    @discardableResult
-    public func beginVisit(unread: ChannelUnread?) async -> Bool {
+    /// Messages on the newest page. Matches the web's rule for whether unread messages fit there.
+    public static let livePageSize = 50
+
+    /// Where the feed opens for unread messages that do not fit on the newest page (UL-233).
+    public static func firstUnreadTarget(_ unread: ChannelUnread?, livePageSize: Int = livePageSize) -> Int64? {
+        guard let unread, unread.unreadCount > livePageSize else { return nil }
+        return unread.lastReadSeq + 1
+    }
+
+    /// Starts a visit: freezes the «New» divider and opens around the first unread message when it
+    /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
+    public func beginVisit(unread: ChannelUnread?) async {
         if let unread { updateReadState(unread) }
-        return await loadLatest()
+        firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
+        if let unread, let target = Self.firstUnreadTarget(unread) {
+            openTarget = target
+            _ = await jumpTo(seq: target)
+        } else {
+            openTarget = nil
+            jumpSeq = nil
+            _ = await loadLatest()
+        }
+    }
+
+    /// Retries the destination this visit chose: its unread window, or the latest page.
+    @discardableResult
+    public func retryOpen() async -> Bool {
+        if let openTarget {
+            return await jumpTo(seq: openTarget)
+        } else {
+            return await loadLatest()
+        }
+    }
+
+    /// The shared jump-to-seq mechanism (UL-763): pins, saved messages, search and notifications
+    /// open the same history window around their target. A jump replaces the shown pages.
+    @discardableResult
+    public func jumpTo(seq: Int64) async -> Bool {
+        guard seq > 0, await loadAround(seq) else { return false }
+        jumpSeq = seq
+        jumpToken += 1
+        return true
+    }
+
+    /// Back to the live end from a history window.
+    @discardableResult
+    public func jumpToLatest() async -> Bool {
+        let fetched = await loadLatest()
+        if fetched {
+            hasNewer = false
+            newBelowCount = 0
+            jumpSeq = nil
+        }
+        return fetched
+    }
+
+    /// The page after the newest row of a middle-of-history window.
+    public func loadNewer() async {
+        guard hasNewer, !loadingNewer, let last = messages.last?.seq else { return }
+        loadingNewer = true
+        defer { loadingNewer = false }
+        let started = historyGeneration
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(afterSeq: String(last))
+            ).ok.body.json
+            guard started == historyGeneration else { return }
+            merge(page.messages.compactMap(Self.message))
+            var more = page.hasMore
+            if !more, let end = messages.last?.seq, let arrival = highestArrivalSeq, arrival > end {
+                // A live message arrived after the server read this page but before it was merged:
+                // it still waits below, so the window is not at the live end after all.
+                more = true
+                newBelowCount = Int(arrival - end)
+            }
+            // Reaching the live end does not clear what arrived live: those rows are still new to
+            // a reader who has not scrolled down to them. The view clears or transfers the count.
+            hasNewer = more
+            newerFailed = false
+            highestArrivalSeq = max(highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
+        } catch {
+            // A page superseded while it was in flight must not mark the newer window's controls.
+            if started == historyGeneration, !Self.isCancellation(error) { newerFailed = true }
+        }
+    }
+
+    private func loadAround(_ seq: Int64) async -> Bool {
+        historyGeneration += 1
+        let started = historyGeneration
+        windowLoadInProgress = true
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID), query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
+            ).ok.body.json
+            // A newer navigation owns the flag now: this stale answer must not clear it, or the
+            // request still in flight loses its arrival capture.
+            guard started == historyGeneration else { return false }
+            windowLoadInProgress = false
+            messages = []
+            merge(page.messages.compactMap(Self.message))
+            hasOlder = page.hasMore
+            // The schema lets any answer omit `hasMoreAfter` (only `aroundSeq` sends it). Absent
+            // means unknown, not "nothing newer": keep the window's forward navigation — the
+            // first newer page corrects it if the window was in fact at the live end.
+            hasNewer = page.hasMoreAfter ?? true
+            newerFailed = false
+            // A failed older page belonged to the replaced window.
+            olderFailed = false
+            newBelowCount = 0
+            highestArrivalSeq = messages.last?.seq
+            if let missed = missedArrivalSeq, let end = messages.last?.seq, missed > end {
+                hasNewer = true
+                newBelowCount = Int(missed - end)
+                highestArrivalSeq = missed
+            }
+            missedArrivalSeq = nil
+            missedWhileLoading = false
+            loadedOnce = true
+            loadFailure = nil
+            if !isConversation, !namesRequested { Task { await loadNames() } }
+            return true
+        } catch {
+            // Only the request that still owns the navigation clears the flag or reports its
+            // failure; a newer navigation owns the outcome and the banner state now.
+            if started == historyGeneration {
+                windowLoadInProgress = false
+                if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            }
+            return false
+        }
     }
 
     /// The directory learned how far the channel is read. The pointer only moves forward.
@@ -186,9 +326,15 @@ public final class MessageFeed {
         markTasks[seq] = Task { [weak self] in
             try? await sleep(pause)
             guard let self, !Task.isCancelled else { return }
-            self.markTasks[seq] = nil
-            await self.markIfStillVisible(seq)
+            await self.completeMarkWait(seq)
         }
+    }
+
+    /// The marking pause of [seq] finished. Separated from the timer task so a test decides the
+    /// exact order in which simultaneous pauses finish.
+    func completeMarkWait(_ seq: Int64) async {
+        markTasks[seq] = nil
+        await markIfStillVisible(seq)
     }
 
     private func markIfStillVisible(_ seq: Int64) async {
@@ -218,41 +364,80 @@ public final class MessageFeed {
         for seq in visibleSeqs { scheduleMark(seq) }
     }
 
+    /// Clears the pill's count when the reader returns to the newest end.
+    public func clearNewBelow() {
+        newBelowCount = 0
+    }
+
     /// The newest page (on open, and again on return). Keeps older pages already loaded when the
     /// new page overlaps them. False when the page could not be fetched.
     @discardableResult
     public func loadLatest() async -> Bool {
         var fetched = false
+        historyGeneration += 1
+        // This load owns the navigation while the generation stays at its own increment. The
+        // gap branch advances it once more for itself; anyone else's advance means the rows and
+        // the window state now belong to a newer navigation, however this page turned out.
+        var ownership = historyGeneration
         do {
             let page = try await client.messagesList(path: .init(channelId: channelID)).ok.body.json
+            // A window requested after this page must not be replaced by the older answer.
+            guard ownership == historyGeneration else { return false }
+            // No window load in flight can still commit over this page, so none may keep the
+            // arrival capture switched on either.
+            windowLoadInProgress = false
+            let arrivalBeforeCommit = highestArrivalSeq
             let latest = page.messages.compactMap(Self.message)
             if let oldestNew = latest.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
                 // A gap: what was shown is no longer contiguous with the newest page.
                 historyGeneration += 1
+                ownership = historyGeneration
                 messages = []
                 merge(latest)
                 hasOlder = page.hasMore
+                olderFailed = false
             } else {
                 let wasEmpty = messages.isEmpty
                 merge(latest)
                 if !loadedOnce || wasEmpty { hasOlder = page.hasMore }
             }
             loadedOnce = true
-            loadFailure = nil
+            hasNewer = false
+            newerFailed = false
+            newBelowCount = 0
+            highestArrivalSeq = messages.last?.seq
+            // What arrived before this commit is either in the page or reconciled below: a
+            // capture left over from an abandoned window load must not leak into the next one.
+            missedArrivalSeq = nil
+            if let arrival = arrivalBeforeCommit, let end = messages.last?.seq, arrival > end {
+                // A live event arrived while this page was in flight. Fetch it now instead of
+                // hiding it until another event or reconnect.
+                hasNewer = true
+                newBelowCount = max(newBelowCount, Int(arrival - end))
+                highestArrivalSeq = arrival
+                await loadNewer()
+            }
+            // The reconciliation await may have cost this load the navigation; only the owner
+            // may clear a failure a newer opening reported.
+            if ownership == historyGeneration { loadFailure = nil }
             fetched = true
         } catch {
-            if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            if ownership == historyGeneration, !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
         }
         if !isConversation, !namesRequested { await loadNames() }
         // A live message that came while the first page was on its way.
         if loadedOnce, missedWhileLoading {
             missedWhileLoading = false
+            missedArrivalSeq = nil
             if !(await catchUp()) {
                 missedWhileLoading = true
                 fetched = false
             }
         }
-        return fetched
+        // True only while this load still owns the outcome: the awaits above give a newer
+        // navigation (a jump, or this feed's own catch-up chain) the chance to supersede it,
+        // and the caller clears window state only for the navigation that is still in charge.
+        return fetched && ownership == historyGeneration
     }
 
     /// A `message:new` arrived before the first page: caught up once that page is in.
@@ -285,14 +470,28 @@ public final class MessageFeed {
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true
+            missedArrivalSeq = max(missedArrivalSeq ?? 0, seq)
+            return true
+        }
+        if windowLoadInProgress { missedArrivalSeq = max(missedArrivalSeq ?? 0, seq) }
+        if hasNewer {
+            // A window is a snapshot: a live row is never appended across the gap below it. Its
+            // seq counts what waits below; repeated or out-of-order events do not count twice.
+            let countedThrough = highestArrivalSeq ?? messages.last?.seq ?? 0
+            if seq > countedThrough {
+                newBelowCount += Int(seq - countedThrough)
+                highestArrivalSeq = seq
+            }
             return true
         }
         if let end = catchUpEnd, seq > end + 1 {
             if await catchUp() { return true }
             merge([message])
+            highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
             return false
         }
         merge([message])
+        highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
         return true
     }
 
@@ -314,6 +513,8 @@ public final class MessageFeed {
     /// newest page replaces the feed. False when a request failed: the caller tries again.
     @discardableResult
     public func catchUp() async -> Bool {
+        // A history window is deliberately a snapshot; leaving it fetches the newest page.
+        if hasNewer { return true }
         guard loadedOnce, let end = catchUpEnd else {
             return await loadLatest()
         }
@@ -345,7 +546,7 @@ public final class MessageFeed {
             hasOlder = page.hasMore
             olderFailed = false
         } catch {
-            if !Self.isCancellation(error) { olderFailed = true }
+            if started == historyGeneration, !Self.isCancellation(error) { olderFailed = true }
         }
     }
 
@@ -407,6 +608,22 @@ public final class MessageFeed {
             ).created.body.json
             outbox.removeAll { $0.clientMsgId == clientMsgId }
             guard let message = Self.message(stored), let seq = message.seq else { return }
+            if hasNewer {
+                // An own send belongs to the live end: writing leaves the history window. Keep the
+                // stored copy even if that fetch fails, rather than losing it with the outbox row.
+                historyGeneration += 1
+                messages = []
+                hasOlder = true
+                merge([message])
+                // The window state is cleared only when this return to the live end still owns
+                // the navigation: a jump that superseded it keeps its target and its controls.
+                if await loadLatest() {
+                    jumpSeq = nil
+                    hasNewer = false
+                    newBelowCount = 0
+                }
+                return
+            }
             let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
             merge([message])
             // Others wrote in between: fetch the newest page so no hole is left above the message.

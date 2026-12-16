@@ -100,6 +100,7 @@ public final class RealtimeStore {
     /// Signed in and in the foreground.
     public func start() async {
         running = true
+        if !pendingMessages.isEmpty { schedulePendingMessagesFlush() }
         if socket == nil { socket = makeSocket(socketHooks()) }
         await socket?.start()
     }
@@ -128,6 +129,8 @@ public final class RealtimeStore {
     public func stop() async {
         running = false
         cancelCatchUpRetry()
+        pendingMessagesFlush?.cancel()
+        pendingMessagesFlush = nil
         await socket?.stop()
     }
 
@@ -164,6 +167,9 @@ public final class RealtimeStore {
         running = false
         cancelCatchUpRetry()
         socketGeneration += 1
+        pendingMessagesFlush?.cancel()
+        pendingMessagesFlush = nil
+        pendingMessages = []
         let old = socket
         socket = nil
         refused = false
@@ -242,16 +248,47 @@ public final class RealtimeStore {
     }
 
     /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).
-    private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+    @ObservationIgnored private var pendingMessages: [(channelID: String, seq: Int64, authorId: String)] = []
+    @ObservationIgnored private var pendingMessagesFlush: Task<Void, Never>?
 
     private func flushPendingMessages(userID: String) {
         guard !pendingMessages.isEmpty else { return }
-        let buffered = pendingMessages
-        pendingMessages = []
-        for pending in buffered {
+        var waiting: [(channelID: String, seq: Int64, authorId: String)] = []
+        for pending in pendingMessages {
+            // A list snapshot can still be on its way. Without its unread state the event would
+            // be dropped, so keep it buffered until that channel exists.
+            guard directory.unread(for: pending.channelID) != nil else {
+                waiting.append(pending)
+                continue
+            }
             directory.applyMessage(
                 channelID: pending.channelID, seq: pending.seq,
                 own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+        }
+        pendingMessages = waiting
+    }
+
+
+    /// The own/foreign answer can arrive after the event that needs it. Poll only while such an
+    /// event is buffered: once the profile names the user, the buffer is applied without waiting
+    /// for another socket event.
+    private func schedulePendingMessagesFlush() {
+        guard pendingMessagesFlush == nil else { return }
+        let generation = socketGeneration
+        pendingMessagesFlush = Task { [weak self] in
+            var pause: Duration = .milliseconds(100)
+            while !Task.isCancelled {
+                guard let self, self.socketGeneration == generation else { return }
+                if let userID = self.currentUserID() {
+                    self.flushPendingMessages(userID: userID)
+                    if self.pendingMessages.isEmpty {
+                        self.pendingMessagesFlush = nil
+                        return
+                    }
+                }
+                try? await Task.sleep(for: pause)
+                pause = min(pause * 2, .seconds(2))
+            }
         }
     }
 
@@ -271,6 +308,7 @@ public final class RealtimeStore {
                 // whether the counter moves, so the event waits rather than guessing.
                 if pendingMessages.count < 500 {
                     pendingMessages.append((channelID: message.channelId, seq: seq, authorId: message.authorId))
+                    schedulePendingMessagesFlush()
                 }
             }
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {
@@ -285,6 +323,10 @@ public final class RealtimeStore {
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.forget(channels: removed.channelIds)
+            // Events buffered for a removed channel can never be applied: keeping them would
+            // only hold the flush task polling. Ones whose list is still loading stay buffered.
+            let gone = Set(removed.channelIds.map { $0.lowercased() })
+            pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
             await reloadLists()
         case "direct-messages:changed", "channel:updated", "channel:changed":
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
