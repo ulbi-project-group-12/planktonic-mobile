@@ -13,12 +13,15 @@ public struct ChannelSummary: Equatable, Identifiable, Sendable {
     public let access: Access
     /// Unread messages, once the server counts them; nil until then (UL-504: no unread state yet).
     public let unreadCount: Int?
+    /// Unread messages mentioning the reader, once the server counts them.
+    public let mentionCount: Int?
 
-    public init(id: String, name: String, access: Access, unreadCount: Int? = nil) {
+    public init(id: String, name: String, access: Access, unreadCount: Int? = nil, mentionCount: Int? = nil) {
         self.id = id
         self.name = name
         self.access = access
         self.unreadCount = unreadCount
+        self.mentionCount = mentionCount
     }
 }
 
@@ -47,13 +50,15 @@ public struct Conversation: Equatable, Identifiable, Sendable {
     /// False when nobody else in it can still post (deactivated or gone from the workspace).
     public let active: Bool
     public let unreadCount: Int?
+    public let mentionCount: Int?
 
-    public init(id: String, people: [String], isGroup: Bool, active: Bool, unreadCount: Int? = nil) {
+    public init(id: String, people: [String], isGroup: Bool, active: Bool, unreadCount: Int? = nil, mentionCount: Int? = nil) {
         self.id = id
         self.people = people
         self.isGroup = isGroup
         self.active = active
         self.unreadCount = unreadCount
+        self.mentionCount = mentionCount
     }
 
     /// The people by name; empty when everyone else has left a group.
@@ -79,6 +84,9 @@ public final class ChannelDirectory {
     /// Open feeds by channel id: the outbox and the draft outlive the screen (UL-505). Not
     /// observed: a view asks for its feed while it draws.
     @ObservationIgnored private var conversationNames: [String: [String: String]] = [:]
+    /// A conversation's active participants in list order, for the composer suggestions. Names
+    /// above keep everyone, so history written by a since-deactivated member still resolves.
+    @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
     /// Unread state by channel id, lowercased, from the loaded lists and the live events.
     @ObservationIgnored private var unreadStates: [String: ChannelUnread] = [:]
@@ -110,6 +118,7 @@ public final class ChannelDirectory {
             conversations = []
             feeds = [:]
             conversationNames = [:]
+            conversationMembers = [:]
             unreadStates = [:]
             workspaceSlug = slug
             loadedSlug = nil
@@ -153,12 +162,12 @@ public final class ChannelDirectory {
                 dms.map {
                     Conversation(
                         id: $0.channelId, people: [$0.peer.name], isGroup: false, active: $0.peer.active,
-                        unreadCount: $0.unreadCount)
+                        unreadCount: $0.unreadCount, mentionCount: $0.mentionCount)
                 }
                 + groupList.map { group in
                     Conversation(
                         id: group.channelId, people: group.participants.map(\.name), isGroup: true,
-                        active: group.participants.contains(where: \.active), unreadCount: group.unreadCount)
+                        active: group.participants.contains(where: \.active), unreadCount: group.unreadCount, mentionCount: group.mentionCount)
                 }
             for dm in dms { unread[dm.channelId.lowercased()] = Self.unread(dm.lastReadSeq, dm.unreadCount, dm.mentionCount) }
             for group in groupList {
@@ -167,13 +176,22 @@ public final class ChannelDirectory {
             // The members list serves project channels only: a conversation's feed takes its
             // people's names from here.
             var names: [String: [String: String]] = [:]
-            for dm in dms { names[dm.channelId.lowercased()] = [dm.peer.userId: dm.peer.name] }
+            var members: [String: [MentionCandidate]] = [:]
+            for dm in dms {
+                names[dm.channelId.lowercased()] = [dm.peer.userId: dm.peer.name]
+                members[dm.channelId.lowercased()] = dm.peer.active
+                    ? [MentionCandidate(userId: dm.peer.userId, name: dm.peer.name)] : []
+            }
             for group in groupList {
                 names[group.channelId.lowercased()] = Dictionary(
                     group.participants.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+                members[group.channelId.lowercased()] = group.participants.filter(\.active).map {
+                    MentionCandidate(userId: $0.userId, name: $0.name)
+                }
             }
             guard started == generation else { return }
             conversationNames = names
+            conversationMembers = members
             // A list answer can have been read before a live event or a mark that already changed
             // the local state. Keep the further pointer and the larger end of the two snapshots.
             var merged: [String: ChannelUnread] = [:]
@@ -183,7 +201,7 @@ public final class ChannelDirectory {
             conversations = loadedConversations
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
-            for (id, state) in merged { updateListUnread(channelID: id, count: state.unreadCount) }
+            for (id, state) in merged { updateListUnread(channelID: id, count: state.unreadCount, mentions: state.mentionCount) }
             propagateReadStates()
             loadedSlug = slug
             loadFailure = nil
@@ -201,7 +219,9 @@ public final class ChannelDirectory {
         if let feed = feeds[id] { return feed }
         let feed = MessageFeed(
             client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
-            conversationNames: conversationNames[id], unread: unreadStates[id],
+            conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
+            conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
+            unread: unreadStates[id],
             onRead: { [weak self] state in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
@@ -242,7 +262,7 @@ public final class ChannelDirectory {
         let mentions = min(serverMentions ?? state.mentionCount, unread)
         let next = ChannelUnread(lastReadSeq: lastReadSeq, unreadCount: unread, mentionCount: mentions)
         unreadStates[id] = next
-        updateListUnread(channelID: id, count: unread)
+        updateListUnread(channelID: id, count: unread, mentions: mentions)
         feeds[id]?.updateReadState(next)
     }
 
@@ -259,17 +279,29 @@ public final class ChannelDirectory {
         guard unread != state.unreadCount else { return }
         let next = ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: unread, mentionCount: state.mentionCount)
         unreadStates[id] = next
-        updateListUnread(channelID: id, count: unread)
+        updateListUnread(channelID: id, count: unread, mentions: state.mentionCount)
     }
 
-    private func updateListUnread(channelID id: String, count: Int) {
+    /// A mention arrived (`mention:new`). It raises only the mention counter: the paired
+    /// `message:new` owns the unread counter, and the read pointer or the next server list brings
+    /// this badge down again. Events at or below the pointer are already read.
+    public func applyMention(channelID: String, seq: Int64) {
+        let id = channelID.lowercased()
+        guard let state = unreadStates[id], seq > state.lastReadSeq else { return }
+        let mentions = state.mentionCount + 1
+        unreadStates[id] = ChannelUnread(
+            lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount, mentionCount: mentions)
+        updateListUnread(channelID: id, count: state.unreadCount, mentions: mentions)
+    }
+
+    private func updateListUnread(channelID id: String, count: Int, mentions: Int) {
         for projectIndex in projects.indices {
             var channels = projects[projectIndex].channels
             var changed = false
             for index in channels.indices where channels[index].id.lowercased() == id {
                 let channel = channels[index]
                 channels[index] = ChannelSummary(
-                    id: channel.id, name: channel.name, access: channel.access, unreadCount: count)
+                    id: channel.id, name: channel.name, access: channel.access, unreadCount: count, mentionCount: mentions)
                 changed = true
             }
             if changed {
@@ -282,7 +314,7 @@ public final class ChannelDirectory {
             let conversation = conversations[index]
             conversations[index] = Conversation(
                 id: conversation.id, people: conversation.people, isGroup: conversation.isGroup,
-                active: conversation.active, unreadCount: count)
+                active: conversation.active, unreadCount: count, mentionCount: mentions)
         }
     }
 
@@ -304,6 +336,7 @@ public final class ChannelDirectory {
         generation += 1
         feeds = [:]
         conversationNames = [:]
+        conversationMembers = [:]
         unreadStates = [:]
         projects = []
         conversations = []
@@ -326,9 +359,9 @@ public final class ChannelDirectory {
         let summary: ChannelSummary
         switch channel._type {
         case ._public:
-            summary = ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount)
+            summary = ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
         case ._private:
-            summary = ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount)
+            summary = ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
         case .dm, .group: return nil
         }
         return (summary, unread(channel.lastReadSeq, channel.unreadCount, channel.mentionCount))
@@ -343,7 +376,7 @@ public final class ChannelDirectory {
         guard current.lastReadSeq != loaded.lastReadSeq else {
             return ChannelUnread(
                 lastReadSeq: loaded.lastReadSeq, unreadCount: max(loaded.unreadCount, current.unreadCount),
-                mentionCount: max(loaded.mentionCount, current.mentionCount))
+                mentionCount: loaded.mentionCount)
         }
         // Whichever pointer is ahead wins, but the unread tail is a contiguous end of messages:
         // a live message that arrived while the page was in flight must survive the merge even
@@ -354,13 +387,13 @@ public final class ChannelDirectory {
                 current.lastReadSeq + Int64(current.unreadCount))
             return ChannelUnread(
                 lastReadSeq: loaded.lastReadSeq, unreadCount: Int(max(0, end - loaded.lastReadSeq)),
-                mentionCount: max(loaded.mentionCount, current.mentionCount))
+                mentionCount: loaded.mentionCount)
         }
         let end = max(
             loaded.lastReadSeq + Int64(loaded.unreadCount),
             current.lastReadSeq + Int64(current.unreadCount))
         return ChannelUnread(
             lastReadSeq: current.lastReadSeq, unreadCount: Int(max(0, end - current.lastReadSeq)),
-            mentionCount: max(loaded.mentionCount, current.mentionCount))
+            mentionCount: loaded.mentionCount)
     }
 }

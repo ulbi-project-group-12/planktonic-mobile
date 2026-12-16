@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+private let ivan = "0190a6f2-7c4e-7a10-8b2a-0123456789ab"
+private let ann = "0190a6f2-7c4e-7a10-8b2a-ba9876543210"
+private let annLee = "0190a6f2-7c4e-7a10-8b2a-aaaaaaaaaaaa"
+
+struct MentionInputTests {
+    private let people = [
+        MentionCandidate(userId: ivan, name: "Ivan Petrov"),
+        MentionCandidate(userId: ann, name: "Ann"),
+        MentionCandidate(userId: annLee, name: "Ann Lee"),
+    ]
+
+    @Test func theTriggerIsTheAtBeingTyped() {
+        #expect(findMentionTrigger("hi @Iv", caret: 6) == MentionTrigger(start: 3, query: "Iv"))
+        #expect(findMentionTrigger("@", caret: 1) == MentionTrigger(start: 0, query: ""))
+        #expect(findMentionTrigger("(@a", caret: 3) == MentionTrigger(start: 1, query: "a"))
+        #expect(findMentionTrigger("hi @Iv and more", caret: 6) == MentionTrigger(start: 3, query: "Iv"))
+    }
+
+    @Test func noTriggerInAnAddressAfterTheQueryOrInCode() {
+        #expect(findMentionTrigger("ann@example.com", caret: 15) == nil)
+        #expect(findMentionTrigger("hi @Iv ", caret: 7) == nil)
+        #expect(findMentionTrigger("hi @Iv\n", caret: 7) == nil)
+        #expect(findMentionTrigger("`@Iv", caret: 4) == nil)
+        #expect(findMentionTrigger("``\n`@Iv`", caret: 8) == nil)
+        #expect(findMentionTrigger("```\n@Iv", caret: 7) == nil)
+        #expect(findMentionTrigger("~~~\n@Iv", caret: 7) == nil)
+        #expect(findMentionTrigger("text\n\n    @Iv", caret: 12) == nil)
+    }
+
+    @Test func filteringUsesNameAndWordPrefixesCaseInsensitively() {
+        #expect(filterMentionCandidates(people, query: "pet", offerHere: false).map(\.userId) == [ivan])
+        #expect(filterMentionCandidates(people, query: "ann", offerHere: false).map(\.userId) == [ann, annLee])
+        #expect(filterMentionCandidates(people, query: "VAN", offerHere: false).isEmpty)
+    }
+
+    @Test func filteringCapsPeopleAtEightAndPutsHereLastOnlyWhenOfferedAndMatching() {
+        let many = (1...10).map { MentionCandidate(userId: "u\($0)", name: "Ann \($0)") }
+        #expect(filterMentionCandidates(many, query: "", offerHere: false).count == 8)
+        let withHere = filterMentionCandidates(many, query: "", offerHere: true)
+        #expect(withHere.count == 8)
+        #expect(withHere.dropLast().count == 7)
+        #expect(withHere.last?.userId == HERE_PICK_ID)
+        #expect(filterMentionCandidates(people, query: "he", offerHere: true).map(\.userId) == [HERE_PICK_ID])
+        #expect(filterMentionCandidates(people, query: "he", offerHere: false).isEmpty)
+        #expect(filterMentionCandidates(people, query: "hex", offerHere: true).isEmpty)
+    }
+
+    @Test func duplicateNamesGetNumberedLabelsInListOrder() {
+        let labelled = withMentionLabels([
+            MentionCandidate(userId: ann, name: "Ann"),
+            MentionCandidate(userId: ivan, name: "Ivan"),
+            MentionCandidate(userId: annLee, name: "Ann"),
+        ])
+        #expect(labelled.map(\.label) == ["Ann (1)", "Ivan", "Ann (2)"])
+    }
+
+    @Test func insertingReplacesTheQueryAndAddsOneSpace() {
+        let text = "hi @Iv"
+        let trigger = findMentionTrigger(text, caret: 6)!
+        #expect(insertMention(text, trigger: trigger, caret: 6, label: "Ivan Petrov") == (value: "hi @Ivan Petrov ", caret: 16))
+    }
+
+    @Test func insertingReusesWhitespaceAlreadyAfterTheCaret() {
+        let text = "@I next"
+        let trigger = findMentionTrigger(text, caret: 2)!
+        #expect(insertMention(text, trigger: trigger, caret: 2, label: "Ivan") == (value: "@Ivan next", caret: 6))
+    }
+
+    @Test func presentPicksSurviveOnlyWhileTheirExactLabelIsPresent() {
+        let picks = [MentionPick(label: "Ann", userId: ann), MentionPick(label: "Ivan", userId: ivan)]
+        #expect(keepPresentPicks("hi @Ann", picks: picks) == [picks[0]])
+        #expect(keepPresentPicks("hi @Annabel", picks: picks).isEmpty)
+        #expect(keepPresentPicks("hi x@Ann", picks: picks).isEmpty)
+    }
+
+    @Test func encodingUsesPickedLabelsOutsideCodeOnly() {
+        let picks = [
+            MentionPick(label: "Ann", userId: ann),
+            MentionPick(label: "Ann Lee", userId: annLee.uppercased()),
+            MentionPick(label: "here", userId: HERE_PICK_ID),
+        ]
+        #expect(encodeMentions("@Ann Lee, @Ann, @Annabel, x@Ann, @here", picks: picks)
+            == "<@\(annLee)>, <@\(ann)>, @Annabel, x@Ann, <!here>")
+        #expect(encodeMentions("`@Ann` @Ann\n```\n@Ann\n```", picks: picks)
+            == "`@Ann` <@\(ann)>\n```\n@Ann\n```")
+        #expect(encodeMentions("@Ann hi", picks: []) == "@Ann hi")
+    }
+
+    @Test func labelsWithRegexCharactersAreLiteral() {
+        #expect(encodeMentions("@A.B (QA)", picks: [MentionPick(label: "A.B (QA)", userId: ann)]) == "<@\(ann)>")
+    }
+
+    @Test func indentedCodeIsNotEncoded() {
+        #expect(encodeMentions("text\n\n    @Ann", picks: [MentionPick(label: "Ann", userId: ann)]) == "text\n\n    @Ann")
+    }
+
+    @Test func mentionedIdsAreDistinctLowercaseAndInFirstAppearanceOrder() {
+        #expect(mentionToken(ann.uppercased()) == "<@\(ann)>")
+        #expect(mentionedUserIDs("<@\(ann.uppercased())> and <@\(ivan)> then <@\(ann)>") == [ann, ivan])
+    }
+}

@@ -8,6 +8,64 @@ struct MessageMarkdownTests {
         String(block.text.characters)
     }
 
+
+    private let ann = "0190a6f2-7c4e-7a10-8b2a-0123456789ab"
+    private let me = "0190a6f2-7c4e-7a10-8b2a-ba9876543210"
+    private let gone = "0190a6f2-7c4e-7a10-8b2a-aaaaaaaaaaaa"
+
+    private func mentions(in text: AttributedString) -> [MentionKind] {
+        text.runs.compactMap(\.mention)
+    }
+
+    @Test func userMentionsResolveToNamesAndKeepTheirIdentity() {
+        let markdown = MessageMarkdown("hi <@\(ann)> and <@\(me.uppercased())>!")
+        let resolved = MessageMarkdown.resolveMentions(
+            in: markdown.blocks[0].text, names: [ann: "Ann Lee", me: "Me Myself"], currentUserID: me)
+        #expect(String(resolved.characters) == "hi @Ann Lee and @Me Myself!")
+        #expect(mentions(in: resolved) == [.user(ann), .user(me)])
+    }
+
+    @Test func anUnknownUserIsAnItalicPlaceholderNeverTheRawToken() {
+        let markdown = MessageMarkdown("ping <@\(gone)>")
+        let resolved = MessageMarkdown.resolveMentions(in: markdown.blocks[0].text, names: [:])
+        #expect(String(resolved.characters) == "ping @unknown user")
+        #expect(!String(resolved.characters).contains("<@"))
+        let run = resolved.runs.first { $0.mention != nil }
+        #expect(run?.inlinePresentationIntent?.contains(.emphasized) == true)
+        #expect(run?.inlinePresentationIntent?.contains(.stronglyEmphasized) != true)
+    }
+
+    @Test func hereMentionsWorkAtLineStartAndInlineWithoutSwallowingMarkdown() {
+        let markdown = MessageMarkdown("<!here> look at **this**\nand <!here> again")
+        let resolved = MessageMarkdown.resolveMentions(in: markdown.blocks[0].text, names: [:])
+        #expect(mentions(in: resolved) == [.here, .here])
+        #expect(String(resolved.characters).contains("@here look at this"))
+        #expect(!String(resolved.characters).contains("<!here>"))
+        #expect(resolved.runs.contains { String(resolved[$0.range].characters) == "this" && $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    }
+
+    @Test func mentionTokensInInlineAndFencedCodeStayRaw() {
+        let markdown = MessageMarkdown("`<@\(ann)> <!here>`\n\n```\n<!here>\n```")
+        let all = markdown.blocks.map(\.text)
+        #expect(all.flatMap { mentions(in: $0) }.isEmpty)
+        #expect(String(all[0].characters).contains("<@\(ann)> <!here>"))
+        #expect(String(all[1].characters).contains("<!here>"))
+    }
+
+    @Test func escapedOrForgedHereTextIsNotAMention() {
+        #expect(MessageMarkdown.prepareMentionSource("\\<!here>") == "\\<!here>")
+        #expect(MessageMarkdown.prepareMentionSource("\\\\<!here>") == "\\\\\u{E000}here\u{E000}")
+        #expect(MessageMarkdown.prepareMentionSource("\u{E000}here\u{E000}") == "\u{FFFD}here\u{FFFD}")
+        let markdown = MessageMarkdown("a \\<!here> b \u{E000}here\u{E000}")
+        #expect(markdown.blocks.flatMap { mentions(in: $0.text) }.isEmpty)
+    }
+
+    @Test func aMentionOfTheReaderIsRecognizedForTheStrongerHighlight() {
+        #expect(MessageMarkdown.isReaderMention(.user(me), currentUserID: me.uppercased()))
+        #expect(MessageMarkdown.isReaderMention(.here, currentUserID: nil))
+        #expect(!MessageMarkdown.isReaderMention(.user(ann), currentUserID: me))
+    }
+
     @Test func aNewlineInsideAParagraphIsALineBreak() {
         #expect(MessageMarkdown.hardBreaks("one\ntwo") == "one  \ntwo")
         // Blank lines still separate paragraphs; code keeps its lines.
@@ -82,5 +140,15 @@ struct MessageMarkdownTests {
         let markdown = MessageMarkdown("just text")
         #expect(markdown.blocks.map(\.kind) == [.paragraph])
         #expect(plain(markdown.blocks[0]) == "just text")
+    }
+}
+
+// Probe additions are kept as real coverage: mentions survive surrounding Markdown structure.
+extension MessageMarkdownTests {
+    @Test func mentionsInsideFormattingAndLinksStayMentions() {
+        let markdown = MessageMarkdown("**<@\(ann)>** and [<@\(ann)>:](https://example.com)")
+        let resolved = MessageMarkdown.resolveMentions(in: markdown.blocks[0].text, names: [ann: "Ann Lee"])
+        #expect(mentions(in: resolved) == [.user(ann), .user(ann)])
+        #expect(String(resolved.characters) == "@Ann Lee and @Ann Lee:")
     }
 }

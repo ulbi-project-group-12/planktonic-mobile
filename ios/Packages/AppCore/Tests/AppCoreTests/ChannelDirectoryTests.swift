@@ -36,14 +36,14 @@ struct ChannelDirectoryTests {
         #expect(directory.projects.map(\.key) == ["BE", "MOB"])
         #expect(
             directory.projects[0].channels == [
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public, unreadCount: 0),
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private, unreadCount: 0),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public, unreadCount: 0, mentionCount: 0),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private, unreadCount: 0, mentionCount: 0),
             ])
         #expect(directory.projects[1].channels.isEmpty)
         #expect(
             directory.conversations == [
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true, unreadCount: 0),
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true, unreadCount: 0),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true, unreadCount: 0, mentionCount: 0),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true, unreadCount: 0, mentionCount: 0),
             ])
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000c2") == "ops")
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000e1") == "Grace, Linus")
@@ -122,6 +122,47 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID)?.lastReadSeq == 11)
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
         #expect(directory.projects[0].channels[0].unreadCount == 1)
+    }
+
+
+    @Test func mentionsRaiseAboveTheReadPointerAndAServerReloadLowersThem() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: channelID, seq: 11, own: false)
+
+        directory.applyMention(channelID: channelID, seq: 11)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        #expect(directory.projects[0].channels[0].mentionCount == 1)
+
+        // Already read, or older than the first unread message: no badge movement.
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 1, mentionCount: 1)
+        directory.applyMention(channelID: channelID, seq: 10)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+
+        // The read mark carries the server's remaining mention count and brings the badge down.
+        directory.applyRead(channelID: channelID, lastReadSeq: 11, unreadCount: 0, mentionCount: 0)
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+
+        // Even without a read, the server list wins over the optimistic increment on reload.
+        directory.applyMessage(channelID: channelID, seq: 12, own: false)
+        directory.applyMention(channelID: channelID, seq: 12)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        await directory.load(workspace: "team")
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+        #expect(directory.projects[0].channels[0].mentionCount == 0)
+        // The unread merge rules themselves are unchanged: the live tail still cannot go down.
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
+    }
+
+
+    @Test func conversationSuggestionsOfferOnlyActiveParticipants() async {
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        let group = directory.feed(for: "0190f5c4-0000-7000-8000-0000000000e1", authorID: "me")
+        #expect(group?.mentionCandidates.map(\.name) == ["Grace"])
+        // Names for rendering history still include the deactivated participant.
+        #expect(group?.names["00000000-0000-4000-8000-000000000003"] == "Linus")
     }
 
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {

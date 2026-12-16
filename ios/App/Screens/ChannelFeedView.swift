@@ -11,7 +11,7 @@ struct ChannelFeedView: View {
     var body: some View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
-                FeedContent(feed: feed, userID: user.id, unread: directory.unread(for: channelID))
+                FeedContent(feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID))
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -26,6 +26,7 @@ struct ChannelFeedView: View {
 private struct FeedContent: View {
     let feed: MessageFeed
     let userID: String
+    let userName: String
     /// The unread state of the moment the channel opens; the feed keeps its own copy afterwards.
     let unread: ChannelUnread?
     @Environment(RealtimeStore.self) private var realtime
@@ -62,7 +63,7 @@ private struct FeedContent: View {
                                 NewMessagesDivider()
                             }
                             MessageRow(
-                                message: message, author: author(of: message),
+                                message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
                                 onRetry: { feed.retry(message.clientMsgId) },
                                 onDiscard: { feed.discard(message.clientMsgId) })
                         }
@@ -184,6 +185,14 @@ private struct FeedContent: View {
             olderLoaded = true
         }
         return nil
+    }
+
+    /// Names mention tokens resolve against: the roster, plus the reader (a conversation's list
+    /// may carry only the other people).
+    private var mentionNames: [String: String] {
+        var names = feed.names
+        names[userID.lowercased()] = userName
+        return names
     }
 
     private func author(of message: FeedMessage) -> String {
@@ -340,6 +349,8 @@ private struct FeedFailureText: View {
 private struct MessageRow: View {
     let message: FeedMessage
     let author: String
+    let names: [String: String]
+    let currentUserID: String
     let onRetry: () -> Void
     let onDiscard: () -> Void
 
@@ -361,7 +372,7 @@ private struct MessageRow: View {
                     .font(.callout.italic())
                     .foregroundStyle(.secondary)
             } else {
-                MarkdownBody(markdown: message.markdown)
+                MarkdownBody(markdown: message.markdown, names: names, currentUserID: currentUserID)
                     .opacity(message.delivery == .sent ? 1 : 0.6)
             }
             if message.delivery == .failed {
@@ -402,11 +413,13 @@ private struct DeliveryMark: View {
 /// The blocks of a message, drawn with the web's chat styles in mind.
 private struct MarkdownBody: View {
     let markdown: MessageMarkdown
+    let names: [String: String]
+    let currentUserID: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(markdown.blocks) { block in
-                BlockView(block: block)
+                BlockView(block: block, names: names, currentUserID: currentUserID)
             }
         }
         .textSelection(.enabled)
@@ -415,6 +428,23 @@ private struct MarkdownBody: View {
 
 private struct BlockView: View {
     let block: MessageMarkdown.Block
+    let names: [String: String]
+    let currentUserID: String
+
+    /// Display text with mention tokens replaced. Mentions are bold (or italic placeholders for
+    /// unknown users) in the string itself; the tinted background is a SwiftUI attribute here.
+    private var text: AttributedString {
+        var resolved = MessageMarkdown.resolveMentions(
+            in: block.text, names: names, currentUserID: currentUserID,
+            unknownUserLabel: String(localized: "unknown user", comment: "A mention of a user the client does not know"))
+        for run in resolved.runs {
+            guard let mention = run.mention else { continue }
+            let reader = MessageMarkdown.isReaderMention(mention, currentUserID: currentUserID)
+            resolved[run.range].swiftUI.backgroundColor = reader ? .orange.opacity(0.28) : .accentColor.opacity(0.14)
+            resolved[run.range].swiftUI.foregroundColor = reader ? .primary : .accentColor
+        }
+        return resolved
+    }
 
     var body: some View {
         content
@@ -430,26 +460,26 @@ private struct BlockView: View {
     @ViewBuilder private var content: some View {
         switch block.kind {
         case .paragraph:
-            Text(block.text)
+            Text(text)
         case .heading(let level):
-            Text(block.text).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+            Text(text).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
         case .listItem(let ordinal, let depth):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(verbatim: ordinal.map { "\($0)." } ?? "\u{2022}")
                     .monospacedDigit()
-                Text(block.text)
+                Text(text)
             }
             .padding(.leading, CGFloat(depth - 1) * 16)
         case .listItemContinuation(let depth):
-            Text(block.text).padding(.leading, CGFloat(depth - 1) * 16 + 14)
+            Text(text).padding(.leading, CGFloat(depth - 1) * 16 + 14)
         case .code:
             ScrollView(.horizontal) {
-                Text(block.text).font(.system(.footnote, design: .monospaced)).padding(8)
+                Text(text).font(.system(.footnote, design: .monospaced)).padding(8)
             }
             .background(.fill.tertiary, in: .rect(cornerRadius: 6))
         case .table:
             ScrollView(.horizontal) {
-                Text(block.text).font(.system(.footnote, design: .monospaced))
+                Text(text).font(.system(.footnote, design: .monospaced))
             }
         case .thematicBreak:
             Divider()
@@ -463,24 +493,63 @@ private struct Composer: View {
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
 
+    /// SwiftUI's field does not expose its caret; its composer edits at the end in practice for
+    /// the trigger popup, so the mention logic still takes a caret but the view passes the end.
+    private var trigger: MentionTrigger? {
+        findMentionTrigger(feed.draft, caret: feed.draft.utf16.count)
+    }
+
+    private var suggestions: [MentionCandidate] {
+        guard let trigger else { return [] }
+        return filterMentionCandidates(feed.mentionCandidates, query: trigger.query, offerHere: feed.offersHere)
+    }
+
+    /// The body the server would get, including mention tokens; the server limit counts this.
+    private var encodedDraft: String {
+        encodeMentions(feed.draft, picks: keepPresentPicks(feed.draft, picks: feed.mentionPicks))
+    }
+
     var body: some View {
         @Bindable var feed = feed
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $feed.draft, axis: .vertical)
-                .lineLimit(1...6)
-                .focused(focused)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.fill.tertiary, in: .rect(cornerRadius: 18))
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill").font(.title)
+        VStack(alignment: .leading, spacing: 6) {
+            if !suggestions.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(suggestions, id: \.userId) { option in
+                        Button {
+                            pick(option)
+                        } label: {
+                            MentionSuggestionRow(candidate: option)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(option.userId == HERE_PICK_ID ? "@here" : option.name)
+                    }
+                }
+                .padding(4)
+                .background(.background, in: .rect(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12).stroke(.separator, lineWidth: 0.5)
+                }
+                .shadow(radius: 8, y: 2)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("People to mention")
             }
-            .disabled(!MessageFeed.fits(feed.draft))
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel("Send")
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Message", text: $feed.draft, axis: .vertical)
+                    .lineLimit(1...6)
+                    .focused(focused)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.fill.tertiary, in: .rect(cornerRadius: 18))
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.title)
+                }
+                .disabled(!MessageFeed.fits(encodedDraft))
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Send")
+            }
         }
         .overlay(alignment: .topTrailing) {
-            let length = feed.draft.utf16.count
+            let length = encodedDraft.utf16.count
             if length > MessageFeed.maxLength - 200 {
                 Text(verbatim: "\(length)/\(MessageFeed.maxLength)")
                     .font(.caption2)
@@ -491,12 +560,69 @@ private struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
+        .onChange(of: feed.draft) { _, _ in
+            feed.pruneMentionPicks()
+        }
+    }
+
+    private func pick(_ option: MentionCandidate) {
+        guard let trigger else { return }
+        let label = option.userId == HERE_PICK_ID ? HERE_PICK_ID : (option.label ?? option.name)
+        let result = insertMention(feed.draft, trigger: trigger, caret: feed.draft.utf16.count, label: label)
+        feed.draft = result.value
+        feed.recordMentionPick(label: label, userId: option.userId)
+        focused.wrappedValue = true
     }
 
     private func send() {
-        guard feed.send(feed.draft) else { return }
+        let body = feed.prepareDraftForSend()
+        guard feed.send(body) else { return }
         feed.draft = ""
+        feed.mentionPicks = []
         if let sent = feed.outbox.last?.id { onSent(sent) }
+    }
+}
+
+/// One row of the `@` suggestions: an initial for a person, a symbol and the channel explanation
+/// for `@here`.
+private struct MentionSuggestionRow: View {
+    let candidate: MentionCandidate
+
+    private var here: Bool { candidate.userId == HERE_PICK_ID }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if here {
+                Image(systemName: "megaphone")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 26, height: 26)
+                    .background(.tint.opacity(0.14), in: Circle())
+            } else if let initial = candidate.name.first {
+                Text(verbatim: String(initial).uppercased())
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 26, height: 26)
+                    .background(.fill.secondary, in: Circle())
+            } else {
+                Image(systemName: "person")
+                    .font(.caption)
+                    .frame(width: 26, height: 26)
+                    .background(.fill.secondary, in: Circle())
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: here ? "@here" : candidate.name)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                if here {
+                    Text("Everyone in this channel")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .contentShape(.rect)
     }
 }
 

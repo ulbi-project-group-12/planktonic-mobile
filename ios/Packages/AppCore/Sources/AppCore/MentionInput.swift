@@ -1,0 +1,344 @@
+import Foundation
+
+/// The composer side of mentions (UL-595), a port of the web's `mention-input.ts`: the composer
+/// shows `@Name` and remembers which of them were picked; only those turn into tokens on send.
+public let HERE_PICK_ID = "here"
+public let HERE_MENTION = "<!here>"
+
+/// One user mention in a body. The id is a UUID in any letter case.
+public let USER_MENTION_PATTERN = #"<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>"#
+
+/// A mention picked from the suggestion list: what the composer shows after `@`, and whom.
+public struct MentionPick: Equatable, Sendable {
+    public let label: String
+    public let userId: String
+
+    public init(label: String, userId: String) {
+        self.label = label
+        self.userId = userId
+    }
+}
+
+public struct MentionCandidate: Equatable, Sendable {
+    public let userId: String
+    public let name: String
+    /// What `@` inserts, unique among the candidates; the name unless two people share it.
+    public let label: String?
+
+    public init(userId: String, name: String, label: String? = nil) {
+        self.userId = userId
+        self.name = name
+        self.label = label
+    }
+}
+
+/// The `@…` being typed: where its `@` is and the text after it up to the caret. Positions and
+/// lengths are UTF-16 offsets, as on the web (and as the server's body length limit counts them).
+public struct MentionTrigger: Equatable, Sendable {
+    public let start: Int
+    public let query: String
+
+    public init(start: Int, query: String) {
+        self.start = start
+        self.query = query
+    }
+}
+
+private let maximumQueryLength = 40
+private let maximumSuggestions = 8
+
+/// Gives every candidate a label no one else has, so a pick always points at one person: two
+/// people named `Ann` become `Ann (1)` and `Ann (2)`, in list order.
+public func withMentionLabels(_ candidates: [MentionCandidate]) -> [MentionCandidate] {
+    var counts: [String: Int] = [:]
+    for candidate in candidates { counts[candidate.name, default: 0] += 1 }
+    var seen: [String: Int] = [:]
+    return candidates.map { candidate in
+        guard (counts[candidate.name] ?? 0) > 1 else {
+            return MentionCandidate(userId: candidate.userId, name: candidate.name, label: candidate.name)
+        }
+        let index = (seen[candidate.name] ?? 0) + 1
+        seen[candidate.name] = index
+        return MentionCandidate(userId: candidate.userId, name: candidate.name, label: "\(candidate.name) (\(index))")
+    }
+}
+
+private func utf16(_ text: String) -> [UInt16] { Array(text.utf16) }
+
+private func utf16String(_ units: ArraySlice<UInt16>) -> String {
+    String(decoding: units, as: UTF16.self)
+}
+
+private func utf16Slice(_ units: [UInt16], _ range: Range<Int>) -> String {
+    utf16String(units[range])
+}
+
+/// Where Markdown sees code, as UTF-16 `[start, end)` ranges: fenced blocks (backticks or
+/// tildes, unclosed ones to the end), indented code lines, and inline code spans closed by a
+/// backtick run of the same length. This is a deliberately small scanner, not a CommonMark
+/// parser; it covers the shapes chat messages use and keeps the composer and renderer conservative.
+public func codeRanges(_ text: String) -> [Range<Int>] {
+    let units = utf16(text)
+    guard !units.isEmpty else { return [] }
+
+    var lines: [(start: Int, end: Int, contentEnd: Int)] = []
+    var lineStart = 0
+    for index in units.indices where units[index] == 10 {
+        lines.append((lineStart, index + 1, index))
+        lineStart = index + 1
+    }
+    if lineStart < units.count { lines.append((lineStart, units.count, units.count)) }
+
+    func isEscaped(_ position: Int) -> Bool {
+        var backslashes = 0
+        var cursor = position - 1
+        while cursor >= 0, units[cursor] == 92 {
+            backslashes += 1
+            cursor -= 1
+        }
+        return backslashes % 2 == 1
+    }
+
+    func indentation(of line: (start: Int, end: Int, contentEnd: Int)) -> (spaces: Int, tab: Bool, first: Int) {
+        var cursor = line.start
+        var spaces = 0
+        while cursor < line.contentEnd, units[cursor] == 32 {
+            spaces += 1
+            cursor += 1
+        }
+        return (spaces, cursor < line.contentEnd && units[cursor] == 9, cursor)
+    }
+
+    func fenceRun(in line: (start: Int, end: Int, contentEnd: Int), from first: Int) -> (character: UInt16, length: Int)? {
+        guard first < line.contentEnd, units[first] == 96 || units[first] == 126 else { return nil }
+        let character = units[first]
+        var end = first
+        while end < line.contentEnd, units[end] == character { end += 1 }
+        let length = end - first
+        guard length >= 3 else { return nil }
+        if character == 96, units[first + length..<line.contentEnd].contains(96) { return nil }
+        return (character, length)
+    }
+
+    func onlyWhitespace(in line: (start: Int, end: Int, contentEnd: Int), from first: Int) -> Bool {
+        units[first..<line.contentEnd].allSatisfy { $0 == 32 || $0 == 9 || $0 == 13 }
+    }
+
+    var blockRanges: [Range<Int>] = []
+    var lineIndex = 0
+    while lineIndex < lines.count {
+        let line = lines[lineIndex]
+        let indent = indentation(of: line)
+        if indent.tab || indent.spaces >= 4 {
+            blockRanges.append(line.start..<line.end)
+            lineIndex += 1
+            continue
+        }
+        if indent.spaces <= 3, let opener = fenceRun(in: line, from: indent.first) {
+            var closeIndex = lineIndex + 1
+            var closeEnd = units.count
+            var closed = false
+            while closeIndex < lines.count {
+                let candidate = lines[closeIndex]
+                let closeIndent = indentation(of: candidate)
+                if closeIndent.spaces <= 3, !closeIndent.tab,
+                    let closing = fenceRun(in: candidate, from: closeIndent.first),
+                    closing.character == opener.character, closing.length >= opener.length,
+                    onlyWhitespace(in: candidate, from: closeIndent.first + closing.length)
+                {
+                    closeEnd = candidate.end
+                    closed = true
+                    break
+                }
+                closeIndex += 1
+            }
+            blockRanges.append(line.start..<(closed ? closeEnd : units.count))
+            lineIndex = closed ? closeIndex + 1 : lines.count
+            continue
+        }
+        lineIndex += 1
+    }
+
+    func blockRange(containing position: Int) -> Range<Int>? {
+        blockRanges.first { $0.contains(position) }
+    }
+
+    var ranges = blockRanges
+    var cursor = 0
+    while cursor < units.count {
+        if let block = blockRange(containing: cursor) {
+            cursor = block.upperBound
+            continue
+        }
+        guard units[cursor] == 96, !isEscaped(cursor) else {
+            cursor += 1
+            continue
+        }
+        var openEnd = cursor
+        while openEnd < units.count, units[openEnd] == 96 { openEnd += 1 }
+        let length = openEnd - cursor
+        var probe = openEnd
+        var closeEnd: Int?
+        while probe < units.count {
+            if let block = blockRange(containing: probe) {
+                probe = block.upperBound
+                continue
+            }
+            if units[probe] == 96, !isEscaped(probe) {
+                var end = probe
+                while end < units.count, units[end] == 96 { end += 1 }
+                if end - probe == length {
+                    closeEnd = end
+                    break
+                }
+                probe = end
+            } else {
+                probe += 1
+            }
+        }
+        if let closeEnd {
+            ranges.append(cursor..<closeEnd)
+            cursor = closeEnd
+        } else {
+            cursor = openEnd
+        }
+    }
+    return ranges.sorted { $0.lowerBound < $1.lowerBound }
+}
+
+private func inRanges(_ position: Int, _ ranges: [Range<Int>]) -> Bool {
+    ranges.contains { $0.contains(position) }
+}
+
+private let triggerExpression: NSRegularExpression = {
+    // What may come right before `@`: the start, whitespace or an opening bracket/quote. Not a
+    // letter: `ann@example.com` is an address, not a mention.
+    try! NSRegularExpression(pattern: #"(?:^|[\s(\[\{"'«])@([^\s@]{0,40})\z"#)
+}()
+
+/// The mention being typed at `caret` (a UTF-16 offset), if any; nil in code or when the caret is
+/// elsewhere. SwiftUI's text field does not expose its caret, so the caller passes the draft end.
+public func findMentionTrigger(_ text: String, caret: Int) -> MentionTrigger? {
+    let units = utf16(text)
+    let caret = max(0, min(caret, units.count))
+    let prefix = utf16Slice(units, 0..<caret)
+    let range = NSRange(location: 0, length: caret)
+    guard let match = triggerExpression.firstMatch(in: prefix, range: range),
+        let queryRange = Range(match.range(at: 1))
+    else { return nil }
+    let query = utf16Slice(units, queryRange)
+    let start = caret - query.utf16.count - 1
+    if inRanges(start, codeRanges(text)) { return nil }
+    return MentionTrigger(start: start, query: query)
+}
+
+/// The suggestions for `query`: people whose name, or a whitespace-separated word of it, starts
+/// with it (case ignored, locale-aware), at most eight, with `here` last when offered.
+public func filterMentionCandidates(
+    _ candidates: [MentionCandidate], query: String, offerHere: Bool
+) -> [MentionCandidate] {
+    let needle = query.localizedLowercase
+    func startsWithNeedle(_ value: String) -> Bool {
+        let folded = value.localizedLowercase
+        return folded.hasPrefix(needle) || folded.split(whereSeparator: \.isWhitespace).contains { $0.hasPrefix(needle) }
+    }
+    let people = candidates.filter { startsWithNeedle($0.name) }
+    let here = offerHere && HERE_PICK_ID.hasPrefix(needle)
+    var result = Array(people.prefix(here ? maximumSuggestions - 1 : maximumSuggestions))
+    if here { result.append(MentionCandidate(userId: HERE_PICK_ID, name: HERE_PICK_ID)) }
+    return result
+}
+
+/// Replaces the `@query` before `caret` with `@label` and a space; returns the new text and the
+/// caret after the inserted mention. A whitespace already after the caret is reused instead.
+public func insertMention(
+    _ text: String, trigger: MentionTrigger, caret: Int, label: String
+) -> (value: String, caret: Int) {
+    var units = utf16(text)
+    let caret = max(trigger.start, min(caret, units.count))
+    let after = units[caret..<units.count]
+    let hasWhitespaceAfter = after.first.flatMap { Unicode.Scalar(UInt32($0)) }.map { Character($0).isWhitespace } ?? false
+    let inserted = "@\(label)\(hasWhitespaceAfter ? "" : " ")"
+    units.replaceSubrange(trigger.start..<caret, with: inserted.utf16)
+    let newCaret = trigger.start + inserted.utf16.count + (hasWhitespaceAfter ? 1 : 0)
+    return (String(decoding: units, as: UTF16.self), newCaret)
+}
+
+private func mentionExpression(labels: [String]) -> NSRegularExpression? {
+    let usable = labels.filter { !$0.isEmpty }
+    guard !usable.isEmpty else { return nil }
+    let alternatives = usable
+        .sorted { left, right in
+            if left.utf16.count == right.utf16.count { return left < right }
+            return left.utf16.count > right.utf16.count
+        }
+        .map(NSRegularExpression.escapedPattern(for:))
+        .joined(separator: "|")
+    // A letter, digit or underscore on either side means another word (`@Annabel`), not this
+    // mention. Longest first, so `@Ann Lee` wins over `@Ann`.
+    return try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_])@("# + alternatives + #")(?![\p{L}\p{N}_])"#)
+}
+
+private func matches(in text: String, labels: [String]) -> [(range: Range<Int>, label: String)] {
+    guard let expression = mentionExpression(labels: labels) else { return [] }
+    let units = utf16(text)
+    return expression.matches(in: text, range: NSRange(location: 0, length: units.count)).compactMap { match in
+        guard let range = Range(match.range), let labelRange = Range(match.range(at: 1)) else { return nil }
+        return (range, utf16Slice(units, labelRange))
+    }
+}
+
+/// The picks whose `@label` is still in the text: a deleted mention is forgotten. This check is
+/// deliberately about presence, not code: a pick in code stays remembered but is never encoded.
+public func keepPresentPicks(_ text: String, picks: [MentionPick]) -> [MentionPick] {
+    picks.filter { pick in
+        !matches(in: text, labels: [pick.label]).isEmpty
+    }
+}
+
+/// The token that mentions `userId`: `<@userId>`, lower-cased as the server stores ids.
+public func mentionToken(_ userId: String) -> String {
+    "<@\(userId.lowercased())>"
+}
+
+/// The body sent to the server: every picked `@label` outside code becomes `<@userId>`, a picked
+/// `@here` becomes `<!here>`. A hand-typed `@Name` stays text.
+public func encodeMentions(_ text: String, picks: [MentionPick]) -> String {
+    guard !picks.isEmpty else { return text }
+    let byLabel = Dictionary(picks.map { ($0.label, $0.userId) }, uniquingKeysWith: { _, new in new })
+    let found = matches(in: text, labels: Array(byLabel.keys))
+    guard !found.isEmpty else { return text }
+    let units = utf16(text)
+    let code = codeRanges(text)
+    var result = ""
+    var cursor = 0
+    for match in found {
+        result += utf16Slice(units, cursor..<match.range.lowerBound)
+        let original = utf16Slice(units, match.range)
+        if inRanges(match.range.lowerBound, code) {
+            result += original
+        } else if let userId = byLabel[match.label] {
+            result += userId == HERE_PICK_ID ? HERE_MENTION : mentionToken(userId)
+        } else {
+            result += original
+        }
+        cursor = match.range.upperBound
+    }
+    result += utf16Slice(units, cursor..<units.count)
+    return result
+}
+
+/// The distinct user ids mentioned in `body`, lower-cased, in order of first appearance.
+public func mentionedUserIDs(_ body: String) -> [String] {
+    guard let expression = try? NSRegularExpression(pattern: USER_MENTION_PATTERN) else { return [] }
+    let length = body.utf16.count
+    var seen: Set<String> = []
+    var ids: [String] = []
+    let units = utf16(body)
+    for match in expression.matches(in: body, range: NSRange(location: 0, length: length)) {
+        guard let range = Range(match.range(at: 1)) else { continue }
+        let id = utf16Slice(units, range).lowercased()
+        if seen.insert(id).inserted { ids.append(id) }
+    }
+    return ids
+}

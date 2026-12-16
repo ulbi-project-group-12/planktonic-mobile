@@ -126,6 +126,38 @@ struct MessageFeedTests {
         #expect(feed.outbox.isEmpty)
     }
 
+
+    @Test func mentionSuggestionsExcludeTheReaderAndHereFollowsTheConversationKind() {
+        let transport = historyServer()
+        let api = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let group = MessageFeed(
+            client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
+            conversationNames: [grace: "Grace", ada: "Ada"], conversationIsGroup: true)
+        #expect(group.offersHere)
+        #expect(group.mentionCandidates.map(\.userId) == [grace])
+
+        let direct = MessageFeed(
+            client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
+            conversationNames: [grace: "Grace"], conversationIsGroup: false)
+        #expect(!direct.offersHere)
+    }
+
+    @Test func aDraftsPickedMentionsEncodeOnceForTheOutboxBody() {
+        let feed = feed(historyServer())
+        feed.draft = "hi @Grace and @Graceful"
+        feed.recordMentionPick(label: "Grace", userId: grace.uppercased())
+        let encoded = feed.prepareDraftForSend()
+        #expect(encoded == "hi <@\(grace)> and @Graceful")
+        #expect(feed.send(encoded))
+        #expect(feed.outbox.first?.body == encoded)
+
+        // Editing the label away forgets the pick; a retry still owns the already encoded body.
+        feed.draft = "hi"
+        feed.pruneMentionPicks()
+        #expect(feed.mentionPicks.isEmpty)
+        #expect(feed.outbox.first?.body == encoded)
+    }
+
     @Test func emptyAndOverlongTextsAreNotSent() {
         let feed = feed(historyServer())
         #expect(feed.enqueue(" \n ") == nil)

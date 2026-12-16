@@ -222,7 +222,7 @@ private struct ChannelListColumn: View {
                             ChannelRow(
                                 title: channel.name,
                                 systemImage: channel.access == .private ? "lock" : "number",
-                                unreadCount: channel.unreadCount, id: channel.id)
+                                unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id)
                         }
                         if project.channels.isEmpty {
                             Text("No channels yet.").foregroundStyle(.secondary)
@@ -236,7 +236,7 @@ private struct ChannelListColumn: View {
                                 title: conversation.title.isEmpty
                                     ? String(localized: "Only you are left") : conversation.title,
                                 systemImage: conversation.isGroup ? "person.2" : "person",
-                                unreadCount: conversation.unreadCount, id: conversation.id,
+                                unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, id: conversation.id,
                                 dimmed: !conversation.active)
                         }
                     }
@@ -278,19 +278,34 @@ private struct ChannelRow: View {
     let title: String
     let systemImage: String
     let unreadCount: Int?
+    let mentionCount: Int?
     let id: String
     var dimmed = false
 
     var body: some View {
         NavigationLink(value: id) {
             Label {
-                Text(verbatim: title)
+                HStack(spacing: 8) {
+                    Text(verbatim: title)
+                    Spacer(minLength: 0)
+                    if let mentionCount, mentionCount > 0 {
+                        Text(verbatim: "@\(mentionCount)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tint)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.tint.opacity(0.14), in: .capsule)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } icon: {
                 Image(systemName: systemImage)
             }
             .foregroundStyle(dimmed ? .secondary : .primary)
         }
         .badge(unreadCount ?? 0)
+        .accessibilityValue(
+            mentionCount.map { $0 > 0 ? String(localized: "\($0) unread mentions") : "" } ?? "")
         .hoverEffect(.highlight)
     }
 }

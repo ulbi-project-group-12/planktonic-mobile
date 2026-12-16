@@ -43,6 +43,13 @@ private struct ReadUpdatedEvent: Decodable {
     let lastReadSeq: String
     let mentionCount: Int?
 }
+private struct MentionEvent: Decodable {
+    let channelId: String
+    let messageId: String
+    let seq: String
+    let authorId: String
+    let kind: String
+}
 private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
@@ -320,6 +327,13 @@ public final class RealtimeStore {
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
             directory.openFeed(message.channelId)?.replace(feed)
+            // An edit can remove a mention and a deletion always does: the server list is the
+            // count that knows, so the badge cannot wait for a restart or a reconnect.
+            await reloadLists()
+        case "mention:new":
+            guard let mention = try? event.argument(MentionEvent.self), let seq = Int64(mention.seq) else { return }
+            directory.applyMention(channelID: mention.channelId, seq: seq)
+            await reloadLists()
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.forget(channels: removed.channelIds)
