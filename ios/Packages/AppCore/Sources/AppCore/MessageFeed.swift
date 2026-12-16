@@ -165,11 +165,12 @@ public final class MessageFeed {
     }
 
     /// Retries the destination this visit chose: its unread window, or the latest page.
-    public func retryOpen() async {
+    @discardableResult
+    public func retryOpen() async -> Bool {
         if let openTarget {
-            _ = await jumpTo(seq: openTarget)
+            return await jumpTo(seq: openTarget)
         } else {
-            _ = await loadLatest()
+            return await loadLatest()
         }
     }
 
@@ -220,7 +221,8 @@ public final class MessageFeed {
             newerFailed = false
             highestArrivalSeq = max(highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
         } catch {
-            if !Self.isCancellation(error) { newerFailed = true }
+            // A page superseded while it was in flight must not mark the newer window's controls.
+            if started == historyGeneration, !Self.isCancellation(error) { newerFailed = true }
         }
     }
 
@@ -239,7 +241,10 @@ public final class MessageFeed {
             messages = []
             merge(page.messages.compactMap(Self.message))
             hasOlder = page.hasMore
-            hasNewer = page.hasMoreAfter ?? false
+            // The schema lets any answer omit `hasMoreAfter` (only `aroundSeq` sends it). Absent
+            // means unknown, not "nothing newer": keep the window's forward navigation — the
+            // first newer page corrects it if the window was in fact at the live end.
+            hasNewer = page.hasMoreAfter ?? true
             newerFailed = false
             newBelowCount = 0
             highestArrivalSeq = messages.last?.seq
@@ -255,10 +260,12 @@ public final class MessageFeed {
             if !isConversation, !namesRequested { Task { await loadNames() } }
             return true
         } catch {
-            // Only the request that still owns the navigation clears the flag; a newer window
-            // load in flight keeps capturing what arrives while it is on its way.
-            if started == historyGeneration { windowLoadInProgress = false }
-            if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            // Only the request that still owns the navigation clears the flag or reports its
+            // failure; a newer navigation owns the outcome and the banner state now.
+            if started == historyGeneration {
+                windowLoadInProgress = false
+                if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            }
             return false
         }
     }
@@ -407,10 +414,12 @@ public final class MessageFeed {
                 highestArrivalSeq = arrival
                 await loadNewer()
             }
-            loadFailure = nil
+            // The reconciliation await may have cost this load the navigation; only the owner
+            // may clear a failure a newer opening reported.
+            if ownership == historyGeneration { loadFailure = nil }
             fetched = true
         } catch {
-            if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            if ownership == historyGeneration, !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
         }
         if !isConversation, !namesRequested { await loadNames() }
         // A live message that came while the first page was on its way.
@@ -534,7 +543,7 @@ public final class MessageFeed {
             hasOlder = page.hasMore
             olderFailed = false
         } catch {
-            if !Self.isCancellation(error) { olderFailed = true }
+            if started == historyGeneration, !Self.isCancellation(error) { olderFailed = true }
         }
     }
 

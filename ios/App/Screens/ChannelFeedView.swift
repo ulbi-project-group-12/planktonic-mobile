@@ -93,7 +93,7 @@ private struct FeedContent: View {
                     if feed.loadFailure != nil {
                         VStack(spacing: 12) {
                             FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { retryOpen() }
+                            Button("Try again") { retryOpen(using: proxy) }
                         }
                         .padding()
                     } else {
@@ -131,7 +131,7 @@ private struct FeedContent: View {
                     if openFailed, feed.loadedOnce, feed.loadFailure != nil {
                         HStack(spacing: 10) {
                             FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { retryOpen() }
+                            Button("Try again") { retryOpen(using: proxy) }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
                         }
@@ -244,11 +244,15 @@ private struct FeedContent: View {
         withAnimation { proxy.scrollTo(target, anchor: .center) }
     }
 
-    /// Retries the destination this visit chose and re-reads its outcome for the banner.
-    private func retryOpen() {
+    /// Retries the destination this visit chose and re-reads its outcome for the banner. A window
+    /// retry positions itself through its jump token; a latest retry has no token, so a success
+    /// returns the feed to the newest row itself. A retry superseded by a newer navigation
+    /// reports false and moves nothing.
+    private func retryOpen(using proxy: ScrollViewProxy) {
         Task {
-            await feed.retryOpen()
+            let opened = await feed.retryOpen()
             openFailed = feed.loadFailure != nil
+            if opened, feed.jumpSeq == nil { scrollToNewest(using: proxy) }
         }
     }
 
