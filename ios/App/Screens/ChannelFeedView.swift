@@ -521,7 +521,7 @@ private struct Composer: View {
                             MentionSuggestionRow(candidate: option)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(option.userId == HERE_PICK_ID ? "@here" : option.name)
+                        .accessibilityLabel(option.userId == mentionHerePickID ? "@here" : option.name)
                     }
                 }
                 .padding(4)
@@ -567,7 +567,7 @@ private struct Composer: View {
 
     private func pick(_ option: MentionCandidate) {
         guard let trigger else { return }
-        let label = option.userId == HERE_PICK_ID ? HERE_PICK_ID : (option.label ?? option.name)
+        let label = option.userId == mentionHerePickID ? mentionHerePickID : (option.label ?? option.name)
         let result = insertMention(feed.draft, trigger: trigger, caret: feed.draft.utf16.count, label: label)
         feed.draft = result.value
         feed.recordMentionPick(label: label, userId: option.userId)
@@ -588,7 +588,7 @@ private struct Composer: View {
 private struct MentionSuggestionRow: View {
     let candidate: MentionCandidate
 
-    private var here: Bool { candidate.userId == HERE_PICK_ID }
+    private var here: Bool { candidate.userId == mentionHerePickID }
 
     var body: some View {
         HStack(spacing: 10) {

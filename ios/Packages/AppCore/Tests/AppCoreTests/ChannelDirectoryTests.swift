@@ -127,7 +127,17 @@ struct ChannelDirectoryTests {
 
     @Test func mentionsRaiseAboveTheReadPointerAndAServerReloadLowersThem() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        // After the flag the server has the pointer at 11 and message 12 unread, but its mention
+        // was edited away: no unread mention is left.
+        let edited = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await edited.raised > 0 {
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":1,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
         await directory.load(workspace: "team")
         directory.applyMessage(channelID: channelID, seq: 11, own: false)
 
@@ -144,15 +154,39 @@ struct ChannelDirectoryTests {
         directory.applyRead(channelID: channelID, lastReadSeq: 11, unreadCount: 0, mentionCount: 0)
         #expect(directory.unread(for: channelID)?.mentionCount == 0)
 
-        // Even without a read, the server list wins over the optimistic increment on reload.
+        // Without a read, the server list at the same pointer wins over the optimistic increment.
         directory.applyMessage(channelID: channelID, seq: 12, own: false)
         directory.applyMention(channelID: channelID, seq: 12)
         #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        await edited.raise()
         await directory.load(workspace: "team")
         #expect(directory.unread(for: channelID)?.mentionCount == 0)
         #expect(directory.projects[0].channels[0].mentionCount == 0)
-        // The unread merge rules themselves are unchanged: the live tail still cannot go down.
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
+    }
+
+    @Test func aListReadBeforeThisDevicesMarkKeepsTheLocalMentionCount() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        // The list answer predates the mark: pointer 0 with three mentions above it.
+        let stale = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await stale.raised > 0 {
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":5,"mentionCount":3},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: channelID, seq: 5, own: false)
+        directory.applyRead(channelID: channelID, lastReadSeq: 5, unreadCount: 0, mentionCount: 0)
+
+        await stale.raise()
+        await directory.load(workspace: "team")
+        // The local pointer is ahead, so the mentions the stale answer counted are already read.
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 5)
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+        #expect(directory.projects[0].channels[0].mentionCount == 0)
     }
 
 

@@ -44,8 +44,8 @@ struct MentionInputTests {
         let withHere = filterMentionCandidates(many, query: "", offerHere: true)
         #expect(withHere.count == 8)
         #expect(withHere.dropLast().count == 7)
-        #expect(withHere.last?.userId == HERE_PICK_ID)
-        #expect(filterMentionCandidates(people, query: "he", offerHere: true).map(\.userId) == [HERE_PICK_ID])
+        #expect(withHere.last?.userId == mentionHerePickID)
+        #expect(filterMentionCandidates(people, query: "he", offerHere: true).map(\.userId) == [mentionHerePickID])
         #expect(filterMentionCandidates(people, query: "he", offerHere: false).isEmpty)
         #expect(filterMentionCandidates(people, query: "hex", offerHere: true).isEmpty)
     }
@@ -82,7 +82,7 @@ struct MentionInputTests {
         let picks = [
             MentionPick(label: "Ann", userId: ann),
             MentionPick(label: "Ann Lee", userId: annLee.uppercased()),
-            MentionPick(label: "here", userId: HERE_PICK_ID),
+            MentionPick(label: "here", userId: mentionHerePickID),
         ]
         #expect(encodeMentions("@Ann Lee, @Ann, @Annabel, x@Ann, @here", picks: picks)
             == "<@\(annLee)>, <@\(ann)>, @Annabel, x@Ann, <!here>")

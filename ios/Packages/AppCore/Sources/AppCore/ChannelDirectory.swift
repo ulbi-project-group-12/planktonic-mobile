@@ -392,8 +392,10 @@ public final class ChannelDirectory {
         let end = max(
             loaded.lastReadSeq + Int64(loaded.unreadCount),
             current.lastReadSeq + Int64(current.unreadCount))
+        // This device read further while the page was in flight: the loaded mention count still
+        // covers messages above the older pointer, so the local count (the mark's answer) wins.
         return ChannelUnread(
             lastReadSeq: current.lastReadSeq, unreadCount: Int(max(0, end - current.lastReadSeq)),
-            mentionCount: loaded.mentionCount)
+            mentionCount: current.mentionCount)
     }
 }

@@ -2,11 +2,11 @@ import Foundation
 
 /// The composer side of mentions (UL-595), a port of the web's `mention-input.ts`: the composer
 /// shows `@Name` and remembers which of them were picked; only those turn into tokens on send.
-public let HERE_PICK_ID = "here"
-public let HERE_MENTION = "<!here>"
+public let mentionHerePickID = "here"
+public let hereMentionToken = "<!here>"
 
 /// One user mention in a body. The id is a UUID in any letter case.
-public let USER_MENTION_PATTERN = #"<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>"#
+public let userMentionPattern = #"<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>"#
 
 /// A mention picked from the suggestion list: what the composer shows after `@`, and whom.
 public struct MentionPick: Equatable, Sendable {
@@ -243,9 +243,9 @@ public func filterMentionCandidates(
         return folded.hasPrefix(needle) || folded.split(whereSeparator: \.isWhitespace).contains { $0.hasPrefix(needle) }
     }
     let people = candidates.filter { startsWithNeedle($0.name) }
-    let here = offerHere && HERE_PICK_ID.hasPrefix(needle)
+    let here = offerHere && mentionHerePickID.hasPrefix(needle)
     var result = Array(people.prefix(here ? maximumSuggestions - 1 : maximumSuggestions))
-    if here { result.append(MentionCandidate(userId: HERE_PICK_ID, name: HERE_PICK_ID)) }
+    if here { result.append(MentionCandidate(userId: mentionHerePickID, name: mentionHerePickID)) }
     return result
 }
 
@@ -318,7 +318,7 @@ public func encodeMentions(_ text: String, picks: [MentionPick]) -> String {
         if inRanges(match.range.lowerBound, code) {
             result += original
         } else if let userId = byLabel[match.label] {
-            result += userId == HERE_PICK_ID ? HERE_MENTION : mentionToken(userId)
+            result += userId == mentionHerePickID ? hereMentionToken : mentionToken(userId)
         } else {
             result += original
         }
@@ -330,7 +330,7 @@ public func encodeMentions(_ text: String, picks: [MentionPick]) -> String {
 
 /// The distinct user ids mentioned in `body`, lower-cased, in order of first appearance.
 public func mentionedUserIDs(_ body: String) -> [String] {
-    guard let expression = try? NSRegularExpression(pattern: USER_MENTION_PATTERN) else { return [] }
+    guard let expression = try? NSRegularExpression(pattern: userMentionPattern) else { return [] }
     let length = body.utf16.count
     var seen: Set<String> = []
     var ids: [String] = []

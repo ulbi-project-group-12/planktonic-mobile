@@ -62,7 +62,7 @@ public struct MessageMarkdown: Equatable, Sendable {
     }
 
     static let hereSentinel = "\u{E000}here\u{E000}"
-    private static let mentionSourcePattern = USER_MENTION_PATTERN + "|\u{E000}here\u{E000}"
+    private static let mentionSourcePattern = userMentionPattern + "|\u{E000}here\u{E000}"
 
     /// Rewrites `<!here>` before Markdown parsing: CommonMark would otherwise read it as raw
     /// HTML (at a line start, as an HTML block that swallows the line). A private-use character
@@ -71,7 +71,7 @@ public struct MessageMarkdown: Equatable, Sendable {
         let clean = body.replacingOccurrences(of: "\u{E000}", with: "\u{FFFD}")
         var result = ""
         var cursor = clean.startIndex
-        while let range = clean.range(of: HERE_MENTION, range: cursor..<clean.endIndex) {
+        while let range = clean.range(of: hereMentionToken, range: cursor..<clean.endIndex) {
             var backslashes = 0
             var probe = range.lowerBound
             while probe > clean.startIndex {
@@ -80,7 +80,7 @@ public struct MessageMarkdown: Equatable, Sendable {
                 backslashes += 1
             }
             result += clean[cursor..<range.lowerBound]
-            result += backslashes % 2 == 0 ? hereSentinel : HERE_MENTION
+            result += backslashes % 2 == 0 ? hereSentinel : hereMentionToken
             cursor = range.upperBound
         }
         result += clean[cursor...]
@@ -116,7 +116,7 @@ public struct MessageMarkdown: Equatable, Sendable {
                 if blockCode || inlineCode {
                     var piece = AttributedString(original[lower..<upper])
                     if token == hereSentinel, let attributes = piece.runs.first?.attributes {
-                        piece = AttributedString(HERE_MENTION, attributes: attributes)
+                        piece = AttributedString(hereMentionToken, attributes: attributes)
                     }
                     result.append(piece)
                 } else {
