@@ -281,6 +281,16 @@
         }
       }
     },
+    "Couldn't open the message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть сообщение."
+          }
+        }
+      }
+    },
     "Couldn't pin the message.": {
       "localizations": {
         "ru": {
@@ -511,12 +521,12 @@
         }
       }
     },
-    "Go to the message by %@": {
+    "Go to the message by %@, %@: %@": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Перейти к сообщению: %@"
+            "value": "Перейти к сообщению (%1$@, %2$@): %3$@"
           }
         }
       }
@@ -818,6 +828,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Остались только вы"
+          }
+        }
+      }
+    },
+    "Opens the message in the channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает сообщение в канале"
           }
         }
       }
@@ -1522,12 +1542,12 @@
         }
       }
     },
-    "Unpin the message by %@": {
+    "Unpin the message by %@: %@": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Открепить сообщение: %@"
+            "value": "Открепить сообщение (%1$@): %2$@"
           }
         }
       }

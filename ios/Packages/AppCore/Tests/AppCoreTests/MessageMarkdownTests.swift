@@ -151,4 +151,12 @@ extension MessageMarkdownTests {
         #expect(mentions(in: resolved) == [.user(ann), .user(ann)])
         #expect(String(resolved.characters) == "@Ann Lee and @Ann Lee:")
     }
+
+    @Test func plainPreviewResolvesMentionsAndKeepsBlocksOnTheirOwnLines() {
+        let ann = "00000000-0000-4000-8000-0000000000a1"
+        let preview = MessageMarkdown.plainPreview(
+            "<!here> ask <@\(ann)> about **this**\n\n- one", names: [ann: "Ann"])
+        #expect(preview == "@here ask @Ann about this\none")
+        #expect(MessageMarkdown.plainPreview("hi <@\(ann)>", names: [:], unknownUserLabel: "someone") == "hi @someone")
+    }
 }

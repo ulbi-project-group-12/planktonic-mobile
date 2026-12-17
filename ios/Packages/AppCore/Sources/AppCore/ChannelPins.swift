@@ -37,6 +37,10 @@ public final class ChannelPins {
     private let client: Client
     /// An older answer never replaces the list a newer load fetched.
     private var loadGeneration = 0
+    /// The newest copy of every message `message:updated` delivered, by id. A list answer read
+    /// before an edit can arrive after it, and the first load can still be in flight when the edit
+    /// comes: either way the answer must not put the older copy back. Versions only grow.
+    @ObservationIgnored private var newestCopies: [String: FeedMessage] = [:]
 
     public init(client: Client, channelID: String) {
         self.client = client
@@ -66,7 +70,7 @@ public final class ChannelPins {
         do {
             let answer = try await client.pinsList(path: .init(channelId: channelID)).ok.body.json
             guard started == loadGeneration else { return }
-            pins = answer.pins.compactMap(Self.pin)
+            pins = answer.pins.compactMap(Self.pin).map(withNewestCopy)
             loadFailure = nil
         } catch {
             guard started == loadGeneration, !Self.isCancellation(error) else { return }
@@ -80,7 +84,7 @@ public final class ChannelPins {
         do {
             let answer = try await client.pinsPin(path: .init(channelId: channelID, messageId: messageID)).ok.body.json
             if let pinned = Self.pin(answer), let current = pins {
-                pins = Self.withPin(current, pinned)
+                pins = Self.withPin(current, withNewestCopy(pinned))
             }
         } catch {
             await load()
@@ -120,7 +124,7 @@ public final class ChannelPins {
     @discardableResult
     public func applyPinAdded(_ pin: ChannelPin) -> Task<Void, Never>? {
         guard pin.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return nil }
-        if let current = pins { pins = Self.withPin(current, pin) }
+        if let current = pins { pins = Self.withPin(current, withNewestCopy(pin)) }
         return refetch()
     }
 
@@ -141,6 +145,12 @@ public final class ChannelPins {
     /// newer copy (the version only grows). Edits are already in the pinned copy's own event stream,
     /// so unlike pin additions and removals this one needs no refetch.
     public func applyMessageUpdated(_ message: FeedMessage) {
+        if message.version >= (newestCopies[message.id]?.version ?? 0) {
+            // Bounded: only edits that race a list answer matter, and a channel is rarely edited
+            // this much while it is open.
+            if newestCopies.count >= 500 { newestCopies.removeAll() }
+            newestCopies[message.id] = message
+        }
         guard let current = pins else { return }
         pins = current.map { pin in
             guard pin.messageID == message.id, message.version >= pin.message.version else { return pin }
@@ -156,6 +166,14 @@ public final class ChannelPins {
     public func applyMessageDeleted(messageID: String) -> Task<Void, Never> {
         if let current = pins { pins = Self.withoutPin(current, messageID: messageID) }
         return refetch()
+    }
+
+    /// The pin with the newest known copy of its message.
+    private func withNewestCopy(_ pin: ChannelPin) -> ChannelPin {
+        guard let newer = newestCopies[pin.messageID], newer.version > pin.message.version else { return pin }
+        var updated = pin
+        updated.message = newer
+        return updated
     }
 
     private nonisolated static func pin<P: RESTPin>(_ payload: P) -> ChannelPin? {

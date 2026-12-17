@@ -221,6 +221,22 @@ struct ChannelPinsTests {
         #expect(await transport.count("GET", pinsPath) == reads + 1)
     }
 
+    @Test func aListAnswerNeverPutsBackACopyOlderThanAnEditAlreadySeen() async {
+        // The edit arrives while the first load is still out: there is no list to patch yet.
+        let backend = PinBackend([3])
+        let pins = pinsStore(methodServer(backend))
+        pins.applyMessageUpdated(makePin(seq: 3, body: "fixed", version: 2).message)
+
+        await pins.load()
+        #expect(pins.pins?.first?.message.body == "fixed")
+        #expect(pins.pins?.first?.message.version == 2)
+
+        // A later answer and a late pin:added carrying version 1 keep the edit too.
+        await pins.load()
+        await pins.applyPinAdded(makePin(seq: 3, body: "hello", version: 1))?.value
+        #expect(pins.pins?.map(\.message.body) == ["fixed"])
+    }
+
     @Test func aPinOfAnotherChannelIsIgnored() async {
         let backend = PinBackend([])
         let transport = methodServer(backend)
