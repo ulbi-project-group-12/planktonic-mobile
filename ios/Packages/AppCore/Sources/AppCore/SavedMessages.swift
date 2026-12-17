@@ -9,7 +9,8 @@ import OpenAPIRuntime
 @MainActor
 @Observable
 public final class ChannelSavedMessages {
-    /// The saved ids of the channel; nil until the first successful load.
+    /// The saved ids the feed shows: the server's set with the user's unsettled choices on top;
+    /// nil until the first successful load.
     public private(set) var ids: Set<String>?
     public private(set) var loadFailure: WorkspaceFailure?
 
@@ -17,6 +18,11 @@ public final class ChannelSavedMessages {
     private let client: Client
     /// An answer read before a newer load or a write never replaces what they set.
     private var loadGeneration = 0
+    /// What the server confirmed: the last list, plus every write that succeeded since. A failed
+    /// write falls back to this, never to an earlier optimistic choice.
+    @ObservationIgnored private var confirmed: Set<String>?
+    /// The latest choice per message whose writes have not all settled.
+    @ObservationIgnored private var choices: [String: Bool] = [:]
     /// Writes not settled yet: a list read meanwhile may predate them, so it is not applied and
     /// the last write to settle fetches again.
     @ObservationIgnored private var pendingWrites = 0
@@ -39,7 +45,8 @@ public final class ChannelSavedMessages {
         do {
             let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
             guard started == loadGeneration, pendingWrites == 0 else { return }
-            ids = Set(answer.messageIds)
+            confirmed = Set(answer.messageIds)
+            showConfirmedAndChoices()
             loadFailure = nil
         } catch {
             guard started == loadGeneration, !isCancellation(error) else { return }
@@ -54,11 +61,11 @@ public final class ChannelSavedMessages {
     }
 
     /// Saves (`PUT`) or removes (`DELETE`) the message; both are idempotent on the server. A loaded
-    /// set flips at once and the message goes back to its earlier state if the request fails.
+    /// set flips at once; once the message's writes settle it shows what the server confirmed.
     /// Requests for one message go out in the order they were made; others do not wait.
     public func setSaved(_ saved: Bool, messageID: String) async throws {
-        let wasSaved = isSaved(messageID)
-        if let current = ids { ids = Self.with(current, messageID: messageID, saved: saved) }
+        choices[messageID] = saved
+        showConfirmedAndChoices()
         pendingWrites += 1
         // A list answer already on its way was read before this write.
         loadGeneration += 1
@@ -76,11 +83,15 @@ public final class ChannelSavedMessages {
         }
         lastWrite[messageID] = write
         let outcome = await write.result
-        if lastWrite[messageID] == write { lastWrite[messageID] = nil }
-        pendingWrites -= 1
-        if case .failure = outcome, let current = ids {
-            ids = Self.with(current, messageID: messageID, saved: wasSaved)
+        if case .success = outcome, let current = confirmed {
+            confirmed = Self.with(current, messageID: messageID, saved: saved)
         }
+        if lastWrite[messageID] == write {
+            lastWrite[messageID] = nil
+            choices[messageID] = nil
+        }
+        pendingWrites -= 1
+        showConfirmedAndChoices()
         if pendingWrites == 0 { await load() }
         if case .failure(let error) = outcome { throw error }
     }
@@ -89,8 +100,15 @@ public final class ChannelSavedMessages {
     /// the message was deleted): the mark goes at once, the refetch confirms it.
     @discardableResult
     public func applyRemoved(messageID: String) -> Task<Void, Never> {
-        if let current = ids { ids = Self.with(current, messageID: messageID, saved: false) }
+        if let current = confirmed { confirmed = Self.with(current, messageID: messageID, saved: false) }
+        showConfirmedAndChoices()
         return refetch()
+    }
+
+    private func showConfirmedAndChoices() {
+        ids = confirmed.map { set in
+            choices.reduce(set) { Self.with($0, messageID: $1.key, saved: $1.value) }
+        }
     }
 
     public nonisolated static func with(_ ids: Set<String>, messageID: String, saved: Bool) -> Set<String> {
@@ -149,6 +167,9 @@ public final class SavedMessagesList {
     /// list, and its writes stay in order. nil sends the request from here.
     private let channelSaves: @MainActor (String) -> ChannelSavedMessages?
     private var generation = 0
+    /// Entries removed (or being removed) while this list is open. A page read before the removal
+    /// can still carry one, and must not bring it back.
+    @ObservationIgnored private var removing: Set<String> = []
 
     public init(
         client: Client, workspaceSlug: String,
@@ -174,7 +195,7 @@ public final class SavedMessagesList {
                 await members
                 return
             }
-            items = page.items.compactMap(Self.item)
+            items = page.items.compactMap(Self.item).filter { !removing.contains($0.id) }
             nextCursor = page.nextCursor
             loadFailure = nil
             moreFailed = false
@@ -186,7 +207,8 @@ public final class SavedMessagesList {
 
     /// The next, older page. A reload started meanwhile wins: its answer replaces this one.
     public func loadMore() async {
-        guard let cursor = nextCursor, !loadingMore, let current = items else { return }
+        // A refresh replaces the pages: a page read from the old cursor must not follow it.
+        guard let cursor = nextCursor, !loadingMore, !loading, let current = items else { return }
         let started = generation
         loadingMore = true
         defer { loadingMore = false }
@@ -195,7 +217,7 @@ public final class SavedMessagesList {
                 path: .init(slug: workspaceSlug), query: .init(cursor: cursor)
             ).ok.body.json
             guard started == generation else { return }
-            items = Self.appending(page.items.compactMap(Self.item), to: current)
+            items = Self.appending(page.items.compactMap(Self.item), to: current).filter { !removing.contains($0.id) }
             nextCursor = page.nextCursor
             moreFailed = false
         } catch {
@@ -209,6 +231,7 @@ public final class SavedMessagesList {
     public func remove(_ item: SavedMessage) async throws {
         let index = items?.firstIndex { $0.id == item.id }
         items?.removeAll { $0.id == item.id }
+        removing.insert(item.id)
         do {
             if let saves = channelSaves(item.channelID) {
                 try await saves.setSaved(false, messageID: item.message.id)
@@ -218,6 +241,7 @@ public final class SavedMessagesList {
                 ).noContent
             }
         } catch {
+            removing.remove(item.id)
             if let index, var current = items, !current.contains(where: { $0.id == item.id }) {
                 current.insert(item, at: min(index, current.count))
                 items = current

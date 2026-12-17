@@ -58,6 +58,7 @@ private actor SavedTransport: ClientTransport {
 private actor SavedBackend {
     private(set) var ids: [Int]
     var failWrites = false
+    var failReads = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdNextPut = false
     private(set) var order: [String] = []
@@ -69,6 +70,7 @@ private actor SavedBackend {
     }
 
     func setFailing() { failWrites = true }
+    func setFailingReads() { failReads = true }
     func holdPut() { holdNextPut = true }
 
     func release() {
@@ -96,7 +98,10 @@ private actor SavedBackend {
 
 private func savedServer(_ backend: SavedBackend) -> SavedTransport {
     SavedTransport { method, path in
-        if method == "GET", path == idsPath { return (200, await backend.list()) }
+        if method == "GET", path == idsPath {
+            if await backend.failReads { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
+            return (200, await backend.list())
+        }
         if path.hasSuffix("/saved"), method == "PUT" || method == "DELETE" {
             let n = Int(path.dropLast("/saved".count).suffix(12)) ?? 0
             let status = await backend.write(method, n)
@@ -141,6 +146,25 @@ struct ChannelSavedMessagesTests {
         await #expect(throws: (any Error).self) { try await saved.setSaved(true, messageID: savedMessageID(5)) }
         await #expect(throws: (any Error).self) { try await saved.setSaved(false, messageID: savedMessageID(3)) }
         #expect(saved.ids == [savedMessageID(3)])
+    }
+
+    @Test func failedWritesFallBackToWhatTheServerConfirmedEvenIfTheRefetchFails() async {
+        let backend = SavedBackend()
+        let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
+        await saved.load()
+        await backend.setFailing()
+        await backend.setFailingReads()
+        await backend.holdPut()
+
+        let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
+        while !(await backend.isHolding) { await Task.yield() }
+        let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
+        for _ in 0..<20 { await Task.yield() }
+        await backend.release()
+        _ = await save.result
+        _ = await remove.result
+        // Neither write reached the server: the message is not saved, whatever was tapped last.
+        #expect(saved.ids == [])
     }
 
     @Test func aRemoveTappedWhileTheSaveIsOutReachesTheServerAfterIt() async throws {
@@ -250,6 +274,16 @@ struct SavedMessagesListTests {
         try await list.remove(try #require(list.items?[1]))
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(2)])
         #expect(await transport.count("DELETE", savePath(3)) == 1)
+    }
+
+    @Test func aStalePageDoesNotBringBackARemovedEntry() async throws {
+        // The server's answer still carries the entry, as a page read before the removal would.
+        let pages: [String?: String] = [nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":null}"#]
+        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        await list.load()
+        try await list.remove(try #require(list.items?.first))
+        await list.load()
+        #expect(list.items?.map(\.id) == [savedMessageID(3)])
     }
 
     @Test func removeGoesThroughTheOpenChannelSoItsMarkFollows() async throws {

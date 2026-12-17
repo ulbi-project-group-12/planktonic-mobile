@@ -42,7 +42,8 @@ struct SavedMessagesSheet: View {
 
     @ViewBuilder private func content(_ list: SavedMessagesList) -> some View {
         if let items = list.items {
-            if items.isEmpty {
+            // Removing every loaded entry still leaves "Show older" while older pages exist.
+            if items.isEmpty, !list.hasMore {
                 Text("Nothing saved yet. Use \u{201C}Add to saved\u{201D} in a message\u{2019}s menu to keep it here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -50,12 +51,14 @@ struct SavedMessagesSheet: View {
                     .padding()
             } else {
                 List {
-                    Section {
-                        ForEach(items) { item in
-                            row(item, list: list)
+                    if !items.isEmpty {
+                        Section {
+                            ForEach(items) { item in
+                                row(item, list: list)
+                            }
+                        } footer: {
+                            Text("Messages you saved for yourself. Only you see this list.")
                         }
-                    } footer: {
-                        Text("Messages you saved for yourself. Only you see this list.")
                     }
                     if list.hasMore {
                         Button {
@@ -67,7 +70,7 @@ struct SavedMessagesSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .disabled(list.loadingMore)
+                        .disabled(list.loadingMore || list.loading)
                     }
                 }
                 .listStyle(.insetGrouped)
