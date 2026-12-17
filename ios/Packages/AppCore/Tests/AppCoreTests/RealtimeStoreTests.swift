@@ -129,6 +129,34 @@ struct RealtimeStoreTests {
         #expect(feed.messages.count == 10)
     }
 
+
+    @Test func aMentionRaisesTheBadgeAndTheReloadedServerCountWins() async {
+        let raised = Flag()
+        let base = serverWithUnreadChannel()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await raised.raised > 0 {
+                return (200, #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":1,"mentionCount":1}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let (store, directory, _) = await openChannel(transport)
+        await raised.raise()
+        await store.handle(event("mention:new", #"{"channelId":"\#(channel)","messageId":"m1","seq":"10","authorId":"\#(grace)","kind":"user"}"#))
+        #expect(directory.unread(for: channel)?.mentionCount == 1)
+        #expect(directory.projects[0].channels[0].mentionCount == 1)
+        #expect(await transport.count("/api/workspaces/team/projects/BE/channels") == 2)
+    }
+
+    @Test func editsAndDeletionsReloadTheListsSoARemovedMentionDropsOff() async {
+        let transport = serverWithUnreadChannel()
+        let (store, _, _) = await openChannel(transport)
+        #expect(await transport.count("/api/workspaces/team/projects/BE/channels") == 1)
+        await store.handle(event("message:updated", #"{"message":\#(wireMessage(seq: 5, body: "fixed", edited: true))}"#))
+        #expect(await transport.count("/api/workspaces/team/projects/BE/channels") == 2)
+        await store.handle(event("message:deleted", #"{"message":\#(wireMessage(seq: 6, body: "", deleted: true))}"#))
+        #expect(await transport.count("/api/workspaces/team/projects/BE/channels") == 3)
+    }
+
     @Test func aMessagePastAGapFetchesWhatWasMissed() async {
         let transport = server { path in
             path.hasSuffix("afterSeq=10") ? (200, page(11...14, hasMore: false)) : (200, #"{"messages":[],"hasMore":false}"#)

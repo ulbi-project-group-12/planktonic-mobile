@@ -1,5 +1,22 @@
 import Foundation
 
+/// A mention found in a message body (UL-595): one user, or everyone in the channel.
+public enum MentionKind: Hashable, Codable, Sendable {
+    case user(String)
+    case here
+}
+
+/// The custom attribute on a mention run. The run's own text is the source token; resolving it
+/// for display keeps the attribute, so the view can still tint it as a mention.
+public struct MentionAttribute: AttributedStringKey {
+    public typealias Value = MentionKind
+    public static let name = "planktonic.mention"
+}
+
+extension AttributeDynamicLookup {
+    public var mention: MentionAttribute { MentionAttribute() }
+}
+
 /// A message body as blocks to draw (UL-505), with the web's rules for chat messages
 /// (apps/web/src/shared/ui/markdown/markdown.tsx):
 /// - GitHub-flavoured Markdown (Foundation's full CommonMark parser, with strikethrough and tables).
@@ -32,7 +49,7 @@ public struct MessageMarkdown: Equatable, Sendable {
     public static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
 
     public init(_ body: String) {
-        let source = Self.hardBreaks(Self.labelBareImages(body))
+        let source = Self.hardBreaks(Self.labelBareImages(Self.prepareMentionSource(body)))
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible)
@@ -41,7 +58,145 @@ public struct MessageMarkdown: Equatable, Sendable {
             return
         }
         Self.sanitize(&parsed)
-        blocks = Self.split(parsed)
+        blocks = Self.split(Self.restoreMentions(in: parsed))
+    }
+
+    static let hereSentinel = "\u{E000}here\u{E000}"
+    private static let mentionSourcePattern = userMentionPattern + "|\u{E000}here\u{E000}"
+
+    /// Rewrites `<!here>` before Markdown parsing: CommonMark would otherwise read it as raw
+    /// HTML (at a line start, as an HTML block that swallows the line). A private-use character
+    /// already in the body is neutralized first, and an escaped `\<!here>` is not converted.
+    static func prepareMentionSource(_ body: String) -> String {
+        let clean = body.replacingOccurrences(of: "\u{E000}", with: "\u{FFFD}")
+        var result = ""
+        var cursor = clean.startIndex
+        while let range = clean.range(of: hereMentionToken, range: cursor..<clean.endIndex) {
+            var backslashes = 0
+            var probe = range.lowerBound
+            while probe > clean.startIndex {
+                probe = clean.index(before: probe)
+                guard clean[probe] == "\\" else { break }
+                backslashes += 1
+            }
+            result += clean[cursor..<range.lowerBound]
+            result += backslashes % 2 == 0 ? hereSentinel : hereMentionToken
+            cursor = range.upperBound
+        }
+        result += clean[cursor...]
+        return result
+    }
+
+    /// After parsing, mention-shaped text becomes a mention run outside code. In inline code and
+    /// code blocks the token stays text; only the sentinel that stood in for `<!here>` is put back.
+    private static func restoreMentions(in text: AttributedString) -> AttributedString {
+        guard let expression = try? NSRegularExpression(pattern: mentionSourcePattern) else { return text }
+        var result = AttributedString()
+        for run in text.runs {
+            let original = AttributedString(text[run.range])
+            let plain = String(original.characters)
+            let matches = expression.matches(in: plain, range: NSRange(location: 0, length: plain.utf16.count))
+            guard !matches.isEmpty else {
+                result.append(original)
+                continue
+            }
+            let inlineCode = run.inlinePresentationIntent?.contains(.code) == true
+            let blockCode = run.presentationIntent?.components.contains { component in
+                if case .codeBlock = component.kind { return true }
+                return false
+            } == true
+            var cursor = original.startIndex
+            for match in matches {
+                guard let stringRange = Range(match.range, in: plain),
+                    let lower = AttributedString.Index(stringRange.lowerBound, within: original),
+                    let upper = AttributedString.Index(stringRange.upperBound, within: original)
+                else { continue }
+                if cursor < lower { result.append(AttributedString(original[cursor..<lower])) }
+                let token = String(plain[stringRange])
+                if blockCode || inlineCode {
+                    var piece = AttributedString(original[lower..<upper])
+                    if token == hereSentinel, let attributes = piece.runs.first?.attributes {
+                        piece = AttributedString(hereMentionToken, attributes: attributes)
+                    }
+                    result.append(piece)
+                } else {
+                    var piece = AttributedString(original[lower..<upper])
+                    if token == hereSentinel {
+                        piece.mention = .here
+                    } else if token.hasPrefix("<@"), token.hasSuffix(">") {
+                        piece.mention = .user(String(token.dropFirst(2).dropLast()).lowercased())
+                    }
+                    result.append(piece)
+                }
+                cursor = upper
+            }
+            if cursor < original.endIndex { result.append(AttributedString(original[cursor...])) }
+        }
+        return result
+    }
+
+    /// The text shown for a mention run: `@Name` for a user the client knows, `@here` for the
+    /// channel, and the localized placeholder for someone no longer known. Known mentions are
+    /// strong; the unknown placeholder is italic and deliberately not strong, as on the web.
+    /// Names are looked up at render time so a member joining or renaming does not reparses bodies.
+    public static func resolveMentions(
+        in text: AttributedString,
+        currentUserID: String? = nil,
+        unknownUserLabel: String = "unknown user",
+        nameOf: (String) -> String?
+    ) -> AttributedString {
+        var result = AttributedString()
+        for run in text.runs {
+            guard let mention = run.mention else {
+                result.append(AttributedString(text[run.range]))
+                continue
+            }
+            let label: String
+            var unknown = false
+            switch mention {
+            case .here:
+                label = "@here"
+            case .user(let id):
+                if let name = nameOf(id.lowercased()) {
+                    label = "@\(name)"
+                } else {
+                    label = "@\(unknownUserLabel)"
+                    unknown = true
+                }
+            }
+            var piece = AttributedString(label, attributes: run.attributes)
+            var intent = piece.inlinePresentationIntent ?? []
+            if unknown {
+                intent.remove(.stronglyEmphasized)
+                intent.insert(.emphasized)
+            } else {
+                intent.insert(.stronglyEmphasized)
+            }
+            piece.inlinePresentationIntent = intent
+            result.append(piece)
+        }
+        return result
+    }
+
+    /// Whether this mention addresses the reader: `@here` always does, a user mention when ids
+    /// match (the server treats UUID letter case as insignificant).
+    public static func isReaderMention(_ mention: MentionKind, currentUserID: String?) -> Bool {
+        switch mention {
+        case .here: return true
+        case .user(let id): return id.lowercased() == currentUserID?.lowercased()
+        }
+    }
+
+    /// Convenience lookup over a names dictionary, for the feed.
+    public static func resolveMentions(
+        in text: AttributedString,
+        names: [String: String],
+        currentUserID: String? = nil,
+        unknownUserLabel: String = "unknown user"
+    ) -> AttributedString {
+        resolveMentions(in: text, currentUserID: currentUserID, unknownUserLabel: unknownUserLabel) {
+            names[$0.lowercased()]
+        }
     }
 
     /// Plain newlines inside paragraphs become CommonMark hard breaks (two trailing spaces), the

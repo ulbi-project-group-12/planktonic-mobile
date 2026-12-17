@@ -36,14 +36,14 @@ struct ChannelDirectoryTests {
         #expect(directory.projects.map(\.key) == ["BE", "MOB"])
         #expect(
             directory.projects[0].channels == [
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public, unreadCount: 0),
-                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private, unreadCount: 0),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c1", name: "general", access: .public, unreadCount: 0, mentionCount: 0),
+                ChannelSummary(id: "0190f5c4-0000-7000-8000-0000000000c2", name: "ops", access: .private, unreadCount: 0, mentionCount: 0),
             ])
         #expect(directory.projects[1].channels.isEmpty)
         #expect(
             directory.conversations == [
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true, unreadCount: 0),
-                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true, unreadCount: 0),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000d1", people: ["Grace"], isGroup: false, active: true, unreadCount: 0, mentionCount: 0),
+                Conversation(id: "0190f5c4-0000-7000-8000-0000000000e1", people: ["Grace", "Linus"], isGroup: true, active: true, unreadCount: 0, mentionCount: 0),
             ])
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000c2") == "ops")
         #expect(directory.title(for: "0190f5c4-0000-7000-8000-0000000000e1") == "Grace, Linus")
@@ -122,6 +122,81 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID)?.lastReadSeq == 11)
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
         #expect(directory.projects[0].channels[0].unreadCount == 1)
+    }
+
+
+    @Test func mentionsRaiseAboveTheReadPointerAndAServerReloadLowersThem() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        // After the flag the server has the pointer at 11 and message 12 unread, but its mention
+        // was edited away: no unread mention is left.
+        let edited = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await edited.raised > 0 {
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":1,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: channelID, seq: 11, own: false)
+
+        directory.applyMention(channelID: channelID, seq: 11)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        #expect(directory.projects[0].channels[0].mentionCount == 1)
+
+        // Already read, or older than the first unread message: no badge movement.
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 1, mentionCount: 1)
+        directory.applyMention(channelID: channelID, seq: 10)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+
+        // The read mark carries the server's remaining mention count and brings the badge down.
+        directory.applyRead(channelID: channelID, lastReadSeq: 11, unreadCount: 0, mentionCount: 0)
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+
+        // Without a read, the server list at the same pointer wins over the optimistic increment.
+        directory.applyMessage(channelID: channelID, seq: 12, own: false)
+        directory.applyMention(channelID: channelID, seq: 12)
+        #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        await edited.raise()
+        await directory.load(workspace: "team")
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+        #expect(directory.projects[0].channels[0].mentionCount == 0)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
+    }
+
+    @Test func aListReadBeforeThisDevicesMarkKeepsTheLocalMentionCount() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        // The list answer predates the mark: pointer 0 with three mentions above it.
+        let stale = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels", await stale.raised > 0 {
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":5,"mentionCount":3},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: channelID, seq: 5, own: false)
+        directory.applyRead(channelID: channelID, lastReadSeq: 5, unreadCount: 0, mentionCount: 0)
+
+        await stale.raise()
+        await directory.load(workspace: "team")
+        // The local pointer is ahead, so the mentions the stale answer counted are already read.
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 5)
+        #expect(directory.unread(for: channelID)?.mentionCount == 0)
+        #expect(directory.projects[0].channels[0].mentionCount == 0)
+    }
+
+
+    @Test func conversationSuggestionsOfferOnlyActiveParticipants() async {
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        let group = directory.feed(for: "0190f5c4-0000-7000-8000-0000000000e1", authorID: "me")
+        #expect(group?.mentionCandidates.map(\.name) == ["Grace"])
+        // Names for rendering history still include the deactivated participant.
+        #expect(group?.names["00000000-0000-4000-8000-000000000003"] == "Linus")
     }
 
     @Test func anotherWorkspaceNeverShowsTheOldLists() async {

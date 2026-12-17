@@ -91,6 +91,9 @@ public final class MessageFeed {
     public private(set) var names: [String: String] = [:]
     /// What is typed in the composer, kept across a layout switch or a trip to another channel.
     public var draft = ""
+    /// The mentions picked from the `@` suggestions while this draft was written (UL-595). Only
+    /// these labels encode on send; a hand-typed look-alike stays text.
+    public var mentionPicks: [MentionPick] = []
 
     public let channelID: String
     private let authorID: String
@@ -99,6 +102,9 @@ public final class MessageFeed {
     /// A DM or group: its people's names came with the conversation list, and the members
     /// endpoint (project channels only) is not asked.
     private let isConversation: Bool
+    private let groupConversation: Bool
+    /// The channel roster in the server's order, for suggestion labels and ordering.
+    private var roster: [MentionCandidate] = []
     private var namesRequested = false
     /// Bumped when the shown history is replaced: an older page asked for before is dropped.
     private var historyGeneration = 0
@@ -120,7 +126,8 @@ public final class MessageFeed {
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
-        conversationNames: [String: String]? = nil, unread: ChannelUnread? = nil,
+        conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
+        conversationIsGroup: Bool = false, unread: ChannelUnread? = nil,
         readPause: Duration = .seconds(1),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
@@ -130,7 +137,11 @@ public final class MessageFeed {
         self.channelID = channelID
         self.authorID = authorID
         isConversation = conversationNames != nil
+        groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
+        roster = conversationMembers ?? (conversationNames ?? [:])
+            .map { MentionCandidate(userId: $0.key, name: $0.value) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         lastReadSeq = unread?.lastReadSeq
         self.readPause = readPause
         self.sleep = sleep
@@ -139,6 +150,43 @@ public final class MessageFeed {
 
     /// Everything to show, oldest first: the stored messages, then the outbox.
     public var timeline: [FeedMessage] { messages + outbox }
+
+    /// Whether `@here` is offered: in project channels and groups, not in a direct message.
+    public var offersHere: Bool { !isConversation || groupConversation }
+
+    /// Who the `@` suggestions offer. Mentioning yourself notifies nobody, so the reader is left
+    /// out; duplicate names get their numbered labels in roster order.
+    public var mentionCandidates: [MentionCandidate] {
+        withMentionLabels(
+            roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: mentionPicks)
+    }
+
+    /// A reloaded conversation list changed who is in this DM or group: suggestions and names
+    /// follow it. The draft and its picks stay; a pick of someone gone still encodes, and the
+    /// server decides whether it notifies. Project channels keep the members endpoint's roster.
+    public func updateConversationRoster(_ members: [MentionCandidate], names newNames: [String: String]) {
+        guard isConversation else { return }
+        roster = members
+        names.merge(newNames) { _, new in new }
+    }
+
+    /// Keeps only picks whose exact label is still present, after any edit of the draft.
+    public func pruneMentionPicks() {
+        mentionPicks = keepPresentPicks(draft, picks: mentionPicks)
+    }
+
+    /// Remembers a picked suggestion; picking the same label again replaces the earlier pick.
+    public func recordMentionPick(label: String, userId: String) {
+        mentionPicks.removeAll { $0.label == label }
+        mentionPicks.append(MentionPick(label: label, userId: userId))
+    }
+
+    /// The body this draft sends now: pruned picks encoded as mention tokens. `send` stores this
+    /// body in the outbox, so retrying a failure sends exactly it again.
+    public func prepareDraftForSend() -> String {
+        pruneMentionPicks()
+        return encodeMentions(draft, picks: mentionPicks)
+    }
 
     /// Messages on the newest page. Matches the web's rule for whether unread messages fit there.
     public static let livePageSize = 50
@@ -643,6 +691,7 @@ public final class MessageFeed {
             ).ok.body.json.members
         else { return }
         names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        roster = members.map { MentionCandidate(userId: $0.userId, name: $0.name) }
     }
 
     /// Adds [incoming] by `seq`, a stored message replacing its older copy (same id).
