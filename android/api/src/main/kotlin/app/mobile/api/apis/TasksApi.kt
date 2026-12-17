@@ -10,13 +10,15 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.BoardGet200Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
-import app.mobile.api.models.ScheduledMessagesCreate400Response
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
 import app.mobile.api.models.TaskMentions200ResponseInner
+import app.mobile.api.models.TaskMove200Response
+import app.mobile.api.models.TaskMoveRequest
 import app.mobile.api.models.TaskUpdate409Response
 import app.mobile.api.models.TaskUpdateRequest
 
@@ -147,6 +149,27 @@ interface TasksApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/tasks/mentions")
     suspend fun taskMentions(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Query("keys") keys: kotlin.String): kotlin.collections.List<TaskMentions200ResponseInner>
+
+    /**
+     * POST api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move
+     * Move a task on the board to the slot between the given neighbours
+     * The server computes the position key itself; a stale version gets a 409 and changes nothing.
+     * Responses:
+     *  - 200: The moved task with its computed position
+     *  - 400: Invalid fields or path params, a column of another project, or a slot that does not exist
+     *  - 401: Authentication required
+     *  - 403: Task move forbidden
+     *  - 404: Project or task not found
+     *  - 409: The task has been changed by someone else
+     *
+     * @param slug 
+     * @param key 
+     * @param taskKey 
+     * @param taskMoveRequest 
+     * @return [TaskMove200Response]
+     */
+    @POST("api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move")
+    suspend fun taskMove(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("taskKey") taskKey: kotlin.String, @Body taskMoveRequest: TaskMoveRequest): TaskMove200Response
 
     /**
      * PATCH api/workspaces/{slug}/projects/{key}/tasks/{taskKey}

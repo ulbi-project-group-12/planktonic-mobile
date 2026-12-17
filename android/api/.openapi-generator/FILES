@@ -176,6 +176,12 @@ src/main/kotlin/app/mobile/api/models/AuthStartGithubNative200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthStartGithubNativeRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorDisableRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorLoginRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryCancel200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryCancel400Response.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryCancelRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryRequest200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryRequest429Response.kt
+src/main/kotlin/app/mobile/api/models/AuthTwoFactorRecoveryRequestRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirm200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirm409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirmRequest.kt
@@ -297,7 +303,6 @@ src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageList200ResponseItemsInnerChannel.kt
 src/main/kotlin/app/mobile/api/models/SavedMessageListInChannel200Response.kt
 src/main/kotlin/app/mobile/api/models/ScheduledMessagesCreate201Response.kt
-src/main/kotlin/app/mobile/api/models/ScheduledMessagesCreate400Response.kt
 src/main/kotlin/app/mobile/api/models/ScheduledMessagesCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/ScheduledMessagesList200Response.kt
 src/main/kotlin/app/mobile/api/models/ScheduledMessagesUpdateRequest.kt
@@ -326,6 +331,8 @@ src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf1.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskMentions200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/TaskMove200Response.kt
+src/main/kotlin/app/mobile/api/models/TaskMoveRequest.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdate409Response.kt
 src/main/kotlin/app/mobile/api/models/TaskUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/TelegramLinkStartResponse.kt
