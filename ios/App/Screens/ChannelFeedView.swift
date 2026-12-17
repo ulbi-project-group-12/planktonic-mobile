@@ -49,6 +49,8 @@ private struct FeedContent: View {
     @State private var pinAlert: PinActionAlert?
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
+    /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
+    @State private var pinJumpGeneration = 0
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -246,10 +248,15 @@ private struct FeedContent: View {
 
     /// Opens the history around a chosen pin. A failed load leaves the shown history in place, so
     /// it says so and offers the same pin again: the feed's own retry goes back to the visit's start.
+    /// Only the latest pick may report a failure: an earlier jump that a later one superseded also
+    /// returns false, and its alert would hide the later jump's success.
     private func jumpToPin(_ seq: Int64) {
         failedJumpSeq = nil
+        pinJumpGeneration += 1
+        let generation = pinJumpGeneration
         Task {
-            if !(await feed.jumpTo(seq: seq)) { failedJumpSeq = seq }
+            let opened = await feed.jumpTo(seq: seq)
+            if !opened, generation == pinJumpGeneration { failedJumpSeq = seq }
         }
     }
 
