@@ -96,6 +96,8 @@ public final class MessageFeed {
     public var mentionPicks: [MentionPick] = []
 
     public let channelID: String
+    /// The channel's pins, loaded beside the feed so the rows can carry their marks.
+    public let pins: ChannelPins
     private let authorID: String
     private let workspaceSlug: String
     private let client: Client
@@ -136,6 +138,7 @@ public final class MessageFeed {
         self.workspaceSlug = workspaceSlug
         self.channelID = channelID
         self.authorID = authorID
+        pins = ChannelPins(client: client, channelID: channelID)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -200,6 +203,8 @@ public final class MessageFeed {
     /// Starts a visit: freezes the «New» divider and opens around the first unread message when it
     /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
     public func beginVisit(unread: ChannelUnread?) async {
+        // The marks and the menu read the same list; a slow pins answer must not hold the feed.
+        _ = Task { await pins.load() }
         if let unread { updateReadState(unread) }
         firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let unread, let target = Self.firstUnreadTarget(unread) {

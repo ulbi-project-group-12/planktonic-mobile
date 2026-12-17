@@ -36,7 +36,29 @@ struct RealtimeMessage: Decodable, Sendable {
     }
 }
 
+/// A pin of a realtime event: `PinResponse` (packages/contracts/src/pin.ts).
+struct RealtimePin: Decodable, Sendable {
+    let channelId: String
+    let messageId: String
+    let pinnedById: String
+    let pinnedAt: String
+    let message: RealtimeMessage
+
+    var channelPin: ChannelPin? {
+        let dates = ServerDateTranscoder()
+        guard let pinned = try? dates.decode(pinnedAt), let message = message.feedMessage else { return nil }
+        return ChannelPin(
+            channelID: channelId, messageID: messageId, pinnedByID: pinnedById, pinnedAt: pinned,
+            message: message)
+    }
+}
+
 private struct MessageEvent: Decodable { let message: RealtimeMessage }
+private struct PinAddedEventPayload: Decodable { let pin: RealtimePin }
+private struct PinRemovedEventPayload: Decodable {
+    let channelId: String
+    let messageId: String
+}
 private struct ChannelsRemovedEvent: Decodable { let channelIds: [String] }
 private struct ReadUpdatedEvent: Decodable {
     let channelId: String
@@ -218,6 +240,10 @@ public final class RealtimeStore {
         catchUps += 1
         state = .syncing
         if let slug = directory.workspaceSlug { await directory.load(workspace: slug) }
+        // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
+        for feed in directory.openFeeds {
+            _ = Task { await feed.pins.load() }
+        }
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
@@ -324,9 +350,26 @@ public final class RealtimeStore {
         case "read:updated":
             guard let read = try? event.argument(ReadUpdatedEvent.self), let seq = Int64(read.lastReadSeq) else { return }
             directory.applyRead(channelID: read.channelId, lastReadSeq: seq, mentionCount: read.mentionCount)
+        case "pin:added":
+            guard let added = try? event.argument(PinAddedEventPayload.self), let pin = added.pin.channelPin,
+                let pins = directory.openFeed(pin.channelID)?.pins
+            else { return }
+            await pins.applyPinAdded(pin)
+        case "pin:removed":
+            guard let removed = try? event.argument(PinRemovedEventPayload.self),
+                let pins = directory.openFeed(removed.channelId)?.pins
+            else { return }
+            await pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
-            directory.openFeed(message.channelId)?.replace(feed)
+            if let open = directory.openFeed(message.channelId) {
+                open.replace(feed)
+                if event.name == "message:updated" {
+                    open.pins.applyMessageUpdated(feed)
+                } else {
+                    await open.pins.applyMessageDeleted(messageID: feed.id)
+                }
+            }
             // An edit can remove a mention and a deletion always does: the server list is the
             // count that knows, so the badge cannot wait for a restart or a reconnect.
             await reloadLists()
