@@ -225,6 +225,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/login/two-factor`.
     /// - Remark: Generated from `#/paths//api/auth/login/two-factor/post(Auth_twoFactorLogin)`.
     func authTwoFactorLogin(_ input: Operations.AuthTwoFactorLogin.Input) async throws -> Operations.AuthTwoFactorLogin.Output
+    /// Start delayed two-factor account recovery
+    ///
+    /// - Remark: HTTP `POST /api/auth/login/two-factor/recovery`.
+    /// - Remark: Generated from `#/paths//api/auth/login/two-factor/recovery/post(Auth_twoFactorRecoveryRequest)`.
+    func authTwoFactorRecoveryRequest(_ input: Operations.AuthTwoFactorRecoveryRequest.Input) async throws -> Operations.AuthTwoFactorRecoveryRequest.Output
+    /// Cancel delayed two-factor account recovery
+    ///
+    /// - Remark: HTTP `POST /api/auth/login/two-factor/recovery/cancel`.
+    /// - Remark: Generated from `#/paths//api/auth/login/two-factor/recovery/cancel/post(Auth_twoFactorRecoveryCancel)`.
+    func authTwoFactorRecoveryCancel(_ input: Operations.AuthTwoFactorRecoveryCancel.Input) async throws -> Operations.AuthTwoFactorRecoveryCancel.Output
     /// End the current device session
     ///
     /// - Remark: HTTP `POST /api/auth/logout`.
@@ -826,6 +836,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/linked-messages/{messageId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/linked-messages/{messageId}/delete(TaskLinkedMessages_unlink)`.
     func taskLinkedMessagesUnlink(_ input: Operations.TaskLinkedMessagesUnlink.Input) async throws -> Operations.TaskLinkedMessagesUnlink.Output
+    /// Move a task on the board to the slot between the given neighbours
+    ///
+    /// The server computes the position key itself; a stale version gets a 409 and changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/post(Task_move)`.
+    func taskMove(_ input: Operations.TaskMove.Input) async throws -> Operations.TaskMove.Output
     /// Your saved messages in the workspace, newest first
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/saved-messages`.
@@ -1264,6 +1281,32 @@ extension APIProtocol {
         body: Operations.AuthTwoFactorLogin.Input.Body
     ) async throws -> Operations.AuthTwoFactorLogin.Output {
         try await authTwoFactorLogin(Operations.AuthTwoFactorLogin.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Start delayed two-factor account recovery
+    ///
+    /// - Remark: HTTP `POST /api/auth/login/two-factor/recovery`.
+    /// - Remark: Generated from `#/paths//api/auth/login/two-factor/recovery/post(Auth_twoFactorRecoveryRequest)`.
+    public func authTwoFactorRecoveryRequest(
+        headers: Operations.AuthTwoFactorRecoveryRequest.Input.Headers = .init(),
+        body: Operations.AuthTwoFactorRecoveryRequest.Input.Body
+    ) async throws -> Operations.AuthTwoFactorRecoveryRequest.Output {
+        try await authTwoFactorRecoveryRequest(Operations.AuthTwoFactorRecoveryRequest.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Cancel delayed two-factor account recovery
+    ///
+    /// - Remark: HTTP `POST /api/auth/login/two-factor/recovery/cancel`.
+    /// - Remark: Generated from `#/paths//api/auth/login/two-factor/recovery/cancel/post(Auth_twoFactorRecoveryCancel)`.
+    public func authTwoFactorRecoveryCancel(
+        headers: Operations.AuthTwoFactorRecoveryCancel.Input.Headers = .init(),
+        body: Operations.AuthTwoFactorRecoveryCancel.Input.Body
+    ) async throws -> Operations.AuthTwoFactorRecoveryCancel.Output {
+        try await authTwoFactorRecoveryCancel(Operations.AuthTwoFactorRecoveryCancel.Input(
             headers: headers,
             body: body
         ))
@@ -2805,6 +2848,23 @@ extension APIProtocol {
         try await taskLinkedMessagesUnlink(Operations.TaskLinkedMessagesUnlink.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Move a task on the board to the slot between the given neighbours
+    ///
+    /// The server computes the position key itself; a stale version gets a 409 and changes nothing.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/post(Task_move)`.
+    public func taskMove(
+        path: Operations.TaskMove.Input.Path,
+        headers: Operations.TaskMove.Input.Headers = .init(),
+        body: Operations.TaskMove.Input.Body
+    ) async throws -> Operations.TaskMove.Output {
+        try await taskMove(Operations.TaskMove.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// Your saved messages in the workspace, newest first

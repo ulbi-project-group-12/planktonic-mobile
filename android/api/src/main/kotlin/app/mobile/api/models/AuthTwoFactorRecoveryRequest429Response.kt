@@ -23,10 +23,6 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400Response
-import app.mobile.api.models.AdminAudit400ResponseIssuesInner
-import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.ErrorCode
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -38,37 +34,39 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
- * @param issues
- * @param message
- * @param statusCode
  * @param error
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
+ * @param message
+ * @param retryAfterSeconds
+ * @param statusCode
  */
 @Serializable
 
-data class ScheduledMessagesCreate400Response (
+data class AuthTwoFactorRecoveryRequest429Response (
 
-    @Contextual @SerialName(value = "code")
-    val code: ErrorCode,
-
-    @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
-
-    @SerialName(value = "message")
-    val message: kotlin.String,
-
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+    @SerialName(value = "code")
+    val code: AuthTwoFactorRecoveryRequest429Response.Code,
 
     @SerialName(value = "error")
     val error: kotlin.String,
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    @SerialName(value = "message")
+    val message: kotlin.String,
+
+    @SerialName(value = "retryAfterSeconds")
+    val retryAfterSeconds: kotlin.Int,
+
+    @SerialName(value = "statusCode")
+    val statusCode: kotlin.Int
 
 ) {
 
+    /**
+     * Values: AUTH_PERIOD_TOO_MANY_TWO_FACTOR_RECOVERY_REQUESTS
+     */
+    @Serializable
+    enum class Code(val value: kotlin.String) {
+        @SerialName(value = "auth.too_many_two_factor_recovery_requests") AUTH_PERIOD_TOO_MANY_TWO_FACTOR_RECOVERY_REQUESTS("auth.too_many_two_factor_recovery_requests");
+    }
 
 }
 

@@ -15,6 +15,12 @@ import app.mobile.api.models.AuthAppleSignIn200Response
 import app.mobile.api.models.AuthLogin429Response
 import app.mobile.api.models.AuthTwoFactorDisableRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
+import app.mobile.api.models.AuthTwoFactorRecoveryCancel200Response
+import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
+import app.mobile.api.models.AuthTwoFactorRecoveryCancelRequest
+import app.mobile.api.models.AuthTwoFactorRecoveryRequest200Response
+import app.mobile.api.models.AuthTwoFactorRecoveryRequest429Response
+import app.mobile.api.models.AuthTwoFactorRecoveryRequestRequest
 import app.mobile.api.models.AuthTwoFactorSetupConfirm200Response
 import app.mobile.api.models.AuthTwoFactorSetupConfirm409Response
 import app.mobile.api.models.AuthTwoFactorSetupConfirmRequest
@@ -57,6 +63,22 @@ interface TwoFactorApi {
     suspend fun authTwoFactorLogin(@Body authTwoFactorLoginRequest: AuthTwoFactorLoginRequest): AuthAppleSignIn200Response
 
     /**
+     * POST api/auth/login/two-factor/recovery/cancel
+     * Cancel delayed two-factor account recovery
+     * 
+     * Responses:
+     *  - 200: Recovery cancellation outcome
+     *  - 400: Invalid token shape, or an unknown or expired cancellation token
+     *  - 409: Recovery has already completed
+     *  - 429: Too many recovery requests
+     *
+     * @param authTwoFactorRecoveryCancelRequest 
+     * @return [AuthTwoFactorRecoveryCancel200Response]
+     */
+    @POST("api/auth/login/two-factor/recovery/cancel")
+    suspend fun authTwoFactorRecoveryCancel(@Body authTwoFactorRecoveryCancelRequest: AuthTwoFactorRecoveryCancelRequest): AuthTwoFactorRecoveryCancel200Response
+
+    /**
      * POST api/auth/two-factor/recovery-codes
      * Regenerate recovery codes
      * 
@@ -73,6 +95,24 @@ interface TwoFactorApi {
      */
     @POST("api/auth/two-factor/recovery-codes")
     suspend fun authTwoFactorRecoveryCodes(@Body authTwoFactorDisableRequest: AuthTwoFactorDisableRequest): AuthTwoFactorSetupConfirm200Response
+
+    /**
+     * POST api/auth/login/two-factor/recovery
+     * Start delayed two-factor account recovery
+     * 
+     * Responses:
+     *  - 200: Recovery requested
+     *  - 400: Invalid ticket field
+     *  - 401: Invalid or expired sign-in ticket
+     *  - 409: Recovery is unavailable for this account
+     *  - 429: Too many recovery requests
+     *  - 503: Recovery mail is unavailable
+     *
+     * @param authTwoFactorRecoveryRequestRequest 
+     * @return [AuthTwoFactorRecoveryRequest200Response]
+     */
+    @POST("api/auth/login/two-factor/recovery")
+    suspend fun authTwoFactorRecoveryRequest(@Body authTwoFactorRecoveryRequestRequest: AuthTwoFactorRecoveryRequestRequest): AuthTwoFactorRecoveryRequest200Response
 
     /**
      * POST api/auth/two-factor/confirm

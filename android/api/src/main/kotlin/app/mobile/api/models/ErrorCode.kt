@@ -271,6 +271,18 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "auth.too_many_two_factor_attempts")
     AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts"),
 
+    @SerialName(value = "auth.two_factor_recovery_unavailable")
+    AUTH_PERIOD_TWO_FACTOR_RECOVERY_UNAVAILABLE("auth.two_factor_recovery_unavailable"),
+
+    @SerialName(value = "auth.two_factor_recovery_completed")
+    AUTH_PERIOD_TWO_FACTOR_RECOVERY_COMPLETED("auth.two_factor_recovery_completed"),
+
+    @SerialName(value = "auth.two_factor_recovery_cancel_invalid")
+    AUTH_PERIOD_TWO_FACTOR_RECOVERY_CANCEL_INVALID("auth.two_factor_recovery_cancel_invalid"),
+
+    @SerialName(value = "auth.too_many_two_factor_recovery_requests")
+    AUTH_PERIOD_TOO_MANY_TWO_FACTOR_RECOVERY_REQUESTS("auth.too_many_two_factor_recovery_requests"),
+
     @SerialName(value = "auth.reauth_required")
     AUTH_PERIOD_REAUTH_REQUIRED("auth.reauth_required"),
 
@@ -459,6 +471,12 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "task.linked_message_not_found")
     TASK_PERIOD_LINKED_MESSAGE_NOT_FOUND("task.linked_message_not_found"),
+
+    @SerialName(value = "task.move_neighbor_invalid")
+    TASK_PERIOD_MOVE_NEIGHBOR_INVALID("task.move_neighbor_invalid"),
+
+    @SerialName(value = "task.move_neighbors_not_adjacent")
+    TASK_PERIOD_MOVE_NEIGHBORS_NOT_ADJACENT("task.move_neighbors_not_adjacent"),
 
     @SerialName(value = "decision.not_found")
     DECISION_PERIOD_NOT_FOUND("decision.not_found"),
