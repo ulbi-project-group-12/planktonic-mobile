@@ -251,6 +251,15 @@ public final class ChannelDirectory {
     /// The feed of [channelID] if it is open.
     public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
+    /// A "Saved" list of the current workspace (UL-605). A removal there goes through the
+    /// channel's own marks when its feed is open, so the row in the feed loses its mark too.
+    public func savedMessages() -> SavedMessagesList? {
+        guard let workspaceSlug else { return nil }
+        return SavedMessagesList(
+            client: client, workspaceSlug: workspaceSlug,
+            channelSaves: { [weak self] in self?.openFeed($0)?.saved })
+    }
+
     /// The unread state of a listed channel; nil until the lists have brought it.
     public func unread(for channelID: String) -> ChannelUnread? {
         unreadStates[channelID.lowercased()]

@@ -7,13 +7,14 @@ struct ChannelFeedView: View {
     let directory: ChannelDirectory
     let channelID: String
     let user: CurrentUser?
+    let navigation: AppNavigation
 
     var body: some View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
                 FeedContent(
                     feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID),
-                    archived: directory.isArchived(channelID))
+                    archived: directory.isArchived(channelID), navigation: navigation)
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -31,8 +32,10 @@ private struct FeedContent: View {
     let userName: String
     /// The unread state of the moment the channel opens; the feed keeps its own copy afterwards.
     let unread: ChannelUnread?
-    /// An archived channel keeps its pins readable but takes no pin changes.
+    /// An archived channel keeps its pins readable but takes no pin or save changes.
     let archived: Bool
+    /// A saved message to show (UL-605) arrives through here.
+    let navigation: AppNavigation
     @Environment(RealtimeStore.self) private var realtime
     @Environment(\.scenePhase) private var scenePhase
     /// The message kept in place while an older page is put above it.
@@ -47,6 +50,7 @@ private struct FeedContent: View {
     @State private var openFailed = false
     @State private var showsPins = false
     @State private var pinAlert: PinActionAlert?
+    @State private var saveFailed = false
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
@@ -74,10 +78,13 @@ private struct FeedContent: View {
                             }
                             MessageRow(
                                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
-                                pinned: feed.pins.isPinned(message.id),
+                                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
                                 onRetry: { feed.retry(message.clientMsgId) },
                                 onDiscard: { feed.discard(message.clientMsgId) })
-                                .contextMenu { pinMenuItems(for: message) }
+                                .contextMenu {
+                                    pinMenuItems(for: message)
+                                    saveMenuItems(for: message)
+                                }
                         }
                         .id(message.id)
                         .onAppear { rowVisible(message) }
@@ -162,7 +169,8 @@ private struct FeedContent: View {
                 }
             }
             .task {
-                await feed.beginVisit(unread: unread)
+                // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
+                await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
                 // A feed with cached rows reports its opening failure through the banner instead
                 // of the first-load overlay; the retry there re-aims at the same destination.
                 openFailed = feed.loadFailure != nil
@@ -175,6 +183,10 @@ private struct FeedContent: View {
             }
             .onChange(of: feed.jumpToken) { _, _ in
                 scrollToJump(using: proxy)
+            }
+            // A saved message of this channel chosen while it is already open (the iPad columns).
+            .onChange(of: navigation.messageTarget) { _, _ in
+                if let seq = navigation.takeMessageTarget(for: feed.channelID) { jumpToMessage(seq) }
             }
             .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
                 newestChanged(from: old, to: new, using: proxy)
@@ -199,11 +211,14 @@ private struct FeedContent: View {
                             unknownUserLabel: String(
                                 localized: "unknown user", comment: "A mention of a user the client does not know"))
                     },
-                    onJump: jumpToPin)
+                    onJump: jumpToMessage)
             }
             .alert("Couldn't open the message.", isPresented: jumpFailurePresented, presenting: failedJumpSeq) { seq in
-                Button("Try again") { jumpToPin(seq) }
+                Button("Try again") { jumpToMessage(seq) }
                 Button("OK", role: .cancel) { failedJumpSeq = nil }
+            }
+            .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
             }
             .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
                 Button("OK", role: .cancel) { pinAlert = nil }
@@ -246,12 +261,13 @@ private struct FeedContent: View {
             set: { shown in if !shown { failedJumpSeq = nil } })
     }
 
-    /// Opens the history around a chosen pin. A failed load leaves the shown history in place, so
-    /// it says so and offers the same pin again: the feed's own retry goes back to the visit's start.
+    /// Opens the history around a chosen pin or saved message. A failed load leaves the shown
+    /// history in place, so it says so and offers the same message again: the feed's own retry goes
+    /// back to the visit's start.
     /// Only a genuine failure of the latest pick says so: a jump that another navigation superseded
     /// (a later pin, "Back to latest", the visit's retry) stays silent, or its alert would offer the
     /// old pin over the history that replaced it.
-    private func jumpToPin(_ seq: Int64) {
+    private func jumpToMessage(_ seq: Int64) {
         failedJumpSeq = nil
         pinJumpGeneration += 1
         let generation = pinJumpGeneration
@@ -288,6 +304,31 @@ private struct FeedContent: View {
                 Button { pin(message) } label: {
                     Label("Pin", systemImage: "pin")
                 }
+            }
+        }
+    }
+
+    /// The web's rules (UL-250): save or remove a delivered, living message of an active channel.
+    @ViewBuilder private func saveMenuItems(for message: FeedMessage) -> some View {
+        if message.delivery == .sent, message.deletedAt == nil, !archived {
+            if feed.saved.isSaved(message.id) {
+                Button { setSaved(false, message) } label: {
+                    Label("Remove from saved", systemImage: "bookmark.slash")
+                }
+            } else {
+                Button { setSaved(true, message) } label: {
+                    Label("Add to saved", systemImage: "bookmark")
+                }
+            }
+        }
+    }
+
+    private func setSaved(_ saved: Bool, _ message: FeedMessage) {
+        Task {
+            do {
+                try await feed.saved.setSaved(saved, messageID: message.id)
+            } catch {
+                saveFailed = true
             }
         }
     }
@@ -610,6 +651,7 @@ private struct MessageRow: View {
     let names: [String: String]
     let currentUserID: String
     let pinned: Bool
+    let saved: Bool
     let onRetry: () -> Void
     let onDiscard: () -> Void
 
@@ -628,6 +670,12 @@ private struct MessageRow: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("pinned")
+                }
+                if saved {
+                    Image(systemName: "bookmark.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.tint)
+                        .accessibilityLabel("saved")
                 }
                 Spacer(minLength: 0)
                 DeliveryMark(delivery: message.delivery)

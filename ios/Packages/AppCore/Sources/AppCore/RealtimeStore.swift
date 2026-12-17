@@ -241,7 +241,10 @@ public final class RealtimeStore {
         state = .syncing
         if let slug = directory.workspaceSlug { await directory.load(workspace: slug) }
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
-        for feed in directory.openFeeds { feed.pins.refetch() }
+        for feed in directory.openFeeds {
+            feed.pins.refetch()
+            feed.saved.refetch()
+        }
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }

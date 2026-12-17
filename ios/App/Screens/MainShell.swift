@@ -116,11 +116,11 @@ private struct TabShell: View {
             Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: AppSection.chats) {
                 NavigationStack(path: $navigation.chatsPath) {
                     ChannelListColumn(
-                        workspaces: workspaces, directory: directory, navigation: navigation, showsWorkspaceSwitcher: true,
-                        onCreateWorkspace: onCreateWorkspace
+                        workspaces: workspaces, directory: directory, navigation: navigation, user: user,
+                        showsWorkspaceSwitcher: true, onCreateWorkspace: onCreateWorkspace
                     )
                     .navigationDestination(for: String.self) { channelID in
-                        ChannelFeedView(directory: directory, channelID: channelID, user: user)
+                        ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
                     }
                 }
             }
@@ -172,8 +172,8 @@ private struct SplitShell: View {
             case .chats:
                 // The switcher is in the sidebar here.
                 ChannelListColumn(
-                    workspaces: workspaces, directory: directory, navigation: navigation, showsWorkspaceSwitcher: false,
-                    onCreateWorkspace: onCreateWorkspace)
+                    workspaces: workspaces, directory: directory, navigation: navigation, user: user,
+                    showsWorkspaceSwitcher: false, onCreateWorkspace: onCreateWorkspace)
             case .tasks, .search:
                 SectionPlaceholder(section: navigation.section)
             case .profile:
@@ -182,7 +182,7 @@ private struct SplitShell: View {
         } detail: {
             if navigation.section == .chats {
                 if let channelID = navigation.channelID {
-                    ChannelFeedView(directory: directory, channelID: channelID, user: user)
+                    ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }
@@ -200,9 +200,11 @@ private struct ChannelListColumn: View {
     let workspaces: WorkspaceStore
     let directory: ChannelDirectory
     let navigation: AppNavigation
+    let user: CurrentUser?
     /// Not from the size class: a split view reports its columns as compact.
     let showsWorkspaceSwitcher: Bool
     let onCreateWorkspace: () -> Void
+    @State private var showsSaved = false
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -215,6 +217,15 @@ private struct ChannelListColumn: View {
             } else {
                 if directory.loadFailure != nil, directory.isEmpty {
                     WorkspaceFailureText(failure: directory.loadFailure)
+                }
+                // The workspace's saved messages (UL-605), above the channels as in the web's sidebar.
+                Section {
+                    Button {
+                        showsSaved = true
+                    } label: {
+                        Label("Saved", systemImage: "bookmark")
+                    }
+                    .accessibilityHint("Shows the messages you saved for yourself")
                 }
                 ForEach(directory.projects) { project in
                     Section(project.name) {
@@ -251,6 +262,9 @@ private struct ChannelListColumn: View {
             }
         }
         .navigationTitle(workspaces.current?.name ?? String(localized: "Chats"))
+        .sheet(isPresented: $showsSaved) {
+            SavedMessagesSheet(directory: directory, navigation: navigation, user: user)
+        }
         .refreshable {
             await workspaces.load()
             if let slug = workspaces.currentSlug { await directory.load(workspace: slug) }
