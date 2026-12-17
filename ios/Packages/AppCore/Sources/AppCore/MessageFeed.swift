@@ -157,7 +157,8 @@ public final class MessageFeed {
     /// Who the `@` suggestions offer. Mentioning yourself notifies nobody, so the reader is left
     /// out; duplicate names get their numbered labels in roster order.
     public var mentionCandidates: [MentionCandidate] {
-        withMentionLabels(roster.filter { $0.userId.lowercased() != authorID.lowercased() })
+        withMentionLabels(
+            roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: mentionPicks)
     }
 
     /// A reloaded conversation list changed who is in this DM or group: suggestions and names

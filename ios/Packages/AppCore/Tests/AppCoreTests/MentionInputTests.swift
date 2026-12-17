@@ -77,6 +77,24 @@ struct MentionInputTests {
         #expect(findMentionTrigger("> ```\n> @An", caret: 11) == nil)
     }
 
+    @Test func aFenceEndsWithItsContainerAndKeepsOnlyItsOwnPrefix() {
+        let picks = [MentionPick(label: "Ann", userId: ann)]
+        // The quote ends at the blank line, so its unclosed fence ends there too.
+        #expect(encodeMentions("> ~~~\n> code\n\n@Ann", picks: picks) == "> ~~~\n> code\n\n<@\(ann)>")
+        // Inside a root fence `> ~~~` is code, not a closing fence.
+        #expect(encodeMentions("~~~\n> ~~~\n@Ann\n~~~", picks: picks) == "~~~\n> ~~~\n@Ann\n~~~")
+        // A list item's fence ends at a line that leaves the item.
+        #expect(encodeMentions("- ~~~\n  x\n@Ann", picks: picks) == "- ~~~\n  x\n<@\(ann)>")
+    }
+
+    @Test func aPickedLabelKeepsItsPersonWhenTheRosterChanges() {
+        // Ann was picked as `ann`; after a rename `annLee` is also called Ann.
+        let labelled = withMentionLabels(
+            [MentionCandidate(userId: ann, name: "Alice"), MentionCandidate(userId: annLee, name: "Ann")],
+            keeping: [MentionPick(label: "Ann", userId: ann)])
+        #expect(labelled.map(\.label) == ["Ann", "Ann (1)"])
+    }
+
     @Test func aBackslashBeforeTheClosingBacktickDoesNotEscapeIt() {
         let picks = [MentionPick(label: "Ann", userId: ann)]
         #expect(encodeMentions("`@Ann\\` @Ann", picks: picks) == "`@Ann\\` <@\(ann)>")

@@ -50,16 +50,28 @@ private let maximumSuggestions = 8
 /// Gives every candidate a label no one else has, so a pick always points at one person: two
 /// people named `Ann` become `Ann (1)` and `Ann (2)`, in list order. A generated label skips any
 /// label already taken (a member really named `Ann (1)`), and `here` is reserved for `@here`.
-public func withMentionLabels(_ candidates: [MentionCandidate]) -> [MentionCandidate] {
+public func withMentionLabels(
+    _ candidates: [MentionCandidate], keeping picks: [MentionPick] = []
+) -> [MentionCandidate] {
+    // A label already picked in the draft keeps pointing at its person: they keep it, and
+    // nobody else is offered the same text (a rename can make two people share a name).
+    let owned = Dictionary(picks.map { ($0.userId.lowercased(), $0.label) }, uniquingKeysWith: { first, _ in first })
+    let pickLabels = Set(owned.values)
     var counts: [String: Int] = [:]
     for candidate in candidates { counts[candidate.name, default: 0] += 1 }
     func reserved(_ name: String) -> Bool { name.lowercased() == mentionHerePickID }
-    func keepsName(_ name: String) -> Bool { counts[name] == 1 && !reserved(name) }
-    var taken = Set(candidates.map(\.name).filter(keepsName))
+    func keepsName(_ candidate: MentionCandidate) -> Bool {
+        counts[candidate.name] == 1 && !reserved(candidate.name)
+            && (!pickLabels.contains(candidate.name) || owned[candidate.userId.lowercased()] == candidate.name)
+    }
+    var taken = Set(candidates.filter(keepsName).map(\.name)).union(pickLabels)
     taken.insert(mentionHerePickID)
     var next: [String: Int] = [:]
     return candidates.map { candidate in
-        guard !keepsName(candidate.name) else {
+        if let label = owned[candidate.userId.lowercased()] {
+            return MentionCandidate(userId: candidate.userId, name: candidate.name, label: label)
+        }
+        guard !keepsName(candidate) else {
             return MentionCandidate(userId: candidate.userId, name: candidate.name, label: candidate.name)
         }
         var index = next[candidate.name] ?? 1
@@ -121,8 +133,11 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
     }
 
     /// Where a line's content starts past quote markers (`>`) and one list marker, with the
-    /// spaces after them, so a fence inside a quote or a list item is still a fence.
-    func containerContent(of line: (start: Int, end: Int, contentEnd: Int)) -> (spaces: Int, tab: Bool, first: Int) {
+    /// spaces after them, so a fence inside a quote or a list item is still a fence. `quotes`
+    /// counts the `>` markers; `listWidth` is how far a list item's content sits past them.
+    func containerContent(of line: (start: Int, end: Int, contentEnd: Int))
+        -> (spaces: Int, tab: Bool, first: Int, quotes: Int, listWidth: Int)
+    {
         var cursor = line.start
         func skipSpaces() -> Int {
             var spaces = 0
@@ -133,11 +148,17 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
             return spaces
         }
         var spaces = skipSpaces()
+        var quotes = 0
         while spaces <= 3, cursor < line.contentEnd, units[cursor] == 62 {
             cursor += 1
+            quotes += 1
+            // One space after `>` belongs to the marker.
+            if cursor < line.contentEnd, units[cursor] == 32 { cursor += 1 }
             spaces = skipSpaces()
         }
+        var listWidth = 0
         if spaces <= 3, cursor < line.contentEnd {
+            let itemStart = cursor - spaces
             var marker = cursor
             if units[marker] == 45 || units[marker] == 42 || units[marker] == 43 {
                 marker += 1
@@ -151,10 +172,29 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
             }
             if marker > cursor, marker < line.contentEnd, units[marker] == 32 {
                 cursor = marker
-                spaces = skipSpaces()
+                _ = skipSpaces()
+                listWidth = cursor - itemStart
+                spaces = 0
             }
         }
-        return (spaces, cursor < line.contentEnd && units[cursor] == 9, cursor)
+        return (spaces, cursor < line.contentEnd && units[cursor] == 9, cursor, quotes, listWidth)
+    }
+
+    /// Past exactly [quotes] `>` markers of [line], or nil when the line has fewer: the quote
+    /// the fence opened in has ended there.
+    func afterQuotes(_ line: (start: Int, end: Int, contentEnd: Int), _ quotes: Int) -> Int? {
+        var cursor = line.start
+        for _ in 0..<quotes {
+            var spaces = 0
+            while cursor < line.contentEnd, units[cursor] == 32, spaces < 4 {
+                spaces += 1
+                cursor += 1
+            }
+            guard spaces <= 3, cursor < line.contentEnd, units[cursor] == 62 else { return nil }
+            cursor += 1
+            if cursor < line.contentEnd, units[cursor] == 32 { cursor += 1 }
+        }
+        return cursor
     }
 
     func fenceRun(in line: (start: Int, end: Int, contentEnd: Int), from first: Int) -> (character: UInt16, length: Int)? {
@@ -184,25 +224,49 @@ public func codeRanges(_ text: String) -> [Range<Int>] {
         }
         let content = containerContent(of: line)
         if content.spaces <= 3, let opener = fenceRun(in: line, from: content.first) {
+            // The fence lives in the containers of its opening line: it closes on a fence inside
+            // the same containers, and ends unclosed where those containers end. Markers that the
+            // opener did not have are code content (`> ~~~` inside a root fence).
             var closeIndex = lineIndex + 1
-            var closeEnd = units.count
-            var closed = false
+            var blockEnd = units.count
+            var nextLine = lines.count
             while closeIndex < lines.count {
                 let candidate = lines[closeIndex]
-                let closeIndent = containerContent(of: candidate)
-                if closeIndent.spaces <= 3, !closeIndent.tab,
-                    let closing = fenceRun(in: candidate, from: closeIndent.first),
+                guard var cursor = afterQuotes(candidate, content.quotes) else {
+                    blockEnd = candidate.start
+                    nextLine = closeIndex
+                    break
+                }
+                let blank = onlyWhitespace(in: candidate, from: cursor)
+                if content.listWidth > 0, !blank {
+                    var spaces = 0
+                    while cursor < candidate.contentEnd, units[cursor] == 32, spaces < content.listWidth {
+                        spaces += 1
+                        cursor += 1
+                    }
+                    if spaces < content.listWidth {
+                        blockEnd = candidate.start
+                        nextLine = closeIndex
+                        break
+                    }
+                }
+                var spaces = 0
+                while cursor < candidate.contentEnd, units[cursor] == 32 {
+                    spaces += 1
+                    cursor += 1
+                }
+                if spaces <= 3, let closing = fenceRun(in: candidate, from: cursor),
                     closing.character == opener.character, closing.length >= opener.length,
-                    onlyWhitespace(in: candidate, from: closeIndent.first + closing.length)
+                    onlyWhitespace(in: candidate, from: cursor + closing.length)
                 {
-                    closeEnd = candidate.end
-                    closed = true
+                    blockEnd = candidate.end
+                    nextLine = closeIndex + 1
                     break
                 }
                 closeIndex += 1
             }
-            blockRanges.append(line.start..<(closed ? closeEnd : units.count))
-            lineIndex = closed ? closeIndex + 1 : lines.count
+            blockRanges.append(line.start..<blockEnd)
+            lineIndex = nextLine
             continue
         }
         lineIndex += 1
