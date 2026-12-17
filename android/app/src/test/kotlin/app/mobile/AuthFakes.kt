@@ -164,6 +164,14 @@ class FakeTwoFactorApi(
         authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest,
     ): app.mobile.api.models.AuthTwoFactorSetupConfirm200Response = throw UnsupportedOperationException()
 
+    override suspend fun authTwoFactorRecoveryRequest(
+        authTwoFactorRecoveryRequestRequest: app.mobile.api.models.AuthTwoFactorRecoveryRequestRequest,
+    ): app.mobile.api.models.AuthTwoFactorRecoveryRequest200Response = throw UnsupportedOperationException()
+
+    override suspend fun authTwoFactorRecoveryCancel(
+        authTwoFactorRecoveryCancelRequest: app.mobile.api.models.AuthTwoFactorRecoveryCancelRequest,
+    ): app.mobile.api.models.AuthTwoFactorRecoveryCancel200Response = throw UnsupportedOperationException()
+
     override suspend fun authTwoFactorSetupConfirm(
         authTwoFactorSetupConfirmRequest: app.mobile.api.models.AuthTwoFactorSetupConfirmRequest,
     ): app.mobile.api.models.AuthTwoFactorSetupConfirm200Response = throw UnsupportedOperationException()
