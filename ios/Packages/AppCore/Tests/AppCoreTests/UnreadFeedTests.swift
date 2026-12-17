@@ -386,4 +386,32 @@ struct UnreadFeedTests {
         #expect(feed.hasNewer)
     }
 
+    /// A pin jump that "Back to latest" overtakes reports `superseded`, not `failed`, so the pins
+    /// sheet does not offer the old pin over the latest page; a real failure still says `failed`
+    /// (UL-603).
+    @Test func aJumpOvertakenByBackToLatestIsSupersededNotFailed() async {
+        let gate = SleepGate()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=41") {
+                await gate.wait()
+                return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true))
+            }
+            if path.contains("aroundSeq=30") { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
+            if path == unreadMessagesPath { return (200, unreadPage(151...200, hasMore: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport)
+        await feed.beginVisit(unread: nil)
+
+        let pinJump = Task { await feed.jump(to: 41) }
+        #expect(await eventually { await transport.sent.contains { $0.path.contains("aroundSeq=41") } })
+        #expect(await feed.jumpToLatest())
+        await gate.open()
+        #expect(await pinJump.value == .superseded)
+        #expect(feed.messages.last?.seq == 200)
+        #expect(feed.jumpSeq == nil)
+
+        #expect(await feed.jump(to: 30) == .failed)
+    }
+
 }

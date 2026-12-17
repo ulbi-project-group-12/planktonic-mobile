@@ -248,15 +248,16 @@ private struct FeedContent: View {
 
     /// Opens the history around a chosen pin. A failed load leaves the shown history in place, so
     /// it says so and offers the same pin again: the feed's own retry goes back to the visit's start.
-    /// Only the latest pick may report a failure: an earlier jump that a later one superseded also
-    /// returns false, and its alert would hide the later jump's success.
+    /// Only a genuine failure of the latest pick says so: a jump that another navigation superseded
+    /// (a later pin, "Back to latest", the visit's retry) stays silent, or its alert would offer the
+    /// old pin over the history that replaced it.
     private func jumpToPin(_ seq: Int64) {
         failedJumpSeq = nil
         pinJumpGeneration += 1
         let generation = pinJumpGeneration
         Task {
-            let opened = await feed.jumpTo(seq: seq)
-            if !opened, generation == pinJumpGeneration { failedJumpSeq = seq }
+            let outcome = await feed.jump(to: seq)
+            if outcome == .failed, generation == pinJumpGeneration { failedJumpSeq = seq }
         }
     }
 
