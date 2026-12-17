@@ -241,9 +241,7 @@ public final class RealtimeStore {
         state = .syncing
         if let slug = directory.workspaceSlug { await directory.load(workspace: slug) }
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
-        for feed in directory.openFeeds {
-            _ = Task { await feed.pins.load() }
-        }
+        for feed in directory.openFeeds { feed.pins.refetch() }
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
@@ -354,12 +352,12 @@ public final class RealtimeStore {
             guard let added = try? event.argument(PinAddedEventPayload.self), let pin = added.pin.channelPin,
                 let pins = directory.openFeed(pin.channelID)?.pins
             else { return }
-            await pins.applyPinAdded(pin)
+            pins.applyPinAdded(pin)
         case "pin:removed":
             guard let removed = try? event.argument(PinRemovedEventPayload.self),
                 let pins = directory.openFeed(removed.channelId)?.pins
             else { return }
-            await pins.applyPinRemoved(messageID: removed.messageId)
+            pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
             if let open = directory.openFeed(message.channelId) {
@@ -367,7 +365,7 @@ public final class RealtimeStore {
                 if event.name == "message:updated" {
                     open.pins.applyMessageUpdated(feed)
                 } else {
-                    await open.pins.applyMessageDeleted(messageID: feed.id)
+                    open.pins.applyMessageDeleted(messageID: feed.id)
                 }
             }
             // An edit can remove a mention and a deletion always does: the server list is the

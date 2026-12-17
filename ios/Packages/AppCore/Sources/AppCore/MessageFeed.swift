@@ -204,7 +204,7 @@ public final class MessageFeed {
     /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
     public func beginVisit(unread: ChannelUnread?) async {
         // The marks and the menu read the same list; a slow pins answer must not hold the feed.
-        _ = Task { await pins.load() }
+        pins.refetch()
         if let unread { updateReadState(unread) }
         firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let unread, let target = Self.firstUnreadTarget(unread) {

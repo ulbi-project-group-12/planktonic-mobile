@@ -115,16 +115,26 @@ public final class ChannelPins {
     }
 
     /// `pin:added` for this channel. The patch makes the change instant, the refetch makes it right.
-    public func applyPinAdded(_ pin: ChannelPin) async {
-        guard pin.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return }
+    /// The refetch runs on its own: the socket hands events over one at a time, and a slow list must
+    /// not hold up the events behind this one. Returns the refetch, for tests to wait on.
+    @discardableResult
+    public func applyPinAdded(_ pin: ChannelPin) -> Task<Void, Never>? {
+        guard pin.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return nil }
         if let current = pins { pins = Self.withPin(current, pin) }
-        await load()
+        return refetch()
     }
 
     /// `pin:removed` for this channel.
-    public func applyPinRemoved(messageID: String) async {
+    @discardableResult
+    public func applyPinRemoved(messageID: String) -> Task<Void, Never> {
         if let current = pins { pins = Self.withoutPin(current, messageID: messageID) }
-        await load()
+        return refetch()
+    }
+
+    /// Fetches the list again without waiting for it; a newer load always wins over an older one.
+    @discardableResult
+    public func refetch() -> Task<Void, Never> {
+        Task { await load() }
     }
 
     /// `message:updated`: the pinned copy is replaced in place, but a late event never replaces a
@@ -142,9 +152,10 @@ public final class ChannelPins {
 
     /// `message:deleted`: the server removes the pin in the delete transaction and sends no
     /// `pin:removed`, so the list drops it here and refetches.
-    public func applyMessageDeleted(messageID: String) async {
+    @discardableResult
+    public func applyMessageDeleted(messageID: String) -> Task<Void, Never> {
         if let current = pins { pins = Self.withoutPin(current, messageID: messageID) }
-        await load()
+        return refetch()
     }
 
     private nonisolated static func pin<P: RESTPin>(_ payload: P) -> ChannelPin? {

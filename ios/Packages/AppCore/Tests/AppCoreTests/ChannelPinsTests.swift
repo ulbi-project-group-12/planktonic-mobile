@@ -189,13 +189,13 @@ struct ChannelPinsTests {
         var reads = await transport.count("GET", pinsPath)
 
         await backend.pin(5)
-        await pins.applyPinAdded(makePin(seq: 5))
+        await pins.applyPinAdded(makePin(seq: 5))?.value
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(5), pinsMessageID(3)])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
 
         reads = await transport.count("GET", pinsPath)
         await backend.unpin(5)
-        await pins.applyPinRemoved(messageID: pinsMessageID(5))
+        await pins.applyPinRemoved(messageID: pinsMessageID(5)).value
         #expect(pins.pins?.map(\.messageID) == [pinsMessageID(3)])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
     }
@@ -216,7 +216,7 @@ struct ChannelPinsTests {
         #expect(await transport.count("GET", pinsPath) == reads)
 
         await backend.unpin(3)
-        await pins.applyMessageDeleted(messageID: pinsMessageID(3))
+        await pins.applyMessageDeleted(messageID: pinsMessageID(3)).value
         #expect(pins.pins == [])
         #expect(await transport.count("GET", pinsPath) == reads + 1)
     }
@@ -232,7 +232,7 @@ struct ChannelPinsTests {
             pinnedByID: foreign.pinnedByID, pinnedAt: foreign.pinnedAt, message: foreign.message)
         let reads = await transport.count("GET", pinsPath)
 
-        await pins.applyPinAdded(foreign)
+        #expect(pins.applyPinAdded(foreign) == nil)
 
         #expect(pins.pins == [])
         #expect(await transport.count("GET", pinsPath) == reads)
