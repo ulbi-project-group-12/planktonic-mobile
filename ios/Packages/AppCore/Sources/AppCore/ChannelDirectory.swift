@@ -90,6 +90,9 @@ public final class ChannelDirectory {
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
     /// Unread state by channel id, lowercased, from the loaded lists and the live events.
     @ObservationIgnored private var unreadStates: [String: ChannelUnread] = [:]
+    /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
+    /// keeps reading its history and must not offer actions that change it.
+    private var archivedChannels: Set<String> = []
     /// An answer for an older load (another workspace, or a sign-out since) is dropped.
     private var generation = 0
 
@@ -120,6 +123,7 @@ public final class ChannelDirectory {
             conversationNames = [:]
             conversationMembers = [:]
             unreadStates = [:]
+            archivedChannels = []
             workspaceSlug = slug
             loadedSlug = nil
             loadFailure = nil
@@ -131,31 +135,36 @@ public final class ChannelDirectory {
             async let groups = client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
 
             let listed = try await projectList
-            let channels = try await withThrowingTaskGroup(of: (Int, [(ChannelSummary, ChannelUnread)]).self) { group in
+            let channels = try await withThrowingTaskGroup(
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String]).self
+            ) { group in
                 for (index, project) in listed.enumerated() {
                     group.addTask {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
-                            return (index, answer.compactMap(Self.summaryWithUnread))
+                            let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
+                            return (index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index, [])
+                            return (index: index, summaries: [], archived: [])
                         }
                     }
                 }
-                var byIndex: [Int: [(ChannelSummary, ChannelUnread)]] = [:]
-                for try await (index, summaries) in group { byIndex[index] = summaries }
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String])] = [:]
+                for try await result in group { byIndex[result.index] = (result.summaries, result.archived) }
                 return byIndex
             }
             let loadedProjects = listed.enumerated().map { index, project in
                 ProjectChannels(
                     id: project.id, key: project.key, name: project.name,
-                    channels: (channels[index] ?? []).map(\.0))
+                    channels: (channels[index]?.summaries ?? []).map(\.0))
             }
             var unread: [String: ChannelUnread] = [:]
+            var archived: Set<String> = []
             for entries in channels.values {
-                for (channel, state) in entries { unread[channel.id.lowercased()] = state }
+                for (channel, state) in entries.summaries { unread[channel.id.lowercased()] = state }
+                archived.formUnion(entries.archived)
             }
             let (dms, groupList) = try await (directMessages, groups)
             let loadedConversations =
@@ -192,6 +201,7 @@ public final class ChannelDirectory {
             guard started == generation else { return }
             conversationNames = names
             conversationMembers = members
+            archivedChannels = archived
             // An open conversation feed keeps its draft; only who it can name changes.
             for (id, feed) in feeds {
                 if let roster = members[id] { feed.updateConversationRoster(roster, names: names[id] ?? [:]) }
@@ -244,6 +254,11 @@ public final class ChannelDirectory {
     /// The unread state of a listed channel; nil until the lists have brought it.
     public func unread(for channelID: String) -> ChannelUnread? {
         unreadStates[channelID.lowercased()]
+    }
+
+    /// Whether the latest channel list marks the channel archived. Conversations cannot be archived.
+    public func isArchived(_ channelID: String) -> Bool {
+        archivedChannels.contains(channelID.lowercased())
     }
 
     /// Every unread badge of the workspace together, for the app icon badge.
@@ -332,6 +347,7 @@ public final class ChannelDirectory {
             let id = channelID.lowercased()
             feeds[id] = nil
             unreadStates[id] = nil
+            archivedChannels.remove(id)
         }
     }
 
@@ -342,6 +358,7 @@ public final class ChannelDirectory {
         conversationNames = [:]
         conversationMembers = [:]
         unreadStates = [:]
+        archivedChannels = []
         projects = []
         conversations = []
         workspaceSlug = nil

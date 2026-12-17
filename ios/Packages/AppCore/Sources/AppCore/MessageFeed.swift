@@ -96,6 +96,8 @@ public final class MessageFeed {
     public var mentionPicks: [MentionPick] = []
 
     public let channelID: String
+    /// The channel's pins, loaded beside the feed so the rows can carry their marks.
+    public let pins: ChannelPins
     private let authorID: String
     private let workspaceSlug: String
     private let client: Client
@@ -136,6 +138,7 @@ public final class MessageFeed {
         self.workspaceSlug = workspaceSlug
         self.channelID = channelID
         self.authorID = authorID
+        pins = ChannelPins(client: client, channelID: channelID)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -200,6 +203,8 @@ public final class MessageFeed {
     /// Starts a visit: freezes the «New» divider and opens around the first unread message when it
     /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
     public func beginVisit(unread: ChannelUnread?) async {
+        // The marks and the menu read the same list; a slow pins answer must not hold the feed.
+        pins.refetch()
         if let unread { updateReadState(unread) }
         firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let unread, let target = Self.firstUnreadTarget(unread) {
@@ -226,10 +231,26 @@ public final class MessageFeed {
     /// open the same history window around their target. A jump replaces the shown pages.
     @discardableResult
     public func jumpTo(seq: Int64) async -> Bool {
-        guard seq > 0, await loadAround(seq) else { return false }
-        jumpSeq = seq
-        jumpToken += 1
-        return true
+        await jump(to: seq) == .opened
+    }
+
+    /// How a jump ended. `superseded` means another navigation (a later jump, "Back to latest",
+    /// the visit's retry) took over while it was loading, so its caller must not report a failure.
+    public enum JumpOutcome: Sendable, Equatable {
+        case opened
+        case superseded
+        case failed
+    }
+
+    /// `jumpTo(seq:)` that tells a superseded jump apart from a failed one (UL-603 pins).
+    public func jump(to seq: Int64) async -> JumpOutcome {
+        guard seq > 0 else { return .failed }
+        let outcome = await loadAround(seq)
+        if outcome == .opened {
+            jumpSeq = seq
+            jumpToken += 1
+        }
+        return outcome
     }
 
     /// Back to the live end from a history window.
@@ -274,7 +295,7 @@ public final class MessageFeed {
         }
     }
 
-    private func loadAround(_ seq: Int64) async -> Bool {
+    private func loadAround(_ seq: Int64) async -> JumpOutcome {
         historyGeneration += 1
         let started = historyGeneration
         windowLoadInProgress = true
@@ -284,7 +305,7 @@ public final class MessageFeed {
             ).ok.body.json
             // A newer navigation owns the flag now: this stale answer must not clear it, or the
             // request still in flight loses its arrival capture.
-            guard started == historyGeneration else { return false }
+            guard started == historyGeneration else { return .superseded }
             windowLoadInProgress = false
             messages = []
             merge(page.messages.compactMap(Self.message))
@@ -308,15 +329,15 @@ public final class MessageFeed {
             loadedOnce = true
             loadFailure = nil
             if !isConversation, !namesRequested { Task { await loadNames() } }
-            return true
+            return .opened
         } catch {
             // Only the request that still owns the navigation clears the flag or reports its
             // failure; a newer navigation owns the outcome and the banner state now.
-            if started == historyGeneration {
-                windowLoadInProgress = false
-                if !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
-            }
-            return false
+            guard started == historyGeneration else { return .superseded }
+            windowLoadInProgress = false
+            if Self.isCancellation(error) { return .superseded }
+            loadFailure = WorkspaceFailure(error)
+            return .failed
         }
     }
 

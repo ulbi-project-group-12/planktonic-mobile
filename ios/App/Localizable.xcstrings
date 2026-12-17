@@ -271,6 +271,46 @@
         }
       }
     },
+    "Couldn't load the pinned messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить закреплённые сообщения."
+          }
+        }
+      }
+    },
+    "Couldn't open the message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть сообщение."
+          }
+        }
+      }
+    },
+    "Couldn't pin the message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось закрепить сообщение."
+          }
+        }
+      }
+    },
+    "Couldn't unpin the message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открепить сообщение."
+          }
+        }
+      }
+    },
     "Create": {
       "localizations": {
         "ru": {
@@ -481,6 +521,16 @@
         }
       }
     },
+    "Go to the message by %@, %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перейти к сообщению (%1$@, %2$@): %3$@"
+          }
+        }
+      }
+    },
     "Invitation": {
       "localizations": {
         "ru": {
@@ -567,6 +617,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Загрузить более новые сообщения"
+          }
+        }
+      }
+    },
+    "Loading pinned messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем закреплённые сообщения"
           }
         }
       }
@@ -722,6 +782,16 @@
         }
       }
     },
+    "No pinned messages yet. Pin one from its menu to keep it here for everyone in the channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закреплённых сообщений пока нет. Закрепите сообщение из его меню, и оно будет здесь для всех участников канала."
+          }
+        }
+      }
+    },
     "Not now": {
       "localizations": {
         "ru": {
@@ -742,6 +812,16 @@
         }
       }
     },
+    "OK": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ОК"
+          }
+        }
+      }
+    },
     "Only you are left": {
       "localizations": {
         "ru": {
@@ -752,12 +832,62 @@
         }
       }
     },
+    "Opens the message in the channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает сообщение в канале"
+          }
+        }
+      }
+    },
     "Password": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Пароль"
+          }
+        }
+      }
+    },
+    "Pin": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрепить"
+          }
+        }
+      }
+    },
+    "Pinned": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закреплённые"
+          }
+        }
+      }
+    },
+    "Pinned (%lld)": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закреплённые (%lld)"
+          }
+        }
+      }
+    },
+    "Pinned messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закреплённые сообщения"
           }
         }
       }
@@ -1402,6 +1532,26 @@
         }
       }
     },
+    "Unpin": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открепить"
+          }
+        }
+      }
+    },
+    "Unpin the message by %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открепить сообщение (%1$@): %2$@"
+          }
+        }
+      }
+    },
     "Update": {
       "localizations": {
         "ru": {
@@ -1602,6 +1752,16 @@
         }
       }
     },
+    "You cannot pin or unpin messages in this channel.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом канале нельзя закреплять и откреплять сообщения."
+          }
+        }
+      }
+    },
     "You will be a member.": {
       "localizations": {
         "ru": {
@@ -1700,6 +1860,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Кого упомянуть"
+          }
+        }
+      }
+    },
+    "pinned": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "закреплено"
           }
         }
       }

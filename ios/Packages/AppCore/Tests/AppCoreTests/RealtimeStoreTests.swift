@@ -7,6 +7,7 @@ private let channel = "0190f5c4-0000-7000-8000-0000000000c1"
 private let ada = "00000000-0000-4000-8000-000000000001"
 private let grace = "00000000-0000-4000-8000-000000000002"
 private let messagesPath = "/api/channels/\(channel)/messages"
+private let pinsPath = "/api/channels/\(channel)/pins"
 
 private func wireMessage(seq: Int, body: String = "hi", author: String = grace, deleted: Bool = false, edited: Bool = false) -> String {
     let id = String(format: "0190f5c4-0000-7000-9000-%012d", seq)
@@ -18,6 +19,18 @@ private func wireMessage(seq: Int, body: String = "hi", author: String = grace, 
 
 private func page(_ seqs: ClosedRange<Int>, hasMore: Bool) -> String {
     #"{"messages":[\#(seqs.map { wireMessage(seq: $0) }.joined(separator: ","))],"hasMore":\#(hasMore)}"#
+}
+
+private func pinMessageID(_ seq: Int) -> String {
+    String(format: "0190f5c4-0000-7000-9000-%012d", seq)
+}
+
+private func wirePin(seq: Int) -> String {
+    #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(seq))","pinnedById":"\#(ada)","pinnedAt":"2026-12-10T10:10:00.000Z","message":\#(wireMessage(seq: seq))}"#
+}
+
+private func pinList(_ seqs: [Int]) -> String {
+    #"{"pins":[\#(seqs.map { wirePin(seq: $0) }.joined(separator: ","))]}"#
 }
 
 /// Counts calls from a `@Sendable` server closure.
@@ -44,12 +57,14 @@ private actor Latest {
 /// [latest] (1...10 unless given); `afterSeq` answers what was "posted" since.
 private func server(
     latest: Latest = Latest(page(1...10, hasMore: false)),
+    pins: Latest = Latest(pinList([])),
     after: @escaping @Sendable (String) -> (Int, String) = { _ in (200, #"{"messages":[],"hasMore":false}"#) }
 ) -> ScriptedTransport {
     ScriptedTransport { path, _, _ in
         if path.hasPrefix(messagesPath + "?afterSeq=") { return after(path) }
         switch path {
         case messagesPath: return (200, await latest.page)
+        case pinsPath: return (200, await pins.page)
         case "/api/workspaces/team/projects", "/api/workspaces/team/direct-messages", "/api/workspaces/team/group-conversations":
             return (200, "[]")
         default: return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
@@ -114,6 +129,73 @@ struct RealtimeStoreTests {
         await store.handle(event("message:new", #""not a message""#))
         #expect(feed.messages.count == 10)
         #expect(feed.messages.last?.seq == 10)
+    }
+
+
+    @Test func pinEventsPatchTheLoadedListAndRefetchIt() async {
+        let pinsDocument = Latest(pinList([]))
+        let transport = server(pins: pinsDocument)
+        let (store, _, feed) = await openChannel(transport)
+        await feed.pins.load()
+        #expect(await transport.count(pinsPath) == 1)
+
+        await pinsDocument.set(pinList([5]))
+        await store.handle(event("pin:added", #"{"pin":\#(wirePin(seq: 5))}"#))
+        #expect(feed.pins.pins?.map(\.messageID) == [pinMessageID(5)])
+        #expect(await eventually { await transport.count(pinsPath) == 2 })
+
+        await pinsDocument.set(pinList([]))
+        await store.handle(event("pin:removed", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(5))"}"#))
+        #expect(feed.pins.pins == [])
+        #expect(await eventually { await transport.count(pinsPath) == 3 })
+    }
+
+    @Test func messageEventsPatchAndRemovePinnedCopies() async {
+        let pinsDocument = Latest(pinList([5]))
+        let transport = server(pins: pinsDocument)
+        let (store, _, feed) = await openChannel(transport)
+        await feed.pins.load()
+        let reads = await transport.count(pinsPath)
+        let edited = wireMessage(seq: 5, body: "fixed", edited: true).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
+
+        await store.handle(event("message:updated", #"{"message":\#(edited)}"#))
+        #expect(feed.pins.pins?.first?.message.body == "fixed")
+        #expect(await transport.count(pinsPath) == reads)
+
+        await pinsDocument.set(pinList([]))
+        let deleted = wireMessage(seq: 5, body: "", deleted: true).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
+        await store.handle(event("message:deleted", #"{"message":\#(deleted)}"#))
+        #expect(feed.pins.pins == [])
+        #expect(await eventually { await transport.count(pinsPath) == reads + 1 })
+    }
+
+    @Test func pinEventsForOtherChannelsAreIgnored() async {
+        let transport = server()
+        let (store, _, feed) = await openChannel(transport)
+        await feed.pins.load()
+        let reads = await transport.count(pinsPath)
+        let other = "0190f5c4-0000-7000-8000-0000000000c2"
+        let foreign = wirePin(seq: 5).replacingOccurrences(of: channel, with: other)
+
+        await store.handle(event("pin:added", #"{"pin":\#(foreign)}"#))
+        await store.handle(event("pin:removed", #"{"channelId":"\#(other)","messageId":"\#(pinMessageID(5))"}"#))
+
+        #expect(feed.pins.pins == [])
+        #expect(await transport.count(pinsPath) == reads)
+    }
+
+    @Test func everyConnectRefetchesTheOpenChannelsPins() async {
+        let pinsDocument = Latest(pinList([]))
+        let transport = server(pins: pinsDocument)
+        let (store, _, feed) = await openChannel(transport)
+        await feed.pins.load()
+        #expect(await transport.count(pinsPath) == 1)
+
+        await pinsDocument.set(pinList([5]))
+        await store.connected()
+
+        #expect(await eventually { await transport.count(pinsPath) == 2 })
+        #expect(await eventually { await feed.pins.pins?.map(\.messageID) == [pinMessageID(5)] })
     }
 
     @Test func editsAndDeletionsReplaceInPlace() async {

@@ -11,7 +11,9 @@ struct ChannelFeedView: View {
     var body: some View {
         Group {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
-                FeedContent(feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID))
+                FeedContent(
+                    feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID),
+                    archived: directory.isArchived(channelID))
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -29,6 +31,8 @@ private struct FeedContent: View {
     let userName: String
     /// The unread state of the moment the channel opens; the feed keeps its own copy afterwards.
     let unread: ChannelUnread?
+    /// An archived channel keeps its pins readable but takes no pin changes.
+    let archived: Bool
     @Environment(RealtimeStore.self) private var realtime
     @Environment(\.scenePhase) private var scenePhase
     /// The message kept in place while an older page is put above it.
@@ -41,6 +45,12 @@ private struct FeedContent: View {
     @State private var newestSeenSeq: Int64?
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
+    @State private var showsPins = false
+    @State private var pinAlert: PinActionAlert?
+    /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
+    @State private var failedJumpSeq: Int64?
+    /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
+    @State private var pinJumpGeneration = 0
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -64,8 +74,10 @@ private struct FeedContent: View {
                             }
                             MessageRow(
                                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
+                                pinned: feed.pins.isPinned(message.id),
                                 onRetry: { feed.retry(message.clientMsgId) },
                                 onDiscard: { feed.discard(message.clientMsgId) })
+                                .contextMenu { pinMenuItems(for: message) }
                         }
                         .id(message.id)
                         .onAppear { rowVisible(message) }
@@ -170,6 +182,34 @@ private struct FeedContent: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 feed.setReadingActive(phase == .active)
             }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsPins = true } label: {
+                        Label(pinnedTitle, systemImage: "pin")
+                    }
+                    .accessibilityLabel(pinnedTitle)
+                }
+            }
+            .sheet(isPresented: $showsPins) {
+                PinnedMessagesSheet(
+                    pins: feed.pins, canChange: !archived, authorName: authorName(for:),
+                    preview: { body in
+                        MessageMarkdown.plainPreview(
+                            body, names: mentionNames, currentUserID: userID,
+                            unknownUserLabel: String(
+                                localized: "unknown user", comment: "A mention of a user the client does not know"))
+                    },
+                    onJump: jumpToPin)
+            }
+            .alert("Couldn't open the message.", isPresented: jumpFailurePresented, presenting: failedJumpSeq) { seq in
+                Button("Try again") { jumpToPin(seq) }
+                Button("OK", role: .cancel) { failedJumpSeq = nil }
+            }
+            .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
+                Button("OK", role: .cancel) { pinAlert = nil }
+            } message: { alert in
+                if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
+            }
         }
     }
 
@@ -195,9 +235,81 @@ private struct FeedContent: View {
         return names
     }
 
+    private var pinnedTitle: LocalizedStringKey {
+        if feed.pins.count > 0 { return "Pinned (\(feed.pins.count))" }
+        return "Pinned"
+    }
+
+    private var jumpFailurePresented: Binding<Bool> {
+        Binding(
+            get: { failedJumpSeq != nil },
+            set: { shown in if !shown { failedJumpSeq = nil } })
+    }
+
+    /// Opens the history around a chosen pin. A failed load leaves the shown history in place, so
+    /// it says so and offers the same pin again: the feed's own retry goes back to the visit's start.
+    /// Only a genuine failure of the latest pick says so: a jump that another navigation superseded
+    /// (a later pin, "Back to latest", the visit's retry) stays silent, or its alert would offer the
+    /// old pin over the history that replaced it.
+    private func jumpToPin(_ seq: Int64) {
+        failedJumpSeq = nil
+        pinJumpGeneration += 1
+        let generation = pinJumpGeneration
+        Task {
+            let outcome = await feed.jump(to: seq)
+            if outcome == .failed, generation == pinJumpGeneration { failedJumpSeq = seq }
+        }
+    }
+
+    private var pinAlertPresented: Binding<Bool> {
+        Binding(
+            get: { pinAlert != nil },
+            set: { shown in if !shown { pinAlert = nil } })
+    }
+
+    private func authorName(for userId: String) -> String {
+        if userId == userID { return String(localized: "You") }
+        return feed.names[userId] ?? String(localized: "Member", comment: "The author of a message whose name is not known")
+    }
+
     private func author(of message: FeedMessage) -> String {
-        if message.authorId == userID { return String(localized: "You") }
-        return feed.names[message.authorId] ?? String(localized: "Member", comment: "The author of a message whose name is not known")
+        authorName(for: message.authorId)
+    }
+
+    /// The web's menu rules (UL-248): pin only a delivered, living, not yet pinned message of an
+    /// active channel; unpin the pinned ones under the same conditions.
+    @ViewBuilder private func pinMenuItems(for message: FeedMessage) -> some View {
+        if message.delivery == .sent, message.deletedAt == nil, !archived {
+            if feed.pins.isPinned(message.id) {
+                Button { unpin(message) } label: {
+                    Label("Unpin", systemImage: "pin.slash")
+                }
+            } else {
+                Button { pin(message) } label: {
+                    Label("Pin", systemImage: "pin")
+                }
+            }
+        }
+    }
+
+    private func pin(_ message: FeedMessage) {
+        Task {
+            do {
+                try await feed.pins.pin(messageID: message.id)
+            } catch {
+                pinAlert = PinActionAlert(pinning: true, forbidden: error.apiError?.status == 403)
+            }
+        }
+    }
+
+    private func unpin(_ message: FeedMessage) {
+        Task {
+            do {
+                try await feed.pins.unpin(messageID: message.id)
+            } catch {
+                pinAlert = PinActionAlert(pinning: false, forbidden: error.apiError?.status == 403)
+            }
+        }
     }
 
     private func rowVisible(_ message: FeedMessage) {
@@ -289,6 +401,152 @@ private struct FeedContent: View {
     }
 }
 
+/// A pin action failure as the alert shows it: the action's title, plus the api's 403 explanation.
+private struct PinActionAlert: Identifiable {
+    let id = UUID()
+    let pinning: Bool
+    let forbidden: Bool
+
+    var title: LocalizedStringKey {
+        pinning ? "Couldn't pin the message." : "Couldn't unpin the message."
+    }
+}
+
+/// The channel's pins (UL-248), newest first. Choosing one closes the sheet and opens that part
+/// of the history; opening the sheet refetches the shared list.
+private struct PinnedMessagesSheet: View {
+    let pins: ChannelPins
+    let canChange: Bool
+    let authorName: (String) -> String
+    /// The body as one line of plain text, mentions resolved as in the feed.
+    let preview: (String) -> String
+    let onJump: (Int64) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var unpinAlert: PinActionAlert?
+
+    var body: some View {
+        NavigationStack {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle("Pinned messages")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .task { await pins.load() }
+        .alert(unpinAlert?.title ?? "", isPresented: alertPresented, presenting: unpinAlert) { _ in
+            Button("OK", role: .cancel) { unpinAlert = nil }
+        } message: { alert in
+            if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
+        }
+    }
+
+    private var alertPresented: Binding<Bool> {
+        Binding(
+            get: { unpinAlert != nil },
+            set: { shown in if !shown { unpinAlert = nil } })
+    }
+
+    @ViewBuilder private var content: some View {
+        if let list = pins.pins {
+            // A refresh that failed keeps the last list on screen, but says it may be out of date.
+            VStack(spacing: 0) {
+                if pins.loadFailure != nil {
+                    HStack(spacing: 12) {
+                        Text("Couldn't load the pinned messages.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Try again") { Task { await pins.load() } }
+                            .font(.footnote)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                }
+                loadedList(list)
+            }
+        } else if pins.loadFailure != nil {
+            VStack(spacing: 12) {
+                Text("Couldn't load the pinned messages.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await pins.load() } }
+            }
+            .padding()
+        } else {
+            ProgressView()
+                .accessibilityLabel("Loading pinned messages")
+        }
+    }
+
+    @ViewBuilder private func loadedList(_ list: [ChannelPin]) -> some View {
+        if list.isEmpty {
+            Text("No pinned messages yet. Pin one from its menu to keep it here for everyone in the channel.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding()
+                .frame(maxHeight: .infinity)
+        } else {
+            List(list) { pin in
+                row(pin)
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    private func row(_ pin: ChannelPin) -> some View {
+        let author = authorName(pin.message.authorId)
+        let text = preview(pin.message.body)
+        let date = pin.message.createdAt.formatted(.dateTime.day().month().year().hour().minute())
+        return Button {
+            guard let seq = pin.message.seq else { return }
+            dismiss()
+            onJump(seq)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: author).font(.subheadline.bold())
+                    Text(verbatim: date)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(verbatim: text)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 2)
+        }
+        .buttonStyle(.plain)
+        // Two pins by one author must sound different: the label carries the date and the text.
+        .accessibilityLabel("Go to the message by \(author), \(date): \(text)")
+        .accessibilityHint("Opens the message in the channel")
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if canChange {
+                Button("Unpin", systemImage: "pin.slash") { unpin(pin) }
+                    .accessibilityLabel("Unpin the message by \(author): \(text)")
+            }
+        }
+    }
+
+    private func unpin(_ pin: ChannelPin) {
+        Task {
+            do {
+                try await pins.unpin(messageID: pin.messageID)
+            } catch {
+                unpinAlert = PinActionAlert(pinning: false, forbidden: error.apiError?.status == 403)
+            }
+        }
+    }
+}
+
 /// The frozen boundary above the messages that were unread when the channel opened.
 private struct NewMessagesDivider: View {
     var body: some View {
@@ -351,6 +609,7 @@ private struct MessageRow: View {
     let author: String
     let names: [String: String]
     let currentUserID: String
+    let pinned: Bool
     let onRetry: () -> Void
     let onDiscard: () -> Void
 
@@ -363,6 +622,12 @@ private struct MessageRow: View {
                     .foregroundStyle(.secondary)
                 if message.editedAt != nil, message.deletedAt == nil {
                     Text("(edited)").font(.caption).foregroundStyle(.secondary)
+                }
+                if pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("pinned")
                 }
                 Spacer(minLength: 0)
                 DeliveryMark(delivery: message.delivery)

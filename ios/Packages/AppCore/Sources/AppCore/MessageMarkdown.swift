@@ -199,6 +199,21 @@ public struct MessageMarkdown: Equatable, Sendable {
         }
     }
 
+    /// A one-piece plain-text preview of a body (the pinned messages list, VoiceOver labels):
+    /// the rendered blocks one per line, mention tokens shown as the feed shows them.
+    public static func plainPreview(
+        _ body: String, names: [String: String], currentUserID: String? = nil,
+        unknownUserLabel: String = "unknown user"
+    ) -> String {
+        MessageMarkdown(body).blocks.map { block in
+            String(
+                resolveMentions(
+                    in: block.text, names: names, currentUserID: currentUserID, unknownUserLabel: unknownUserLabel
+                ).characters)
+        }
+        .joined(separator: "\n")
+    }
+
     /// Plain newlines inside paragraphs become CommonMark hard breaks (two trailing spaces), the
     /// way the web's remark-soft-breaks shows Shift+Enter. Fenced code keeps its lines as they are.
     static func hardBreaks(_ body: String) -> String {
