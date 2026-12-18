@@ -231,6 +231,54 @@ class RealtimeSyncTest {
     }
 
     @Test
+    fun aReadOnAnotherDeviceWaitsForAListRowStillOnTheWire() = runSyncTest { sync ->
+        workspaces.refresh()
+        for ((seq, mentions) in listOf("11" to 1, "10" to 2)) {
+            sync.onEvent("read:updated", buildJsonObject { put("channelId", channel); put("lastReadSeq", seq); put("mentionCount", mentions) })
+        }
+
+        listed(lastReadSeq = "9", unreadCount = 3, mentionCount = 2)
+        runCurrent()
+
+        assertEquals(ChannelUnread(11, 1, 1), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aWaitingMessageOutlivesAProfileRefresh() = runSyncTest { sync ->
+        workspaces.refresh()
+        runCurrent()
+        sync.onEvent("message:new", json(serverMessage(10)))
+        val me = users.user.value
+        users.user.value = null
+        runCurrent()
+        users.user.value = me
+        runCurrent()
+
+        listed()
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aListReadBeforeARemovalDoesNotKeepTheChannel() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        val before = channelsApi.channels
+        val release = CompletableDeferred<Unit>()
+        channelsApi.channels = { key -> release.await(); before(key) }
+        sync.onEvent("mention:new", buildJsonObject { put("channelId", channel); put("seq", "10") })
+        runCurrent()
+
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        channelsApi.channels = { emptyList() }
+        release.complete(Unit)
+        runCurrent()
+
+        assertTrue(conversations.observe("team").first().isEmpty())
+    }
+
+    @Test
     fun aBusyChannelOfAnotherWorkspaceDoesNotPushOutAWaitingMessage() = runSyncTest { sync ->
         workspaces.refresh()
         val other = idOf("elsewhere")

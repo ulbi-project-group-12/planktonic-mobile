@@ -56,7 +56,7 @@ class UnreadBadgeTest {
 
         compose.onNodeWithContentDescription("1 unread message").assertIsDisplayed()
         compose.onNodeWithContentDescription("1 unread mention").assertIsDisplayed()
-        compose.onNodeWithText("0").assertDoesNotExist()
-        compose.onNodeWithText("@0").assertDoesNotExist()
+        compose.onNodeWithText("0", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("@0", useUnmergedTree = true).assertDoesNotExist()
     }
 }

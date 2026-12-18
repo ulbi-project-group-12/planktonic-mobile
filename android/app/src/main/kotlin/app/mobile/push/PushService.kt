@@ -27,14 +27,17 @@ class PushService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         // Signed out (a sign-out the server did not hear of yet): another account's message is not shown.
-        if (tokens.tokens.value == null) return
+        val session = tokens.session.value ?: return
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are
         // one per conversation, so this one carries that conversation's count, never a total twice.
         val channelId = PushExtras.target(message.data::get)?.channelId
         val unread = channelId?.let { id ->
-            runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } }
+            // The number is an extra: a slow or failing database must not cost the notification.
+            runCatching { runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } } }.getOrNull()
         }
+        // The account may have changed while the database answered.
+        if (tokens.session.value?.signIn != session.signIn) return
         MessageNotifications.show(this, notification.title, notification.body, message.data, unread)
     }
 

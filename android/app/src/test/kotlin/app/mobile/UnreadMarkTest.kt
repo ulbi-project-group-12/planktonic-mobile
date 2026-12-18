@@ -184,6 +184,68 @@ class UnreadMarkTest {
     }
 
     @Test
+    fun aRowThatWaitedItsSecondBelowANewerOneIsMarkedWhenThatOneLeaves() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(11L))
+        runCurrent()
+        advanceTimeBy(900)
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(200)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+
+        viewModel.noteVisibleSeqs(setOf(11L))
+        runCurrent()
+
+        assertEquals(listOf("11"), marks())
+    }
+
+    @Test
+    fun aRowThatLeftTheScreenNeedsAWholeSecondAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(11L))
+        runCurrent()
+        advanceTimeBy(900)
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(200)
+        runCurrent()
+
+        viewModel.noteVisibleSeqs(setOf(12L))
+        viewModel.noteVisibleSeqs(setOf(11L))
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+    }
+
+    @Test
+    fun aFailedMarkIsTriedAgainWhenAnOlderRowScrollsIn() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        readStateApi.answer = { _, _ -> throw IOException("offline") }
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(12L))
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("12"), marks())
+
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        assertEquals(listOf("12", "12"), marks())
+    }
+
+    @Test
     fun anOlderVisibleRowIsNeverMarkedBack() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()

@@ -43,6 +43,11 @@ class RealtimeSync @Inject constructor(
      * channel, however busy a workspace never opened on this device is.
      */
     private val pendingMessages = mutableMapOf<Waiting, Long>()
+
+    private data class WaitingRead(val seq: Long, val mentionCount: Int?)
+
+    /** `read:updated` events that wait for the channel's list row, the furthest of each channel. */
+    private val pendingReads = mutableMapOf<String, WaitingRead>()
     private val pendingLock = Mutex()
 
     /** Asks for the current list once more; requests made while one is being read become one. */
@@ -67,7 +72,8 @@ class RealtimeSync @Inject constructor(
             messages.observeCurrentUserId().collect { userId ->
                 currentUserId = userId
                 pendingLock.withLock {
-                    if (userId == null) pendingMessages.clear() else flushPendingLocked(userId)
+                    // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
+                    if (userId != null) flushPendingLocked(userId)
                 }
             }
         }
@@ -104,7 +110,7 @@ class RealtimeSync @Inject constructor(
             READ_UPDATED -> {
                 val channelId = text(data, "channelId") ?: return
                 val seq = text(data, "lastReadSeq")?.toLongOrNull() ?: return
-                conversations.applyRead(channelId, seq, number(data, "mentionCount"))
+                applyReadCounter(channelId, WaitingRead(seq, number(data, "mentionCount")))
             }
             MENTION_NEW -> {
                 val channelId = text(data, "channelId") ?: return
@@ -118,7 +124,10 @@ class RealtimeSync @Inject constructor(
                 conversations.removeChannels(ids)
                 pendingLock.withLock {
                     pendingMessages.keys.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
+                    pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
                 }
+                // A list read before the removal may still be on its way and bring the channel back.
+                listReloads.trySend(Unit)
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
@@ -159,29 +168,48 @@ class RealtimeSync @Inject constructor(
         }
     }
 
+    /** A read on another device; one whose list row is still loading waits for it. */
+    private suspend fun applyReadCounter(channelId: String, read: WaitingRead) {
+        pendingLock.withLock {
+            if (conversations.observeUnread(channelId).first() != null) {
+                conversations.applyRead(channelId, read.seq, read.mentionCount)
+                return
+            }
+            val furthest = pendingReads[channelId]
+            if (furthest == null && pendingReads.size >= PENDING_LIMIT) return
+            if (furthest == null || read.seq > furthest.seq) pendingReads[channelId] = read
+        }
+    }
+
     /** The collector may not have delivered the already cached profile yet: Room is asked too. */
     private suspend fun userId(): String? =
         currentUserId ?: messages.observeCurrentUserId().first()?.also { currentUserId = it }
 
     private suspend fun flushPendingMessages() {
         pendingLock.withLock {
-            if (pendingMessages.isNotEmpty()) userId()?.let { flushPendingLocked(it) }
+            if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { flushPendingLocked(it) }
         }
     }
 
     private suspend fun flushPendingLocked(userId: String) {
-        if (pendingMessages.isEmpty()) return
+        if (pendingMessages.isEmpty() && pendingReads.isEmpty()) return
         val counted = conversations.countedChannels()
         val ready = pendingMessages.filterKeys { it.channelId in counted }
         for ((waiting, seq) in ready) {
             conversations.applyMessage(waiting.channelId, seq, own = userId.equals(waiting.authorId, ignoreCase = true))
         }
         pendingMessages.keys.removeAll(ready.keys)
+        val reads = pendingReads.filterKeys { it in counted }
+        for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.mentionCount)
+        pendingReads.keys.removeAll(reads.keys)
     }
 
     override suspend fun onSignOut() {
         currentUserId = null
-        pendingLock.withLock { pendingMessages.clear() }
+        pendingLock.withLock {
+            pendingMessages.clear()
+            pendingReads.clear()
+        }
     }
 
     companion object {

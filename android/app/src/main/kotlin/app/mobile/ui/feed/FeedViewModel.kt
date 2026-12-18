@@ -123,6 +123,9 @@ class FeedViewModel @Inject constructor(
     /** Rows on screen, whether or not their unread state is known yet. */
     private val visibleSeqs = mutableSetOf<Long>()
     private val markJobs = mutableMapOf<Long, Job>()
+
+    /** Rows whose second is over while a newer row was on screen: they need no second one. */
+    private val readRows = mutableSetOf<Long>()
     private var readingActive = false
     private var lastReadSeq: Long? = null
 
@@ -186,11 +189,12 @@ class FeedViewModel @Inject constructor(
         visibleSeqs.removeAll(removed)
         removed.forEach { seq ->
             markJobs.remove(seq)?.cancel()
+            readRows.remove(seq)
         }
         added.forEach(::noteVisible)
-        // The row that left may have been the one whose timer would have posted for every row
-        // below it; the new highest visible row picks the duty up.
-        if (removed.isNotEmpty()) visibleSeqs.maxOrNull()?.let(::scheduleMark)
+        // The highest visible row posts for every row below it. It may be a new one now, or one whose
+        // mark failed: a scroll is a reason to try again.
+        if (removed.isNotEmpty() || added.isNotEmpty()) visibleSeqs.maxOrNull()?.let(::markHighest)
     }
 
     /** The app's foreground state. Time in the background never counts toward the second. */
@@ -229,7 +233,16 @@ class FeedViewModel @Inject constructor(
         markJobs[seq] = viewModelScope.launch {
             delay(READ_PAUSE_MS)
             markJobs.remove(seq)
-            markIfStillVisible(seq, signIn)
+            if (visibleSeqs.maxOrNull() == seq) markIfStillVisible(seq, signIn) else readRows += seq
+        }
+    }
+
+    private fun markHighest(seq: Long) {
+        val signIn = tokens.session.value?.signIn
+        if (signIn != null && readRows.remove(seq)) {
+            viewModelScope.launch { markIfStillVisible(seq, signIn) }
+        } else {
+            scheduleMark(seq)
         }
     }
 
@@ -254,6 +267,7 @@ class FeedViewModel @Inject constructor(
     private fun cancelMarks() {
         markJobs.values.forEach { it.cancel() }
         markJobs.clear()
+        readRows.clear()
     }
 
     /** The page above the oldest shown message; one at a time, and only while there is more. */
