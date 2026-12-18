@@ -152,6 +152,19 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Links are kept only for `http`, `https` and `mailto`.
   - Images are shown as links and never loaded.
 
+## Message search
+
+`MessageSearch` (AppCore) owns the Search tab for one workspace; `ChannelDirectory` keeps it across
+tab and layout switches and retires it with the workspace or the session.
+
+- A request goes out only when the field is submitted, as on the web. The query is trimmed and capped
+  at the server's 200 UTF-16 code units.
+- Filters (project, channel, author, from/to dates) are a draft in the sheet until Done. Archived
+  channels stay out of the sidebar but are offered in the channel filter and remain searchable.
+- Results page through the server's opaque cursor, deduplicating hits already shown. Fragments are
+  concatenated as plain text for highlighting, never parsed as Markdown or HTML.
+- Choosing a hit uses the same `AppNavigation.open(channel:message:seq:)` jump as saved messages.
+
 ## Universal Links
 
 The sign-in letter links to `https://<host>/login/link#<token>` (UL-501). The token travels in the

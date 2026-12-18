@@ -166,24 +166,11 @@ struct SavedMessagesSheet: View {
 
     /// A project channel by its name; a conversation by its people when the sidebar lists it.
     private func channelLabel(_ item: SavedMessage) -> String {
-        switch item.channelKind {
-        case .publicChannel, .privateChannel:
-            return "# " + (item.channelName ?? directory.title(for: item.channelID) ?? "")
-        case .direct:
-            return directory.title(for: item.channelID).flatMap { $0.isEmpty ? nil : $0 }
-                ?? String(localized: "Direct message")
-        case .group:
-            return directory.title(for: item.channelID).flatMap { $0.isEmpty ? nil : $0 }
-                ?? String(localized: "Group conversation")
-        }
+        MessageChannelLabel.title(
+            kind: item.channelKind, id: item.channelID, name: item.channelName, directory: directory)
     }
 
     private func channelIcon(_ kind: SavedMessage.ChannelKind) -> String {
-        switch kind {
-        case .publicChannel: "number"
-        case .privateChannel: "lock"
-        case .direct: "person"
-        case .group: "person.2"
-        }
+        MessageChannelLabel.systemImage(kind)
     }
 }
