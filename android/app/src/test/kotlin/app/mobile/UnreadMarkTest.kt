@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import app.mobile.api.models.ChannelMarkRead200Response
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
@@ -41,7 +42,7 @@ class UnreadMarkTest {
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
     private val tokens = signedInStore()
-    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, users, readStateApi, tokens)
+    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
     private val realtime = FakeRealtime()
     private val channel = CHANNEL.toString()
 

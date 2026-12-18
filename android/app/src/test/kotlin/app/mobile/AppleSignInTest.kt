@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.AppleAndroidCompleteRequest
@@ -62,7 +63,7 @@ class AppleSignInTest {
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(),
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(), AccountLock()
     )
     private val api = FakeAppleAndroidApi()
     private val pending = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile())

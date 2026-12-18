@@ -123,7 +123,9 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   `POST /channels/:id/read`; leaving the foreground or scrolling away cancels the wait, only the
   highest visible row posts, and a failed request waits for a new message, the row entering again
   or a reconnect rather than retrying in a loop. The mark carries the sign-in stamp and its answer
-  is checked and written under `AccountLock`, so it cannot land in the next account. The list shows
+  is checked and written under `AccountLock`, as a list answer is, so neither can land in the next
+  account. An edit, a deletion or a mention reads the list again for its mention count, beside the
+  connection and once per burst. The list shows
   the exact unread number (iOS does not cap it) and a `@count` mention pill, both hidden at zero and
   spoken by TalkBack with English/Russian plurals.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,

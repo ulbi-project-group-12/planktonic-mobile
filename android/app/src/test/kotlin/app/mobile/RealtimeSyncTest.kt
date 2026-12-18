@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.chats.ConversationRepository
@@ -10,6 +11,7 @@ import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -40,7 +42,7 @@ class RealtimeSyncTest {
     private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore())
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
     private val channel = CHANNEL.toString()
 
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
@@ -196,8 +198,49 @@ class RealtimeSyncTest {
                 put("kind", "USER")
             },
         )
+        runCurrent()
 
         assertEquals(ChannelUnread(9, 1, 1), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aBurstOfEditsReadsTheListOnceMoreAndNeverHoldsUpTheConnection() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        var reads = 0
+        val release = CompletableDeferred<Unit>()
+        val answer = channelsApi.channels
+        channelsApi.channels = { key ->
+            reads++
+            release.await()
+            answer(key)
+        }
+
+        // Each returns although the list request it asked for is still out.
+        sync.onEvent("message:updated", json(serverMessage(2)))
+        runCurrent()
+        repeat(5) { sync.onEvent("message:updated", json(serverMessage(2))) }
+        sync.onEvent("message:new", json(serverMessage(10)))
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun aBusyChannelOfAnotherWorkspaceDoesNotPushOutAWaitingMessage() = runSyncTest { sync ->
+        workspaces.refresh()
+        val other = idOf("elsewhere")
+        (1L..600L).forEach { sync.onEvent("message:new", json(serverMessage(it).copy(channelId = other))) }
+        sync.onEvent("message:new", json(serverMessage(10)))
+
+        listed()
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
     }
 
     @Test
@@ -271,6 +314,7 @@ class RealtimeSyncTest {
         assertTrue(conversations.observe("other").first().isEmpty())
 
         sync.onEvent("direct-messages:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", "x") })
+        runCurrent()
         assertEquals(listOf("general", "new"), conversations.observe("team").first().map { it.name })
     }
 

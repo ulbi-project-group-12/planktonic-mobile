@@ -7,6 +7,7 @@ import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
@@ -177,7 +178,6 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-
     /** The stored messages now on screen; rows that left cancel their one-second wait. */
     fun noteVisibleSeqs(seqs: Collection<Long>) {
         val next = seqs.toSet()
@@ -207,7 +207,7 @@ class FeedViewModel @Inject constructor(
         scheduleMark(seq)
     }
 
-    private fun updateReadState(state: app.mobile.data.local.ChannelUnread?) {
+    private fun updateReadState(state: ChannelUnread?) {
         if (state == null) {
             lastReadSeq = null
             cancelMarks()

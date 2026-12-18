@@ -27,7 +27,7 @@ class ConversationRepositoryTest {
     private val channelsApi = FakeChannelsApi()
     private val workspaceApi = FakeWorkspaceApi()
     private val users = FakeCurrentUserDao()
-    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore())
+    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
 
     @Test
     fun channelsComeUnderTheirProjectsThenDirectMessagesThenGroups() = runTest {
@@ -86,8 +86,8 @@ class ConversationRepositoryTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
         repository.refresh("team")
-        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         channelsApi.channels = {
             entered.complete(Unit)
             release.await()
@@ -111,8 +111,8 @@ class ConversationRepositoryTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general").copy(unreadCount = 5)) }
         repository.refresh("team")
-        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         channelsApi.channels = {
             entered.complete(Unit)
             release.await()
@@ -215,14 +215,30 @@ class ConversationRepositoryTest {
     }
 
     @Test
+    fun aListAnswerOfTheOldAccountIsNotStored() = runTest {
+        val store = signedInStore()
+        val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), store, AccountLock())
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            store.save(Tokens("other-access", "other-refresh"))
+            listOf(channel("general"))
+        }
+
+        repository.refresh("team")
+
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
+    @Test
     fun anAccountChangeCannotInterleaveWithTheCheckedMarkWrite() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
         repository.refresh("team")
         val channelId = idOf("general").toString()
         val store = signedInStore()
+        val lock = AccountLock()
         val reads = FakeReadStateApi()
-        val lockedRepository = ConversationRepository(dao, channelsApi, workspaceApi, users, reads, store)
+        val lockedRepository = ConversationRepository(dao, channelsApi, workspaceApi, users, reads, store, lock)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var first = true
@@ -239,7 +255,7 @@ class ConversationRepositoryTest {
         entered.await()
         val order = mutableListOf<String>()
         val accountChange = async {
-            AccountLock.withLock {
+            lock.withLock {
                 order += "account"
                 store.save(Tokens("other-access", "other-refresh"))
             }

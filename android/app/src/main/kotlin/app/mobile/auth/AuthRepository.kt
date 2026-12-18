@@ -157,14 +157,8 @@ class AuthRepository @Inject constructor(
     private val emailLinkApi: EmailLinkApi,
     private val emailLinkSignInApi: EmailLinkSignInApi,
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
+    private val accountLock: AccountLock,
 ) {
-    /**
-     * One local change of account at a time: starting a session, ending one, storing its profile.
-     * Never held while a request to our server is out. The push hook may wait for FCM under it, for
-     * 5 seconds at most.
-     */
-    private val accountLock = AccountLock
-
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())

@@ -74,6 +74,9 @@ abstract class ConversationDao {
     @Query("SELECT unreadCount FROM conversations WHERE id = :channelId LIMIT 1")
     abstract suspend fun unreadCount(channelId: String): Int?
 
+    @Query("SELECT DISTINCT id FROM conversations WHERE lastReadSeq IS NOT NULL AND unreadCount IS NOT NULL")
+    abstract suspend fun countedChannels(): List<String>
+
     @Query("DELETE FROM conversations WHERE workspaceSlug = :slug")
     abstract suspend fun clearWorkspace(slug: String)
 

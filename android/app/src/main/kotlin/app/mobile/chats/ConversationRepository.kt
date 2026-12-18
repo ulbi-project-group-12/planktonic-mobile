@@ -67,6 +67,7 @@ class ConversationRepository @Inject constructor(
     private val currentUserDao: CurrentUserDao,
     private val readStateApi: ReadStateApi,
     private val tokens: TokenStore,
+    private val accountLock: AccountLock,
 ) : SignOutHook {
     fun observe(slug: String): Flow<List<Conversation>> =
         dao.observe(slug).map { rows -> rows.map(::toConversation) }.distinctUntilChanged()
@@ -78,8 +79,15 @@ class ConversationRepository @Inject constructor(
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
 
-    /** Replaces the workspace's stored list with the server's; throws when a request fails. */
+    /** The channels whose read state is on the device, of every stored workspace. */
+    suspend fun countedChannels(): Set<String> = dao.countedChannels().toSet()
+
+    /**
+     * Replaces the workspace's stored list with the server's; throws when a request fails. An answer
+     * that comes after the sign-in changed is dropped: the list is another account's.
+     */
     suspend fun refresh(slug: String) {
+        val asked = tokens.session.value ?: return
         val rows = coroutineScope {
             val directs = async { channelsApi.channelListDirectMessages(slug) }
             val groups = async { channelsApi.channelListGroupConversations(slug) }
@@ -115,9 +123,10 @@ class ConversationRepository @Inject constructor(
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
-        dao.replaceWorkspace(slug, rows)
+        accountLock.withLock {
+            if (tokens.session.value?.signIn == asked.signIn) dao.replaceWorkspace(slug, rows)
+        }
     }
-
 
     /** A live message in a channel whose feed may never have been opened. */
     suspend fun applyMessage(channelId: String, seq: Long, own: Boolean) {
@@ -141,7 +150,7 @@ class ConversationRepository @Inject constructor(
         val session = tokens.session.value ?: return false
         if (session.signIn != signIn) return false
         val answer = readStateApi.channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString()))
-        return AccountLock.withLock {
+        return accountLock.withLock {
             if (tokens.session.value?.signIn != session.signIn) return@withLock false
             val pointer = answer.lastReadSeq.toLongOrNull() ?: return@withLock false
             dao.applyRead(channelId, pointer, serverUnread = answer.unreadCount, serverMentions = answer.mentionCount)
