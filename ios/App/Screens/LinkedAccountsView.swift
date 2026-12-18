@@ -11,6 +11,7 @@ struct LinkedAccountsView: View {
     @State private var confirmingUnlink = false
     @State private var confirmingReplace = false
     @State private var openingGitHub = false
+    @State private var screenVisible = false
 
     var body: some View {
         content
@@ -18,7 +19,11 @@ struct LinkedAccountsView: View {
             .navigationTitle("Linked accounts")
             .navigationBarTitleDisplayMode(.inline)
             .task { await accounts.load() }
-            .onDisappear { accounts.dismissActionFailure() }
+            .onAppear { screenVisible = true }
+            .onDisappear {
+                screenVisible = false
+                accounts.dismissActionFailure()
+            }
             .onChange(of: accounts.actionFailure) { _, failure in
                 guard failure != nil else { return }
                 AccessibilityNotification.Announcement(String(localized: "The action failed")).post()
@@ -94,49 +99,52 @@ struct LinkedAccountsView: View {
     }
 
     private func row(_ account: LinkedAccount?) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("GitHub")
-                    .font(.body.weight(.semibold))
-                if let account {
-                    Text(verbatim: "@\(account.login)")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    if let email = account.email, !email.isEmpty {
-                        Text(verbatim: email)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("GitHub")
+                        .font(.body.weight(.semibold))
+                    if let account {
+                        Text(verbatim: "@\(account.login)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        if let email = account.email, !email.isEmpty {
+                            Text(verbatim: email)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("linked \(Self.mediumDate(account.linkedAt))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Not linked")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    Text("linked \(Self.mediumDate(account.linkedAt))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Not linked")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(rowAccessibility(account))
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(rowAccessibility(account))
-            Spacer(minLength: 8)
             actions(account)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
     }
 
     @ViewBuilder private func actions(_ account: LinkedAccount?) -> some View {
         let busy = accounts.writeInFlight || openingGitHub
         VStack(alignment: .trailing, spacing: 6) {
-            if accounts.linking || openingGitHub {
+            if accounts.linking || accounts.pendingLink != nil || openingGitHub {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Linking GitHub account")
             } else if account == nil {
-                Button("Link account") { openGitHub() }
+                Button("Link account") { openGitHubWhenUnlinked() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(busy)
@@ -165,21 +173,46 @@ struct LinkedAccountsView: View {
         }
     }
 
+    private func openGitHubWhenUnlinked() {
+        guard !openingGitHub, !accounts.writeInFlight else { return }
+        openingGitHub = true
+        Task {
+            defer { openingGitHub = false }
+            guard let decision = await accounts.startLinkWhenUnlinked() else { return }
+            switch decision {
+            case .confirmReplacement:
+                confirmingReplace = true
+            case .open(let authorization):
+                await authenticateGitHub(authorization)
+            }
+        }
+    }
+
     private func openGitHub() {
         guard !openingGitHub, !accounts.writeInFlight else { return }
         openingGitHub = true
         Task {
             defer { openingGitHub = false }
             guard let authorization = await accounts.startLink() else { return }
-            let outcome = await GitHubBrowser.authenticate(authorization, session: webAuthenticationSession)
-            switch outcome {
-            case .redirect(let redirect):
-                await accounts.completeLink(authorization, callback: redirect)
-            case .cancelled:
-                accounts.cancelLink()
-            case .unavailable:
-                accounts.cancelLink(failure: .githubUnavailable)
-            }
+            await authenticateGitHub(authorization)
+        }
+    }
+
+    private func authenticateGitHub(_ authorization: GitHubAuthorization) async {
+        // The start can outlive the screen. The authentication sheet is outside the navigation
+        // hierarchy, so presenting it does not turn this flag off; a real disappear does.
+        guard screenVisible else {
+            accounts.cancelLink(authorization)
+            return
+        }
+        let outcome = await GitHubBrowser.authenticate(authorization, session: webAuthenticationSession)
+        switch outcome {
+        case .redirect(let redirect):
+            await accounts.completeLink(authorization, callback: redirect)
+        case .cancelled:
+            accounts.cancelLink(authorization)
+        case .unavailable:
+            accounts.cancelLink(authorization, failure: .githubUnavailable)
         }
     }
 

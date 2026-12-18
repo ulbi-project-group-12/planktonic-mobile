@@ -40,25 +40,37 @@ private actor LinkedAccountsBackend {
     private var completeAnswer: (Int, String)?
     private var unlinkAnswer: (Int, String)?
     private var failReads = false
+    private var authorizeUrl = "https://github.com/login/oauth/authorize"
     private var holdNextList = false
+    private var holdNextStart = false
     private var holdNextComplete = false
     private var heldList: CheckedContinuation<Void, Never>?
+    private var heldStart: CheckedContinuation<Void, Never>?
     private var heldComplete: CheckedContinuation<Void, Never>?
 
     init(account: ServerLinkedAccount?) { self.account = account }
 
     var isHoldingList: Bool { heldList != nil }
+    var isHoldingStart: Bool { heldStart != nil }
     var isHoldingComplete: Bool { heldComplete != nil }
 
     func holdList() { holdNextList = true }
+    func holdStart() { holdNextStart = true }
     func holdComplete() { holdNextComplete = true }
     func setFailingReads() { failReads = true }
     func setCompleteAnswer(status: Int, body: String) { completeAnswer = (status, body) }
     func setUnlinkAnswer(status: Int, body: String) { unlinkAnswer = (status, body) }
 
+    func setAuthorizeUrl(_ url: String) { authorizeUrl = url }
+
     func releaseList() {
         heldList?.resume()
         heldList = nil
+    }
+
+    func releaseStart() {
+        heldStart?.resume()
+        heldStart = nil
     }
 
     func releaseComplete() {
@@ -80,10 +92,14 @@ private actor LinkedAccountsBackend {
         return (200, "[" + linkedAccountJSON(account) + "]")
     }
 
-    func start() -> (Int, String) {
+    func start() async -> (Int, String) {
+        if holdNextStart {
+            holdNextStart = false
+            await withCheckedContinuation { heldStart = $0 }
+        }
         return (
             200,
-            #"{"authorizeUrl":"https://github.com/login/oauth/authorize","redirectUri":"app.example:/oauth/github","state":"\#(linkState)"}"#
+            #"{"authorizeUrl":"\#(authorizeUrl)","redirectUri":"app.example:/oauth/github","state":"\#(linkState)"}"#
         )
     }
 
@@ -242,6 +258,8 @@ struct LinkedAccountsTests {
         #expect(await store.completeLink(flow, callback: linkCallback(flow, state: "another-state")) == false)
 
         #expect(store.actionFailure == .githubStateInvalid)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
         #expect(await transport.count("POST", completeLinkPath) == 0)
         #expect(await transport.count("GET", linkedAccountsPath) == 1)
     }
@@ -259,6 +277,8 @@ struct LinkedAccountsTests {
         #expect(await store.completeLink(flow, callback: components.url!))
 
         #expect(store.actionFailure == nil)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
         #expect(await transport.count("POST", completeLinkPath) == 0)
     }
 
@@ -303,7 +323,18 @@ struct LinkedAccountsTests {
         #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
         #expect(await transport.count("POST", startLinkPath) == 1)
 
+        await backend.holdList()
         await backend.releaseComplete()
+        while await !backend.isHoldingList {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(store.writeInFlight)
+        #expect(await store.unlinkGitHub() == false)
+        #expect(await store.startLink() == nil)
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
+        #expect(await transport.count("POST", startLinkPath) == 1)
+
+        await backend.releaseList()
         #expect(await completion.value)
 
         #expect(await transport.count("POST", completeLinkPath) == 1)
@@ -409,7 +440,7 @@ struct LinkedAccountsTests {
         #expect(store.accounts?.first?.login == "octocat")
 
         await backend.releaseList()
-        await stale.value
+        _ = await stale.value
 
         #expect(store.accounts?.first?.login == "octocat")
     }
@@ -437,4 +468,250 @@ struct LinkedAccountsTests {
         #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
         #expect(await transport.count("GET", linkedAccountsPath) == 1)
     }
+
+    @Test func cancellingAPendingLinkShowsNothingAndItsRedirectSendsNothing() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, transport) = linkedAccountsStore(backend)
+        let flow = try #require(await store.startLink())
+        #expect(store.pendingLink == flow)
+        #expect(store.writeInFlight)
+
+        store.cancelLink(flow)
+
+        #expect(store.actionFailure == nil)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
+        #expect(await store.completeLink(flow, callback: linkCallback(flow)))
+        #expect(await transport.count("POST", completeLinkPath) == 0)
+    }
+
+    @Test func cancellingAnotherFlowChangesNothing() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, _) = linkedAccountsStore(backend)
+        let flow = try #require(await store.startLink())
+        let other = GitHubAuthorization(
+            authorizeURL: flow.authorizeURL, redirectURI: flow.redirectURI,
+            state: "another-state", verifier: "another-verifier")
+
+        store.cancelLink(other, failure: .githubUnavailable)
+
+        #expect(store.pendingLink == flow)
+        #expect(store.actionFailure == nil)
+        #expect(store.writeInFlight)
+    }
+
+    @Test func cancellingWithAFailureShowsItAndReleasesTheFlow() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, _) = linkedAccountsStore(backend)
+        let flow = try #require(await store.startLink())
+
+        store.cancelLink(flow, failure: .githubUnavailable)
+
+        #expect(store.actionFailure == .githubUnavailable)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
+    }
+
+    @Test func aPendingFlowLocksWritesUntilItIsCancelled() async throws {
+        let backend = LinkedAccountsBackend(account: .octocat)
+        let (store, transport) = linkedAccountsStore(backend)
+        let first = try #require(await store.startLink())
+        #expect(store.writeInFlight)
+
+        #expect(await store.startLink() == nil)
+        #expect(await store.startLinkWhenUnlinked() == nil)
+        #expect(await store.unlinkGitHub() == false)
+        #expect(await transport.count("POST", startLinkPath) == 1)
+        #expect(await transport.count("GET", linkedAccountsPath) == 0)
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
+
+        store.cancelLink(first)
+        #expect(store.writeInFlight == false)
+
+        #expect(await store.unlinkGitHub())
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 1)
+        #expect(store.writeInFlight == false)
+        let second = try #require(await store.startLink())
+        #expect(store.pendingLink == second)
+        #expect(await transport.count("POST", startLinkPath) == 2)
+    }
+
+    @Test func anAuthorizeUrlOnAnotherHostIsRefused() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        await backend.setAuthorizeUrl("https://evil.example/login/oauth/authorize")
+        let (store, transport) = linkedAccountsStore(backend)
+
+        #expect(await store.startLink() == nil)
+
+        #expect(store.actionFailure == .githubUnavailable)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
+        #expect(await transport.count("POST", startLinkPath) == 1)
+    }
+
+    @Test func unlink404WithoutTheNotLinkedCodeIsAFailure() async throws {
+        let backend = LinkedAccountsBackend(account: .octocat)
+        await backend.setUnlinkAnswer(status: 404, body: errorJSON(404))
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+
+        #expect(await store.unlinkGitHub() == false)
+
+        #expect(store.actionFailure == .general)
+        #expect(store.accounts?.first?.login == "octocat")
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 1)
+        #expect(await transport.count("GET", linkedAccountsPath) == 2)
+    }
+
+    @Test func linkFromTheNotLinkedRowReloadsAndStartsWhenStillUnlinked() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+
+        let decision = try #require(await store.startLinkWhenUnlinked())
+
+        guard case .open(let flow) = decision else {
+            Issue.record("a still unlinked GitHub should open its authorization")
+            return
+        }
+        #expect(store.pendingLink == flow)
+        #expect(store.writeInFlight)
+        #expect(await transport.count("GET", linkedAccountsPath) == 2)
+        #expect(await transport.count("POST", startLinkPath) == 1)
+    }
+
+    @Test func linkFromTheNotLinkedRowAsksToReplaceWhenTheReloadFindsGitHub() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        await backend.linkBehindScenes()
+
+        #expect(await store.startLinkWhenUnlinked() == .confirmReplacement)
+
+        #expect(store.accounts?.first?.login == "octocat")
+        #expect(store.actionFailure == nil)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
+        #expect(await transport.count("GET", linkedAccountsPath) == 2)
+        #expect(await transport.count("POST", startLinkPath) == 0)
+    }
+
+    @Test func linkFromTheNotLinkedRowStopsWhenTheReloadFails() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        await backend.setFailingReads()
+
+        #expect(await store.startLinkWhenUnlinked() == nil)
+
+        #expect(store.loadFailure == .general)
+        #expect(store.actionFailure == nil)
+        #expect(store.accounts?.isEmpty == true)
+        #expect(store.writeInFlight == false)
+        #expect(await transport.count("GET", linkedAccountsPath) == 2)
+        #expect(await transport.count("POST", startLinkPath) == 0)
+    }
+
+    @Test func retireWhileAStartIsInFlightLeavesNothingAndSendsNothingMore() async throws {
+        let backend = LinkedAccountsBackend(account: .octocat)
+        await backend.holdStart()
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        #expect(store.accounts?.first?.login == "octocat")
+
+        let starting = Task { await store.startLink() }
+        while await !backend.isHoldingStart {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(store.linking)
+        store.retire()
+        let startsAtRetire = await transport.count("POST", startLinkPath)
+        let readsAtRetire = await transport.count("GET", linkedAccountsPath)
+
+        await backend.releaseStart()
+        #expect(await starting.value == nil)
+
+        expectNothingVisibleAfterRetire(store)
+        #expect(await transport.count("POST", startLinkPath) == startsAtRetire)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        await store.load()
+        #expect(await store.startLink() == nil)
+        #expect(await store.unlinkGitHub() == false)
+        #expect(await transport.count("POST", startLinkPath) == startsAtRetire)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
+    }
+
+    @Test func retireWhileACompletionIsInFlightLeavesNothingAndSendsNothingMore() async throws {
+        let backend = LinkedAccountsBackend(account: .octocat)
+        await backend.holdComplete()
+        await backend.setCompleteAnswer(status: 500, body: errorJSON(500))
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        let flow = try #require(await store.startLink())
+        let completing = Task { await store.completeLink(flow, callback: linkCallback(flow)) }
+        while await !backend.isHoldingComplete {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        store.retire()
+        let startsAtRetire = await transport.count("POST", startLinkPath)
+        let completesAtRetire = await transport.count("POST", completeLinkPath)
+        let readsAtRetire = await transport.count("GET", linkedAccountsPath)
+
+        await backend.releaseComplete()
+        #expect(await completing.value == false)
+
+        expectNothingVisibleAfterRetire(store)
+        #expect(await transport.count("POST", startLinkPath) == startsAtRetire)
+        #expect(await transport.count("POST", completeLinkPath) == completesAtRetire)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        await store.load()
+        #expect(await store.startLink() == nil)
+        #expect(await store.unlinkGitHub() == false)
+        #expect(await transport.count("POST", startLinkPath) == startsAtRetire)
+        #expect(await transport.count("POST", completeLinkPath) == completesAtRetire)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
+    }
+
+    @Test func retireWhileALoadIsInFlightLeavesNothingAndSendsNothingMore() async throws {
+        let backend = LinkedAccountsBackend(account: .octocat)
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        #expect(store.accounts?.first?.login == "octocat")
+        await backend.holdList()
+
+        let reloading = Task { await store.load() }
+        while await !backend.isHoldingList {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(store.loading)
+        store.retire()
+        let readsAtRetire = await transport.count("GET", linkedAccountsPath)
+
+        await backend.releaseList()
+        #expect(await reloading.value == false)
+
+        expectNothingVisibleAfterRetire(store)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        await store.load()
+        #expect(await store.startLink() == nil)
+        #expect(await store.unlinkGitHub() == false)
+        #expect(await transport.count("GET", linkedAccountsPath) == readsAtRetire)
+        #expect(await transport.count("POST", startLinkPath) == 0)
+        #expect(await transport.count("DELETE", unlinkGithubPath) == 0)
+    }
+
+    private func expectNothingVisibleAfterRetire(_ store: LinkedAccounts) {
+        #expect(store.retired)
+        #expect(store.accounts == nil)
+        #expect(store.loading == false)
+        #expect(store.loadFailure == nil)
+        #expect(store.actionFailure == nil)
+        #expect(store.linking == false)
+        #expect(store.unlinking == false)
+        #expect(store.pendingLink == nil)
+        #expect(store.writeInFlight == false)
+    }
+
 }

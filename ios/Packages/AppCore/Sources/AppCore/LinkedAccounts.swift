@@ -65,6 +65,14 @@ public enum LinkedAccountFailure: Error, Equatable, Sendable {
     }
 }
 
+/// What a tap on "Link account" decided after the list was reloaded first.
+public enum GitHubLinkStart: Equatable, Sendable {
+    /// GitHub is still not linked: open this authorization.
+    case open(GitHubAuthorization)
+    /// GitHub is linked now, so replacing it needs the warning first.
+    case confirmReplacement
+}
+
 /// The signed-in account's linked external accounts (UL-720). One store belongs to one sign-in,
 /// exactly like `DeviceSessions`: a new account gets an empty new store, and this one is retired
 /// before another account can use the shared client.
@@ -77,10 +85,13 @@ public final class LinkedAccounts {
     public private(set) var loadFailure: LinkedAccountFailure?
     /// The last start, completion or unlink failure. The reloaded list stays whatever it is.
     public private(set) var actionFailure: LinkedAccountFailure?
-    /// A link start or completion (or the reload after a completion) is running.
+    /// A link check or start, a completion, or the reload after a completion is running.
     public private(set) var linking = false
     /// An unlink (or the reload after it) is running.
     public private(set) var unlinking = false
+    /// The flow whose browser is open or whose redirect may still arrive. It is part of the
+    /// store, not of one window: every window showing this store disables and shows the same.
+    public private(set) var pendingLink: GitHubAuthorization?
 
     /// The account this store belongs to. A new sign-in gets a new store, so one account's linked
     /// accounts can never be shown or changed as another's.
@@ -88,8 +99,6 @@ public final class LinkedAccounts {
     private let client: Client
     /// An answer read before a newer load started never replaces what the newer one fetched.
     private var loadGeneration = 0
-    /// The flow whose browser is open or whose redirect may still arrive.
-    private var pendingLink: GitHubAuthorization?
     /// Set when the session that owns this store ends. The client signs each request with the
     /// tokens current when it goes out, so a retired store must send nothing at all.
     @ObservationIgnored public private(set) var retired = false
@@ -99,13 +108,17 @@ public final class LinkedAccounts {
         self.accountID = accountID
     }
 
+    /// Writes are locked while a request or its reload runs, and while a started flow waits in
+    /// the browser.
     public var writeInFlight: Bool {
-        linking || unlinking
+        linking || unlinking || pendingLink != nil
     }
 
-    /// Loads or reloads the list. A failed reload keeps the list already shown.
-    public func load() async {
-        guard !retired else { return }
+    /// Loads or reloads the list. A failed reload keeps the list already shown. True means this
+    /// load's fresh answer is what the store shows now.
+    @discardableResult
+    public func load() async -> Bool {
+        guard !retired else { return false }
         loadGeneration += 1
         let started = loadGeneration
         loading = true
@@ -114,26 +127,55 @@ public final class LinkedAccounts {
         }
         do {
             let answer = try await client.authListLinkedAccounts().ok.body.json
-            guard started == loadGeneration, !retired else { return }
+            guard started == loadGeneration, !retired else { return false }
             accounts = answer.compactMap { account in
                 LinkedAccount.Provider(rawValue: account.provider.rawValue).map {
                     LinkedAccount(provider: $0, login: account.login, email: account.email, linkedAt: account.linkedAt)
                 }
             }
             loadFailure = nil
+            return true
         } catch {
-            guard started == loadGeneration, !retired, !Self.isCancellation(error) else { return }
+            guard started == loadGeneration, !retired, !Self.isCancellation(error) else { return false }
             loadFailure = LinkedAccountFailure(error)
+            return false
         }
     }
 
     /// Starts linking GitHub: a fresh PKCE pair, then `native/link/start`. The result is what the
     /// screen opens in the authentication session. Nil means no flow was started; a real failure
-    /// is in `actionFailure`, while a tap during another write or on a retired store is a no-op.
+    /// is in `actionFailure`, while a tap during another write or flow, or on a retired store,
+    /// is a no-op.
     public func startLink() async -> GitHubAuthorization? {
         guard !retired, !writeInFlight else { return nil }
         linking = true
         actionFailure = nil
+        return await performStartLink()
+    }
+
+    /// Starts from a row that showed GitHub as not linked. That row can be stale (another window
+    /// or device can link meanwhile), so the list is reloaded first: a linked GitHub needs the
+    /// replacement warning instead of opening GitHub. A failed reload is shown as the list's load
+    /// failure and starts nothing.
+    public func startLinkWhenUnlinked() async -> GitHubLinkStart? {
+        guard !retired, !writeInFlight else { return nil }
+        linking = true
+        actionFailure = nil
+        let reloaded = await load()
+        guard reloaded, !retired else {
+            if !retired { linking = false }
+            return nil
+        }
+        if accounts?.contains(where: { $0.provider == .github }) == true {
+            linking = false
+            return .confirmReplacement
+        }
+        guard let authorization = await performStartLink() else { return nil }
+        return .open(authorization)
+    }
+
+    /// The start request itself. The caller owns `linking`, which also covers a reload before it.
+    private func performStartLink() async -> GitHubAuthorization? {
         defer {
             if !retired { linking = false }
         }
@@ -168,7 +210,6 @@ public final class LinkedAccounts {
     @discardableResult
     public func completeLink(_ authorization: GitHubAuthorization, callback: URL) async -> Bool {
         guard !retired, pendingLink == authorization else { return true }
-        guard !writeInFlight else { return false }
         guard let redirect = GitHubRedirect(callback, redirectURI: authorization.redirectURI) else {
             return rejectPendingLink()
         }
@@ -205,13 +246,14 @@ public final class LinkedAccounts {
 
     /// The authentication sheet ended without a redirect. This is normally a cancellation and shows
     /// nothing; a sheet that could not open this redirect at all passes `.githubUnavailable`.
-    public func cancelLink(failure: LinkedAccountFailure? = nil) {
-        guard !retired, !writeInFlight else { return }
+    public func cancelLink(_ authorization: GitHubAuthorization, failure: LinkedAccountFailure? = nil) {
+        guard !retired, pendingLink == authorization else { return }
         pendingLink = nil
         if let failure { actionFailure = failure }
     }
 
-    /// Removes the GitHub link. A 404 means it is already gone, which is what the user asked for.
+    /// Removes the GitHub link. Only the api's `auth.account_not_linked` 404 means it is already
+    /// gone, which is what the user asked for; any other 404 is a plain failure.
     /// True means no failure has to be shown.
     @discardableResult
     public func unlinkGitHub() async -> Bool {
@@ -223,7 +265,7 @@ public final class LinkedAccounts {
             _ = try await client.authUnlinkGithub().ok
             failure = nil
         } catch {
-            if error.apiError?.status == 404 {
+            if error.apiError?.status == 404, error.apiError?.code == "auth.account_not_linked" {
                 failure = nil
             } else {
                 failure = Self.isCancellation(error) ? nil : LinkedAccountFailure(error)
