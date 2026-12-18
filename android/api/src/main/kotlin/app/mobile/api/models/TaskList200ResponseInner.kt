@@ -27,6 +27,7 @@ import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.TaskList200ResponseInnerChecklistInner
+import app.mobile.api.models.TaskList200ResponseInnerFilesInner
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
 import app.mobile.api.models.TaskList200ResponseInnerThread
 
@@ -53,6 +54,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param title
  * @param version
  * @param checklist
+ * @param files
  * @param sourceMessage
  * @param thread
  */
@@ -101,6 +103,9 @@ data class TaskList200ResponseInner (
 
     @SerialName(value = "checklist")
     val checklist: kotlin.collections.List<TaskList200ResponseInnerChecklistInner>? = null,
+
+    @SerialName(value = "files")
+    val files: kotlin.collections.List<TaskList200ResponseInnerFilesInner>? = null,
 
     @SerialName(value = "sourceMessage")
     val sourceMessage: TaskList200ResponseInnerSourceMessage? = null,

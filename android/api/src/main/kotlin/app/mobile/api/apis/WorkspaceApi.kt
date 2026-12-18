@@ -121,6 +121,24 @@ interface WorkspaceApi {
     suspend fun projectGetByKey(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): ProjectGetByKey200Response
 
     /**
+     * POST api/workspaces/{slug}/projects/{key}/leave
+     * Leave a workspace project
+     * 
+     * Responses:
+     *  - 204: Left the project
+     *  - 400: Invalid workspace slug or project key
+     *  - 401: Authentication required
+     *  - 403: Leaving the project is forbidden
+     *  - 404: Workspace or project not found
+     *
+     * @param slug 
+     * @param key 
+     * @return [Unit]
+     */
+    @POST("api/workspaces/{slug}/projects/{key}/leave")
+    suspend fun projectLeave(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String)
+
+    /**
      * GET api/workspaces/{slug}/projects
      * List accessible workspace projects
      * Ordered by name, case-insensitively in the Russian collation (Cyrillic before Latin), then by key.
@@ -171,6 +189,25 @@ interface WorkspaceApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/members")
     suspend fun projectListMembers(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<ProjectListMembers200ResponseInner>
+
+    /**
+     * DELETE api/workspaces/{slug}/projects/{key}/members/{userId}
+     * Remove a project member
+     * 
+     * Responses:
+     *  - 204: Member removed
+     *  - 400: Invalid workspace slug, project key or user ID
+     *  - 401: Authentication required
+     *  - 403: Member removal forbidden
+     *  - 404: Workspace, project or member not found
+     *
+     * @param slug 
+     * @param key 
+     * @param userId 
+     * @return [Unit]
+     */
+    @DELETE("api/workspaces/{slug}/projects/{key}/members/{userId}")
+    suspend fun projectRemoveMember(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("userId") userId: java.util.UUID)
 
     /**
      * PATCH api/workspaces/{slug}/projects/{key}

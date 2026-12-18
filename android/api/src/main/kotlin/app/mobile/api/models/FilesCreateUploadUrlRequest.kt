@@ -29,17 +29,15 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param channelId
  * @param mime
  * @param name
  * @param propertySize
+ * @param channelId
+ * @param taskId
  */
 @Serializable
 
 data class FilesCreateUploadUrlRequest (
-
-    @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
 
     @SerialName(value = "mime")
     val mime: kotlin.String,
@@ -48,7 +46,13 @@ data class FilesCreateUploadUrlRequest (
     val name: kotlin.String,
 
     @SerialName(value = "size")
-    val propertySize: kotlin.Int
+    val propertySize: kotlin.Int,
+
+    @Contextual @SerialName(value = "channelId")
+    val channelId: java.util.UUID? = null,
+
+    @Contextual @SerialName(value = "taskId")
+    val taskId: java.util.UUID? = null
 
 ) {
 
