@@ -119,6 +119,7 @@ public final class ChannelDirectory {
             // Never show one workspace's channels under another's name.
             projects = []
             conversations = []
+            retireFeeds()
             feeds = [:]
             conversationNames = [:]
             conversationMembers = [:]
@@ -251,6 +252,15 @@ public final class ChannelDirectory {
     /// The feed of [channelID] if it is open.
     public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
+    /// A "Saved" list of the current workspace (UL-605). A removal there goes through the
+    /// channel's own marks when its feed is open, so the row in the feed loses its mark too.
+    public func savedMessages() -> SavedMessagesList? {
+        guard let workspaceSlug else { return nil }
+        return SavedMessagesList(
+            client: client, workspaceSlug: workspaceSlug,
+            channelSaves: { [weak self] in self?.openFeed($0)?.saved })
+    }
+
     /// The unread state of a listed channel; nil until the lists have brought it.
     public func unread(for channelID: String) -> ChannelUnread? {
         unreadStates[channelID.lowercased()]
@@ -345,6 +355,8 @@ public final class ChannelDirectory {
     public func forget(channels: [String]) {
         for channelID in channels {
             let id = channelID.lowercased()
+            // A dropped feed is out of reach of a later sign-out: its queued writes stop now.
+            feeds[id]?.saved.retire()
             feeds[id] = nil
             unreadStates[id] = nil
             archivedChannels.remove(id)
@@ -354,6 +366,7 @@ public final class ChannelDirectory {
     /// Signed out, or no workspace: nothing to list.
     public func reset() {
         generation += 1
+        retireFeeds()
         feeds = [:]
         conversationNames = [:]
         conversationMembers = [:]
@@ -366,7 +379,13 @@ public final class ChannelDirectory {
         loadFailure = nil
     }
 
-    private nonisolated static func isCancellation(_ error: any Error) -> Bool {
+    /// Feeds about to be dropped stop their queued saved-message writes: after a sign-out the
+    /// shared client would sign them as whoever signs in next (UL-605).
+    private func retireFeeds() {
+        for feed in feeds.values { feed.saved.retire() }
+    }
+
+        private nonisolated static func isCancellation(_ error: any Error) -> Bool {
         if error is CancellationError { return true }
         if let error = error as? ClientError { return isCancellation(error.underlyingError) }
         return (error as? URLError)?.code == .cancelled

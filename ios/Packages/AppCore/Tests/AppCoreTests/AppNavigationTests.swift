@@ -52,4 +52,25 @@ struct AppNavigationTests {
         #expect(navigation.channelID == nil)
         #expect(navigation.section == .chats)
     }
+
+    @Test func aMessageTargetOpensItsChannelAndIsTakenOnceByThatChannel() {
+        let navigation = AppNavigation()
+        navigation.section = .profile
+        navigation.open(channel: "C1", message: "m1", seq: 42)
+        #expect(navigation.section == .chats)
+        #expect(navigation.channelID == "C1")
+        // Another channel's feed leaves it for the right one.
+        #expect(navigation.takeMessageTarget(for: "c2") == nil)
+        #expect(navigation.takeMessageTarget(for: "c1") == 42)
+        #expect(navigation.takeMessageTarget(for: "c1") == nil)
+
+        // The same message asked for again is a new request.
+        navigation.open(channel: "c1", message: "m1", seq: 42)
+        let first = navigation.messageTarget
+        navigation.open(channel: "c1", message: "m1", seq: 42)
+        #expect(navigation.messageTarget != first)
+
+        navigation.workspaceChanged()
+        #expect(navigation.messageTarget == nil)
+    }
 }

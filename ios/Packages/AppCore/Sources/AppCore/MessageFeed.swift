@@ -98,6 +98,8 @@ public final class MessageFeed {
     public let channelID: String
     /// The channel's pins, loaded beside the feed so the rows can carry their marks.
     public let pins: ChannelPins
+    /// The user's own saved marks for this channel (UL-250).
+    public let saved: ChannelSavedMessages
     private let authorID: String
     private let workspaceSlug: String
     private let client: Client
@@ -139,6 +141,7 @@ public final class MessageFeed {
         self.channelID = channelID
         self.authorID = authorID
         pins = ChannelPins(client: client, channelID: channelID)
+        saved = ChannelSavedMessages(client: client, channelID: channelID)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -200,14 +203,16 @@ public final class MessageFeed {
         return unread.lastReadSeq + 1
     }
 
-    /// Starts a visit: freezes the «New» divider and opens around the first unread message when it
-    /// would otherwise be above the first page. Otherwise the feed opens at its newest end.
-    public func beginVisit(unread: ChannelUnread?) async {
-        // The marks and the menu read the same list; a slow pins answer must not hold the feed.
+    /// Starts a visit: freezes the «New» divider and opens around [target] when one was asked for
+    /// (a saved message, UL-605), else around the first unread message when it would otherwise be
+    /// above the first page. Otherwise the feed opens at its newest end.
+    public func beginVisit(unread: ChannelUnread?, target: Int64? = nil) async {
+        // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
+        saved.refetch()
         if let unread { updateReadState(unread) }
         firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
-        if let unread, let target = Self.firstUnreadTarget(unread) {
+        if let target = target ?? Self.firstUnreadTarget(unread) {
             openTarget = target
             _ = await jumpTo(seq: target)
         } else {

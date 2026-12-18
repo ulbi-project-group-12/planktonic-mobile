@@ -1883,6 +1883,186 @@
           }
         }
       }
+    },
+    "Add to saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В избранное"
+          }
+        }
+      }
+    },
+    "Remove from saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать из избранного"
+          }
+        }
+      }
+    },
+    "Saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Избранное"
+          }
+        }
+      }
+    },
+    "saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в избранном"
+          }
+        }
+      }
+    },
+    "Couldn't update your saved messages. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось обновить избранное. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Couldn't remove it from saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось убрать из избранного. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Nothing saved yet. Use “Add to saved” in a message’s menu to keep it here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока ничего нет. Выберите «В избранное» в меню сообщения, чтобы оно появилось здесь."
+          }
+        }
+      }
+    },
+    "Messages you saved for yourself. Only you see this list.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщения, которые вы сохранили для себя. Этот список видите только вы."
+          }
+        }
+      }
+    },
+    "Couldn’t load saved messages. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить избранное. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Couldn’t load saved messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить избранное."
+          }
+        }
+      }
+    },
+    "Show older": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать раньше"
+          }
+        }
+      }
+    },
+    "Loading saved messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем избранное"
+          }
+        }
+      }
+    },
+    "Go to the message by %@ in %@, %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перейти к сообщению (%1$@, %2$@, %3$@): %4$@"
+          }
+        }
+      }
+    },
+    "Remove from saved the message by %@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать из избранного сообщение (%1$@): %2$@"
+          }
+        }
+      }
+    },
+    "Open in channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть в канале"
+          }
+        }
+      }
+    },
+    "Direct message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Личные сообщения"
+          }
+        }
+      }
+    },
+    "Group conversation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Групповой чат"
+          }
+        }
+      }
+    },
+    "Shows the messages you saved for yourself": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает сообщения, которые вы сохранили для себя"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

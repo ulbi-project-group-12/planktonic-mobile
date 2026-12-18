@@ -5,6 +5,23 @@ public enum AppSection: String, CaseIterable, Hashable, Sendable {
     case chats, tasks, search, profile
 }
 
+/// A message to show in its channel's history (a saved message, UL-605): the channel opens around
+/// its seq instead of at the newest end.
+public struct MessageTarget: Equatable, Sendable {
+    public let channelID: String
+    public let messageID: String
+    public let seq: Int64
+    /// Tells two requests for the same message apart, so tapping it again jumps again.
+    public let request: Int
+
+    public init(channelID: String, messageID: String, seq: Int64, request: Int) {
+        self.channelID = channelID
+        self.messageID = messageID
+        self.seq = seq
+        self.request = request
+    }
+}
+
 /// One navigation state for both layouts (UL-535): the iPhone `TabView` and the iPad
 /// `NavigationSplitView` draw the same section and channel. Rotating, or a Split View window
 /// crossing the compact/regular width, swaps the layout and keeps the place.
@@ -36,15 +53,37 @@ public final class AppNavigation {
         set { if let newValue { section = newValue } }
     }
 
+    /// A message the channel shows once it opens (or at once, if it is open); taken by the feed.
+    public private(set) var messageTarget: MessageTarget?
+    private var targetRequests = 0
+
     public func open(channel id: String) {
         section = .chats
         channelID = id
         showsChannelSwitcher = false
     }
 
+    /// Opens the channel around one of its messages.
+    public func open(channel id: String, message messageID: String, seq: Int64) {
+        targetRequests += 1
+        messageTarget = MessageTarget(channelID: id, messageID: messageID, seq: seq, request: targetRequests)
+        open(channel: id)
+    }
+
+    /// The seq the channel was asked to show, once: the feed of [channelID] takes it when it opens
+    /// or when a new request arrives while it is open. Another channel's target stays.
+    public func takeMessageTarget(for channelID: String) -> Int64? {
+        guard let target = messageTarget, target.channelID.caseInsensitiveCompare(channelID) == .orderedSame else {
+            return nil
+        }
+        messageTarget = nil
+        return target.seq
+    }
+
     /// Another workspace: its channels are different ones.
     public func workspaceChanged() {
         channelID = nil
+        messageTarget = nil
     }
 
     public func requestCompose() {
