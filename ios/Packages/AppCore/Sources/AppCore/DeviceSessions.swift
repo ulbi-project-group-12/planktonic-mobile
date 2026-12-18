@@ -117,6 +117,11 @@ public final class DeviceSessions {
         return await finishEnd(failure)
     }
 
+    /// The user left the screen: the next visit does not open with an old failure.
+    public func dismissEndFailure() {
+        endFailure = nil
+    }
+
     /// Ends the store with its sign-in: requests not sent yet are never sent, and answers already
     /// on their way change nothing.
     public func retire() {

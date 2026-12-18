@@ -76,6 +76,7 @@ private actor SessionsTransport: ClientTransport {
 private actor SessionsBackend {
     private var ids: [Int]
     private var failOne = false
+    private var failOthers = false
     private var failReads = false
     private var holdNextOne = false
     private var holdNextList = false
@@ -90,6 +91,7 @@ private actor SessionsBackend {
     func holdOne() { holdNextOne = true }
     func holdList() { holdNextList = true }
     func setFailingOne() { failOne = true }
+    func setFailingOthers() { failOthers = true }
     func setFailingReads() { failReads = true }
 
     func releaseOne() {
@@ -133,6 +135,7 @@ private actor SessionsBackend {
     func deleteOthers() -> (Int, String) {
         let revoked = ids.filter { $0 != 1 }.count
         ids.removeAll { $0 != 1 }
+        if failOthers { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         return (200, #"{"revokedCount":\#(revoked)}"#)
     }
 }
@@ -253,6 +256,39 @@ struct DeviceSessionsTests {
         #expect(await transport.count("DELETE", sessionsPath) == 1)
         #expect(store.sessions?.map(\.id) == [sessionID(1)])
         #expect(store.endFailure == nil)
+    }
+
+    @Test func aFailedEndOfOthersIsReportedUntilTheScreenIsLeft() async {
+        let backend = SessionsBackend([1, 2, 3])
+        await backend.setFailingOthers()
+        let store = DeviceSessions(client: deviceClient(sessionsServer(backend)), accountID: deviceAccount)
+        await store.load()
+
+        #expect(await store.endOtherSessions() == false)
+
+        #expect(store.endFailure == .unavailable)
+        #expect(store.sessions?.map(\.id) == [sessionID(1)])
+        #expect(!store.endInFlight)
+        store.dismissEndFailure()
+        #expect(store.endFailure == nil)
+    }
+
+    @Test func aRefreshDuringTheReloadOfAnEndStillUnlocksTheActions() async throws {
+        let backend = SessionsBackend([1, 2])
+        let store = DeviceSessions(client: deviceClient(sessionsServer(backend)), accountID: deviceAccount)
+        await store.load()
+        let phone = try #require(store.sessions?.first { $0.id == sessionID(2) })
+        await backend.holdList()
+
+        let ending = Task { await store.end(phone) }
+        while !(await backend.isHoldingList) { await Task.yield() }
+        await store.load()
+        await backend.releaseList()
+
+        #expect(await ending.value)
+        #expect(!store.endInFlight)
+        #expect(!store.loading)
+        #expect(store.sessions?.map(\.id) == [sessionID(1)])
     }
 
     @Test func onlyOneEndActionRunsAndItsReloadKeepsTheLock() async throws {

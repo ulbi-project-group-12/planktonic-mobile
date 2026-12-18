@@ -397,9 +397,12 @@ public final class SessionStore {
     /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
     /// then locally. Offline, the local session still ends; the server one expires with its token.
     public func signOut() async {
+        let session = sessionGeneration
         if let refreshToken = tokens.tokens?.refreshToken {
             _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
         }
+        // The session ended while the logout was out, and maybe a new one started: that one stays.
+        guard sessionGeneration == session else { return }
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil
@@ -409,6 +412,8 @@ public final class SessionStore {
 
     /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
     public func sessionEnded() {
+        // A pair in the store belongs to a sign-in newer than the one that ended.
+        guard tokens.tokens == nil else { return }
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil

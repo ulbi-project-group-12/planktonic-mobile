@@ -17,6 +17,11 @@ struct DevicesView: View {
         .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.inline)
         .task { await devices.load() }
+        .onDisappear { devices.dismissEndFailure() }
+        .onChange(of: devices.endFailure) { _, failure in
+            guard failure != nil else { return }
+            AccessibilityNotification.Announcement(String(localized: "Couldn\u{2019}t end the session")).post()
+        }
         .confirmationDialog(
             "End this session?", isPresented: endOnePresented, titleVisibility: .visible,
             presenting: sessionToEnd
@@ -110,6 +115,7 @@ struct DevicesView: View {
                             Text("End all other sessions")
                             if devices.endingOtherSessions {
                                 ProgressView().controlSize(.small)
+                                    .accessibilityLabel("Ending sessions")
                             }
                         }
                     }
@@ -152,6 +158,7 @@ struct DevicesView: View {
             if !session.isCurrent {
                 if devices.endingSessionID == session.id {
                     ProgressView().controlSize(.small)
+                        .accessibilityLabel("Ending sessions")
                 } else {
                     Button("End", role: .destructive) {
                         sessionToEnd = session
@@ -192,13 +199,18 @@ struct DevicesView: View {
         let age = max(0, now.timeIntervalSince(date))
         if age < 60 { return String(localized: "just now") }
         if age < 3600 {
-            let minutes = (age / 60).rounded(.down) * 60
-            return now.addingTimeInterval(-minutes).formatted(.relative(presentation: .named))
+            return ago((age / 60).rounded(.down) * 60, now: now)
         }
         if age < 24 * 3600 {
-            let hours = (age / 3600).rounded(.down) * 3600
-            return now.addingTimeInterval(-hours).formatted(.relative(presentation: .named))
+            return ago((age / 3600).rounded(.down) * 3600, now: now)
         }
         return absolute(date, now: now)
+    }
+
+    /// Relative to the timeline's [now], not to the clock: a late redraw must not add a minute.
+    nonisolated private static func ago(_ seconds: TimeInterval, now: Date) -> String {
+        Date.AnchoredRelativeFormatStyle(
+            anchor: now.addingTimeInterval(-seconds), presentation: .named
+        ).format(now)
     }
 }

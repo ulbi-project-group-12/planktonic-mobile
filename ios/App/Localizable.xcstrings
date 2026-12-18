@@ -2524,6 +2524,16 @@
         }
       }
     },
+    "Ending sessions": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершение сессий"
+          }
+        }
+      }
+    },
     "End session: %@": {
       "localizations": {
         "ru": {
