@@ -38,6 +38,16 @@ struct ProfileView: View {
                         .buttonStyle(.bordered)
                         .accessibilityHint("Shows where your account is signed in")
                     }
+                    if let linkedAccounts = session.linkedAccounts {
+                        NavigationLink {
+                            LinkedAccountsView(accounts: linkedAccounts)
+                        } label: {
+                            Label("Linked accounts", systemImage: "link")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Shows external accounts you can sign in with")
+                    }
                     Button(role: .destructive) {
                         Task {
                             signingOut = true

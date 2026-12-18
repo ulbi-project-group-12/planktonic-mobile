@@ -124,6 +124,9 @@ public final class SessionStore {
     /// The signed-in account's devices (UL-714); nil until its profile has loaded once, and retired
     /// before another account can use this client.
     public private(set) var deviceSessions: DeviceSessions?
+    /// The signed-in account's linked external accounts (UL-720), with the same lifetime as its
+    /// devices: one store per sign-in, retired before another account can use this client.
+    public private(set) var linkedAccounts: LinkedAccounts?
     /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
     public private(set) var destination: AppDestination?
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
@@ -339,6 +342,10 @@ public final class SessionStore {
             deviceSessions?.retire()
             deviceSessions = DeviceSessions(client: client, accountID: me.id)
         }
+        if linkedAccounts?.accountID != me.id {
+            linkedAccounts?.retire()
+            linkedAccounts = LinkedAccounts(client: client, accountID: me.id)
+        }
         if let locale = me.locale?.rawValue, let language = ProfileLanguage(rawValue: locale) {
             ProfileLanguage.apply(language)
         } else {
@@ -406,6 +413,8 @@ public final class SessionStore {
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil
+        linkedAccounts?.retire()
+        linkedAccounts = nil
         tokens.save(nil)
         state = .signedOut
     }
@@ -417,6 +426,8 @@ public final class SessionStore {
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil
+        linkedAccounts?.retire()
+        linkedAccounts = nil
         state = .signedOut
     }
 
@@ -426,6 +437,8 @@ public final class SessionStore {
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil
+        linkedAccounts?.retire()
+        linkedAccounts = nil
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         destination = next.map { AppDestination(next: $0) }
