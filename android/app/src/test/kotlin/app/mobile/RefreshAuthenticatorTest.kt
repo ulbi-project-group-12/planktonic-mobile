@@ -51,6 +51,11 @@ class RefreshAuthenticatorTest {
 
     private val refreshes = AtomicInteger()
 
+    /** False: the refresh route takes the request and never answers. */
+    @Volatile
+    private var refreshAnswers = true
+    private val closing = CountDownLatch(1)
+
     init {
         Thread {
             while (!listener.isClosed) {
@@ -89,7 +94,7 @@ class RefreshAuthenticatorTest {
                 repeat(length) { reader.read() }
                 if (isRefresh) {
                     refreshes.incrementAndGet()
-                    reply(it, "200 OK", """{"accessToken":"a2","refreshToken":"r2"}""")
+                    if (refreshAnswers) reply(it, "200 OK", """{"accessToken":"a2","refreshToken":"r2"}""") else closing.await()
                     return
                 }
                 sentTokens += token
@@ -109,6 +114,7 @@ class RefreshAuthenticatorTest {
 
     @After
     fun closeListener() {
+        closing.countDown()
         listener.close()
         accepted.toList().forEach(Socket::close)
     }
@@ -194,16 +200,8 @@ class RefreshAuthenticatorTest {
         return sessionClient(base, store, TokenRefresher(store, api))
     }
 
-    @Test
-    fun moreExpiredCallsThanTheHostLimitStillGetTheirRefresh() {
-        val store = MemoryTokenStore(Tokens("a1", "r1"))
-        val client = appClient(store)
-        // The first 401s go out only when every place of the dispatcher is taken.
-        val full = CountDownLatch(client.dispatcher.maxRequestsPerHost)
-        onRequest = {
-            full.countDown()
-            full.await(10, TimeUnit.SECONDS)
-        }
+    /** The answers of 8 parallel calls, in the order they ended. */
+    private fun eightAtOnce(client: OkHttpClient): List<Int> {
         val codes = Collections.synchronizedList(mutableListOf<Int>())
         val done = CountDownLatch(8)
         repeat(8) {
@@ -220,15 +218,38 @@ class RefreshAuthenticatorTest {
                 },
             )
         }
-
         try {
-            assertTrue("the calls wait for a refresh that cannot start", done.await(15, TimeUnit.SECONDS))
+            assertTrue("the calls never end", done.await(15, TimeUnit.SECONDS))
         } finally {
             client.dispatcher.cancelAll()
         }
-        assertEquals(List(8) { 200 }, codes.toList())
+        return codes.toList()
+    }
+
+    @Test
+    fun moreExpiredCallsThanTheHostLimitStillGetTheirRefresh() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val client = appClient(store)
+        // The first 401s go out only when every place of the dispatcher is taken.
+        val full = CountDownLatch(client.dispatcher.maxRequestsPerHost)
+        onRequest = {
+            full.countDown()
+            full.await(10, TimeUnit.SECONDS)
+        }
+
+        assertEquals(List(8) { 200 }, eightAtOnce(client))
         assertEquals(1, refreshes.get())
         assertEquals(Tokens("a2", "r2"), store.tokens.value)
+    }
+
+    @Test
+    fun aRefreshWithoutAnAnswerFailsTheCallsAndKeepsTheSession() {
+        refreshAnswers = false
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val base = OkHttpClient.Builder().readTimeout(500, TimeUnit.MILLISECONDS).build()
+
+        assertEquals(List(8) { 401 }, eightAtOnce(appClient(store, base)))
+        assertEquals(Tokens("a1", "r1"), store.tokens.value)
     }
 
     @Test
