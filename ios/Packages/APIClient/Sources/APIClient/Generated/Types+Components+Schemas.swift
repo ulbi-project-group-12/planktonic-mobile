@@ -19,14 +19,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceId`.
                 public var sourceId: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceType`.
-                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case message = "MESSAGE"
-                    case task = "TASK"
-                    case decision = "DECISION"
-                    case standupAnswer = "STANDUP_ANSWER"
-                }
-                /// - Remark: Generated from `#/components/schemas/AiCitation/case1/sourceType`.
-                public var sourceType: Components.Schemas.AiCitation.Case1Payload.SourceTypePayload
+                public var sourceType: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case1/state`.
                 @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case available = "AVAILABLE"
@@ -49,7 +42,7 @@ extension Components {
                 public init(
                     n: Swift.Int,
                     sourceId: Swift.String,
-                    sourceType: Components.Schemas.AiCitation.Case1Payload.SourceTypePayload,
+                    sourceType: Swift.String,
                     state: Components.Schemas.AiCitation.Case1Payload.StatePayload,
                     text: Swift.String,
                     url: Swift.String
@@ -79,14 +72,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceId`.
                 public var sourceId: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceType`.
-                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case message = "MESSAGE"
-                    case task = "TASK"
-                    case decision = "DECISION"
-                    case standupAnswer = "STANDUP_ANSWER"
-                }
-                /// - Remark: Generated from `#/components/schemas/AiCitation/case2/sourceType`.
-                public var sourceType: Components.Schemas.AiCitation.Case2Payload.SourceTypePayload
+                public var sourceType: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case2/state`.
                 @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case deleted = "DELETED"
@@ -103,7 +89,7 @@ extension Components {
                 public init(
                     n: Swift.Int,
                     sourceId: Swift.String,
-                    sourceType: Components.Schemas.AiCitation.Case2Payload.SourceTypePayload,
+                    sourceType: Swift.String,
                     state: Components.Schemas.AiCitation.Case2Payload.StatePayload
                 ) {
                     self.n = n
@@ -127,14 +113,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceId`.
                 public var sourceId: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceType`.
-                @frozen public enum SourceTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case message = "MESSAGE"
-                    case task = "TASK"
-                    case decision = "DECISION"
-                    case standupAnswer = "STANDUP_ANSWER"
-                }
-                /// - Remark: Generated from `#/components/schemas/AiCitation/case3/sourceType`.
-                public var sourceType: Components.Schemas.AiCitation.Case3Payload.SourceTypePayload
+                public var sourceType: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AiCitation/case3/state`.
                 @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case noAccess = "NO_ACCESS"
@@ -151,7 +130,7 @@ extension Components {
                 public init(
                     n: Swift.Int,
                     sourceId: Swift.String,
-                    sourceType: Components.Schemas.AiCitation.Case3Payload.SourceTypePayload,
+                    sourceType: Swift.String,
                     state: Components.Schemas.AiCitation.Case3Payload.StatePayload
                 ) {
                     self.n = n
@@ -289,17 +268,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/AiRequest/id`.
             public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/AiRequest/kind`.
-            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case catchup = "CATCHUP"
-                case qa = "QA"
-                case tasks = "TASKS"
-                case projectSummary = "PROJECT_SUMMARY"
-                case weekly = "WEEKLY"
-                case standup = "STANDUP"
-                case decision = "DECISION"
-            }
-            /// - Remark: Generated from `#/components/schemas/AiRequest/kind`.
-            public var kind: Components.Schemas.AiRequest.KindPayload
+            public var kind: Swift.String
             /// - Remark: Generated from `#/components/schemas/AiRequest/position`.
             public var position: Swift.Int?
             /// - Remark: Generated from `#/components/schemas/AiRequest/question`.
@@ -327,15 +296,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/AiRequest/scope`.
             public var scope: Components.Schemas.AiScope
             /// - Remark: Generated from `#/components/schemas/AiRequest/status`.
-            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case queued = "QUEUED"
-                case running = "RUNNING"
-                case done = "DONE"
-                case error = "ERROR"
-                case cancelled = "CANCELLED"
-            }
-            /// - Remark: Generated from `#/components/schemas/AiRequest/status`.
-            public var status: Components.Schemas.AiRequest.StatusPayload
+            public var status: Swift.String
             /// Creates a new `AiRequest`.
             ///
             /// - Parameters:
@@ -356,12 +317,12 @@ extension Components {
                 etaMs: Swift.Int? = nil,
                 finishedAt: Foundation.Date? = nil,
                 id: Swift.String,
-                kind: Components.Schemas.AiRequest.KindPayload,
+                kind: Swift.String,
                 position: Swift.Int? = nil,
                 question: Swift.String? = nil,
                 result: Components.Schemas.AiRequest.ResultPayload? = nil,
                 scope: Components.Schemas.AiScope,
-                status: Components.Schemas.AiRequest.StatusPayload
+                status: Swift.String
             ) {
                 self.createdAt = createdAt
                 self.error = error
@@ -392,16 +353,7 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/AiRequestError`.
         public struct AiRequestError: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AiRequestError/code`.
-            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case ai_queueTimeout = "ai.queue_timeout"
-                case ai_generationFailed = "ai.generation_failed"
-                case ai_providerUnauthorized = "ai.provider_unauthorized"
-                case ai_providerUnreachable = "ai.provider_unreachable"
-                case ai_providerModelNotFound = "ai.provider_model_not_found"
-                case ai_providerTimeout = "ai.provider_timeout"
-            }
-            /// - Remark: Generated from `#/components/schemas/AiRequestError/code`.
-            public var code: Components.Schemas.AiRequestError.CodePayload
+            public var code: Swift.String
             /// - Remark: Generated from `#/components/schemas/AiRequestError/message`.
             public var message: Swift.String
             /// Creates a new `AiRequestError`.
@@ -410,7 +362,7 @@ extension Components {
             ///   - code:
             ///   - message:
             public init(
-                code: Components.Schemas.AiRequestError.CodePayload,
+                code: Swift.String,
                 message: Swift.String
             ) {
                 self.code = code
@@ -640,11 +592,7 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse`.
         public struct AppUpdateRequiredResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/code`.
-            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case app_updateRequired = "app.update_required"
-            }
-            /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/code`.
-            public var code: Components.Schemas.AppUpdateRequiredResponse.CodePayload
+            public var code: Swift.String
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/error`.
             public var error: Swift.String
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/message`.
@@ -672,7 +620,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/params`.
             public var params: Components.Schemas.AppUpdateRequiredResponse.ParamsPayload?
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/platform`.
-            public var platform: Components.Schemas.MobilePlatform
+            public var platform: Swift.String
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/statusCode`.
             public var statusCode: Swift.Int
             /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse/storeUrl`.
@@ -689,12 +637,12 @@ extension Components {
             ///   - statusCode:
             ///   - storeUrl:
             public init(
-                code: Components.Schemas.AppUpdateRequiredResponse.CodePayload,
+                code: Swift.String,
                 error: Swift.String,
                 message: Swift.String,
                 minVersion: Swift.String,
                 params: Components.Schemas.AppUpdateRequiredResponse.ParamsPayload? = nil,
-                platform: Components.Schemas.MobilePlatform,
+                platform: Swift.String,
                 statusCode: Swift.Int,
                 storeUrl: Swift.String? = nil
             ) {
@@ -1117,41 +1065,17 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions`.
         public struct PasskeyCreationOptions: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/attestation`.
-            @frozen public enum AttestationPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case direct = "direct"
-                case enterprise = "enterprise"
-                case indirect = "indirect"
-                case none = "none"
-            }
-            /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/attestation`.
-            public var attestation: Components.Schemas.PasskeyCreationOptions.AttestationPayload?
+            public var attestation: Swift.String?
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection`.
             public struct AuthenticatorSelectionPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/authenticatorAttachment`.
-                @frozen public enum AuthenticatorAttachmentPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case platform = "platform"
-                    case crossPlatform = "cross-platform"
-                }
-                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/authenticatorAttachment`.
-                public var authenticatorAttachment: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload?
+                public var authenticatorAttachment: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/requireResidentKey`.
                 public var requireResidentKey: Swift.Bool?
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/residentKey`.
-                @frozen public enum ResidentKeyPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case discouraged = "discouraged"
-                    case preferred = "preferred"
-                    case required = "required"
-                }
-                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/residentKey`.
-                public var residentKey: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload?
+                public var residentKey: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/userVerification`.
-                @frozen public enum UserVerificationPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case discouraged = "discouraged"
-                    case preferred = "preferred"
-                    case required = "required"
-                }
-                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection/userVerification`.
-                public var userVerification: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload?
+                public var userVerification: Swift.String?
                 /// Creates a new `AuthenticatorSelectionPayload`.
                 ///
                 /// - Parameters:
@@ -1160,10 +1084,10 @@ extension Components {
                 ///   - residentKey:
                 ///   - userVerification:
                 public init(
-                    authenticatorAttachment: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload? = nil,
+                    authenticatorAttachment: Swift.String? = nil,
                     requireResidentKey: Swift.Bool? = nil,
-                    residentKey: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload? = nil,
-                    userVerification: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload? = nil
+                    residentKey: Swift.String? = nil,
+                    userVerification: Swift.String? = nil
                 ) {
                     self.authenticatorAttachment = authenticatorAttachment
                     self.requireResidentKey = requireResidentKey
@@ -1247,11 +1171,7 @@ extension Components {
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/alg`.
                 public var alg: Swift.Int
                 /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/type`.
-                @frozen public enum _TypePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                    case publicKey = "public-key"
-                }
-                /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/PubKeyCredParamsPayload/type`.
-                public var _type: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload
+                public var _type: Swift.String
                 /// Creates a new `PubKeyCredParamsPayloadPayload`.
                 ///
                 /// - Parameters:
@@ -1259,7 +1179,7 @@ extension Components {
                 ///   - _type:
                 public init(
                     alg: Swift.Int,
-                    _type: Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload
+                    _type: Swift.String
                 ) {
                     self.alg = alg
                     self._type = _type
@@ -1347,7 +1267,7 @@ extension Components {
             ///   - timeout:
             ///   - user:
             public init(
-                attestation: Components.Schemas.PasskeyCreationOptions.AttestationPayload? = nil,
+                attestation: Swift.String? = nil,
                 authenticatorSelection: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload? = nil,
                 challenge: Swift.String,
                 excludeCredentials: Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayload? = nil,
@@ -1452,13 +1372,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/timeout`.
             public var timeout: Swift.Int?
             /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/userVerification`.
-            @frozen public enum UserVerificationPayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case discouraged = "discouraged"
-                case preferred = "preferred"
-                case required = "required"
-            }
-            /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/userVerification`.
-            public var userVerification: Components.Schemas.PasskeyRequestOptions.UserVerificationPayload?
+            public var userVerification: Swift.String?
             /// Creates a new `PasskeyRequestOptions`.
             ///
             /// - Parameters:
@@ -1476,7 +1390,7 @@ extension Components {
                 hints: [Swift.String]? = nil,
                 rpId: Swift.String? = nil,
                 timeout: Swift.Int? = nil,
-                userVerification: Components.Schemas.PasskeyRequestOptions.UserVerificationPayload? = nil
+                userVerification: Swift.String? = nil
             ) {
                 self.allowCredentials = allowCredentials
                 self.challenge = challenge
@@ -1524,7 +1438,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/PushDevice/lastSeenAt`.
             public var lastSeenAt: Foundation.Date
             /// - Remark: Generated from `#/components/schemas/PushDevice/platform`.
-            public var platform: Components.Schemas.MobilePlatform
+            public var platform: Swift.String
             /// When this account first sent the token.
             ///
             /// - Remark: Generated from `#/components/schemas/PushDevice/registeredAt`.
@@ -1541,7 +1455,7 @@ extension Components {
                 appVersion: Swift.String,
                 id: Swift.String,
                 lastSeenAt: Foundation.Date,
-                platform: Components.Schemas.MobilePlatform,
+                platform: Swift.String,
                 registeredAt: Foundation.Date
             ) {
                 self.appVersion = appVersion
