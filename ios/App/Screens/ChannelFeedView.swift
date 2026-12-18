@@ -59,173 +59,188 @@ private struct FeedContent: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if feed.hasOlder, settled {
-                        if feed.olderFailed {
-                            Button("Load earlier messages", systemImage: "arrow.clockwise") { loadOlder() }
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .onAppear { loadOlder() }
-                        }
+            feedScroll(using: proxy)
+        }
+        .alert("Couldn't open the message.", isPresented: jumpFailurePresented, presenting: failedJumpSeq) { seq in
+            Button("Try again") { jumpToMessage(seq) }
+            Button("OK", role: .cancel) { failedJumpSeq = nil }
+        }
+        .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
+            Button("OK", role: .cancel) { pinAlert = nil }
+        } message: { alert in
+            if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
+        }
+    }
+
+    /// Split out of `body` so the compiler type-checks it in reasonable time.
+    private func feedScroll(using proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            history
+        }
+        .scrollPosition(id: $anchor, anchor: .top)
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay {
+            if !feed.loadedOnce {
+                if feed.loadFailure != nil {
+                    VStack(spacing: 12) {
+                        FeedFailureText(failure: feed.loadFailure)
+                        Button("Try again") { retryOpen(using: proxy) }
                     }
-                    ForEach(feed.timeline) { message in
-                        VStack(alignment: .leading, spacing: 6) {
-                            if message.id == dividerMessageID {
-                                NewMessagesDivider()
-                            }
-                            MessageRow(
-                                message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
-                                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
-                                onRetry: { feed.retry(message.clientMsgId) },
-                                onDiscard: { feed.discard(message.clientMsgId) })
-                                .contextMenu {
-                                    pinMenuItems(for: message)
-                                    saveMenuItems(for: message)
-                                }
-                        }
-                        .id(message.id)
-                        .onAppear { rowVisible(message) }
-                        .onDisappear { rowHidden(message) }
-                    }
-                    if feed.hasNewer, settled {
-                        if feed.newerFailed {
-                            Button("Load newer messages", systemImage: "arrow.clockwise") { loadNewer() }
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                                .onAppear { loadNewer() }
-                        }
-                    }
+                    .padding()
+                } else {
+                    ProgressView()
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-            }
-            .scrollPosition(id: $anchor, anchor: .top)
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .overlay {
-                if !feed.loadedOnce {
-                    if feed.loadFailure != nil {
-                        VStack(spacing: 12) {
-                            FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { retryOpen(using: proxy) }
-                        }
-                        .padding()
-                    } else {
-                        ProgressView()
-                    }
-                } else if feed.timeline.isEmpty {
-                    ContentUnavailableView("No messages yet", systemImage: "text.bubble")
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if feed.hasNewer || unseenBelow > 0 || feed.newBelowCount > 0 {
-                    NewMessagesPill(
-                        count: max(unseenBelow, feed.newBelowCount),
-                        backOnly: unseenBelow == 0 && feed.newBelowCount == 0
-                    ) {
-                        Task {
-                            var returned = true
-                            if feed.hasNewer { returned = await feed.jumpToLatest() }
-                            guard returned else { return } // the pill stays up as the retry affordance
-                            unseenBelow = 0
-                            feed.clearNewBelow()
-                            scrollToNewest(using: proxy)
-                        }
-                    }
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    ConnectionBanner(state: realtime.state, refused: realtime.refused)
-                    // Cached rows stay visible when the window or the newest page this visit
-                    // opened with could not be fetched; the retry aims at the same destination,
-                    // and its jump token positions the feed once it succeeds.
-                    if openFailed, feed.loadedOnce, feed.loadFailure != nil {
-                        HStack(spacing: 10) {
-                            FeedFailureText(failure: feed.loadFailure)
-                            Button("Try again") { retryOpen(using: proxy) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                        }
-                        .font(.caption)
-                        .padding(.horizontal)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity)
-                        .background(.bar)
-                    }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Composer(feed: feed, focused: $composing) { sentID in
-                    withAnimation { anchor = sentID }
-                }
-            }
-            .task {
-                // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
-                await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
-                // A feed with cached rows reports its opening failure through the banner instead
-                // of the first-load overlay; the retry there re-aims at the same destination.
-                openFailed = feed.loadFailure != nil
-                // Let the rows of an unread window lay out before bringing its first unread message
-                // to the middle; then older pages may start loading at the top.
-                try? await Task.sleep(for: .milliseconds(100))
-                scrollToJump(using: proxy)
-                try? await Task.sleep(for: .milliseconds(300))
-                settled = true
-            }
-            .onChange(of: feed.jumpToken) { _, _ in
-                scrollToJump(using: proxy)
-            }
-            // A saved message of this channel chosen while it is already open (the iPad columns).
-            .onChange(of: navigation.messageTarget) { _, _ in
-                if let seq = navigation.takeMessageTarget(for: feed.channelID) { jumpToMessage(seq) }
-            }
-            .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
-                newestChanged(from: old, to: new, using: proxy)
-            }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                feed.setReadingActive(phase == .active)
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showsPins = true } label: {
-                        Label(pinnedTitle, systemImage: "pin")
-                    }
-                    .accessibilityLabel(pinnedTitle)
-                }
-            }
-            .sheet(isPresented: $showsPins) {
-                PinnedMessagesSheet(
-                    pins: feed.pins, canChange: !archived, authorName: authorName(for:),
-                    preview: { body in
-                        MessageMarkdown.plainPreview(
-                            body, names: mentionNames, currentUserID: userID,
-                            unknownUserLabel: String(
-                                localized: "unknown user", comment: "A mention of a user the client does not know"))
-                    },
-                    onJump: jumpToMessage)
-            }
-            .alert("Couldn't open the message.", isPresented: jumpFailurePresented, presenting: failedJumpSeq) { seq in
-                Button("Try again") { jumpToMessage(seq) }
-                Button("OK", role: .cancel) { failedJumpSeq = nil }
-            }
-            .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
-                Button("OK", role: .cancel) {}
-            }
-            .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
-                Button("OK", role: .cancel) { pinAlert = nil }
-            } message: { alert in
-                if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
+            } else if feed.timeline.isEmpty {
+                ContentUnavailableView("No messages yet", systemImage: "text.bubble")
             }
         }
+        .overlay(alignment: .bottom) {
+            if feed.hasNewer || unseenBelow > 0 || feed.newBelowCount > 0 {
+                NewMessagesPill(
+                    count: max(unseenBelow, feed.newBelowCount),
+                    backOnly: unseenBelow == 0 && feed.newBelowCount == 0
+                ) {
+                    Task {
+                        var returned = true
+                        if feed.hasNewer { returned = await feed.jumpToLatest() }
+                        guard returned else { return } // the pill stays up as the retry affordance
+                        unseenBelow = 0
+                        feed.clearNewBelow()
+                        scrollToNewest(using: proxy)
+                    }
+                }
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                ConnectionBanner(state: realtime.state, refused: realtime.refused)
+                // Cached rows stay visible when the window or the newest page this visit
+                // opened with could not be fetched; the retry aims at the same destination,
+                // and its jump token positions the feed once it succeeds.
+                if openFailed, feed.loadedOnce, feed.loadFailure != nil {
+                    HStack(spacing: 10) {
+                        FeedFailureText(failure: feed.loadFailure)
+                        Button("Try again") { retryOpen(using: proxy) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                    .font(.caption)
+                    .padding(.horizontal)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Composer(feed: feed, focused: $composing) { sentID in
+                withAnimation { anchor = sentID }
+            }
+        }
+        .task {
+            // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
+            await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
+            // A feed with cached rows reports its opening failure through the banner instead
+            // of the first-load overlay; the retry there re-aims at the same destination.
+            openFailed = feed.loadFailure != nil
+            // Let the rows of an unread window lay out before bringing its first unread message
+            // to the middle; then older pages may start loading at the top.
+            try? await Task.sleep(for: .milliseconds(100))
+            scrollToJump(using: proxy)
+            try? await Task.sleep(for: .milliseconds(300))
+            settled = true
+        }
+        .onChange(of: feed.jumpToken) { _, _ in
+            scrollToJump(using: proxy)
+        }
+        // A saved message of this channel chosen while it is already open (the iPad columns).
+        .onChange(of: navigation.messageTarget) { _, _ in
+            if let seq = navigation.takeMessageTarget(for: feed.channelID) { jumpToMessage(seq) }
+        }
+        .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
+            newestChanged(from: old, to: new, using: proxy)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            feed.setReadingActive(phase == .active)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showsPins = true } label: {
+                    Label(pinnedTitle, systemImage: "pin")
+                }
+                .accessibilityLabel(pinnedTitle)
+            }
+        }
+        .sheet(isPresented: $showsPins) {
+            PinnedMessagesSheet(
+                pins: feed.pins, canChange: !archived, authorName: authorName(for:),
+                preview: { body in
+                    MessageMarkdown.plainPreview(
+                        body, names: mentionNames, currentUserID: userID,
+                        unknownUserLabel: String(
+                            localized: "unknown user", comment: "A mention of a user the client does not know"))
+                },
+                onJump: jumpToMessage)
+        }
+    }
+
+    /// The loaded history with its paging controls at both ends.
+    private var history: some View {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            if feed.hasOlder, settled {
+                if feed.olderFailed {
+                    Button("Load earlier messages", systemImage: "arrow.clockwise") { loadOlder() }
+                        .frame(maxWidth: .infinity)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .onAppear { loadOlder() }
+                }
+            }
+            ForEach(feed.timeline) { message in
+                row(for: message)
+            }
+            if feed.hasNewer, settled {
+                if feed.newerFailed {
+                    Button("Load newer messages", systemImage: "arrow.clockwise") { loadNewer() }
+                        .frame(maxWidth: .infinity)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .onAppear { loadNewer() }
+                }
+            }
+    }
+    .scrollTargetLayout()
+    .padding(.horizontal)
+    .padding(.vertical, 8)
+    }
+
+    /// One message, with the «New» divider above the first unread one and its menu.
+    private func row(for message: FeedMessage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if message.id == dividerMessageID {
+                NewMessagesDivider()
+            }
+            MessageRow(
+                message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
+                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                onRetry: { feed.retry(message.clientMsgId) },
+                onDiscard: { feed.discard(message.clientMsgId) })
+                .contextMenu {
+                    pinMenuItems(for: message)
+                    saveMenuItems(for: message)
+                }
+        }
+        .id(message.id)
+        .onAppear { rowVisible(message) }
+        .onDisappear { rowHidden(message) }
     }
 
     /// The row above which the frozen «New» divider stands. It is shown only once the boundary is
