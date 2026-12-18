@@ -72,6 +72,9 @@ public struct Conversation: Equatable, Identifiable, Sendable {
 @Observable
 public final class ChannelDirectory {
     public private(set) var projects: [ProjectChannels] = []
+    /// Project channels the search filter offers, including archived ones, by project id.
+    /// Archived channels stay out of `projects` but remain searchable while the user may read them.
+    public private(set) var filterChannels: [String: [ChannelSummary]] = [:]
     public private(set) var conversations: [Conversation] = []
     /// The workspace the lists belong to; nil before the first load.
     public private(set) var workspaceSlug: String?
@@ -79,6 +82,9 @@ public final class ChannelDirectory {
     /// "loading", not "no channels".
     public private(set) var loadedSlug: String?
     public private(set) var loadFailure: WorkspaceFailure?
+    /// The current workspace's message search (UL-678); made with the workspace and kept across
+    /// reloads, so leaving the Search tab or switching the layout does not lose it.
+    public private(set) var search: MessageSearch?
 
     private let client: Client
     /// Open feeds by channel id: the outbox and the draft outlive the screen (UL-505). Not
@@ -125,6 +131,9 @@ public final class ChannelDirectory {
             conversationMembers = [:]
             unreadStates = [:]
             archivedChannels = []
+            filterChannels = [:]
+            search?.retire()
+            search = MessageSearch(client: client, workspaceSlug: slug)
             workspaceSlug = slug
             loadedSlug = nil
             loadFailure = nil
@@ -137,7 +146,7 @@ public final class ChannelDirectory {
 
             let listed = try await projectList
             let channels = try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String]).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary]).self
             ) { group in
                 for (index, project) in listed.enumerated() {
                     group.addTask {
@@ -145,15 +154,19 @@ public final class ChannelDirectory {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
-                            return (index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived)
+                            return (
+                                index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
+                                filter: answer.compactMap(Self.channelSummary))
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [])
+                            return (index: index, summaries: [], archived: [], filter: [])
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String])] = [:]
-                for try await result in group { byIndex[result.index] = (result.summaries, result.archived) }
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary])] = [:]
+                for try await result in group {
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter)
+                }
                 return byIndex
             }
             let loadedProjects = listed.enumerated().map { index, project in
@@ -163,6 +176,10 @@ public final class ChannelDirectory {
             }
             var unread: [String: ChannelUnread] = [:]
             var archived: Set<String> = []
+            var channelsForFilter: [String: [ChannelSummary]] = [:]
+            for (index, project) in listed.enumerated() {
+                channelsForFilter[project.id] = channels[index]?.filter ?? []
+            }
             for entries in channels.values {
                 for (channel, state) in entries.summaries { unread[channel.id.lowercased()] = state }
                 archived.formUnion(entries.archived)
@@ -203,6 +220,7 @@ public final class ChannelDirectory {
             conversationNames = names
             conversationMembers = members
             archivedChannels = archived
+            filterChannels = channelsForFilter
             // An open conversation feed keeps its draft; only who it can name changes.
             for (id, feed) in feeds {
                 if let roster = members[id] { feed.updateConversationRoster(roster, names: names[id] ?? [:]) }
@@ -353,6 +371,7 @@ public final class ChannelDirectory {
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go.
     public func forget(channels: [String]) {
+        search?.forget(channels: channels)
         for channelID in channels {
             let id = channelID.lowercased()
             // A dropped feed is out of reach of a later sign-out: its queued writes stop now.
@@ -372,6 +391,9 @@ public final class ChannelDirectory {
         conversationMembers = [:]
         unreadStates = [:]
         archivedChannels = []
+        filterChannels = [:]
+        search?.retire()
+        search = nil
         projects = []
         conversations = []
         workspaceSlug = nil
@@ -391,19 +413,24 @@ public final class ChannelDirectory {
         return (error as? URLError)?.code == .cancelled
     }
 
+    /// A project channel, whether open or archived; conversation types (listed apart) are left out.
+    private nonisolated static func channelSummary(
+        _ channel: Operations.ChannelList.Output.Ok.Body.JsonPayloadPayload
+    ) -> ChannelSummary? {
+        switch channel._type {
+        case ._public:
+            return ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
+        case ._private:
+            return ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
+        case .dm, .group: return nil
+        }
+    }
+
     /// Open project channels; archived ones and conversation types (listed apart) are left out.
     private nonisolated static func summaryWithUnread(
         _ channel: Operations.ChannelList.Output.Ok.Body.JsonPayloadPayload
     ) -> (ChannelSummary, ChannelUnread)? {
-        guard channel.archivedAt == nil else { return nil }
-        let summary: ChannelSummary
-        switch channel._type {
-        case ._public:
-            summary = ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
-        case ._private:
-            summary = ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
-        case .dm, .group: return nil
-        }
+        guard channel.archivedAt == nil, let summary = channelSummary(channel) else { return nil }
         return (summary, unread(channel.lastReadSeq, channel.unreadCount, channel.mentionCount))
     }
 
