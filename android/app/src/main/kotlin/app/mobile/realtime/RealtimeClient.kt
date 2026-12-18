@@ -55,7 +55,7 @@ interface RealtimeHandler {
 interface RealtimeAuth {
     fun token(): String?
 
-    /** A new token after a refusal, or null when the session is over. */
+    /** A new token after a refusal; null when the session is over or the server could not be reached. */
     suspend fun refresh(rejected: String): String?
 }
 
@@ -65,7 +65,8 @@ interface RealtimeAuth {
  * Socket.IO delivers at most once and keeps nothing for a client that is away (ADR-0001/0006), so
  * every connect, the first one included, is followed by a REST catch-up ([RealtimeHandler.onConnected])
  * before the state says CONNECTED. A lost connection is retried with exponential backoff and
- * jitter; a refused token is refreshed once and retried at once. The heartbeat is the server's:
+ * jitter; a refused token is refreshed once and retried at once, or after the same backoff when the
+ * refresh failed but the session goes on. The heartbeat is the server's:
  * without a ping for `pingInterval + pingTimeout`, the connection is considered dead.
  */
 class RealtimeClient(
@@ -97,9 +98,15 @@ class RealtimeClient(
                 }
                 when (ending) {
                     Ending.REFUSED_TOKEN -> {
-                        if (auth.refresh(token) == null) return
-                        // A fresh token refused again: back off instead of a tight loop.
-                        if (++refusals > 1) delay(backoff(failures++))
+                        if (auth.refresh(token) == null) {
+                            if (auth.token() == null) return
+                            // Signed in, but the refresh got no answer: that says nothing about the session.
+                            mutableState.value = ConnectionState.RECONNECTING
+                            delay(backoff(failures++))
+                        } else if (++refusals > 1) {
+                            // A fresh token refused again: back off instead of a tight loop.
+                            delay(backoff(failures++))
+                        }
                     }
                     Ending.REFUSED_FOR_GOOD -> return
                     Ending.LOST -> {

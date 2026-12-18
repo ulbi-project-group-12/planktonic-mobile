@@ -49,11 +49,14 @@ class FakeFrameSocket : FrameSocket {
 class FakeRealtimeAuth(var current: String? = "token-1", var next: String? = "token-2") : RealtimeAuth {
     val refreshed = mutableListOf<String>()
 
+    /** True: a refresh that returns null failed on the way, and the session goes on. */
+    var keepsSession = false
+
     override fun token(): String? = current
 
     override suspend fun refresh(rejected: String): String? {
         refreshed += rejected
-        current = next
+        if (next != null || !keepsSession) current = next
         return next
     }
 }
@@ -178,6 +181,29 @@ class RealtimeClientTest {
         assertTrue(job.isCompleted)
         assertEquals(ConnectionState.OFFLINE, client.state.value)
         assertEquals(1, sockets.size)
+    }
+
+    @Test
+    fun aFailedRefreshOfALivingSessionIsTriedAgainLater() = runTest {
+        auth.next = null
+        auth.keepsSession = true
+        started()
+        sockets.single().frames.send(FakeFrameSocket.OPEN)
+        sockets.single().frames.send("""44{"message":"Unauthorized","data":{"code":"auth.unauthorized"}}""")
+        runCurrent()
+        assertEquals(ConnectionState.RECONNECTING, client.state.value)
+        assertEquals("not at once", 1, sockets.size)
+
+        // Meanwhile another call refreshed the pair.
+        auth.current = "token-2"
+        advanceTimeBy(1_501)
+        runCurrent()
+        assertEquals(2, sockets.size)
+        sockets[1].accept()
+        runCurrent()
+
+        assertEquals("""40{"token":"token-2"}""", sockets[1].sent.first())
+        assertEquals(ConnectionState.CONNECTED, client.state.value)
     }
 
     @Test

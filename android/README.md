@@ -87,8 +87,9 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   profile (`GET /api/auth/me`) is cached in Room. Every request carries the access token; on a 401
   OkHttp's `Authenticator` refreshes once, and parallel 401s wait for that single refresh
   (`TokenRefresher`, a mutex) instead of sending the rotated refresh token again, which the server
-  treats as reuse and answers by ending the session. The refresh call has its own client without
-  the authenticator. Sign-out revokes the session (`POST /api/auth/logout`), then clears it locally,
+  treats as reuse and answers by ending the session. Calls that waited for a failed refresh fail with
+  it. The refresh call has its own client (`auth/SessionClients.kt`): no authenticator, 20 seconds at
+  most, and its own OkHttp dispatcher, since the waiting calls may hold every place of the shared one. Sign-out revokes the session (`POST /api/auth/logout`), then clears it locally,
   even offline.
 - **Adaptive layout** (UL-536): `ui/main/MainScaffold.kt` is a `NavigationSuiteScaffold` — a bottom
   bar on a phone, a rail from 600dp — chosen from the window size, never the device type, with

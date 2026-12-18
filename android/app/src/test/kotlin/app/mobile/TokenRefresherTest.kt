@@ -48,6 +48,30 @@ class TokenRefresherTest {
     }
 
     @Test
+    fun callsThatWaitedForAFailedRefreshDoNotRepeatIt() = runTest {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeRefreshApi {
+            gate.await()
+            throw IOException("the answer was lost")
+        }
+        val refresher = TokenRefresher(store, api)
+        val signed = store.current
+
+        val waiting = List(5) { async { refresher.refresh(signed) } }
+        runCurrent()
+        gate.complete(Unit)
+
+        assertEquals(List(5) { null }, waiting.awaitAll())
+        assertEquals(listOf<String?>("r1"), api.sent)
+        assertEquals(Tokens("a1", "r1"), store.tokens.value)
+
+        // A call that comes later tries again.
+        api.answer = { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+        assertEquals("a2", refresher.refresh(signed))
+    }
+
+    @Test
     fun aTokenAlreadyReplacedIsReusedWithoutAnotherRefresh() = runTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val signed = store.current
