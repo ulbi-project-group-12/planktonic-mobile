@@ -83,7 +83,7 @@ private actor LinkedAccountsBackend {
     func start() -> (Int, String) {
         return (
             200,
-            #"{"authorizeUrl":"https://github.com/login/oauth/authorize","redirectUri":"ulbitv://auth/github/native","state":"\#(linkState)"}"#
+            #"{"authorizeUrl":"https://github.com/login/oauth/authorize","redirectUri":"app.example:/oauth/github","state":"\#(linkState)"}"#
         )
     }
 
@@ -202,7 +202,7 @@ struct LinkedAccountsTests {
         await backend.unlinkBehindScenes()
         await store.load()
 
-        #expect(store.loadFailure == .githubUnavailable)
+        #expect(store.loadFailure == .general)
         #expect(store.accounts?.count == 1)
         #expect(store.accounts?.first?.login == "octocat")
     }
@@ -267,7 +267,7 @@ struct LinkedAccountsTests {
         let (store, transport) = linkedAccountsStore(backend)
         let flow = GitHubAuthorization(
             authorizeURL: URL(string: "https://github.com/login/oauth/authorize")!,
-            redirectURI: "ulbitv://auth/github/native", state: linkState, verifier: "verifier")
+            redirectURI: "app.example:/oauth/github", state: linkState, verifier: "verifier")
 
         #expect(await store.completeLink(flow, callback: linkCallback(flow)))
 
@@ -323,6 +323,8 @@ struct LinkedAccountsTests {
         (429, "auth.too_many_github_requests", 30, LinkedAccountFailure.rateLimited(retryAfterSeconds: 30)),
         (502, "auth.github_upstream", nil, LinkedAccountFailure.githubUpstream),
         (503, "auth.github_unavailable", nil, LinkedAccountFailure.githubUnavailable),
+        (502, nil, nil, LinkedAccountFailure.general),
+        (503, nil, nil, LinkedAccountFailure.general),
     ])
     func completionFailuresAreMappedAndStillReload(
         status: Int, code: String?, retryAfterSeconds: Int?, expected: LinkedAccountFailure

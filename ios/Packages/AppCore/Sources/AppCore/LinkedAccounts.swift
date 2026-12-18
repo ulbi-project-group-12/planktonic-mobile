@@ -57,8 +57,9 @@ public enum LinkedAccountFailure: Error, Equatable, Sendable {
         case (409, "auth.github_account_taken"?): self = .githubAccountTaken
         case (409, "auth.github_unlink_locked_out"?): self = .githubUnlinkLockedOut
         case (429, _): self = .rateLimited(retryAfterSeconds: api.retryAfterSeconds)
-        case (502, _): self = .githubUpstream
-        case (503, _): self = .githubUnavailable
+        // By code, not status alone: a plain 502 or 503 is the server's trouble, not GitHub's.
+        case (502, "auth.github_upstream"?): self = .githubUpstream
+        case (503, "auth.github_unavailable"?): self = .githubUnavailable
         default: self = .general
         }
     }
@@ -114,8 +115,10 @@ public final class LinkedAccounts {
         do {
             let answer = try await client.authListLinkedAccounts().ok.body.json
             guard started == loadGeneration, !retired else { return }
-            accounts = answer.map {
-                LinkedAccount(provider: .github, login: $0.login, email: $0.email, linkedAt: $0.linkedAt)
+            accounts = answer.compactMap { account in
+                LinkedAccount.Provider(rawValue: account.provider.rawValue).map {
+                    LinkedAccount(provider: $0, login: account.login, email: account.email, linkedAt: account.linkedAt)
+                }
             }
             loadFailure = nil
         } catch {
