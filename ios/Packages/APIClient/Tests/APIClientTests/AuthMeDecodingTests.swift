@@ -36,7 +36,10 @@ struct AuthMeDecodingTests {
     }
 
     private func me(fixture name: String) async throws -> Operations.AuthMe.Output.Ok.Body.JsonPayload {
-        let data = try Data(contentsOf: Self.fixtures.appendingPathComponent(name))
+        try await me(body: Data(contentsOf: Self.fixtures.appendingPathComponent(name)))
+    }
+
+    private func me(body data: Data) async throws -> Operations.AuthMe.Output.Ok.Body.JsonPayload {
         let client = Client(
             serverURL: URL(string: "https://api.example.invalid")!,
             transport: FixtureTransport(body: data)
@@ -59,4 +62,32 @@ struct AuthMeDecodingTests {
         #expect(me.locale == nil)
         #expect(!me.emailVerified)
     }
+
+    /// An installed app must keep reading the profile after the API adds a field (UL-777).
+    @Test func ignoresAFieldAddedLater() async throws {
+        let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("auth-me.json"))
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["addedLater"] = ["nested": [1, 2]]
+
+        let me = try await me(body: JSONSerialization.data(withJSONObject: json))
+
+        #expect(me.name == "Ada Lovelace")
+    }
+
+    /// The variants of a union are still told apart when each carries an unknown field.
+    @Test func unionVariantsStayDistinctWithUnknownFields() throws {
+        typealias Scope = Components.Schemas.AiScope
+        func scope(_ fields: String) throws -> Scope {
+            try JSONDecoder().decode(Scope.self, from: Data("{\"workspaceSlug\":\"team\",\"addedLater\":1,\(fields)}".utf8))
+        }
+        let id = "0b5c3f4e-8d2a-4f6b-9c1e-7a3d5e9f2b10"
+
+        guard case .case1 = try scope(#""type":"WORKSPACE""#) else { throw Mismatch() }
+        guard case .case2 = try scope(#""type":"PROJECT","projectKey":"UL""#) else { throw Mismatch() }
+        guard case .case3 = try scope("\"type\":\"CHANNEL\",\"channelId\":\"\(id)\"") else { throw Mismatch() }
+        guard case .case4 = try scope("\"type\":\"THREAD\",\"channelId\":\"\(id)\",\"rootMessageId\":\"\(id)\"")
+        else { throw Mismatch() }
+    }
+
+    private struct Mismatch: Error {}
 }

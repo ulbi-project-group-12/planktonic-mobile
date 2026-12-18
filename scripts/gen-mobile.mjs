@@ -52,9 +52,13 @@ const KOTLIN_GENERATOR_IMAGE =
  *    `integer`. The API uses one-value numeric enums for `statusCode` in error bodies, and
  *    openapi-generator's Kotlin output for them does not compile (a BigDecimal enum built from a
  *    string), while a JSON number would not decode into a kotlinx enum anyway.
- * 4. On an object that declares `properties`, `additionalProperties` (other than `false`) is
- *    dropped. openapi-generator turns such an object into a data class that also extends HashMap,
- *    which does not compile. Both clients ignore unknown keys, so nothing that decodes today is lost.
+ * 4. On an object that declares `properties`, `additionalProperties` is dropped. Two reasons:
+ *    - `false`: the Swift decoder would reject a key it does not know, so a field added to a
+ *      response would break every installed iOS app (UL-777). Without it both clients ignore
+ *      unknown keys. The variants of a union stay distinguishable by their required keys and
+ *      one-value string enums.
+ *    - anything else: openapi-generator turns such an object into a data class that also extends
+ *      HashMap, which does not compile.
  * 5. A free-form map (no `properties`, `additionalProperties` of `{}` or `true`) gets the value
  *    schema `JsonValue`, added to `components.schemas` as any JSON. openapi-generator makes such a
  *    map `Map<String, Any>`, which the kotlinx.serialization compiler plugin cannot build; the
@@ -107,8 +111,7 @@ function fixSchemas(node, state) {
   if (
     out.properties !== null &&
     typeof out.properties === 'object' &&
-    'additionalProperties' in out &&
-    out.additionalProperties !== false
+    'additionalProperties' in out
   ) {
     delete out.additionalProperties;
   }
