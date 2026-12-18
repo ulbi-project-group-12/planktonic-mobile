@@ -97,6 +97,10 @@ class FakeWorkspaceApi : WorkspaceApi {
         projectAddMemberRequest: ProjectAddMemberRequest,
     ): ProjectListMembers200ResponseInner = unused()
 
+    override suspend fun projectRemoveMember(slug: String, key: String, userId: UUID): Unit = unused()
+
+    override suspend fun projectLeave(slug: String, key: String): Unit = unused()
+
     override suspend fun projectUpdate(slug: String, key: String, projectUpdateRequest: ProjectUpdateRequest): ProjectList200ResponseInner =
         unused()
 

@@ -40,6 +40,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param name
  * @param propertySize
  * @param status
+ * @param taskId
  * @param uploaderId
  */
 @Serializable
@@ -47,7 +48,7 @@ import kotlinx.serialization.encoding.Encoder
 data class FilesCreateUploadUrl201ResponseFile (
 
     @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+    val channelId: java.util.UUID?,
 
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,
@@ -66,6 +67,9 @@ data class FilesCreateUploadUrl201ResponseFile (
 
     @SerialName(value = "status")
     val status: FilesCreateUploadUrl201ResponseFile.Status,
+
+    @Contextual @SerialName(value = "taskId")
+    val taskId: java.util.UUID?,
 
     @Contextual @SerialName(value = "uploaderId")
     val uploaderId: java.util.UUID

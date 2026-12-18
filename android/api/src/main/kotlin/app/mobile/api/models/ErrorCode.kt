@@ -268,6 +268,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "auth.two_factor_setup_not_started")
     AUTH_PERIOD_TWO_FACTOR_SETUP_NOT_STARTED("auth.two_factor_setup_not_started"),
 
+    @SerialName(value = "auth.two_factor_setup_expired")
+    AUTH_PERIOD_TWO_FACTOR_SETUP_EXPIRED("auth.two_factor_setup_expired"),
+
     @SerialName(value = "auth.too_many_two_factor_attempts")
     AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts"),
 
@@ -433,6 +436,15 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "project.member_add_forbidden")
     PROJECT_PERIOD_MEMBER_ADD_FORBIDDEN("project.member_add_forbidden"),
 
+    @SerialName(value = "project.member_remove_forbidden")
+    PROJECT_PERIOD_MEMBER_REMOVE_FORBIDDEN("project.member_remove_forbidden"),
+
+    @SerialName(value = "project.member_not_found")
+    PROJECT_PERIOD_MEMBER_NOT_FOUND("project.member_not_found"),
+
+    @SerialName(value = "project.leave_forbidden")
+    PROJECT_PERIOD_LEAVE_FORBIDDEN("project.leave_forbidden"),
+
     @SerialName(value = "project.already_member")
     PROJECT_PERIOD_ALREADY_MEMBER("project.already_member"),
 
@@ -477,6 +489,12 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "task.move_neighbors_not_adjacent")
     TASK_PERIOD_MOVE_NEIGHBORS_NOT_ADJACENT("task.move_neighbors_not_adjacent"),
+
+    @SerialName(value = "task.attachment_invalid")
+    TASK_PERIOD_ATTACHMENT_INVALID("task.attachment_invalid"),
+
+    @SerialName(value = "task.attachment_not_found")
+    TASK_PERIOD_ATTACHMENT_NOT_FOUND("task.attachment_not_found"),
 
     @SerialName(value = "decision.not_found")
     DECISION_PERIOD_NOT_FOUND("decision.not_found"),

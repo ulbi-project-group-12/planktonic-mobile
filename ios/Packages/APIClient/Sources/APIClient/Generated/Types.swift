@@ -14,6 +14,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/admin/audit`.
     /// - Remark: Generated from `#/paths//api/admin/audit/get(Admin_audit)`.
     func adminAudit(_ input: Operations.AdminAudit.Input) async throws -> Operations.AdminAudit.Output
+    /// Export the filtered journal as CSV
+    ///
+    /// - Remark: HTTP `POST /api/admin/audit/export`.
+    /// - Remark: Generated from `#/paths//api/admin/audit/export/post(Admin_auditExport)`.
+    func adminAuditExport(_ input: Operations.AdminAuditExport.Input) async throws -> Operations.AdminAuditExport.Output
     /// Sign in as a user for support, read-only (returns a one-time handoff ticket)
     ///
     /// - Remark: HTTP `POST /api/admin/impersonations`.
@@ -741,6 +746,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/get(Decision_getById)`.
     func decisionGetById(_ input: Operations.DecisionGetById.Input) async throws -> Operations.DecisionGetById.Output
+    /// Leave a workspace project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/leave`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/leave/post(Project_leave)`.
+    func projectLeave(_ input: Operations.ProjectLeave.Input) async throws -> Operations.ProjectLeave.Output
     /// List project member candidates
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/member-candidates`.
@@ -756,6 +766,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/members`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/post(Project_addMember)`.
     func projectAddMember(_ input: Operations.ProjectAddMember.Input) async throws -> Operations.ProjectAddMember.Output
+    /// Remove a project member
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/members/{userId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/delete(Project_removeMember)`.
+    func projectRemoveMember(_ input: Operations.ProjectRemoveMember.Input) async throws -> Operations.ProjectRemoveMember.Output
     /// Get the standup settings of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
@@ -821,6 +836,16 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/events`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/events/get(Task_listEvents)`.
     func taskListEvents(_ input: Operations.TaskListEvents.Input) async throws -> Operations.TaskListEvents.Output
+    /// Attach an uploaded file to a task
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/post(TaskFiles_attach)`.
+    func taskFilesAttach(_ input: Operations.TaskFilesAttach.Input) async throws -> Operations.TaskFilesAttach.Output
+    /// Detach a file from a task
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/{fileId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/{fileId}/delete(TaskFiles_detach)`.
+    func taskFilesDetach(_ input: Operations.TaskFilesDetach.Input) async throws -> Operations.TaskFilesDetach.Output
     /// List the messages linked to a task that the user may read
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/linked-messages`.
@@ -868,6 +893,19 @@ extension APIProtocol {
         try await adminAudit(Operations.AdminAudit.Input(
             query: query,
             headers: headers
+        ))
+    }
+    /// Export the filtered journal as CSV
+    ///
+    /// - Remark: HTTP `POST /api/admin/audit/export`.
+    /// - Remark: Generated from `#/paths//api/admin/audit/export/post(Admin_auditExport)`.
+    public func adminAuditExport(
+        headers: Operations.AdminAuditExport.Input.Headers = .init(),
+        body: Operations.AdminAuditExport.Input.Body
+    ) async throws -> Operations.AdminAuditExport.Output {
+        try await adminAuditExport(Operations.AdminAuditExport.Input(
+            headers: headers,
+            body: body
         ))
     }
     /// Sign in as a user for support, read-only (returns a one-time handoff ticket)
@@ -2585,6 +2623,19 @@ extension APIProtocol {
             headers: headers
         ))
     }
+    /// Leave a workspace project
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/leave`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/leave/post(Project_leave)`.
+    public func projectLeave(
+        path: Operations.ProjectLeave.Input.Path,
+        headers: Operations.ProjectLeave.Input.Headers = .init()
+    ) async throws -> Operations.ProjectLeave.Output {
+        try await projectLeave(Operations.ProjectLeave.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// List project member candidates
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/member-candidates`.
@@ -2624,6 +2675,19 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Remove a project member
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/members/{userId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/delete(Project_removeMember)`.
+    public func projectRemoveMember(
+        path: Operations.ProjectRemoveMember.Input.Path,
+        headers: Operations.ProjectRemoveMember.Input.Headers = .init()
+    ) async throws -> Operations.ProjectRemoveMember.Output {
+        try await projectRemoveMember(Operations.ProjectRemoveMember.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Get the standup settings of a project
@@ -2808,6 +2872,34 @@ extension APIProtocol {
         try await taskListEvents(Operations.TaskListEvents.Input(
             path: path,
             query: query,
+            headers: headers
+        ))
+    }
+    /// Attach an uploaded file to a task
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/post(TaskFiles_attach)`.
+    public func taskFilesAttach(
+        path: Operations.TaskFilesAttach.Input.Path,
+        headers: Operations.TaskFilesAttach.Input.Headers = .init(),
+        body: Operations.TaskFilesAttach.Input.Body
+    ) async throws -> Operations.TaskFilesAttach.Output {
+        try await taskFilesAttach(Operations.TaskFilesAttach.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Detach a file from a task
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/{fileId}`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/files/{fileId}/delete(TaskFiles_detach)`.
+    public func taskFilesDetach(
+        path: Operations.TaskFilesDetach.Input.Path,
+        headers: Operations.TaskFilesDetach.Input.Headers = .init()
+    ) async throws -> Operations.TaskFilesDetach.Output {
+        try await taskFilesDetach(Operations.TaskFilesDetach.Input(
+            path: path,
             headers: headers
         ))
     }

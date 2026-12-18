@@ -11,6 +11,8 @@ import app.mobile.api.models.AdminAudit200Response
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminAuditExport200Response
+import app.mobile.api.models.AdminAuditExportRequest
 
 interface AuditLogApi {
 
@@ -37,6 +39,8 @@ interface AuditLogApi {
      * @param actor  (optional)
      * @param actorKind  (optional)
      * @param action  (optional)
+     * @param targetType  (optional)
+     * @param targetId  (optional)
      * @param from  (optional)
      * @param to  (optional)
      * @param before  (optional)
@@ -44,6 +48,22 @@ interface AuditLogApi {
      * @return [AdminAudit200Response]
      */
     @GET("api/admin/audit")
-    suspend fun adminAudit(@Query("actor") actor: java.util.UUID? = null, @Query("actorKind") actorKind: ActorKindAdminAudit? = null, @Query("action") action: kotlin.String? = null, @Query("from") from: java.time.OffsetDateTime? = null, @Query("to") to: java.time.OffsetDateTime? = null, @Query("before") before: java.util.UUID? = null, @Query("limit") limit: kotlin.String? = null): AdminAudit200Response
+    suspend fun adminAudit(@Query("actor") actor: java.util.UUID? = null, @Query("actorKind") actorKind: ActorKindAdminAudit? = null, @Query("action") action: kotlin.String? = null, @Query("targetType") targetType: kotlin.String? = null, @Query("targetId") targetId: kotlin.String? = null, @Query("from") from: java.time.OffsetDateTime? = null, @Query("to") to: java.time.OffsetDateTime? = null, @Query("before") before: java.util.UUID? = null, @Query("limit") limit: kotlin.String? = null): AdminAudit200Response
+
+    /**
+     * POST api/admin/audit/export
+     * Export the filtered journal as CSV
+     * 
+     * Responses:
+     *  - 200: The filtered journal as CSV (inside JSON)
+     *  - 400: Invalid filters
+     *  - 401: Authentication required
+     *  - 403: Two-factor authentication is not enabled or Admin Mode is not open
+     *
+     * @param adminAuditExportRequest 
+     * @return [AdminAuditExport200Response]
+     */
+    @POST("api/admin/audit/export")
+    suspend fun adminAuditExport(@Body adminAuditExportRequest: AdminAuditExportRequest): AdminAuditExport200Response
 
 }
