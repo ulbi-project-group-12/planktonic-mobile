@@ -9,3 +9,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class Tokens(val accessToken: String, val refreshToken: String)
+
+/**
+ * The stored pair and the sign-in it came from (UL-775). Rotation keeps [signIn], a new sign-in
+ * raises it, so a late answer can tell its own session from one that replaced it. The number only
+ * orders the sign-ins of one process; it is not persisted.
+ */
+data class StoredSession(val tokens: Tokens, val signIn: Int)

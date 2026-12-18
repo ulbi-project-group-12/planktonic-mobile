@@ -15,8 +15,10 @@ import app.mobile.api.models.AuthRegister201Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthResendEmailVerification202Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
+import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.SecretCipher
 import app.mobile.auth.SecretFile
+import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.TokenStore
 import app.mobile.auth.Tokens
@@ -24,7 +26,6 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
@@ -35,15 +36,15 @@ import java.util.UUID
 fun httpError(code: Int, body: String = "{}"): HttpException =
     HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
 
-class MemoryTokenStore(initial: Tokens? = null) : TokenStore {
-    private val state = MutableStateFlow(initial)
-    override val tokens: StateFlow<Tokens?> = state
-    val saved = mutableListOf<Tokens?>()
-
-    override fun save(tokens: Tokens?) {
-        saved += tokens
-        state.value = tokens
+/** The real store over memory, starting with [initial]. */
+class MemoryTokenStore(initial: Tokens? = null) :
+    TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile()) {
+    init {
+        initial?.let(::save)
     }
+
+    /** What an authenticated request is signed with now. */
+    val current: StoredSession get() = checkNotNull(session.value)
 }
 
 /** Reversible "encryption" that fails on data it did not make, like a lost Keystore key. */
@@ -99,7 +100,7 @@ class FakeRegisterApi(var answer: (AuthRegisterRequest) -> AuthRegister201Respon
     }
 }
 
-class FakeMeApi(var answer: () -> AuthMe200Response) : MeApi {
+class FakeMeApi(var answer: suspend () -> AuthMe200Response) : MeApi {
     override suspend fun authMe() = answer()
 }
 
@@ -117,7 +118,7 @@ class FakeEmailVerificationApi : EmailVerificationApi {
         throw UnsupportedOperationException("not used")
 }
 
-class FakeLogoutApi(var answer: () -> Unit = {}) : LogoutApi {
+class FakeLogoutApi(var answer: suspend () -> Unit = {}) : LogoutApi {
     val sent = mutableListOf<String?>()
 
     override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest): Any {

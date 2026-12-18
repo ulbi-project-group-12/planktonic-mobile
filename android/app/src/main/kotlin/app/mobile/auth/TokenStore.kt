@@ -25,7 +25,17 @@ import javax.inject.Singleton
 interface TokenStore {
     val tokens: StateFlow<Tokens?>
 
+    /** The pair with its sign-in, read together; null when signed out. Never older than [tokens]. */
+    val session: StateFlow<StoredSession?>
+
+    /** Starts a new sign-in with this pair; null signs out. */
     fun save(tokens: Tokens?)
+
+    /**
+     * The outcome of a refresh: replaces the pair within the same sign-in, or removes it with null.
+     * Does nothing and returns false unless [refreshToken] is still the stored one.
+     */
+    fun rotate(refreshToken: String, tokens: Tokens?): Boolean
 }
 
 /** Encrypts and decrypts a small secret; the Keystore in the app, a fake in tests. */
@@ -58,13 +68,29 @@ class EncryptedTokenStore(
     @Inject
     constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context))
 
-    private val state = MutableStateFlow(load())
-    override val tokens: StateFlow<Tokens?> = state.asStateFlow()
+    private var signIn = 0
+    private val sessionState = MutableStateFlow(load()?.let { StoredSession(it, signIn) })
+    override val session: StateFlow<StoredSession?> = sessionState.asStateFlow()
+    private val tokensState = MutableStateFlow(sessionState.value?.tokens)
+    override val tokens: StateFlow<Tokens?> = tokensState.asStateFlow()
 
     @Synchronized
     override fun save(tokens: Tokens?) {
+        store(tokens, signIn + 1)
+    }
+
+    @Synchronized
+    override fun rotate(refreshToken: String, tokens: Tokens?): Boolean {
+        if (sessionState.value?.tokens?.refreshToken != refreshToken) return false
+        store(tokens, signIn)
+        return true
+    }
+
+    private fun store(tokens: Tokens?, signIn: Int) {
         file.write(tokens?.let { cipher.encrypt(json.encodeToString(Tokens.serializer(), it).toByteArray()) })
-        state.value = tokens
+        this.signIn = signIn
+        sessionState.value = tokens?.let { StoredSession(it, signIn) }
+        tokensState.value = tokens
     }
 
     private fun load(): Tokens? {

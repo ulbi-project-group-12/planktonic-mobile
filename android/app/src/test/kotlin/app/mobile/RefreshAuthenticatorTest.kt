@@ -33,6 +33,10 @@ class RefreshAuthenticatorTest {
     @Volatile
     private var validToken = "a2"
 
+    /** Runs when a request has arrived, before it is answered. */
+    @Volatile
+    private var onRequest: () -> Unit = {}
+
     init {
         Thread {
             while (!listener.isClosed) {
@@ -62,6 +66,7 @@ class RefreshAuthenticatorTest {
                     }
                 }
                 sentTokens += token
+                onRequest()
                 val status = if (token == validToken) "200 OK" else "401 Unauthorized"
                 val response = "HTTP/1.1 $status\r\nContent-Type: application/json\r\n" +
                     "Content-Length: 2\r\nConnection: close\r\n\r\n{}"
@@ -133,5 +138,18 @@ class RefreshAuthenticatorTest {
 
         assertEquals(401, get(client(store, api)))
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
+    }
+
+    @Test
+    fun aRequestOfAnEarlierSignInIsNeverRepeatedWithTheNewToken() {
+        validToken = "b1"
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val api = FakeRefreshApi { error("must not refresh") }
+        // The user signs in to another account while the request is out.
+        onRequest = { store.save(Tokens("b1", "s1")) }
+
+        assertEquals(401, get(client(store, api)))
+        assertEquals(listOf<String?>("a1"), sentTokens.toList())
+        assertEquals(Tokens("b1", "s1"), store.tokens.value)
     }
 }
