@@ -181,7 +181,8 @@ struct LinkedAccountsView: View {
             guard let decision = await accounts.startLinkWhenUnlinked() else { return }
             switch decision {
             case .confirmReplacement:
-                confirmingReplace = true
+                // Never ask on a screen the user has already left.
+                if screenVisible { confirmingReplace = true }
             case .open(let authorization):
                 await authenticateGitHub(authorization)
             }
