@@ -1,9 +1,12 @@
 package app.mobile.push
 
 import app.mobile.auth.TokenStore
+import app.mobile.chats.ConversationRepository
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /** FCM's entry point (UL-520): new tokens go to the server, pushes received in front are shown. */
@@ -15,6 +18,9 @@ class PushService : FirebaseMessagingService() {
     @Inject
     lateinit var tokens: TokenStore
 
+    @Inject
+    lateinit var conversations: ConversationRepository
+
     override fun onNewToken(token: String) {
         registrar.onNewToken(token)
     }
@@ -23,6 +29,16 @@ class PushService : FirebaseMessagingService() {
         // Signed out (a sign-out the server did not hear of yet): another account's message is not shown.
         if (tokens.tokens.value == null) return
         val notification = message.notification ?: return
-        MessageNotifications.show(this, notification.title, notification.body, message.data)
+        // Launchers sum Notification.number over the active notifications. Ours are one per
+        // conversation, so this one carries that conversation's count, never the app total twice.
+        val channelId = PushExtras.target(message.data::get)?.channelId
+        val unread = channelId?.let { id ->
+            runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } }
+        }
+        MessageNotifications.show(this, notification.title, notification.body, message.data, unread)
+    }
+
+    private companion object {
+        const val BADGE_QUERY_TIMEOUT_MS = 1_000L
     }
 }

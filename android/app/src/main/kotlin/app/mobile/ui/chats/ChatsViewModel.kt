@@ -204,6 +204,7 @@ class ChatsViewModel @Inject constructor(
             isPrivate = conversation.isPrivate,
             active = conversation.active,
             unread = conversation.unreadCount,
+            mentions = conversation.mentionCount,
         )
     }
 }
