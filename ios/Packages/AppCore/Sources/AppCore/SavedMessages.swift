@@ -32,6 +32,10 @@ public final class ChannelSavedMessages {
     /// The last write per message. A Remove tapped while its Save is still out must reach the
     /// server after it, or the message would stay saved against the user's last choice.
     @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
+    /// Set when the session or workspace that owns this store ends (sign-out, another workspace).
+    /// The client is shared and signs each request with the tokens current when it goes out, so a
+    /// write still queued then would carry this user's choice into the next account: it is dropped.
+    @ObservationIgnored public private(set) var retired = false
 
     public init(client: Client, channelID: String) {
         self.client = client
@@ -79,6 +83,8 @@ public final class ChannelSavedMessages {
         let write = Task<Void, any Error> {
             // The earlier request's outcome is its own caller's business: this one runs either way.
             _ = await previous?.result
+            // Checked on the main actor right before the request goes out, after the queue.
+            guard !self.retired else { throw CancellationError() }
             if saved {
                 _ = try await client.savedMessageSave(path: .init(channelId: channelID, messageId: messageID)).noContent
             } else {
@@ -102,6 +108,11 @@ public final class ChannelSavedMessages {
         showConfirmedAndChoices()
         if pendingWrites == 0 { await load() }
         if case .failure(let error) = outcome { throw error }
+    }
+
+    /// Ends the store with its session or workspace: writes not sent yet are never sent.
+    public func retire() {
+        retired = true
     }
 
     /// The server dropped the message from the saved list (removed from the "Saved" screen, or

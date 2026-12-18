@@ -119,6 +119,7 @@ public final class ChannelDirectory {
             // Never show one workspace's channels under another's name.
             projects = []
             conversations = []
+            retireFeeds()
             feeds = [:]
             conversationNames = [:]
             conversationMembers = [:]
@@ -363,6 +364,7 @@ public final class ChannelDirectory {
     /// Signed out, or no workspace: nothing to list.
     public func reset() {
         generation += 1
+        retireFeeds()
         feeds = [:]
         conversationNames = [:]
         conversationMembers = [:]
@@ -375,7 +377,13 @@ public final class ChannelDirectory {
         loadFailure = nil
     }
 
-    private nonisolated static func isCancellation(_ error: any Error) -> Bool {
+    /// Feeds about to be dropped stop their queued saved-message writes: after a sign-out the
+    /// shared client would sign them as whoever signs in next (UL-605).
+    private func retireFeeds() {
+        for feed in feeds.values { feed.saved.retire() }
+    }
+
+        private nonisolated static func isCancellation(_ error: any Error) -> Bool {
         if error is CancellationError { return true }
         if let error = error as? ClientError { return isCancellation(error.underlyingError) }
         return (error as? URLError)?.code == .cancelled

@@ -189,7 +189,33 @@ struct ChannelSavedMessagesTests {
         #expect(saved.ids == [])
     }
 
-    @Test func applyRemovedDropsTheMarkOfALoadedSet() async {
+    @Test func aWriteStillQueuedWhenTheStoreRetiresIsNeverSent() async {
+        // Sign-out while a save is out and a removal waits behind it: the removal must not go out
+        // later, when the shared client may already sign requests as another account.
+        let backend = SavedBackend()
+        let transport = savedServer(backend)
+        let saved = ChannelSavedMessages(client: testClient(transport), channelID: savedChannel)
+        await saved.load()
+        await backend.holdPut()
+
+        let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
+        while !(await backend.isHolding) { await Task.yield() }
+        let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
+        for _ in 0..<20 { await Task.yield() }
+        saved.retire()
+        await backend.release()
+
+        _ = await save.result
+        await #expect(throws: (any Error).self) { try await remove.value }
+        #expect(await backend.order == ["PUT 7"])
+        #expect(await transport.count("DELETE", savePath(7)) == 0)
+
+        // A retired store sends nothing at all.
+        await #expect(throws: (any Error).self) { try await saved.setSaved(true, messageID: savedMessageID(8)) }
+        #expect(await transport.count("PUT", savePath(8)) == 0)
+    }
+
+        @Test func applyRemovedDropsTheMarkOfALoadedSet() async {
         let backend = SavedBackend([3, 5])
         let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
         // Nothing loaded: only that message is known, the refetch brings the server's set.
