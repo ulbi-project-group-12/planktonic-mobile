@@ -143,6 +143,13 @@ struct LinkedAccountsView: View {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel("Linking GitHub account")
+                if let pending = accounts.pendingLink {
+                    // The way out that does not depend on the sheet: a window closed with GitHub
+                    // open may never report back, and the flow would lock every other window.
+                    Button("Cancel") { accounts.cancelLink(pending) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             } else if account == nil {
                 Button("Link account") { openGitHubWhenUnlinked() }
                     .buttonStyle(.bordered)
@@ -178,7 +185,13 @@ struct LinkedAccountsView: View {
         openingGitHub = true
         Task {
             defer { openingGitHub = false }
-            guard let decision = await accounts.startLinkWhenUnlinked() else { return }
+            guard let decision = await accounts.startLinkWhenUnlinked() else {
+                // A failed start is announced with `actionFailure`; a failed reload is not.
+                if screenVisible, accounts.actionFailure == nil, accounts.loadFailure != nil {
+                    AccessibilityNotification.Announcement(String(localized: "Couldn’t load linked accounts")).post()
+                }
+                return
+            }
             switch decision {
             case .confirmReplacement:
                 // Never ask on a screen the user has already left.

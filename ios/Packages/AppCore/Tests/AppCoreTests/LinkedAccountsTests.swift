@@ -612,6 +612,25 @@ struct LinkedAccountsTests {
         #expect(await transport.count("POST", startLinkPath) == 0)
     }
 
+    @Test func linkFromTheNotLinkedRowStopsWhenANewerLoadReplacesItsReload() async throws {
+        let backend = LinkedAccountsBackend(account: nil)
+        let (store, transport) = linkedAccountsStore(backend)
+        await store.load()
+        await backend.holdList()
+        let starting = Task { await store.startLinkWhenUnlinked() }
+        while await !backend.isHoldingList {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(await store.load())
+        await backend.releaseList()
+
+        #expect(await starting.value == nil)
+        #expect(store.writeInFlight == false)
+        #expect(store.actionFailure == nil)
+        #expect(await transport.count("POST", startLinkPath) == 0)
+    }
+
     @Test func retireWhileAStartIsInFlightLeavesNothingAndSendsNothingMore() async throws {
         let backend = LinkedAccountsBackend(account: .octocat)
         await backend.holdStart()
