@@ -9,6 +9,7 @@ import app.mobile.di.ApplicationScope
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -30,7 +31,7 @@ class RealtimeSync @Inject constructor(
     private val messages: MessageRepository,
     private val conversations: ConversationRepository,
     private val workspaces: WorkspaceRepository,
-    @ApplicationScope scope: CoroutineScope,
+    @ApplicationScope private val scope: CoroutineScope,
 ) : RealtimeHandler, SignOutHook {
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String)
 
@@ -42,6 +43,12 @@ class RealtimeSync @Inject constructor(
     private var currentUserId: String? = null
 
     init {
+        // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
+        scope.launch {
+            workspaces.current.collectLatest { workspace ->
+                if (workspace != null) conversations.observe(workspace.slug).collect { flushPendingMessages() }
+            }
+        }
         scope.launch {
             messages.observeCurrentUserId().collect { userId ->
                 currentUserId = userId
@@ -129,16 +136,30 @@ class RealtimeSync @Inject constructor(
             // The collector may not have delivered the already cached profile yet; ask Room too.
             val userId = currentUserId ?: messages.observeCurrentUserId().first()?.also { currentUserId = it }
             if (userId == null) {
-                if (pendingMessages.size < PENDING_MESSAGE_LIMIT) pendingMessages += PendingMessage(channelId, seq, authorId)
+                if (pendingMessages.size < PENDING_MESSAGE_LIMIT) {
+                    pendingMessages += PendingMessage(channelId, seq, authorId)
+                }
                 return@withLock
             }
             flushPendingLocked(userId)
-            conversations.applyMessage(channelId, seq, own = authorId.equals(userId, ignoreCase = true))
+            if (conversations.observeUnread(channelId).first() == null) {
+                // The list answer that introduces this channel may still be on the wire.
+                if (pendingMessages.size < PENDING_MESSAGE_LIMIT) {
+                    pendingMessages += PendingMessage(channelId, seq, authorId)
+                }
+            } else {
+                conversations.applyMessage(channelId, seq, own = authorId.equals(userId, ignoreCase = true))
+            }
         }
     }
 
     private suspend fun flushPendingMessages() {
-        pendingLock.withLock { currentUserId?.let { flushPendingLocked(it) } }
+        pendingLock.withLock {
+            if (pendingMessages.isNotEmpty()) {
+                val userId = currentUserId ?: messages.observeCurrentUserId().first()?.also { currentUserId = it }
+                userId?.let { flushPendingLocked(it) }
+            }
+        }
     }
 
     private suspend fun flushPendingLocked(userId: String) {
