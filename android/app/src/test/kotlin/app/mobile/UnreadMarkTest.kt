@@ -140,13 +140,21 @@ class UnreadMarkTest {
         runCurrent()
 
         viewModel.noteVisibleSeqs(emptySet())
-        advanceTimeBy(5_000)
         runCurrent()
-        assertEquals(emptyList<String>(), marks())
-
         viewModel.noteVisibleSeqs(setOf(11L))
         runCurrent()
-        advanceTimeBy(1_000)
+
+        // Without the cancellation the first pause would post here, half a second early.
+        advanceTimeBy(499)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(499)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(1)
         runCurrent()
         assertEquals(listOf("11"), marks())
     }

@@ -63,6 +63,9 @@ fun member(name: String) =
 class FakeConversationDao : ConversationDao() {
     val rows = MutableStateFlow<List<ConversationEntity>>(emptyList())
 
+    /** Test hook at the start of a read-state write, inside the real caller's account lock. */
+    var beforeApplyRead: suspend () -> Unit = {}
+
     /** Workspaces still joined; null: every workspace is (no pruning). */
     var joined: Set<String>? = null
 
@@ -93,6 +96,11 @@ class FakeConversationDao : ConversationDao() {
 
     override suspend fun deleteIds(ids: List<String>) {
         rows.value = rows.value.filterNot { it.id in ids }
+    }
+
+    override suspend fun applyRead(channelId: String, lastReadSeq: Long, serverUnread: Int?, serverMentions: Int?) {
+        beforeApplyRead()
+        super.applyRead(channelId, lastReadSeq, serverUnread, serverMentions)
     }
 
     override suspend fun insert(conversations: List<ConversationEntity>) {
