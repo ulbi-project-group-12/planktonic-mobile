@@ -89,7 +89,8 @@ class UnreadMarkTest {
 
         viewModel.noteVisibleSeqs(setOf(11L))
         runCurrent()
-        advanceTimeBy(5_000)
+        // Half a second: a pause already running here would end too early below.
+        advanceTimeBy(500)
         runCurrent()
         assertEquals(emptyList<String>(), marks())
 
