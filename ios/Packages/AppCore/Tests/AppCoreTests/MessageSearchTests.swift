@@ -51,6 +51,9 @@ private actor SearchTransport: ClientTransport {
 
     init(_ handler: @escaping Handler) { self.handler = handler }
 
+    /// The answer alone, for a stand-in that wraps this one.
+    func answer(_ path: String) async -> (Int, String) { await handler(path) }
+
     func count(prefix: String) -> Int {
         sent.filter { $0.hasPrefix(prefix) }.count
     }
@@ -184,6 +187,19 @@ struct MessageSearchValueTests {
             text: "plain **text**", fragments: [])
         #expect(String(whole.highlighted.characters) == "plain **text**")
         #expect(whole.highlighted.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) != true })
+    }
+
+    @Test func matchedWordsAreListedOnceInOrder() {
+        let hit = SearchHit(
+            id: searchMessageID(1), seq: 1, channelID: searchChannel, kind: .publicChannel,
+            channelName: "general", authorID: searchAuthor, authorName: "Ada",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000), editedAt: nil, text: "",
+            fragments: [
+                SearchFragment(text: "Deploy", match: true), SearchFragment(text: " the ", match: false),
+                SearchFragment(text: "plan", match: true), SearchFragment(text: ", ", match: false),
+                SearchFragment(text: "deploy", match: true),
+            ])
+        #expect(hit.matchedWords == ["Deploy", "plan"])
     }
 
     @Test func normalizationRemovesNULsTrimsAndCutsAtTwoHundredUTF16Units() {
@@ -623,6 +639,53 @@ struct MessageSearchDirectoryTests {
 
         directory.forget(channels: [searchChannel.uppercased()])
         #expect(search.hits == [])
+    }
+
+    @Test func aRemovedChannelLeavesTheFilterAndTheSearchRunsAgainWithoutIt() async throws {
+        let transport = directoryServer { path in
+            (200, pageJSON(queryValues("channelIds", in: path).isEmpty ? [hitJSON(2, channel: archivedChannel)] : [hitJSON(1)]))
+        }
+        let directory = makeDirectory(transport)
+        await directory.load(workspace: "team")
+        let search = try #require(directory.search)
+        search.applyFilters(SearchFilters(projectID: searchProject, channelID: searchChannel))
+        search.text = "deploy"
+        _ = await search.submit()?.value
+        #expect(search.hits?.map(\.id) == [searchMessageID(1)])
+
+        directory.forget(channels: [searchChannel.uppercased()])
+        #expect(directory.filterChannels[searchProject]?.map(\.id) == [archivedChannel])
+        #expect(search.filters == SearchFilters(projectID: searchProject))
+        #expect(search.loading)
+        await search.settle()
+        #expect(search.hits?.map(\.id) == [searchMessageID(2)])
+        let last = try #require(await transport.sent.last)
+        #expect(queryValues("projectId", in: last) == [searchProject])
+        #expect(queryValues("channelIds", in: last).isEmpty)
+    }
+
+    @Test func aReloadWithoutTheProjectDropsItsHitsAndItsFilter() async throws {
+        let lost = Flag()
+        let full = directoryServer { _ in (200, pageJSON([hitJSON(1)])) }
+        let transport = SearchTransport { path in
+            if path.hasSuffix("/projects"), await lost.raised > 0 { return (200, "[]") }
+            return await full.answer(path)
+        }
+        let directory = makeDirectory(transport)
+        await directory.load(workspace: "team")
+        let search = try #require(directory.search)
+        search.text = "deploy"
+        _ = await search.submit()?.value
+        #expect(search.hits?.count == 1)
+
+        // The removal event was missed; the reload after a reconnect is what tells.
+        await lost.raise()
+        await directory.load(workspace: "team")
+        #expect(search.hits == [])
+
+        var filters = SearchFilters(projectID: searchProject, channelID: searchChannel, authorID: searchAuthor)
+        filters.keep(within: directory.filterChannels)
+        #expect(filters == SearchFilters(authorID: searchAuthor))
     }
 
     @Test func theFilterOffersAnArchivedChannelThatStaysOutOfProjects() async throws {

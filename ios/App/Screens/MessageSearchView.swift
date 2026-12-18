@@ -165,6 +165,9 @@ private struct MessageSearchContent: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Message by \(hit.authorName) in \(channel), \(date)\(editedMark): \(String(text.characters))")
+        .accessibilityValue(
+            hit.matchedWords.isEmpty
+                ? "" : String(localized: "Matches: \(hit.matchedWords.formatted(.list(type: .and, width: .narrow)))"))
         .accessibilityHint("Opens the message in the channel")
     }
 
@@ -290,6 +293,10 @@ private struct SearchFiltersSheet: View {
             }
             .task {
                 _ = search.loadMembers()
+            }
+            // A project or channel lost while the sheet is open must not come back with Done.
+            .onChange(of: directory.filterChannels) { _, available in
+                draft.keep(within: available)
             }
         }
         .presentationDetents([.medium, .large])

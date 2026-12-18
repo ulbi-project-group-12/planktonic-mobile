@@ -32,6 +32,17 @@ public struct SearchFilters: Equatable, Sendable {
         projectID == nil && channelID == nil && authorID == nil && from == nil && to == nil
     }
 
+    /// Drops a project or channel that is no longer offered: the user lost it, and its id would
+    /// only make every search come back empty. [available] is the directory's `filterChannels`.
+    public mutating func keep(within available: [String: [ChannelSummary]]) {
+        guard let projectID else { return }
+        guard let channels = available[projectID] else {
+            self.projectID = nil
+            return
+        }
+        if let channelID, !channels.contains(where: { $0.id == channelID }) { self.channelID = nil }
+    }
+
     /// The half-open API interval of the chosen days: `from` at the start of its day, `to` at the
     /// start of the next one, in [calendar]. Calendar arithmetic, never 86,400 seconds, because a
     /// daylight-saving day need not be 24 hours long. A backwards range means the same days.
@@ -113,6 +124,12 @@ public struct SearchHit: Equatable, Identifiable, Sendable {
     /// What the row shows; a hit whose server answer carried no fragments falls back to its text.
     public var shownFragments: [SearchFragment] {
         fragments.isEmpty ? [SearchFragment(text: text, match: false)] : fragments
+    }
+
+    /// The matched words, each once, in the order shown: VoiceOver cannot see the highlight.
+    public var matchedWords: [String] {
+        var seen: Set<String> = []
+        return shownFragments.filter { $0.match && seen.insert($0.text.lowercased()).inserted }.map(\.text)
     }
 
     /// The fragments as one attributed string. Matched runs are strongly emphasized here; the
@@ -267,6 +284,15 @@ public final class MessageSearch {
         hits?.removeAll { dropped.contains($0.channelID.lowercased()) }
     }
 
+    /// The projects and channels on offer changed. A filter that lost its project or channel goes,
+    /// and a search it narrowed runs again: neither its hits nor its cursor fit the wider one.
+    @discardableResult
+    public func keepFilters(within available: [String: [ChannelSummary]]) -> Task<Void, Never>? {
+        var next = filters
+        next.keep(within: available)
+        return applyFilters(next)
+    }
+
     /// Ends the search with its session or workspace: cancel everything, clear it, and never
     /// send another request or apply another answer (the shared client would sign as whoever
     /// uses it next).
@@ -291,6 +317,9 @@ public final class MessageSearch {
         membersFailed = false
         forgottenChannels = []
     }
+
+    /// Waits for the first page on its way, whoever started it; tests use it.
+    func settle() async { await searchTask?.value }
 
     private func beginSearch() -> Task<Void, Never> {
         generation += 1

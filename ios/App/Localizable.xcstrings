@@ -2214,6 +2214,16 @@
         }
       }
     },
+    "Matches: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Совпадения: %@"
+          }
+        }
+      }
+    },
     "No exact matches for “%@”. Showing similar messages.": {
       "localizations": {
         "ru": {

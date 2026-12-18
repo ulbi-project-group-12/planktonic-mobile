@@ -220,7 +220,6 @@ public final class ChannelDirectory {
             conversationNames = names
             conversationMembers = members
             archivedChannels = archived
-            filterChannels = channelsForFilter
             // An open conversation feed keeps its draft; only who it can name changes.
             for (id, feed) in feeds {
                 if let roster = members[id] { feed.updateConversationRoster(roster, names: names[id] ?? [:]) }
@@ -230,8 +229,14 @@ public final class ChannelDirectory {
             var merged: [String: ChannelUnread] = [:]
             for (id, state) in unread { merged[id] = Self.mergedUnread(loaded: state, current: unreadStates[id]) }
             unreadStates = merged
+            // A channel that was listed and no longer is was lost while its event was missed.
+            let listedBefore = filterChannels.values.joined().map(\.id) + conversations.map(\.id)
+            let listedNow = Set(channelsForFilter.values.joined().map(\.id) + loadedConversations.map(\.id))
+            filterChannels = channelsForFilter
             projects = loadedProjects
             conversations = loadedConversations
+            search?.forget(channels: listedBefore.filter { !listedNow.contains($0) })
+            search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
             for (id, state) in merged { updateListUnread(channelID: id, count: state.unreadCount, mentions: state.mentionCount) }
@@ -371,7 +376,10 @@ public final class ChannelDirectory {
 
     /// Channels the user can no longer read (`channel:removed`): their feeds go.
     public func forget(channels: [String]) {
+        let lost = Set(channels.map { $0.lowercased() })
+        filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
+        search?.keepFilters(within: filterChannels)
         for channelID in channels {
             let id = channelID.lowercased()
             // A dropped feed is out of reach of a later sign-out: its queued writes stop now.
