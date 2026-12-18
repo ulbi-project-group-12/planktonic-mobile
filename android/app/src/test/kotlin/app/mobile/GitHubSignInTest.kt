@@ -9,8 +9,8 @@ import app.mobile.api.models.AuthCompleteGithubNativeRequest
 import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthStartGithubLink200Response
-import app.mobile.api.models.AuthStartGithubNative200Response
-import app.mobile.api.models.AuthStartGithubNativeRequest
+import app.mobile.api.models.AuthStartGithubNativeLink200Response
+import app.mobile.api.models.AuthStartGithubNativeLinkRequest
 import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
@@ -49,14 +49,16 @@ private const val REDIRECT = "$SCHEME:/oauth/github"
 private val STATE = "s".repeat(43)
 
 class FakeGitHubNativeApi : GithubApi {
-    val starts = mutableListOf<AuthStartGithubNativeRequest>()
+    val starts = mutableListOf<AuthStartGithubNativeLinkRequest>()
     val completes = mutableListOf<AuthCompleteGithubNativeRequest>()
-    var startAnswer: () -> AuthStartGithubNative200Response =
+    var startAnswer: () -> AuthStartGithubNativeLink200Response =
         { startResponse("https://github.com/login/oauth/authorize?state=$STATE", STATE, REDIRECT) }
     var completeAnswer: () -> AuthCompleteGithubNative200Response = { AuthCompleteGithubNative200Response(accessToken = "a-gh", refreshToken = "r-gh") }
 
-    override suspend fun authStartGithubNative(authStartGithubNativeRequest: AuthStartGithubNativeRequest): AuthStartGithubNative200Response {
-        starts += authStartGithubNativeRequest
+    override suspend fun authStartGithubNative(
+        authStartGithubNativeLinkRequest: AuthStartGithubNativeLinkRequest,
+    ): AuthStartGithubNativeLink200Response {
+        starts += authStartGithubNativeLinkRequest
         return startAnswer()
     }
 
@@ -77,10 +79,18 @@ class FakeGitHubNativeApi : GithubApi {
     override suspend fun authStartGithub(): Unit = unused()
 
     override suspend fun authStartGithubLink(): AuthStartGithubLink200Response = unused()
+
+    override suspend fun authStartGithubNativeLink(
+        authStartGithubNativeLinkRequest: AuthStartGithubNativeLinkRequest,
+    ): AuthStartGithubNativeLink200Response = unused()
+
+    override suspend fun authCompleteGithubNativeLink(
+        authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest,
+    ): AuthCompleteGithubLink200Response = unused()
 }
 
 fun startResponse(authorizeUrl: String, state: String, redirectUri: String) =
-    AuthStartGithubNative200Response(authorizeUrl = URI(authorizeUrl), redirectUri = redirectUri, state = state)
+    AuthStartGithubNativeLink200Response(authorizeUrl = URI(authorizeUrl), redirectUri = redirectUri, state = state)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GitHubSignInTest {
@@ -120,7 +130,7 @@ class GitHubSignInTest {
 
         assertEquals(GitHubStart.Open("https://github.com/login/oauth/authorize?state=$STATE"), start)
         val request = api.starts.single()
-        assertEquals(AuthStartGithubNativeRequest.CodeChallengeMethod.S256, request.codeChallengeMethod)
+        assertEquals(AuthStartGithubNativeLinkRequest.CodeChallengeMethod.S256, request.codeChallengeMethod)
         val flow = pending.load()!!
         assertEquals(Pkce.challenge(flow.verifier), request.codeChallenge)
         assertEquals(STATE, flow.state)
