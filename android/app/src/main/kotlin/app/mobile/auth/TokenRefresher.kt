@@ -14,8 +14,8 @@ import javax.inject.Singleton
  * call [refresh] with the session that signed them; the first takes the lock and refreshes, the
  * others wait, see that the stored token already changed and reuse it instead of sending the (now
  * rotated) refresh token again, which would end the session. They share a failure too: the server may
- * have rotated the token although its answer was lost, and forgives only one repeat. A late answer of an earlier sign-in
- * neither gets the new session's token nor changes what is stored.
+ * have rotated the token although its answer was lost, and forgives only one repeat. A late answer of
+ * an earlier sign-in neither gets the new session's token nor changes what is stored.
  */
 @Singleton
 class TokenRefresher @Inject constructor(
