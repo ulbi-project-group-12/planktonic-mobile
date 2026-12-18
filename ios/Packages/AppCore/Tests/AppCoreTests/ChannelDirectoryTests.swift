@@ -280,4 +280,25 @@ struct ChannelDirectoryRaceTests {
         #expect(directory.unread(for: channelID) == nil)
     }
 
+    @Test func droppedFeedsStopTheirQueuedSavedMessageWrites() async {
+        // A forgotten channel, another workspace and a sign-out each drop feeds; a write still
+        // queued in one must never go out later under whoever is signed in then (UL-605).
+        let first = "0190f5c4-0000-7000-8000-0000000000c1"
+        let second = "0190f5c4-0000-7000-8000-0000000000c2"
+        let third = "0190f5c4-0000-7000-8000-0000000000c3"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        let forgotten = directory.feed(for: first, authorID: "u1")
+        let kept = directory.feed(for: second, authorID: "u1")
+        directory.forget(channels: [first])
+        #expect(forgotten?.saved.retired == true)
+        #expect(kept?.saved.retired == false)
+
+        await directory.load(workspace: "other")
+        #expect(kept?.saved.retired == true)
+
+        let signedOut = directory.feed(for: third, authorID: "u1")
+        directory.reset()
+        #expect(signedOut?.saved.retired == true)
+    }
 }

@@ -355,6 +355,8 @@ public final class ChannelDirectory {
     public func forget(channels: [String]) {
         for channelID in channels {
             let id = channelID.lowercased()
+            // A dropped feed is out of reach of a later sign-out: its queued writes stop now.
+            feeds[id]?.saved.retire()
             feeds[id] = nil
             unreadStates[id] = nil
             archivedChannels.remove(id)

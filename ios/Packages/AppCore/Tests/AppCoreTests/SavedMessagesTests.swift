@@ -159,7 +159,8 @@ struct ChannelSavedMessagesTests {
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
-        for _ in 0..<20 { await Task.yield() }
+        // The queued write has reached its wait for the earlier one.
+        while saved.queuedWrites == 0 { await Task.yield() }
         await backend.release()
         _ = await save.result
         _ = await remove.result
@@ -178,7 +179,8 @@ struct ChannelSavedMessagesTests {
         #expect(saved.isSaved(savedMessageID(7)))
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The removal flips the mark at once but waits for the save on the wire.
-        for _ in 0..<20 { await Task.yield() }
+        // The queued write has reached its wait for the earlier one.
+        while saved.queuedWrites == 0 { await Task.yield() }
         #expect(!saved.isSaved(savedMessageID(7)))
         #expect(await backend.order.isEmpty)
 
@@ -201,7 +203,8 @@ struct ChannelSavedMessagesTests {
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
-        for _ in 0..<20 { await Task.yield() }
+        // The queued write has reached its wait for the earlier one.
+        while saved.queuedWrites == 0 { await Task.yield() }
         saved.retire()
         await backend.release()
 

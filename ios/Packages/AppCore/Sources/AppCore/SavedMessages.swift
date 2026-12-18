@@ -36,6 +36,8 @@ public final class ChannelSavedMessages {
     /// The client is shared and signs each request with the tokens current when it goes out, so a
     /// write still queued then would carry this user's choice into the next account: it is dropped.
     @ObservationIgnored public private(set) var retired = false
+    /// Writes waiting for an earlier write of the same message; tests wait on it.
+    @ObservationIgnored private(set) var queuedWrites = 0
 
     public init(client: Client, channelID: String) {
         self.client = client
@@ -82,7 +84,11 @@ public final class ChannelSavedMessages {
         let channelID = channelID
         let write = Task<Void, any Error> {
             // The earlier request's outcome is its own caller's business: this one runs either way.
-            _ = await previous?.result
+            if let previous {
+                self.queuedWrites += 1
+                _ = await previous.result
+                self.queuedWrites -= 1
+            }
             // Checked on the main actor right before the request goes out, after the queue.
             guard !self.retired else { throw CancellationError() }
             if saved {
@@ -90,16 +96,12 @@ public final class ChannelSavedMessages {
             } else {
                 _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
             }
+            // Confirmed inside the queue, in the order the server applied the writes: the callers
+            // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
+            self.confirm(saved, messageID: messageID)
         }
         lastWrite[messageID] = write
         let outcome = await write.result
-        if case .success = outcome {
-            if let current = confirmed {
-                confirmed = Self.with(current, messageID: messageID, saved: saved)
-            } else {
-                known[messageID] = saved
-            }
-        }
         if lastWrite[messageID] == write {
             lastWrite[messageID] = nil
             choices[messageID] = nil
@@ -108,6 +110,14 @@ public final class ChannelSavedMessages {
         showConfirmedAndChoices()
         if pendingWrites == 0 { await load() }
         if case .failure(let error) = outcome { throw error }
+    }
+
+    private func confirm(_ saved: Bool, messageID: String) {
+        if let current = confirmed {
+            confirmed = Self.with(current, messageID: messageID, saved: saved)
+        } else {
+            known[messageID] = saved
+        }
     }
 
     /// Ends the store with its session or workspace: writes not sent yet are never sent.
