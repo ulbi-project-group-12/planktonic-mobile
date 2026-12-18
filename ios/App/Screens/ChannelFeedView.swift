@@ -159,6 +159,11 @@ private struct FeedContent: View {
             settled = true
         }
         .onChange(of: feed.jumpToken) { _, _ in
+            // The jump is the new baseline even when its window ends at the same newest seq, so
+            // the next live arrival still counts.
+            seenJumpToken = feed.jumpToken
+            newestSeenSeq = feed.timeline.last?.seq
+            unseenBelow = 0
             scrollToJump(using: proxy)
         }
         // A saved message of this channel chosen while it is already open (the iPad columns).
