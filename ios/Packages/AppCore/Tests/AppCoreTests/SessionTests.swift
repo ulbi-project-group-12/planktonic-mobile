@@ -61,6 +61,25 @@ actor Flag {
     func raise() { raised += 1 }
 }
 
+/// Holds one server answer until the test has put another session in its place.
+private actor ProfileAnswerGate {
+    private var held: CheckedContinuation<Void, Never>?
+    var isHolding: Bool { held != nil }
+
+    func wait() async {
+        await withCheckedContinuation { held = $0 }
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+}
+
+private func profileBody(idSuffix: String, email: String, name: String) -> String {
+    #"{"id":"00000000-0000-4000-8000-\#(idSuffix)","email":"\#(email)","name":"\#(name)","emailVerified":false,"locale":"en","tz":"UTC"}"#
+}
+
 let configuration = AppConfiguration(
     environment: .dev,
     apiBaseURL: URL(string: "http://localhost:3001")!,
@@ -346,6 +365,76 @@ struct SessionStoreTests {
         ProfileLanguage.apply(.ru, defaults: defaults)
 
         #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
+    }
+
+    @Test func deviceSessionsFollowTheSignedInAccountAndRetireOnSignOut() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                return authorization == "Bearer a2"
+                    ? (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+                    : (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        await store.refreshProfile()
+        let first = try #require(store.deviceSessions)
+        #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
+
+        await store.signOut()
+
+        #expect(first.retired)
+        #expect(store.deviceSessions == nil)
+
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+
+        let second = try #require(store.deviceSessions)
+        #expect(second.accountID == "00000000-0000-4000-8000-\(secondID)")
+        #expect(second !== first)
+        #expect(!second.retired)
+    }
+
+    @Test func aProfileAnswerFromAReplacedSessionIsDropped() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let gate = ProfileAnswerGate()
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                if authorization == "Bearer a1" {
+                    await gate.wait()
+                    return (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+                }
+                return (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        let stale = Task { await store.refreshProfile() }
+        while !(await gate.isHolding) { await Task.yield() }
+        await store.signOut()
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+        #expect(store.user?.id == "00000000-0000-4000-8000-\(secondID)")
+        #expect(store.deviceSessions?.accountID == "00000000-0000-4000-8000-\(secondID)")
+
+        await gate.release()
+        await stale.value
+
+        #expect(store.user?.id == "00000000-0000-4000-8000-\(secondID)")
+        #expect(store.deviceSessions?.accountID == "00000000-0000-4000-8000-\(secondID)")
     }
 
     @Test func signOutRevokesTheSessionAndForgetsThePair() async {

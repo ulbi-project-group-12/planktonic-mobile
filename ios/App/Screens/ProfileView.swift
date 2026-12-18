@@ -28,6 +28,16 @@ struct ProfileView: View {
                             ConfirmEmailCard(session: session, email: user.email)
                         }
                     }
+                    if let devices = session.deviceSessions {
+                        NavigationLink {
+                            DevicesView(devices: devices)
+                        } label: {
+                            Label("Devices", systemImage: "iphone")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Shows where your account is signed in")
+                    }
                     Button(role: .destructive) {
                         Task {
                             signingOut = true
