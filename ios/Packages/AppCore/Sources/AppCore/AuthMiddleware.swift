@@ -12,7 +12,7 @@ actor TokenRefresher {
     private let tokens: any TokenStore
     private let refresh: Refresh
     private let onSessionEnded: @Sendable () async -> Void
-    private var inFlight: Task<SessionTokens?, Never>?
+    private var inFlight: (signIn: Int, task: Task<SessionTokens?, Never>)?
 
     init(
         tokens: any TokenStore, refresh: @escaping Refresh,
@@ -23,22 +23,25 @@ actor TokenRefresher {
         self.onSessionEnded = onSessionEnded
     }
 
-    /// The access token to retry a request with, after it got a 401 with [usedAccessToken]; nil when
-    /// there is none (signed out, the refresh failed).
-    func accessToken(after usedAccessToken: String) async -> String? {
-        guard let current = tokens.tokens else { return nil }
+    /// The access token to retry a request with, after it got a 401 signed by [used]; nil when there
+    /// is none (signed out, signed in again, the refresh failed).
+    func accessToken(after used: StoredSession) async -> String? {
+        // Another sign-in may be another account: a request of the old one must never be repeated
+        // with the new token, or it would act on an account that did not ask for it.
+        guard let current = tokens.session, current.signIn == used.signIn else { return nil }
         // A refresh finished while this request was out: retry with its token.
-        if current.accessToken != usedAccessToken { return current.accessToken }
+        if current.tokens.accessToken != used.tokens.accessToken { return current.tokens.accessToken }
         let task: Task<SessionTokens?, Never>
-        if let inFlight {
-            task = inFlight
+        // A refresh still out for an earlier sign-in says nothing about this one.
+        if let inFlight, inFlight.signIn == current.signIn {
+            task = inFlight.task
         } else {
-            let refreshToken = current.refreshToken
+            let refreshToken = current.tokens.refreshToken
             task = Task { await self.perform(refreshToken) }
-            inFlight = task
+            inFlight = (current.signIn, task)
         }
         let result = await task.value
-        if inFlight == task { inFlight = nil }
+        if inFlight?.task == task { inFlight = nil }
         return result?.accessToken
     }
 
@@ -46,15 +49,14 @@ actor TokenRefresher {
         do {
             let fresh = try await refresh(refreshToken)
             // Signed out (or signed in again) while the refresh was out: never bring that pair back.
-            guard tokens.tokens?.refreshToken == refreshToken else { return nil }
             // Stored before anyone retries: the old refresh token is dead from now on.
-            tokens.save(fresh)
-            return fresh
+            return tokens.rotate(from: refreshToken, to: fresh) ? fresh : nil
         } catch {
             // A rejected refresh token ends the session; offline or a server error keeps it, and
-            // the request fails as it is.
-            if let status = error.apiError?.status, status == 401 || status == 400 {
-                tokens.save(nil)
+            // the request fails as it is. Only its own session: a newer sign-in stays.
+            if let status = error.apiError?.status, status == 401 || status == 400,
+                tokens.rotate(from: refreshToken, to: nil)
+            {
                 await onSessionEnded()
             }
             return nil
@@ -91,7 +93,7 @@ struct AuthMiddleware: ClientMiddleware {
         operationID: String,
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
-        guard !Self.publicOperations.contains(operationID), let accessToken = tokens.tokens?.accessToken
+        guard !Self.publicOperations.contains(operationID), let session = tokens.session
         else { return try await next(request, body, baseURL) }
 
         var data: Data?
@@ -99,10 +101,10 @@ struct AuthMiddleware: ClientMiddleware {
             data = try await Data(collecting: body, upTo: Self.maxRequestBodyBytes)
         }
         var signed = request
-        signed.headerFields[.authorization] = "Bearer \(accessToken)"
+        signed.headerFields[.authorization] = "Bearer \(session.tokens.accessToken)"
         let (response, responseBody) = try await next(signed, data.map { HTTPBody($0) }, baseURL)
         guard response.status.code == 401,
-            let fresh = await refresher.accessToken(after: accessToken)
+            let fresh = await refresher.accessToken(after: session)
         else { return (response, responseBody) }
 
         signed.headerFields[.authorization] = "Bearer \(fresh)"

@@ -121,6 +121,9 @@ public enum AuthFailure: Error, Equatable, Sendable {
 @Observable
 public final class SessionStore {
     public private(set) var state: SessionState
+    /// The signed-in account's devices (UL-714); nil until its profile has loaded once, and retired
+    /// before another account can use this client.
+    public private(set) var deviceSessions: DeviceSessions?
     /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
     public private(set) var destination: AppDestination?
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
@@ -324,13 +327,18 @@ public final class SessionStore {
     /// Reloads the profile; offline or failing, the one shown stays.
     public func refreshProfile() async {
         guard tokens.tokens != nil else { return }
+        let session = sessionGeneration
         guard let me = try? await client.authMe().ok.body.json else { return }
-        // Signed out while the request was out: do not bring the session back.
-        guard tokens.tokens != nil else { return }
+        // Signed out or replaced while the request was out: do not bring that account back.
+        guard tokens.tokens != nil, sessionGeneration == session else { return }
         state = .signedIn(
             CurrentUser(
                 id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified,
                 tz: me.tz, locale: me.locale?.rawValue))
+        if deviceSessions?.accountID != me.id {
+            deviceSessions?.retire()
+            deviceSessions = DeviceSessions(client: client, accountID: me.id)
+        }
         if let locale = me.locale?.rawValue, let language = ProfileLanguage(rawValue: locale) {
             ProfileLanguage.apply(language)
         } else {
@@ -389,17 +397,26 @@ public final class SessionStore {
     /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
     /// then locally. Offline, the local session still ends; the server one expires with its token.
     public func signOut() async {
+        let session = sessionGeneration
         if let refreshToken = tokens.tokens?.refreshToken {
             _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
         }
+        // The session ended while the logout was out, and maybe a new one started: that one stays.
+        guard sessionGeneration == session else { return }
         sessionGeneration += 1
+        deviceSessions?.retire()
+        deviceSessions = nil
         tokens.save(nil)
         state = .signedOut
     }
 
     /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
     public func sessionEnded() {
+        // A pair in the store belongs to a sign-in newer than the one that ended.
+        guard tokens.tokens == nil else { return }
         sessionGeneration += 1
+        deviceSessions?.retire()
+        deviceSessions = nil
         state = .signedOut
     }
 
@@ -407,6 +424,8 @@ public final class SessionStore {
         // A native client always gets the refresh token in the body (X-Client, UL-492).
         guard let refreshToken else { throw APIError(status: 502, code: "app.refresh_token_missing") }
         sessionGeneration += 1
+        deviceSessions?.retire()
+        deviceSessions = nil
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         destination = next.map { AppDestination(next: $0) }

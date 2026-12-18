@@ -61,6 +61,25 @@ actor Flag {
     func raise() { raised += 1 }
 }
 
+/// Holds one server answer until the test has put another session in its place.
+private actor AnswerGate {
+    private var held: CheckedContinuation<Void, Never>?
+    var isHolding: Bool { held != nil }
+
+    func wait() async {
+        await withCheckedContinuation { held = $0 }
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+}
+
+private func profileBody(idSuffix: String, email: String, name: String) -> String {
+    #"{"id":"00000000-0000-4000-8000-\#(idSuffix)","email":"\#(email)","name":"\#(name)","emailVerified":false,"locale":"en","tz":"UTC"}"#
+}
+
 let configuration = AppConfiguration(
     environment: .dev,
     apiBaseURL: URL(string: "http://localhost:3001")!,
@@ -170,6 +189,58 @@ struct AuthMiddlewareTests {
 
         #expect(await transport.sent.map(\.authorization) == [nil])
         #expect(await transport.count("/api/auth/refresh") == 0)
+    }
+
+    /// The worst case of a retry under another account: it would end that account's sessions.
+    @Test func aLate401IsNotRetriedUnderAnotherSignIn() async throws {
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { _, authorization, _ in
+            guard authorization == "Bearer a1" else { return (200, #"{"revokedCount":3}"#) }
+            await gate.wait()
+            return (401, unauthorized)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let api = client(transport, tokens)
+
+        let ending = Task { try await api.authRevokeOtherSessions().ok }
+        while !(await gate.isHolding) { await Task.yield() }
+        let second = SessionTokens(accessToken: "b1", refreshToken: "s1")
+        tokens.save(nil)
+        tokens.save(second)
+        await gate.release()
+
+        await #expect(throws: (any Error).self) { try await ending.value }
+        #expect(await transport.sent.map(\.authorization) == ["Bearer a1"])
+        #expect(tokens.tokens == second)
+    }
+
+    @Test func aRejectedRefreshOfAnOldSignInKeepsTheNewOne() async throws {
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/auth/refresh" {
+                if body.contains("r1") {
+                    await gate.wait()
+                    return (401, unauthorized)
+                }
+                return (200, #"{"accessToken":"b2","refreshToken":"s2"}"#)
+            }
+            return authorization == "Bearer b2" ? (200, meBody) : (401, unauthorized)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let ended = Flag()
+        let api = client(transport, tokens, ended: ended)
+
+        let old = Task { try await api.authMe().ok }
+        while !(await gate.isHolding) { await Task.yield() }
+        tokens.save(nil)
+        tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        // The new sign-in refreshes on its own while the old refresh is still out.
+        _ = try await api.authMe().ok
+        await gate.release()
+
+        await #expect(throws: (any Error).self) { try await old.value }
+        #expect(tokens.tokens == SessionTokens(accessToken: "b2", refreshToken: "s2"))
+        #expect(await ended.raised == 0)
     }
 }
 
@@ -348,6 +419,76 @@ struct SessionStoreTests {
         #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
+    @Test func deviceSessionsFollowTheSignedInAccountAndRetireOnSignOut() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                return authorization == "Bearer a2"
+                    ? (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+                    : (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        await store.refreshProfile()
+        let first = try #require(store.deviceSessions)
+        #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
+
+        await store.signOut()
+
+        #expect(first.retired)
+        #expect(store.deviceSessions == nil)
+
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+
+        let second = try #require(store.deviceSessions)
+        #expect(second.accountID == "00000000-0000-4000-8000-\(secondID)")
+        #expect(second !== first)
+        #expect(!second.retired)
+    }
+
+    @Test func aProfileAnswerFromAReplacedSessionIsDropped() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                if authorization == "Bearer a1" {
+                    await gate.wait()
+                    return (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+                }
+                return (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        let stale = Task { await store.refreshProfile() }
+        while !(await gate.isHolding) { await Task.yield() }
+        await store.signOut()
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+        #expect(store.user?.id == "00000000-0000-4000-8000-\(secondID)")
+        #expect(store.deviceSessions?.accountID == "00000000-0000-4000-8000-\(secondID)")
+
+        await gate.release()
+        await stale.value
+
+        #expect(store.user?.id == "00000000-0000-4000-8000-\(secondID)")
+        #expect(store.deviceSessions?.accountID == "00000000-0000-4000-8000-\(secondID)")
+    }
+
     @Test func signOutRevokesTheSessionAndForgetsThePair() async {
         let transport = ScriptedTransport { _, _, _ in (200, "{}") }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
@@ -360,6 +501,40 @@ struct SessionStoreTests {
         #expect(logout?.body.contains(#""refreshToken":"r1""#) == true)
         #expect(tokens.tokens == nil)
         #expect(store.state == .signedOut)
+    }
+
+    @Test func aSlowSignOutDoesNotEndTheNextSession() async throws {
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { path, _, _ in
+            switch path {
+            case "/api/auth/logout":
+                await gate.wait()
+                return (200, "{}")
+            case "/api/auth/login": return (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+            default: return (200, meBody)
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+        await store.refreshProfile()
+        let first = try #require(store.deviceSessions)
+
+        let signingOut = Task { await store.signOut() }
+        while !(await gate.isHolding) { await Task.yield() }
+        // The server ends the session before the logout answers, and the user signs in again.
+        tokens.save(nil)
+        store.sessionEnded()
+        #expect(first.retired)
+        #expect(await store.signIn(email: "ada@example.com", password: "correct horse") == nil)
+        await gate.release()
+        await signingOut.value
+
+        #expect(tokens.tokens == SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        #expect(store.user?.email == "ada@example.com")
+        #expect(store.deviceSessions?.retired == false)
+        // A late "session ended" of the old session changes nothing either.
+        store.sessionEnded()
+        #expect(store.user?.email == "ada@example.com")
     }
 
     @Test func signOutOfflineStillEndsTheLocalSession() async {
