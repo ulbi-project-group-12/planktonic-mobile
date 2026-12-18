@@ -28,10 +28,6 @@ import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -44,7 +40,7 @@ import kotlinx.serialization.encoding.Encoder
 data class AdminAudit400Response (
 
     @SerialName(value = "code")
-    val code: AdminAudit400Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "issues")
     val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
@@ -57,13 +53,6 @@ data class AdminAudit400Response (
 
 ) {
 
-    /**
-     * Values: VALIDATION_PERIOD_FAILED
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "validation.failed") VALIDATION_PERIOD_FAILED("validation.failed");
-    }
 
 }
 

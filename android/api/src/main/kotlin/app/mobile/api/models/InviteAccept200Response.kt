@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param outcome
@@ -41,21 +37,13 @@ import kotlinx.serialization.encoding.Encoder
 data class InviteAccept200Response (
 
     @SerialName(value = "outcome")
-    val outcome: InviteAccept200Response.Outcome,
+    val outcome: kotlin.String,
 
     @SerialName(value = "workspaceSlug")
     val workspaceSlug: kotlin.String
 
 ) {
 
-    /**
-     * Values: JOINED,ALREADY_MEMBER
-     */
-    @Serializable
-    enum class Outcome(val value: kotlin.String) {
-        @SerialName(value = "joined") JOINED("joined"),
-        @SerialName(value = "already_member") ALREADY_MEMBER("already_member");
-    }
 
 }
 

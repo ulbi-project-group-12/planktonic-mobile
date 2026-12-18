@@ -36,15 +36,15 @@ import kotlinx.serialization.encoding.Encoder
  * @param code
  * @param error
  * @param message
+ * @param retryAfterSeconds
  * @param statusCode
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
  */
 @Serializable
 
-data class PushDevicesRemove404Response (
+data class AuthPasskeyRegistrationOptions429ResponseAnyOf1 (
 
     @SerialName(value = "code")
-    val code: PushDevicesRemove404Response.Code,
+    val code: AuthPasskeyRegistrationOptions429ResponseAnyOf1.Code,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -52,21 +52,20 @@ data class PushDevicesRemove404Response (
     @SerialName(value = "message")
     val message: kotlin.String,
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+    @SerialName(value = "retryAfterSeconds")
+    val retryAfterSeconds: kotlin.Int,
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    @SerialName(value = "statusCode")
+    val statusCode: kotlin.Int
 
 ) {
 
     /**
-     * Values: PUSH_DEVICE_PERIOD_NOT_FOUND
+     * Values: AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "push_device.not_found") PUSH_DEVICE_PERIOD_NOT_FOUND("push_device.not_found");
+        @SerialName(value = "auth.too_many_two_factor_attempts") AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts");
     }
 
 }

@@ -58,5 +58,16 @@ jobs:
           node-version-file: .nvmrc
       # UL-491: fails when the committed Kotlin client no longer matches openapi/openapi.json.
       # openapi-generator runs in Docker, which the Ubuntu runner has.
-      - run: node scripts/gen-mobile.mjs --check --platform android
+      - id: client
+        run: node scripts/gen-mobile.mjs --check --platform android
+      # The regenerated client, for whoever cannot run Docker: unpack it over android/api.
+      - if: failure() && steps.client.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlin
+          path: |
+            android/api/
+            !android/api/build/
+          include-hidden-files: true
+          retention-days: 3
       - run: make -C android check

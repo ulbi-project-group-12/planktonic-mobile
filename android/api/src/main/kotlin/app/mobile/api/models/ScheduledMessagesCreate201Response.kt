@@ -23,15 +23,10 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.ErrorCode
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param body
@@ -59,8 +54,8 @@ data class ScheduledMessagesCreate201Response (
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,
 
-    @Contextual @SerialName(value = "failureCode")
-    val failureCode: ErrorCode?,
+    @SerialName(value = "failureCode")
+    val failureCode: kotlin.String,
 
     @Contextual @SerialName(value = "id")
     val id: java.util.UUID,
@@ -69,20 +64,10 @@ data class ScheduledMessagesCreate201Response (
     val sendAt: java.time.OffsetDateTime,
 
     @SerialName(value = "status")
-    val status: ScheduledMessagesCreate201Response.Status
+    val status: kotlin.String
 
 ) {
 
-    /**
-     * Values: PENDING,SENDING,FAILED,SENT
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "pending") PENDING("pending"),
-        @SerialName(value = "sending") SENDING("sending"),
-        @SerialName(value = "failed") FAILED("failed"),
-        @SerialName(value = "sent") SENT("sent");
-    }
 
 }
 

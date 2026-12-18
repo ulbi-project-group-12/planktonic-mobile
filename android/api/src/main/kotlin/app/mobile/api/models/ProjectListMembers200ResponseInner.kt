@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param avatarUrl
@@ -49,21 +45,13 @@ data class ProjectListMembers200ResponseInner (
     val name: kotlin.String,
 
     @SerialName(value = "role")
-    val role: ProjectListMembers200ResponseInner.Role,
+    val role: kotlin.String,
 
     @Contextual @SerialName(value = "userId")
     val userId: java.util.UUID
 
 ) {
 
-    /**
-     * Values: ADMIN,MEMBER
-     */
-    @Serializable
-    enum class Role(val value: kotlin.String) {
-        @SerialName(value = "ADMIN") ADMIN("ADMIN"),
-        @SerialName(value = "MEMBER") MEMBER("MEMBER");
-    }
 
 }
 

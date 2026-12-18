@@ -23,15 +23,10 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.ReauthMethod
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param expiresAt
@@ -44,8 +39,8 @@ data class AuthReauth200Response (
     @Contextual @SerialName(value = "expiresAt")
     val expiresAt: java.time.OffsetDateTime,
 
-    @Contextual @SerialName(value = "method")
-    val method: ReauthMethod
+    @SerialName(value = "method")
+    val method: kotlin.String
 
 ) {
 

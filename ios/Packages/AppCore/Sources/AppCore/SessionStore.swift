@@ -337,7 +337,7 @@ public final class SessionStore {
         state = .signedIn(
             CurrentUser(
                 id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified,
-                tz: me.tz, locale: me.locale?.rawValue))
+                tz: me.tz, locale: me.locale))
         if deviceSessions?.accountID != me.id {
             deviceSessions?.retire()
             deviceSessions = DeviceSessions(client: client, accountID: me.id)
@@ -346,8 +346,10 @@ public final class SessionStore {
             linkedAccounts?.retire()
             linkedAccounts = LinkedAccounts(client: client, accountID: me.id)
         }
-        if let locale = me.locale?.rawValue, let language = ProfileLanguage(rawValue: locale) {
-            ProfileLanguage.apply(language)
+        if let locale = me.locale {
+            // A language this version does not know stays as it is, here and on the server: the
+            // user chose it in a newer app or on the web.
+            if let language = ProfileLanguage(rawValue: locale) { ProfileLanguage.apply(language) }
         } else {
             // Accounts from before UL-451 have no saved language. Use the app's language once so
             // letters and pushes follow what the user is reading.
@@ -370,7 +372,7 @@ public final class SessionStore {
         state = .signedIn(
             CurrentUser(
                 id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
-                tz: answer.tz, locale: answer.locale?.rawValue))
+                tz: answer.tz, locale: answer.locale))
         ProfileLanguage.apply(language)
     }
 
@@ -394,8 +396,8 @@ public final class SessionStore {
             state = .signedIn(
                 CurrentUser(
                     id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
-                    tz: answer.tz, locale: answer.locale?.rawValue))
-            if let saved = answer.locale?.rawValue, let language = ProfileLanguage(rawValue: saved) {
+                    tz: answer.tz, locale: answer.locale))
+            if let saved = answer.locale, let language = ProfileLanguage(rawValue: saved) {
                 ProfileLanguage.apply(language)
             }
         }

@@ -23,8 +23,8 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminEnterMode429Response
-import app.mobile.api.models.AuthPasskeyLogin429Response
+import app.mobile.api.models.AuthPasskeyRegistrationOptions429ResponseAnyOf
+import app.mobile.api.models.AuthPasskeyRegistrationOptions429ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName

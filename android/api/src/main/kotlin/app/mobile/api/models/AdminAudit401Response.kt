@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param error
@@ -42,7 +38,7 @@ import kotlinx.serialization.encoding.Encoder
 data class AdminAudit401Response (
 
     @SerialName(value = "error")
-    val error: AdminAudit401Response.Error,
+    val error: kotlin.String,
 
     @SerialName(value = "message")
     val message: kotlin.String,
@@ -52,13 +48,6 @@ data class AdminAudit401Response (
 
 ) {
 
-    /**
-     * Values: UNAUTHORIZED
-     */
-    @Serializable
-    enum class Error(val value: kotlin.String) {
-        @SerialName(value = "Unauthorized") UNAUTHORIZED("Unauthorized");
-    }
 
 }
 

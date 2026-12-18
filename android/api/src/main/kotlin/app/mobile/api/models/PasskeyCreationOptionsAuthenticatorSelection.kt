@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param authenticatorAttachment
@@ -43,45 +39,19 @@ import kotlinx.serialization.encoding.Encoder
 data class PasskeyCreationOptionsAuthenticatorSelection (
 
     @SerialName(value = "authenticatorAttachment")
-    val authenticatorAttachment: PasskeyCreationOptionsAuthenticatorSelection.AuthenticatorAttachment? = null,
+    val authenticatorAttachment: kotlin.String? = null,
 
     @SerialName(value = "requireResidentKey")
     val requireResidentKey: kotlin.Boolean? = null,
 
     @SerialName(value = "residentKey")
-    val residentKey: PasskeyCreationOptionsAuthenticatorSelection.ResidentKey? = null,
+    val residentKey: kotlin.String? = null,
 
     @SerialName(value = "userVerification")
-    val userVerification: PasskeyCreationOptionsAuthenticatorSelection.UserVerification? = null
+    val userVerification: kotlin.String? = null
 
 ) {
 
-    /**
-     * Values: PLATFORM,CROSS_PLATFORM
-     */
-    @Serializable
-    enum class AuthenticatorAttachment(val value: kotlin.String) {
-        @SerialName(value = "platform") PLATFORM("platform"),
-        @SerialName(value = "cross-platform") CROSS_PLATFORM("cross-platform");
-    }
-    /**
-     * Values: DISCOURAGED,PREFERRED,REQUIRED
-     */
-    @Serializable
-    enum class ResidentKey(val value: kotlin.String) {
-        @SerialName(value = "discouraged") DISCOURAGED("discouraged"),
-        @SerialName(value = "preferred") PREFERRED("preferred"),
-        @SerialName(value = "required") REQUIRED("required");
-    }
-    /**
-     * Values: DISCOURAGED,PREFERRED,REQUIRED
-     */
-    @Serializable
-    enum class UserVerification(val value: kotlin.String) {
-        @SerialName(value = "discouraged") DISCOURAGED("discouraged"),
-        @SerialName(value = "preferred") PREFERRED("preferred"),
-        @SerialName(value = "required") REQUIRED("required");
-    }
 
 }
 

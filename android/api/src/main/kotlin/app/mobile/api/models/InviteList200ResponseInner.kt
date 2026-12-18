@@ -28,10 +28,6 @@ import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param createdAt
@@ -57,18 +53,10 @@ data class InviteList200ResponseInner (
     val id: java.util.UUID,
 
     @SerialName(value = "role")
-    val role: InviteList200ResponseInner.Role
+    val role: kotlin.String
 
 ) {
 
-    /**
-     * Values: MEMBER,ADMIN
-     */
-    @Serializable
-    enum class Role(val value: kotlin.String) {
-        @SerialName(value = "MEMBER") MEMBER("MEMBER"),
-        @SerialName(value = "ADMIN") ADMIN("ADMIN");
-    }
 
 }
 

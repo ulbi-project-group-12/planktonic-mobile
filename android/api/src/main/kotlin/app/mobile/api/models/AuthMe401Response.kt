@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param message
@@ -41,20 +37,13 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthMe401Response (
 
     @SerialName(value = "message")
-    val message: AuthMe401Response.Message,
+    val message: kotlin.String,
 
     @SerialName(value = "statusCode")
     val statusCode: kotlin.Int
 
 ) {
 
-    /**
-     * Values: UNAUTHORIZED
-     */
-    @Serializable
-    enum class Message(val value: kotlin.String) {
-        @SerialName(value = "Unauthorized") UNAUTHORIZED("Unauthorized");
-    }
 
 }
 

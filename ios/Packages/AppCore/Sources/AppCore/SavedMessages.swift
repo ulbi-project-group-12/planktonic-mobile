@@ -165,6 +165,18 @@ public final class ChannelSavedMessages {
 public struct SavedMessage: Equatable, Identifiable, Sendable {
     public enum ChannelKind: Equatable, Sendable {
         case publicChannel, privateChannel, direct, group
+        /// A type added to the api after this version: shown in a general way, never dropped.
+        case other
+
+        init(serverType: String) {
+            switch serverType {
+            case "PUBLIC": self = .publicChannel
+            case "PRIVATE": self = .privateChannel
+            case "DM": self = .direct
+            case "GROUP": self = .group
+            default: self = .other
+            }
+        }
     }
 
     public let savedAt: Date
@@ -331,15 +343,8 @@ public final class SavedMessagesList {
     ) -> SavedMessage? {
         let message = payload.message
         guard let seq = Int64(message.seq) else { return nil }
-        let kind: SavedMessage.ChannelKind =
-            switch payload.channel._type {
-            case ._public: .publicChannel
-            case ._private: .privateChannel
-            case .dm: .direct
-            case .group: .group
-            }
         return SavedMessage(
-            savedAt: payload.savedAt, channelID: payload.channel.id, channelKind: kind,
+            savedAt: payload.savedAt, channelID: payload.channel.id, channelKind: .init(serverType: payload.channel._type),
             channelName: payload.channel.name,
             message: FeedMessage(
                 id: message.id, clientMsgId: message.clientMsgId.lowercased(), seq: seq, authorId: message.authorId,

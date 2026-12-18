@@ -7,9 +7,8 @@ import okhttp3.RequestBody
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response
-import app.mobile.api.models.AuthUnlinkGithub404Response
-import app.mobile.api.models.AuthUnlinkGithub409Response
 
 interface LinkedAccountsApi {
     /**

@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param status
@@ -40,17 +36,10 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthConfirmEmailVerification200Response (
 
     @SerialName(value = "status")
-    val status: AuthConfirmEmailVerification200Response.Status
+    val status: kotlin.String
 
 ) {
 
-    /**
-     * Values: CONFIRMED
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "confirmed") CONFIRMED("confirmed");
-    }
 
 }
 

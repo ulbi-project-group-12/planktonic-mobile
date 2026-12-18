@@ -35,7 +35,7 @@ fun project(key: String, name: String = key.lowercase().replaceFirstChar(Char::u
 
 fun channel(
     name: String,
-    type: ChannelList200ResponseInner.Type = ChannelList200ResponseInner.Type.PUBLIC,
+    type: String = "PUBLIC",
     archivedAt: OffsetDateTime? = null,
 ) = ChannelList200ResponseInner(
     archivedAt = archivedAt, description = "", id = idOf(name), lastReadSeq = "0", mentionCount = 0, name = name, type = type, unreadCount = 0,
@@ -54,7 +54,7 @@ fun groupConversation(vararg names: String) =
     )
 
 fun member(name: String) =
-    WorkspaceListMembers200ResponseInner(name = name, role = WorkspaceListMembers200ResponseInner.Role.MEMBER, userId = idOf("user:$name"))
+    WorkspaceListMembers200ResponseInner(name = name, role = "MEMBER", userId = idOf("user:$name"))
 
 class FakeConversationDao : ConversationDao() {
     val rows = MutableStateFlow<List<ConversationEntity>>(emptyList())

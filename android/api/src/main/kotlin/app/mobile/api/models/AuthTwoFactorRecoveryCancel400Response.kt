@@ -23,18 +23,13 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.ErrorCode
+import app.mobile.api.models.AuthGithubComplete400ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -48,8 +43,8 @@ import kotlinx.serialization.encoding.Encoder
 
 data class AuthTwoFactorRecoveryCancel400Response (
 
-    @Contextual @SerialName(value = "code")
-    val code: ErrorCode,
+    @SerialName(value = "code")
+    val code: kotlin.String,
 
     @SerialName(value = "issues")
     val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,

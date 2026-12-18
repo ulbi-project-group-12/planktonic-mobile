@@ -35,6 +35,13 @@ holds a copy of that document, so a build never needs a planktonic checkout:
 - Locally, to try an API branch before it merges: in a planktonic checkout run
   `pnpm openapi:export`, then here
   `node scripts/sync-api.mjs --from <planktonic checkout> --sha <its commit> && npm run gen:mobile`.
+- **No Docker for the Kotlin client**: push the branch and run the `android` workflow on it. When the
+  committed client is stale, the run keeps the regenerated one as the `kotlin` artifact: replace
+  `android/api/src/main/kotlin/app/mobile/api` and `android/api/.openapi-generator/FILES` with it.
+- **Enums in responses are strings** (UL-778): the generated enums are closed, so a value added to
+  the API would break every installed app. Compare with the values you know and always decide what
+  an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are
+  in `normalizeSpec` (`scripts/gen-mobile.mjs`).
 
 Regenerating needs macOS with Xcode for Swift and Docker for Kotlin (`scripts/gen-mobile.mjs`).
 Nobody has to regenerate by hand: the workflow does both on GitHub's runners.

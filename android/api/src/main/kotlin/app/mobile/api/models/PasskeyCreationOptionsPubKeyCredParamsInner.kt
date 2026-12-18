@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param alg
@@ -44,17 +40,10 @@ data class PasskeyCreationOptionsPubKeyCredParamsInner (
     val alg: kotlin.Int,
 
     @SerialName(value = "type")
-    val type: PasskeyCreationOptionsPubKeyCredParamsInner.Type
+    val type: kotlin.String
 
 ) {
 
-    /**
-     * Values: PUBLIC_KEY
-     */
-    @Serializable
-    enum class Type(val value: kotlin.String) {
-        @SerialName(value = "public-key") PUBLIC_KEY("public-key");
-    }
 
 }
 

@@ -23,15 +23,10 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.MobilePlatform
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -48,7 +43,7 @@ import kotlinx.serialization.encoding.Encoder
 data class AppUpdateRequiredResponse (
 
     @SerialName(value = "code")
-    val code: AppUpdateRequiredResponse.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -59,8 +54,8 @@ data class AppUpdateRequiredResponse (
     @SerialName(value = "minVersion")
     val minVersion: kotlin.String,
 
-    @Contextual @SerialName(value = "platform")
-    val platform: MobilePlatform,
+    @SerialName(value = "platform")
+    val platform: kotlin.String,
 
     @SerialName(value = "statusCode")
     val statusCode: kotlin.Int,
@@ -74,13 +69,6 @@ data class AppUpdateRequiredResponse (
 
 ) {
 
-    /**
-     * Values: APP_PERIOD_UPDATE_REQUIRED
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "app.update_required") APP_PERIOD_UPDATE_REQUIRED("app.update_required");
-    }
 
 }
 

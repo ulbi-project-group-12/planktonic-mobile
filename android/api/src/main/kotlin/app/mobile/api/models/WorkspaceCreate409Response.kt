@@ -23,15 +23,11 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.WorkspaceCreate409ResponseIssuesInner
+import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -46,13 +42,13 @@ import kotlinx.serialization.encoding.Encoder
 data class WorkspaceCreate409Response (
 
     @SerialName(value = "code")
-    val code: WorkspaceCreate409Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "error")
     val error: kotlin.String,
 
     @SerialName(value = "issues")
-    val issues: kotlin.collections.List<WorkspaceCreate409ResponseIssuesInner>,
+    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
 
     @SerialName(value = "message")
     val message: kotlin.String,
@@ -66,13 +62,6 @@ data class WorkspaceCreate409Response (
 
 ) {
 
-    /**
-     * Values: WORKSPACE_PERIOD_SLUG_TAKEN
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "workspace.slug_taken") WORKSPACE_PERIOD_SLUG_TAKEN("workspace.slug_taken");
-    }
 
 }
 

@@ -66,7 +66,16 @@ const KOTLIN_GENERATOR_IMAGE =
  *    map `Map<String, Any>`, which the kotlinx.serialization compiler plugin cannot build; the
  *    Kotlin client maps `JsonValue` to `JsonElement` (`--schema-mappings` in generateKotlin). The
  *    WebAuthn extension objects (UL-530) are the maps this is for.
- * 6. Object keys are sorted, so the same API always produces byte-identical generator input,
+ * 6. A string `enum` the server sends is dropped: the field is a plain string in both clients
+ *    (UL-778). Generated enums are closed, so one new value (a third language, a new channel type)
+ *    would fail the whole response in every installed app. The app maps the values it knows and
+ *    decides what an unknown one looks like. What stays closed:
+ *    - request bodies and parameters: the app only sends values it knows;
+ *    - one-value enums in the variants of a `oneOf`/`anyOf`: they tell the variants apart;
+ *    - an enum that is a component of its own (`ErrorCode`, `MobilePlatform`): the type stays as
+ *      the list of known values, but a response that refers to it gets a string.
+ *    A component used by requests and responses alike counts as a response.
+ * 7. Object keys are sorted, so the same API always produces byte-identical generator input,
  *    whatever order the exporter emitted them in. Arrays keep their order (it is meaningful).
  *
  * @param {unknown} spec
@@ -81,7 +90,7 @@ export function normalizeSpec(spec) {
   const { title, version } = /** @type {{ title?: unknown, version?: unknown }} */ (info ?? {});
   const state = { jsonValue: false };
   const fixed = /** @type {Record<string, any>} */ (
-    fixSchemas({ ...rest, info: { title, version } }, state)
+    fixSchemas(openResponseEnums({ ...rest, info: { title, version } }), state)
   );
   if (state.jsonValue) {
     fixed.components = {
@@ -90,6 +99,120 @@ export function normalizeSpec(spec) {
     };
   }
   return sortKeys(fixed);
+}
+
+const COMPONENT = '#/components/schemas/';
+
+/** @param {any} schema @returns {boolean} a string enum, nullable or not */
+function isStringEnum(schema) {
+  return Array.isArray(schema?.enum) && [schema.type].flat().includes('string');
+}
+
+/**
+ * Rule 6 on the whole document.
+ * @param {Record<string, any>} spec @returns {Record<string, any>}
+ */
+function openResponseEnums(spec) {
+  /** @type {Record<string, any>} */
+  const schemas = spec.components?.schemas ?? {};
+
+  /** The components a node refers to, directly or through other components. */
+  const collect = (/** @type {any} */ node, /** @type {Set<string>} */ names) => {
+    if (node === null || typeof node !== 'object') return names;
+    if (typeof node.$ref === 'string' && node.$ref.startsWith(COMPONENT)) {
+      const name = node.$ref.slice(COMPONENT.length);
+      if (!names.has(name)) {
+        names.add(name);
+        collect(schemas[name], names);
+      }
+    }
+    for (const value of Object.values(node)) collect(value, names);
+    return names;
+  };
+
+  /** @param {any} node @param {boolean} variant the node is a variant of a union @returns {any} */
+  const open = (node, variant = false) => {
+    if (Array.isArray(node)) return node.map((item) => open(item));
+    if (node === null || typeof node !== 'object') return node;
+    if (typeof node.$ref === 'string' && node.$ref.startsWith(COMPONENT)) {
+      const target = schemas[node.$ref.slice(COMPONENT.length)];
+      if (!isStringEnum(target)) return node;
+      const { $ref: _ref, ...siblings } = node;
+      return { type: target.type, ...siblings };
+    }
+    /** @type {Record<string, any>} */
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+      if ((key === 'oneOf' || key === 'anyOf') && Array.isArray(value)) {
+        out[key] = value.map((item) => open(item, true));
+      } else if (key === 'properties' && value !== null && typeof value === 'object') {
+        // A map of names, not a schema: a property may itself be called `enum` or `type`.
+        out[key] = Object.fromEntries(
+          Object.entries(value).map(([name, property]) => [
+            name,
+            variant && isStringEnum(property) && property.enum.length === 1
+              ? property
+              : open(property),
+          ]),
+        );
+      } else {
+        out[key] = open(value);
+      }
+    }
+    if (isStringEnum(out)) delete out.enum;
+    return out;
+  };
+
+  const requests = new Set();
+  const responses = new Set();
+  /** @type {Record<string, any>} */
+  const paths = {};
+  for (const [path, item] of Object.entries(spec.paths ?? {})) {
+    paths[path] = {};
+    for (const [method, operation] of Object.entries(/** @type {any} */ (item) ?? {})) {
+      const answers = operation?.responses;
+      if (answers === undefined) {
+        // `parameters` shared by the operations of a path.
+        collect(operation, requests);
+        paths[path][method] = operation;
+        continue;
+      }
+      collect(operation.requestBody, requests);
+      collect(operation.parameters, requests);
+      collect(answers, responses);
+      paths[path][method] = { ...operation, responses: open(answers) };
+    }
+  }
+
+  /** The variants of unions, given as components, keep what tells them apart. */
+  const variants = new Set();
+  const findVariants = (/** @type {any} */ node) => {
+    if (node === null || typeof node !== 'object') return;
+    for (const union of [node.oneOf, node.anyOf]) {
+      if (!Array.isArray(union)) continue;
+      for (const { $ref } of union) {
+        if (typeof $ref === 'string') variants.add($ref.slice(COMPONENT.length));
+      }
+    }
+    for (const value of Object.values(node)) findVariants(value);
+  };
+  findVariants(spec);
+
+  const out = { ...spec };
+  if (spec.paths) out.paths = paths;
+  if (spec.components?.schemas) {
+    out.components = {
+      ...spec.components,
+      schemas: Object.fromEntries(
+        Object.entries(schemas).map(([name, schema]) => {
+          const requestOnly = requests.has(name) && !responses.has(name);
+          if (requestOnly || isStringEnum(schema)) return [name, schema];
+          return [name, open(schema, variants.has(name))];
+        }),
+      ),
+    };
+  }
+  return out;
 }
 
 /** The schema name rule 5 gives a free-form map's values. */

@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param channelId
@@ -66,7 +62,7 @@ data class FilesCreateUploadUrl201ResponseFile (
     val propertySize: kotlin.Int,
 
     @SerialName(value = "status")
-    val status: FilesCreateUploadUrl201ResponseFile.Status,
+    val status: kotlin.String,
 
     @Contextual @SerialName(value = "taskId")
     val taskId: java.util.UUID?,
@@ -76,15 +72,6 @@ data class FilesCreateUploadUrl201ResponseFile (
 
 ) {
 
-    /**
-     * Values: PENDING,READY,REJECTED
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "PENDING") PENDING("PENDING"),
-        @SerialName(value = "READY") READY("READY"),
-        @SerialName(value = "REJECTED") REJECTED("REJECTED");
-    }
 
 }
 

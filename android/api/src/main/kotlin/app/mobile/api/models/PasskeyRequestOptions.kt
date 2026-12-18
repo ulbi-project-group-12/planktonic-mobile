@@ -28,10 +28,6 @@ import app.mobile.api.models.PasskeyCreationOptionsExcludeCredentialsInner
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param challenge Bytes as base64url without padding.
@@ -66,19 +62,10 @@ data class PasskeyRequestOptions (
     val timeout: kotlin.Int? = null,
 
     @SerialName(value = "userVerification")
-    val userVerification: PasskeyRequestOptions.UserVerification? = null
+    val userVerification: kotlin.String? = null
 
 ) {
 
-    /**
-     * Values: DISCOURAGED,PREFERRED,REQUIRED
-     */
-    @Serializable
-    enum class UserVerification(val value: kotlin.String) {
-        @SerialName(value = "discouraged") DISCOURAGED("discouraged"),
-        @SerialName(value = "preferred") PREFERRED("preferred"),
-        @SerialName(value = "required") REQUIRED("required");
-    }
 
 }
 

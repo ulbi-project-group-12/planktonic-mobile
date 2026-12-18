@@ -194,7 +194,7 @@ public final class WorkspaceStore {
             return .success(
                 InvitePreview(
                     workspaceName: answer.workspaceName, workspaceSlug: answer.workspaceSlug,
-                    role: answer.role.rawValue))
+                    role: answer.role))
         } catch {
             return .failure(WorkspaceFailure(error))
         }

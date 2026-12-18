@@ -64,7 +64,7 @@ fun workspace(slug: String, name: String = slug.replaceFirstChar(Char::uppercase
 class FakeWorkspaceApi : WorkspaceApi {
     var list: () -> List<WorkspaceList200ResponseInner> = { emptyList() }
     var get: (String) -> WorkspaceGetBySlug200Response = { slug ->
-        WorkspaceGetBySlug200Response(canCreateProject = false, id = UUID.randomUUID(), name = slug, role = WorkspaceGetBySlug200Response.Role.MEMBER, slug = slug)
+        WorkspaceGetBySlug200Response(canCreateProject = false, id = UUID.randomUUID(), name = slug, role = "MEMBER", slug = slug)
     }
     var create: (WorkspaceCreateRequest) -> WorkspaceList200ResponseInner = { workspace(it.slug, it.name) }
     var projects: (String) -> List<ProjectList200ResponseInner> = { emptyList() }
@@ -119,10 +119,10 @@ class FakeWorkspaceApi : WorkspaceApi {
 
 class FakeInviteApi : InviteApi {
     var get: (String) -> InvitePreview200Response = {
-        InvitePreview200Response(role = InvitePreview200Response.Role.MEMBER, workspaceName = "Mobile team", workspaceSlug = "mobile")
+        InvitePreview200Response(role = "MEMBER", workspaceName = "Mobile team", workspaceSlug = "mobile")
     }
     var accept: (String) -> InviteAccept200Response = {
-        InviteAccept200Response(outcome = InviteAccept200Response.Outcome.JOINED, workspaceSlug = "mobile")
+        InviteAccept200Response(outcome = "joined", workspaceSlug = "mobile")
     }
     val accepted = mutableListOf<String>()
 

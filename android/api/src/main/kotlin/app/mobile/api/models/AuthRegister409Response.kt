@@ -23,15 +23,11 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AuthRegister409ResponseIssuesInner
+import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -44,10 +40,10 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthRegister409Response (
 
     @SerialName(value = "code")
-    val code: AuthRegister409Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AuthRegister409ResponseIssuesInner>,
+    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
 
     @SerialName(value = "message")
     val message: kotlin.String,
@@ -57,13 +53,6 @@ data class AuthRegister409Response (
 
 ) {
 
-    /**
-     * Values: AUTH_PERIOD_EMAIL_TAKEN
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.email_taken") AUTH_PERIOD_EMAIL_TAKEN("auth.email_taken");
-    }
 
 }
 

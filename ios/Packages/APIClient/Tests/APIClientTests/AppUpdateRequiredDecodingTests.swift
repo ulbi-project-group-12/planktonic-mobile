@@ -20,8 +20,8 @@ struct AppUpdateRequiredDecodingTests {
         let data = try Data(contentsOf: Self.fixture)
         let body = try JSONDecoder().decode(Components.Schemas.AppUpdateRequiredResponse.self, from: data)
         #expect(body.statusCode == 426)
-        #expect(body.code == .app_updateRequired)
-        #expect(body.platform == .ios)
+        #expect(body.code == Components.Schemas.ErrorCode.app_updateRequired.rawValue)
+        #expect(body.platform == Components.Schemas.MobilePlatform.ios.rawValue)
         #expect(body.minVersion == "1.10.0")
         #expect(body.storeUrl == "https://apps.apple.com/app/id0000000000")
     }

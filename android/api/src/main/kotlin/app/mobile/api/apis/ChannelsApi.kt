@@ -25,9 +25,9 @@ import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
 import app.mobile.api.models.ChannelUpdate200Response
 import app.mobile.api.models.ChannelUpdate401Response
-import app.mobile.api.models.ChannelUpdate409Response
 import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.ChannelUpdateRequest
+import app.mobile.api.models.WorkspaceCreate409Response
 
 interface ChannelsApi {
     /**

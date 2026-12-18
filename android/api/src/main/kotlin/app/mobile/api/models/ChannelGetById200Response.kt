@@ -28,10 +28,6 @@ import app.mobile.api.models.ChannelGetById200ResponseDirectMessagePeer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param archivedAt
@@ -67,7 +63,7 @@ data class ChannelGetById200Response (
     val projectKey: kotlin.String?,
 
     @SerialName(value = "type")
-    val type: ChannelGetById200Response.Type,
+    val type: kotlin.String,
 
     @SerialName(value = "directMessagePeer")
     val directMessagePeer: ChannelGetById200ResponseDirectMessagePeer? = null,
@@ -77,16 +73,6 @@ data class ChannelGetById200Response (
 
 ) {
 
-    /**
-     * Values: PUBLIC,PRIVATE,DM,GROUP
-     */
-    @Serializable
-    enum class Type(val value: kotlin.String) {
-        @SerialName(value = "PUBLIC") PUBLIC("PUBLIC"),
-        @SerialName(value = "PRIVATE") PRIVATE("PRIVATE"),
-        @SerialName(value = "DM") DM("DM"),
-        @SerialName(value = "GROUP") GROUP("GROUP");
-    }
 
 }
 

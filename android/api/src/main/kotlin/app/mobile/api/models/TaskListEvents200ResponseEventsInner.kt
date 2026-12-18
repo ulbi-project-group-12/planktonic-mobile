@@ -28,10 +28,6 @@ import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param actor
@@ -51,7 +47,7 @@ data class TaskListEvents200ResponseEventsInner (
     val actor: NotificationList200ResponseItemsInnerActor?,
 
     @SerialName(value = "actorType")
-    val actorType: TaskListEvents200ResponseEventsInner.ActorType,
+    val actorType: kotlin.String,
 
     @SerialName(value = "after")
     val after: kotlin.String?,
@@ -73,15 +69,6 @@ data class TaskListEvents200ResponseEventsInner (
 
 ) {
 
-    /**
-     * Values: USER,GITHUB,SYSTEM
-     */
-    @Serializable
-    enum class ActorType(val value: kotlin.String) {
-        @SerialName(value = "USER") USER("USER"),
-        @SerialName(value = "GITHUB") GITHUB("GITHUB"),
-        @SerialName(value = "SYSTEM") SYSTEM("SYSTEM");
-    }
 
 }
 

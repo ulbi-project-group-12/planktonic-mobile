@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param action
@@ -59,7 +55,7 @@ data class AdminAudit200ResponseEntriesInner (
     val action: kotlin.String,
 
     @SerialName(value = "actorKind")
-    val actorKind: AdminAudit200ResponseEntriesInner.ActorKind,
+    val actorKind: kotlin.String,
 
     @Contextual @SerialName(value = "actorUserId")
     val actorUserId: java.util.UUID?,
@@ -111,15 +107,6 @@ data class AdminAudit200ResponseEntriesInner (
 
 ) {
 
-    /**
-     * Values: USER,CLI,SYSTEM
-     */
-    @Serializable
-    enum class ActorKind(val value: kotlin.String) {
-        @SerialName(value = "USER") USER("USER"),
-        @SerialName(value = "CLI") CLI("CLI"),
-        @SerialName(value = "SYSTEM") SYSTEM("SYSTEM");
-    }
 
 }
 

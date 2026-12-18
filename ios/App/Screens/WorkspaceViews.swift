@@ -137,8 +137,11 @@ struct InviteSheet: View {
                 if let preview {
                     Text("Join \(preview.workspaceName)?").font(.title2.bold())
                         .multilineTextAlignment(.center)
-                    Text(preview.role == "ADMIN" ? "You will be an admin." : "You will be a member.")
-                        .foregroundStyle(.secondary)
+                    // A role this version does not know is not described as another one.
+                    if preview.role == "ADMIN" || preview.role == "MEMBER" {
+                        Text(preview.role == "ADMIN" ? "You will be an admin." : "You will be a member.")
+                            .foregroundStyle(.secondary)
+                    }
                     WorkspaceFailureText(failure: failure)
                     Button {
                         busy = true

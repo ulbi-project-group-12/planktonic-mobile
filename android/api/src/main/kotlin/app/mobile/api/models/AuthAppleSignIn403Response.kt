@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -44,7 +40,7 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthAppleSignIn403Response (
 
     @SerialName(value = "code")
-    val code: AuthAppleSignIn403Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -61,17 +57,6 @@ data class AuthAppleSignIn403Response (
 
 ) {
 
-    /**
-     * Values: AUTH_PERIOD_EXTERNAL_NO_VERIFIED_EMAIL,AUTH_PERIOD_EXTERNAL_EMAIL_UNVERIFIED,AUTH_PERIOD_EXTERNAL_EMAIL_AMBIGUOUS,AUTH_PERIOD_EXTERNAL_UNLINKED,AUTH_PERIOD_EXTERNAL_ACCOUNT_TAKEN
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.external_no_verified_email") AUTH_PERIOD_EXTERNAL_NO_VERIFIED_EMAIL("auth.external_no_verified_email"),
-        @SerialName(value = "auth.external_email_unverified") AUTH_PERIOD_EXTERNAL_EMAIL_UNVERIFIED("auth.external_email_unverified"),
-        @SerialName(value = "auth.external_email_ambiguous") AUTH_PERIOD_EXTERNAL_EMAIL_AMBIGUOUS("auth.external_email_ambiguous"),
-        @SerialName(value = "auth.external_unlinked") AUTH_PERIOD_EXTERNAL_UNLINKED("auth.external_unlinked"),
-        @SerialName(value = "auth.external_account_taken") AUTH_PERIOD_EXTERNAL_ACCOUNT_TAKEN("auth.external_account_taken");
-    }
 
 }
 

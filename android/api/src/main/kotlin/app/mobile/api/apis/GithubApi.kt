@@ -8,19 +8,16 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AuthAppleSignIn403Response
+import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response
-import app.mobile.api.models.AuthCompleteGithubLink409Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
 import app.mobile.api.models.AuthCompleteGithubNative200Response
 import app.mobile.api.models.AuthCompleteGithubNative400Response
-import app.mobile.api.models.AuthCompleteGithubNative403Response
-import app.mobile.api.models.AuthCompleteGithubNative502Response
-import app.mobile.api.models.AuthCompleteGithubNativeLink403Response
 import app.mobile.api.models.AuthCompleteGithubNativeRequest
 import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubComplete400Response
 import app.mobile.api.models.AuthGithubComplete401Response
-import app.mobile.api.models.AuthGithubComplete429Response
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthStartGithubLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLink200Response

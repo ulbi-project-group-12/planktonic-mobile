@@ -70,6 +70,107 @@ describe('normalizeSpec', () => {
     assert.equal('components' in /** @type {any} */ (normalizeSpec({ paths: {} })), false);
   });
 
+  describe('string enums (UL-778)', () => {
+    const language = { type: 'string', enum: ['en', 'ru'], nullable: true };
+    const json = (/** @type {any} */ schema) => ({ content: { 'application/json': { schema } } });
+    const ref = (/** @type {string} */ name) => ({ $ref: `#/components/schemas/${name}` });
+    const spec = {
+      paths: {
+        '/a': {
+          parameters: [{ name: 'sort', schema: { type: 'string', enum: ['new', 'old'] } }],
+          post: {
+            parameters: [{ name: 'kind', schema: { type: 'string', enum: ['x', 'y'] } }],
+            requestBody: json({ type: 'object', properties: { locale: language, in: ref('In') } }),
+            responses: {
+              200: json({
+                type: 'object',
+                properties: {
+                  locale: language,
+                  provider: { type: 'string', enum: ['github'] },
+                  // A property that is called like a keyword.
+                  enum: { type: 'string', enum: ['p', 'q'] },
+                  tags: { type: 'array', items: { type: 'string', enum: ['t', 'u'] } },
+                  code: { ...ref('Code'), description: 'Why.' },
+                  shared: ref('Shared'),
+                  source: ref('Source'),
+                },
+              }),
+            },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Code: { type: 'string', enum: ['a.b', 'c.d'] },
+          In: { type: 'object', properties: { mode: { type: 'string', enum: ['m', 'n'] } } },
+          Shared: { type: 'object', properties: { code: ref('Code') } },
+          Gone: {
+            type: 'object',
+            properties: {
+              state: { type: 'string', enum: ['GONE'] },
+              kind: { type: 'string', enum: ['k', 'l'] },
+            },
+          },
+          Source: {
+            oneOf: [
+              ref('Gone'),
+              {
+                type: 'object',
+                properties: {
+                  state: { type: 'string', enum: ['HERE'] },
+                  kind: { type: 'string', enum: ['k', 'l'] },
+                  inner: {
+                    type: 'object',
+                    properties: { only: { type: 'string', enum: ['one'] } },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const out = /** @type {any} */ (normalizeSpec(spec));
+    const post = out.paths['/a'].post;
+    const answer = post.responses[200].content['application/json'].schema.properties;
+    const schemas = out.components.schemas;
+
+    it('become plain strings in responses', () => {
+      assert.deepEqual(answer.locale, { nullable: true, type: 'string' });
+      assert.deepEqual(answer.provider, { type: 'string' });
+      assert.deepEqual(answer.enum, { type: 'string' });
+      assert.deepEqual(answer.tags.items, { type: 'string' });
+    });
+
+    it('stay in requests and parameters', () => {
+      const body = post.requestBody.content['application/json'].schema.properties;
+      assert.deepEqual(body.locale.enum, ['en', 'ru']);
+      assert.deepEqual(post.parameters[0].schema.enum, ['x', 'y']);
+      assert.deepEqual(out.paths['/a'].parameters[0].schema.enum, ['new', 'old']);
+      assert.deepEqual(schemas.In.properties.mode.enum, ['m', 'n']);
+    });
+
+    it('stay as a component, while a response that refers to it gets a string', () => {
+      assert.deepEqual(schemas.Code.enum, ['a.b', 'c.d']);
+      assert.deepEqual(answer.code, { description: 'Why.', type: 'string' });
+      assert.deepEqual(schemas.Shared.properties.code, { type: 'string' });
+      assert.deepEqual(answer.shared, ref('Shared'));
+    });
+
+    it('stay where one value tells the variants of a union apart', () => {
+      const [gone, here] = [schemas.Gone, schemas.Source.oneOf[1]];
+      assert.deepEqual(gone.properties.state.enum, ['GONE']);
+      assert.deepEqual(here.properties.state.enum, ['HERE']);
+      assert.deepEqual(gone.properties.kind, { type: 'string' });
+      assert.deepEqual(here.properties.kind, { type: 'string' });
+      assert.deepEqual(here.properties.inner.properties.only, { type: 'string' });
+    });
+
+    it('are opened once: a second run changes nothing', () => {
+      assert.equal(JSON.stringify(normalizeSpec(out)), JSON.stringify(out));
+    });
+  });
+
   it('sorts object keys, keeps array order, is idempotent and does not mutate its input', () => {
     const input = { z: 1, a: { y: [3, 1, 2], b: true } };
     const snapshot = structuredClone(input);

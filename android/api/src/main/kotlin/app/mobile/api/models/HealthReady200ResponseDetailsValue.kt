@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param status
@@ -41,7 +37,7 @@ import kotlinx.serialization.encoding.Encoder
 data class HealthReady200ResponseDetailsValue (
 
     @SerialName(value = "status")
-    val status: HealthReady200ResponseDetailsValue.Status,
+    val status: kotlin.String,
 
     /* Time the health indicator took to respond, in ms */
     @Contextual @SerialName(value = "responseTime")
@@ -49,15 +45,6 @@ data class HealthReady200ResponseDetailsValue (
 
 ) {
 
-    /**
-     * Values: UP,DEGRADED,DOWN
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "up") UP("up"),
-        @SerialName(value = "degraded") DEGRADED("degraded"),
-        @SerialName(value = "down") DOWN("down");
-    }
 
 }
 

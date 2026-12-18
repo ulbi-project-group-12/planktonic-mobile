@@ -62,7 +62,7 @@ public struct AppHeadersMiddleware: ClientMiddleware {
         guard
             let body = try? JSONDecoder().decode(
                 Components.Schemas.AppUpdateRequiredResponse.self, from: data),
-            body.code == .app_updateRequired
+            body.code == Components.Schemas.ErrorCode.app_updateRequired.rawValue
         else { return nil }
         return UpdateRequirement(minVersion: body.minVersion, storeURL: body.storeUrl)
     }

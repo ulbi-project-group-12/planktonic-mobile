@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param fileId
@@ -61,22 +57,13 @@ data class MessagesList200ResponseMessagesInnerAttachmentsInner (
     val propertySize: kotlin.Int,
 
     @SerialName(value = "status")
-    val status: MessagesList200ResponseMessagesInnerAttachmentsInner.Status,
+    val status: kotlin.String,
 
     @SerialName(value = "width")
     val width: kotlin.Int?
 
 ) {
 
-    /**
-     * Values: PENDING,READY,REJECTED
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "PENDING") PENDING("PENDING"),
-        @SerialName(value = "READY") READY("READY"),
-        @SerialName(value = "REJECTED") REJECTED("REJECTED");
-    }
 
 }
 

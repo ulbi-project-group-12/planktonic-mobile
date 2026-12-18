@@ -27,45 +27,35 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
+ * @param code
  * @param error
  * @param message
  * @param statusCode
+ * @param twoFactorTicket
  */
 @Serializable
 
-data class AuthLogin503Response (
+data class AuthVerifyEmailLink401Response (
+
+    @SerialName(value = "code")
+    val code: kotlin.String,
 
     @SerialName(value = "error")
-    val error: AuthLogin503Response.Error,
+    val error: kotlin.String,
 
     @SerialName(value = "message")
-    val message: AuthLogin503Response.Message,
+    val message: kotlin.String,
 
     @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    val statusCode: kotlin.Int,
+
+    @SerialName(value = "twoFactorTicket")
+    val twoFactorTicket: kotlin.String
 
 ) {
 
-    /**
-     * Values: SERVICE_UNAVAILABLE
-     */
-    @Serializable
-    enum class Error(val value: kotlin.String) {
-        @SerialName(value = "Service Unavailable") SERVICE_UNAVAILABLE("Service Unavailable");
-    }
-    /**
-     * Values: LOGIN_IS_UNAVAILABLE
-     */
-    @Serializable
-    enum class Message(val value: kotlin.String) {
-        @SerialName(value = "Login is unavailable") LOGIN_IS_UNAVAILABLE("Login is unavailable");
-    }
 
 }
 

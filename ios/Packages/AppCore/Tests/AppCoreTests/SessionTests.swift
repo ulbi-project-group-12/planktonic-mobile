@@ -390,6 +390,27 @@ struct SessionStoreTests {
     }
 
 
+    /// UL-778: a language added after this version is the user's choice, not a missing one.
+    @Test func aLanguageThisVersionDoesNotKnowIsKept() async {
+        let german = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":"de""#)
+        let transport = ScriptedTransport { path, _, body in
+            if path == "/api/users/me" { #expect(!body.contains("locale")) }
+            return (200, german)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens)
+
+        await store.refreshProfile()
+
+        #expect(await transport.count("/api/users/me") == 0)
+        #expect(store.user?.locale == "de")
+
+        // Saving another field sends no language either.
+        #expect(await store.updateProfile(name: "Ada", tz: "UTC", locale: "de") == nil)
+        #expect(await transport.count("/api/users/me") == 1)
+        #expect(store.user?.locale == "de")
+    }
+
     @Test func aFailedLanguageBackfillDoesNotBlockSaving() async {
         let withoutLanguage = meBody.replacingOccurrences(of: #""locale":"en""#, with: #""locale":null"#)
         let transport = ScriptedTransport { path, _, body in

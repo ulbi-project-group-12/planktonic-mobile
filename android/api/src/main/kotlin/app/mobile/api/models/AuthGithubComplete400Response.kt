@@ -23,9 +23,9 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 import app.mobile.api.models.AuthGithubComplete400ResponseAnyOf
+import app.mobile.api.models.AuthGithubComplete400ResponseAnyOf1
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
