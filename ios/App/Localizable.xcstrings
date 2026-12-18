@@ -992,16 +992,6 @@
         }
       }
     },
-    "Search is coming soon.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Поиск скоро появится."
-          }
-        }
-      }
-    },
     "Select a channel": {
       "localizations": {
         "ru": {
@@ -2060,6 +2050,306 @@
           "stringUnit": {
             "state": "translated",
             "value": "Показывает сообщения, которые вы сохранили для себя"
+          }
+        }
+      }
+    },
+    "Active": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Активны"
+          }
+        }
+      }
+    },
+    "Any channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Любой канал"
+          }
+        }
+      }
+    },
+    "Any date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Любая дата"
+          }
+        }
+      }
+    },
+    "Any project": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Любой проект"
+          }
+        }
+      }
+    },
+    "Anyone": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кто угодно"
+          }
+        }
+      }
+    },
+    "Author": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автор"
+          }
+        }
+      }
+    },
+    "Channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал"
+          }
+        }
+      }
+    },
+    "Choose a project first": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сначала выберите проект"
+          }
+        }
+      }
+    },
+    "Choose a workspace to search its messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите пространство, чтобы искать по его сообщениям."
+          }
+        }
+      }
+    },
+    "Clear": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить"
+          }
+        }
+      }
+    },
+    "Clear the from date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить начальную дату"
+          }
+        }
+      }
+    },
+    "Clear the to date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить конечную дату"
+          }
+        }
+      }
+    },
+    "Could not load more results.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить остальные результаты."
+          }
+        }
+      }
+    },
+    "Couldn’t load members.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить участников."
+          }
+        }
+      }
+    },
+    "From date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С даты"
+          }
+        }
+      }
+    },
+    "Message by %@ in %@, %@%@: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение от %1$@ в %2$@, %3$@%4$@: %5$@"
+          }
+        }
+      }
+    },
+    "Matches: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Совпадения: %@"
+          }
+        }
+      }
+    },
+    "No exact matches for “%@”. Showing similar messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Точных совпадений с «%@» нет. Показаны похожие сообщения."
+          }
+        }
+      }
+    },
+    "Nothing found for “%@”.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По запросу «%@» ничего не найдено."
+          }
+        }
+      }
+    },
+    "Project": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проект"
+          }
+        }
+      }
+    },
+    "Reset filters": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сбросить фильтры"
+          }
+        }
+      }
+    },
+    "Results for %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Результаты по запросу %@"
+          }
+        }
+      }
+    },
+    "Search failed.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск не удался."
+          }
+        }
+      }
+    },
+    "Search filters": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фильтры поиска"
+          }
+        }
+      }
+    },
+    "Search members": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск участников"
+          }
+        }
+      }
+    },
+    "Search messages": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск по сообщениям"
+          }
+        }
+      }
+    },
+    "Searching…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ищем…"
+          }
+        }
+      }
+    },
+    "Show more": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать ещё"
+          }
+        }
+      }
+    },
+    "To date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По дату"
+          }
+        }
+      }
+    },
+    "Type a query in the search field and press Enter.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите запрос в поле поиска и нажмите Enter."
           }
         }
       }

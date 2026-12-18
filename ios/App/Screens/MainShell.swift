@@ -125,10 +125,10 @@ private struct TabShell: View {
                 }
             }
             Tab("Tasks", systemImage: "checklist", value: AppSection.tasks) {
-                NavigationStack { SectionPlaceholder(section: .tasks) }
+                NavigationStack { TasksPlaceholder() }
             }
             Tab(value: AppSection.search, role: .search) {
-                NavigationStack { SectionPlaceholder(section: .search) }
+                NavigationStack { MessageSearchView(directory: directory, navigation: navigation) }
             }
             Tab("Profile", systemImage: "person.crop.circle", value: AppSection.profile) {
                 ProfileView(configuration: configuration, session: session, user: user)
@@ -174,8 +174,10 @@ private struct SplitShell: View {
                 ChannelListColumn(
                     workspaces: workspaces, directory: directory, navigation: navigation, user: user,
                     showsWorkspaceSwitcher: false, onCreateWorkspace: onCreateWorkspace)
-            case .tasks, .search:
-                SectionPlaceholder(section: navigation.section)
+            case .tasks:
+                TasksPlaceholder()
+            case .search:
+                MessageSearchView(directory: directory, navigation: navigation)
             case .profile:
                 ProfileView(configuration: configuration, session: session, user: user)
             }
@@ -324,12 +326,10 @@ private struct ChannelRow: View {
     }
 }
 
-private struct SectionPlaceholder: View {
-    let section: AppSection
-
+private struct TasksPlaceholder: View {
     var body: some View {
-        ContentUnavailableView(section.comingSoon, systemImage: section.systemImage)
-            .navigationTitle(section.title)
+        ContentUnavailableView("Tasks are coming soon.", systemImage: AppSection.tasks.systemImage)
+            .navigationTitle(AppSection.tasks.title)
     }
 }
 
@@ -446,15 +446,6 @@ extension AppSection {
         case .tasks: "checklist"
         case .search: "magnifyingglass"
         case .profile: "person.crop.circle"
-        }
-    }
-
-    var comingSoon: LocalizedStringKey {
-        switch self {
-        case .chats: "Channels are coming soon."
-        case .tasks: "Tasks are coming soon."
-        case .search: "Search is coming soon."
-        case .profile: "Profile"
         }
     }
 }
