@@ -6,6 +6,7 @@ import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -19,7 +20,7 @@ class ConversationRepositoryTest {
     private val channelsApi = FakeChannelsApi()
     private val workspaceApi = FakeWorkspaceApi()
     private val users = FakeCurrentUserDao()
-    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users)
+    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore())
 
     @Test
     fun channelsComeUnderTheirProjectsThenDirectMessagesThenGroups() = runTest {
@@ -37,12 +38,12 @@ class ConversationRepositoryTest {
 
         assertEquals(
             listOf(
-                Conversation(idOf("general").toString(), ConversationKind.CHANNEL, "general", projectKey = "CORE", projectName = "Core"),
-                Conversation(idOf("leads").toString(), ConversationKind.CHANNEL, "leads", isPrivate = true, projectKey = "CORE", projectName = "Core"),
-                Conversation(idOf("frontend").toString(), ConversationKind.CHANNEL, "frontend", projectKey = "WEB", projectName = "Web"),
-                Conversation(idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada"),
-                Conversation(idOf("dm:Grace").toString(), ConversationKind.DIRECT, "Grace", active = false),
-                Conversation(idOf("group:Ada, Alan").toString(), ConversationKind.GROUP, "Ada, Alan"),
+                Conversation(idOf("general").toString(), ConversationKind.CHANNEL, "general", projectKey = "CORE", projectName = "Core", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("leads").toString(), ConversationKind.CHANNEL, "leads", isPrivate = true, projectKey = "CORE", projectName = "Core", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("frontend").toString(), ConversationKind.CHANNEL, "frontend", projectKey = "WEB", projectName = "Web", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("dm:Grace").toString(), ConversationKind.DIRECT, "Grace", active = false, lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("group:Ada, Alan").toString(), ConversationKind.GROUP, "Ada, Alan", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
             ),
             repository.observe("team").first(),
         )
@@ -61,13 +62,66 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun unreadCountsStayUnknownWhileTheServerHasNone() = runTest {
+    fun theServerReadStateIsStoredWithTheConversation() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
-        channelsApi.channels = { listOf(channel("general")) }
+        channelsApi.channels = { listOf(channel("general").copy(lastReadSeq = "7", unreadCount = 3, mentionCount = 2)) }
 
         repository.refresh("team")
 
-        assertEquals(null, repository.observe("team").first().single().unreadCount)
+        val stored = repository.observe("team").first().single()
+        assertEquals(7L, stored.lastReadSeq)
+        assertEquals(3, stored.unreadCount)
+        assertEquals(2, stored.mentionCount)
+    }
+
+
+    @Test
+    fun aReloadMergesAMessageThatArrivedWhileItWasInFlight() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        channelsApi.channels = {
+            entered.complete(Unit)
+            release.await()
+            listOf(channel("general").copy(lastReadSeq = "4", unreadCount = 1))
+        }
+
+        val reload = async { repository.refresh("team") }
+        entered.await()
+        repository.applyMessage(idOf("general").toString(), 6, own = false)
+        release.complete(Unit)
+        reload.await()
+
+        val stored = repository.observe("team").first().single()
+        // The server's pointer moved to 4, but the live seq 6 keeps the unread tail long.
+        assertEquals(4L, stored.lastReadSeq)
+        assertEquals(2, stored.unreadCount)
+    }
+
+    @Test
+    fun aReloadMergesAReadThatArrivedWhileItWasInFlight() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general").copy(unreadCount = 5)) }
+        repository.refresh("team")
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        channelsApi.channels = {
+            entered.complete(Unit)
+            release.await()
+            listOf(channel("general").copy(unreadCount = 5))
+        }
+
+        val reload = async { repository.refresh("team") }
+        entered.await()
+        repository.applyRead(idOf("general").toString(), 5)
+        release.complete(Unit)
+        reload.await()
+
+        val stored = repository.observe("team").first().single()
+        assertEquals(5L, stored.lastReadSeq)
+        assertEquals(0, stored.unreadCount)
     }
 
     @Test

@@ -2,11 +2,17 @@ package app.mobile.realtime
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
+import app.mobile.di.ApplicationScope
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -24,7 +30,28 @@ class RealtimeSync @Inject constructor(
     private val messages: MessageRepository,
     private val conversations: ConversationRepository,
     private val workspaces: WorkspaceRepository,
-) : RealtimeHandler {
+    @ApplicationScope scope: CoroutineScope,
+) : RealtimeHandler, SignOutHook {
+    private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String)
+
+    /** `message:new` events whose own/foreign call waits for the profile, as on iOS (UL-762). */
+    private val pendingMessages = mutableListOf<PendingMessage>()
+    private val pendingLock = Mutex()
+
+    @Volatile
+    private var currentUserId: String? = null
+
+    init {
+        scope.launch {
+            messages.observeCurrentUserId().collect { userId ->
+                currentUserId = userId
+                pendingLock.withLock {
+                    if (userId == null) pendingMessages.clear() else flushPendingLocked(userId)
+                }
+            }
+        }
+    }
+
     override suspend fun onConnected() {
         // Channel lists may have changed while away (joined, left, renamed): read the current one.
         currentSlug()?.let { slug ->
@@ -36,26 +63,102 @@ class RealtimeSync @Inject constructor(
             }
         }
         messages.catchUpAll()
+        flushPendingMessages()
     }
 
     override suspend fun onEvent(name: String, payload: JsonElement?) {
         val data = payload as? JsonObject ?: return
         when (name) {
-            MESSAGE_NEW, MESSAGE_UPDATED, MESSAGE_DELETED -> data["message"]?.let { messages.applyLive(decodeMessage(it)) }
+            MESSAGE_NEW -> data["message"]?.let { element ->
+                val message = decodeMessage(element)
+                val seq = message.seq.toLongOrNull() ?: return@let
+                applyMessageCounter(message.channelId.toString(), seq, message.authorId.toString())
+                messages.applyLive(message)
+            }
+            MESSAGE_UPDATED, MESSAGE_DELETED -> {
+                data["message"]?.let { messages.applyLive(decodeMessage(it)) }
+                // An edit can remove a mention and a deletion always does: the list has the count.
+                refreshCurrentList()
+            }
+            READ_UPDATED -> {
+                val channelId = text(data, "channelId") ?: return
+                val seq = text(data, "lastReadSeq")?.toLongOrNull() ?: return
+                conversations.applyRead(channelId, seq, number(data, "mentionCount"))
+            }
+            MENTION_NEW -> {
+                val channelId = text(data, "channelId") ?: return
+                val seq = text(data, "seq")?.toLongOrNull() ?: return
+                conversations.applyMention(channelId, seq)
+                refreshCurrentList()
+            }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 messages.removeChannels(ids)
                 conversations.removeChannels(ids)
+                pendingLock.withLock {
+                    pendingMessages.removeAll { pending -> ids.any { it.equals(pending.channelId, ignoreCase = true) } }
+                }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
                 // Only the shown workspace's list is kept fresh; another one is read when opened.
-                if (slug == currentSlug()) conversations.refresh(slug)
+                if (slug == currentSlug()) refreshCurrentList()
             }
         }
     }
 
     private suspend fun currentSlug(): String? = workspaces.current.first()?.slug
+
+    private suspend fun refreshCurrentList() {
+        val slug = currentSlug() ?: return
+        try {
+            conversations.refresh(slug)
+            flushPendingMessages()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Counts a live message once the profile says whether it is the user's own. Until then the event
+     * waits rather than guessing; a list row still loading keeps it waiting too.
+     */
+    private suspend fun applyMessageCounter(channelId: String, seq: Long, authorId: String) {
+        pendingLock.withLock {
+            // The collector may not have delivered the already cached profile yet; ask Room too.
+            val userId = currentUserId ?: messages.observeCurrentUserId().first()?.also { currentUserId = it }
+            if (userId == null) {
+                if (pendingMessages.size < PENDING_MESSAGE_LIMIT) pendingMessages += PendingMessage(channelId, seq, authorId)
+                return@withLock
+            }
+            flushPendingLocked(userId)
+            conversations.applyMessage(channelId, seq, own = authorId.equals(userId, ignoreCase = true))
+        }
+    }
+
+    private suspend fun flushPendingMessages() {
+        pendingLock.withLock { currentUserId?.let { flushPendingLocked(it) } }
+    }
+
+    private suspend fun flushPendingLocked(userId: String) {
+        if (pendingMessages.isEmpty()) return
+        val waiting = mutableListOf<PendingMessage>()
+        for (pending in pendingMessages) {
+            if (conversations.observeUnread(pending.channelId).first() == null) {
+                waiting += pending
+            } else {
+                conversations.applyMessage(pending.channelId, pending.seq, own = pending.authorId.equals(userId, ignoreCase = true))
+            }
+        }
+        pendingMessages.clear()
+        pendingMessages.addAll(waiting)
+    }
+
+    override suspend fun onSignOut() {
+        currentUserId = null
+        pendingLock.withLock { pendingMessages.clear() }
+    }
 
     companion object {
         const val MESSAGE_NEW = "message:new"
@@ -65,6 +168,13 @@ class RealtimeSync @Inject constructor(
         const val DIRECT_MESSAGES_CHANGED = "direct-messages:changed"
         const val CHANNEL_CHANGED = "channel:changed"
         const val CHANNEL_UPDATED = "channel:updated"
+        const val READ_UPDATED = "read:updated"
+        const val MENTION_NEW = "mention:new"
+        private const val PENDING_MESSAGE_LIMIT = 500
+
+        private fun text(data: JsonObject, key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
+
+        private fun number(data: JsonObject, key: String): Int? = text(data, key)?.toIntOrNull()
 
         /** `MessageResponse`, read with the generated client's JSON setup (UUID, dates). */
         fun decodeMessage(element: JsonElement): MessagesList200ResponseMessagesInner =

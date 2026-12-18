@@ -1,7 +1,10 @@
 package app.mobile
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
+import app.mobile.api.models.ChannelMarkRead200Response
+import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelCreateInvite201Response
 import app.mobile.api.models.ChannelCreateInviteRequest
 import app.mobile.api.models.ChannelCreateRequest
@@ -19,6 +22,7 @@ import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.ChannelUpdateRequest
 import app.mobile.api.models.ProjectList200ResponseInner
 import app.mobile.api.models.WorkspaceListMembers200ResponseInner
+import app.mobile.auth.Tokens
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
 import kotlinx.coroutines.flow.Flow
@@ -65,6 +69,15 @@ class FakeConversationDao : ConversationDao() {
     override fun observe(slug: String): Flow<List<ConversationEntity>> =
         rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }
 
+    override fun observeChannel(channelId: String): Flow<ConversationEntity?> =
+        rows.map { list -> list.firstOrNull { it.id == channelId } }
+
+    override suspend fun workspaceRows(slug: String): List<ConversationEntity> = rows.value.filter { it.workspaceSlug == slug }
+
+    override suspend fun channelRows(channelId: String): List<ConversationEntity> = rows.value.filter { it.id == channelId }
+
+    override suspend fun unreadCount(channelId: String): Int? = rows.value.firstOrNull { it.id == channelId }?.unreadCount
+
     override suspend fun clearWorkspace(slug: String) {
         rows.value = rows.value.filterNot { it.workspaceSlug == slug }
     }
@@ -89,9 +102,23 @@ class FakeConversationDao : ConversationDao() {
     }
 }
 
+class FakeReadStateApi : ReadStateApi {
+    val marks = mutableListOf<Pair<java.util.UUID, String>>()
+    var answer: suspend (java.util.UUID, String) -> ChannelMarkRead200Response = { channelId, seq ->
+        ChannelMarkRead200Response(channelId = channelId, lastReadSeq = seq, mentionCount = 0, unreadCount = 0)
+    }
+
+    override suspend fun channelMarkRead(channelId: java.util.UUID, channelMarkReadRequest: ChannelMarkReadRequest): ChannelMarkRead200Response {
+        marks += channelId to channelMarkReadRequest.seq
+        return answer(channelId, channelMarkReadRequest.seq)
+    }
+}
+
+fun signedInStore() = MemoryTokenStore(Tokens("access", "refresh"))
+
 class FakeChannelsApi : ChannelsApi {
     /** Channels per project key. */
-    var channels: (String) -> List<ChannelList200ResponseInner> = { emptyList() }
+    var channels: suspend (String) -> List<ChannelList200ResponseInner> = { emptyList() }
     var directMessages: (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
     var groups: (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
     var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }

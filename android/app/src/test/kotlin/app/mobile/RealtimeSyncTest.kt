@@ -5,11 +5,17 @@ import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.OffsetDateTime
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeSyncTest {
     private val messageDao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
@@ -32,8 +39,8 @@ class RealtimeSyncTest {
     private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users)
-    private val sync = RealtimeSync(messages, conversations, workspaces)
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore())
+    private val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(SupervisorJob()))
     private val channel = CHANNEL.toString()
 
     private fun json(message: MessagesList200ResponseMessagesInner): JsonElement =
@@ -44,6 +51,16 @@ class RealtimeSyncTest {
     private suspend fun loaded(count: Int) {
         api.seed(count)
         messages.refreshLatest(channel)
+    }
+
+    /** The channel in the conversation list, whether or not its feed was ever opened. */
+    private suspend fun listed(lastReadSeq: String = "9", unreadCount: Int = 0, mentionCount: Int = 0) {
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount, mentionCount = mentionCount))
+        }
+        conversations.refresh("team")
     }
 
     @Test
@@ -59,10 +76,89 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun aFeedNeverOpenedIgnoresLiveMessages() = runTest {
-        sync.onEvent("message:new", json(serverMessage(1)))
+    fun aFeedNeverOpenedIgnoresTheMessageButCountsIt() = runTest {
+        listed()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:new", json(serverMessage(10)))
 
         assertTrue(bodies().isEmpty())
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun liveUnreadCountsSeqDistanceAndNeverARepeatTwice() = runTest {
+        listed()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:new", json(serverMessage(12)))
+        sync.onEvent("message:new", json(serverMessage(12)))
+        sync.onEvent("message:new", json(serverMessage(8)))
+
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun anOwnMessageMovesThePointerAndAnOlderReadDoesNotMoveItBack() = runTest {
+        listed(unreadCount = 2, mentionCount = 1)
+
+        sync.onEvent("message:new", json(serverMessage(10, author = ME)))
+        assertEquals(ChannelUnread(10, 1, 1), conversations.observeUnread(channel).first())
+
+        sync.onEvent(
+            "read:updated",
+            buildJsonObject { put("channelId", channel); put("lastReadSeq", "11"); put("mentionCount", 0) },
+        )
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+
+        sync.onEvent(
+            "read:updated",
+            buildJsonObject { put("channelId", channel); put("lastReadSeq", "10"); put("mentionCount", 2) },
+        )
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+
+    @Test
+    fun aMessageWaitsForTheProfileBeforeTheOwnForeignCall() = runTest {
+        users.user.value = null
+        val scoped = RealtimeSync(
+            messages, conversations, workspaces,
+            CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        )
+        listed()
+
+        scoped.onEvent("message:new", json(serverMessage(10)))
+        scoped.onEvent("message:new", json(serverMessage(11, author = ME)))
+        runCurrent()
+        assertEquals(ChannelUnread(9, 0, 0), conversations.observeUnread(channel).first())
+
+        users.user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+        runCurrent()
+
+        // First the foreign 10 counts, then the own 11 moves the pointer over it.
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMentionRaisesItsBadgeAndTheServerListKeepsTheTruth() = runTest {
+        listed()
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 1, mentionCount = 1))
+        }
+
+        sync.onEvent(
+            "mention:new",
+            buildJsonObject {
+                put("channelId", channel)
+                put("messageId", idOf("message:10").toString())
+                put("seq", "10")
+                put("authorId", idOf("user:Ada").toString())
+                put("kind", "USER")
+            },
+        )
+
+        assertEquals(ChannelUnread(9, 1, 1), conversations.observeUnread(channel).first())
     }
 
     @Test

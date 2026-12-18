@@ -13,7 +13,7 @@ import androidx.room.RoomDatabase
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -33,6 +33,6 @@ abstract class AppDatabase : RoomDatabase() {
          * cache of the server: their data is dropped rather than migrated. From the first release
          * on, each version gets a real migration.
          */
-        val PRE_RELEASE_VERSIONS = intArrayOf(1, 2, 3, 4)
+        val PRE_RELEASE_VERSIONS = intArrayOf(1, 2, 3, 4, 5)
     }
 }

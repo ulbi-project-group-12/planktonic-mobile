@@ -1,9 +1,14 @@
 package app.mobile.chats
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
+import app.mobile.auth.AccountLock
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.TokenStore
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
@@ -30,7 +35,9 @@ data class Conversation(
     val active: Boolean = true,
     val projectKey: String? = null,
     val projectName: String? = null,
+    val lastReadSeq: Long? = null,
     val unreadCount: Int? = null,
+    val mentionCount: Int? = null,
 )
 
 /** Someone a direct message can be opened with. */
@@ -58,9 +65,18 @@ class ConversationRepository @Inject constructor(
     private val channelsApi: ChannelsApi,
     private val workspaceApi: WorkspaceApi,
     private val currentUserDao: CurrentUserDao,
+    private val readStateApi: ReadStateApi,
+    private val tokens: TokenStore,
 ) : SignOutHook {
     fun observe(slug: String): Flow<List<Conversation>> =
         dao.observe(slug).map { rows -> rows.map(::toConversation) }.distinctUntilChanged()
+
+    /** The read state of one conversation, null while its list row has not reached the device. */
+    fun observeUnread(channelId: String): Flow<ChannelUnread?> =
+        dao.observeChannel(channelId).map { it?.unread }.distinctUntilChanged()
+
+    /** The stored unread count of one conversation, for the notification that represents it. */
+    suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
 
     /** Replaces the workspace's stored list with the server's; throws when a request fails. */
     suspend fun refresh(slug: String) {
@@ -79,18 +95,58 @@ class ConversationRepository @Inject constructor(
                             isPrivate = channel.type == PRIVATE_CHANNEL,
                             projectKey = project.key,
                             projectName = project.name,
+                            lastReadSeq = readSeq(channel.lastReadSeq),
+                            unreadCount = channel.unreadCount,
+                            mentionCount = channel.mentionCount,
                         )
                     }
                 }
             val dms = directs.await().map { dm ->
-                Conversation(dm.channelId.toString(), ConversationKind.DIRECT, dm.peer.name, active = dm.peer.active)
+                Conversation(
+                    dm.channelId.toString(), ConversationKind.DIRECT, dm.peer.name, active = dm.peer.active,
+                    lastReadSeq = readSeq(dm.lastReadSeq), unreadCount = dm.unreadCount, mentionCount = dm.mentionCount,
+                )
             }
             val groupRows = groups.await().map { group ->
-                Conversation(group.channelId.toString(), ConversationKind.GROUP, group.participants.joinToString(", ") { it.name })
+                Conversation(
+                    group.channelId.toString(), ConversationKind.GROUP, group.participants.joinToString(", ") { it.name },
+                    lastReadSeq = readSeq(group.lastReadSeq), unreadCount = group.unreadCount, mentionCount = group.mentionCount,
+                )
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
         dao.replaceWorkspace(slug, rows)
+    }
+
+
+    /** A live message in a channel whose feed may never have been opened. */
+    suspend fun applyMessage(channelId: String, seq: Long, own: Boolean) {
+        dao.applyMessage(channelId, seq, own)
+    }
+
+    /** `read:updated` from another device; [mentionCount] is absent on an older api. */
+    suspend fun applyRead(channelId: String, lastReadSeq: Long, mentionCount: Int? = null) {
+        dao.applyRead(channelId, lastReadSeq, serverMentions = mentionCount)
+    }
+
+    suspend fun applyMention(channelId: String, seq: Long) {
+        dao.applyMention(channelId, seq)
+    }
+
+    /**
+     * Marks the channel read for the sign-in that saw [seq]. The answer is written only when that
+     * sign-in is still current; the check and the write cannot interleave with an account change.
+     */
+    suspend fun markRead(channelId: String, seq: Long, signIn: Int): Boolean {
+        val session = tokens.session.value ?: return false
+        if (session.signIn != signIn) return false
+        val answer = readStateApi.channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString()))
+        return AccountLock.withLock {
+            if (tokens.session.value?.signIn != session.signIn) return@withLock false
+            val pointer = answer.lastReadSeq.toLongOrNull() ?: return@withLock false
+            dao.applyRead(channelId, pointer, serverUnread = answer.unreadCount, serverMentions = answer.mentionCount)
+            true
+        }
     }
 
     /** The workspace's people the user can write to: everyone but the user, by name. */
@@ -141,6 +197,8 @@ class ConversationRepository @Inject constructor(
          */
         val CHANNEL_TYPES = setOf("PUBLIC", PRIVATE_CHANNEL)
 
+        fun readSeq(value: String): Long = value.toLongOrNull() ?: 0
+
         fun toConversation(row: ConversationEntity) = Conversation(
             id = row.id,
             kind = row.kind,
@@ -149,7 +207,9 @@ class ConversationRepository @Inject constructor(
             active = row.active,
             projectKey = row.projectKey,
             projectName = row.projectName,
+            lastReadSeq = row.lastReadSeq,
             unreadCount = row.unreadCount,
+            mentionCount = row.mentionCount,
         )
 
         fun Conversation.toEntity(slug: String, position: Int) = ConversationEntity(
@@ -162,7 +222,9 @@ class ConversationRepository @Inject constructor(
             projectKey = projectKey,
             projectName = projectName,
             position = position,
+            lastReadSeq = lastReadSeq,
             unreadCount = unreadCount,
+            mentionCount = mentionCount,
         )
     }
 }
