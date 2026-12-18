@@ -3,7 +3,7 @@ package app.mobile.auth
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthCompleteGithubNativeRequest
-import app.mobile.api.models.AuthStartGithubNativeRequest
+import app.mobile.api.models.AuthStartGithubNativeLinkRequest
 import app.mobile.di.OAuthRedirectScheme
 import java.io.IOException
 import java.net.URI
@@ -181,7 +181,7 @@ class GitHubSignIn @Inject constructor(
     suspend fun start(): GitHubStart {
         val verifier = Pkce.verifier()
         val answer = try {
-            api.authStartGithubNative(AuthStartGithubNativeRequest(codeChallenge = Pkce.challenge(verifier), codeChallengeMethod = AuthStartGithubNativeRequest.CodeChallengeMethod.S256))
+            api.authStartGithubNative(AuthStartGithubNativeLinkRequest(codeChallenge = Pkce.challenge(verifier), codeChallengeMethod = AuthStartGithubNativeLinkRequest.CodeChallengeMethod.S256))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
