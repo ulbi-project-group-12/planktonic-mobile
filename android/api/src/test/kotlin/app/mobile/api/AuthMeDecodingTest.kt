@@ -41,4 +41,12 @@ class AuthMeDecodingTest {
         assertNull(me.locale)
         assertFalse(me.emailVerified)
     }
+
+    /** An installed app must keep reading the profile after the API adds a field (UL-777). */
+    @Test
+    fun ignoresAFieldAddedLater() {
+        val body = fixture("auth-me.json").trimEnd().removeSuffix("}") + ""","addedLater":{"nested":[1,2]}}"""
+
+        assertEquals("Ada Lovelace", json.decodeFromString<AuthMe200Response>(body).name)
+    }
 }

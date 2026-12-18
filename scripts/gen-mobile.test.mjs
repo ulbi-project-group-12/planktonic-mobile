@@ -34,16 +34,20 @@ describe('normalizeSpec', () => {
     assert.deepEqual(out.d, { enum: ['x'], type: 'string' });
   });
 
-  it('drops additionalProperties next to properties, unless it is false', () => {
+  it('drops additionalProperties next to properties, so clients ignore unknown keys', () => {
     const out = /** @type {any} */ (
       normalizeSpec({
         open: { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: true },
-        closed: { type: 'object', properties: {}, additionalProperties: false },
+        closed: {
+          type: 'object',
+          properties: { a: { type: 'string' } },
+          additionalProperties: false,
+        },
         map: { type: 'object', additionalProperties: { type: 'string' } },
       })
     );
     assert.equal('additionalProperties' in out.open, false);
-    assert.equal(out.closed.additionalProperties, false);
+    assert.equal('additionalProperties' in out.closed, false);
     assert.deepEqual(out.map.additionalProperties, { type: 'string' });
   });
 

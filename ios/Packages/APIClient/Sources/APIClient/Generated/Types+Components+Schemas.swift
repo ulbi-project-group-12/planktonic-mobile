@@ -69,41 +69,6 @@ extension Components {
                     case text
                     case url
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.n = try container.decode(
-                        Swift.Int.self,
-                        forKey: .n
-                    )
-                    self.sourceId = try container.decode(
-                        Swift.String.self,
-                        forKey: .sourceId
-                    )
-                    self.sourceType = try container.decode(
-                        Components.Schemas.AiCitation.Case1Payload.SourceTypePayload.self,
-                        forKey: .sourceType
-                    )
-                    self.state = try container.decode(
-                        Components.Schemas.AiCitation.Case1Payload.StatePayload.self,
-                        forKey: .state
-                    )
-                    self.text = try container.decode(
-                        Swift.String.self,
-                        forKey: .text
-                    )
-                    self.url = try container.decode(
-                        Swift.String.self,
-                        forKey: .url
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "n",
-                        "sourceId",
-                        "sourceType",
-                        "state",
-                        "text",
-                        "url"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/AiCitation/case1`.
             case case1(Components.Schemas.AiCitation.Case1Payload)
@@ -152,31 +117,6 @@ extension Components {
                     case sourceType
                     case state
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.n = try container.decode(
-                        Swift.Int.self,
-                        forKey: .n
-                    )
-                    self.sourceId = try container.decode(
-                        Swift.String.self,
-                        forKey: .sourceId
-                    )
-                    self.sourceType = try container.decode(
-                        Components.Schemas.AiCitation.Case2Payload.SourceTypePayload.self,
-                        forKey: .sourceType
-                    )
-                    self.state = try container.decode(
-                        Components.Schemas.AiCitation.Case2Payload.StatePayload.self,
-                        forKey: .state
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "n",
-                        "sourceId",
-                        "sourceType",
-                        "state"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/AiCitation/case2`.
             case case2(Components.Schemas.AiCitation.Case2Payload)
@@ -224,31 +164,6 @@ extension Components {
                     case sourceId
                     case sourceType
                     case state
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.n = try container.decode(
-                        Swift.Int.self,
-                        forKey: .n
-                    )
-                    self.sourceId = try container.decode(
-                        Swift.String.self,
-                        forKey: .sourceId
-                    )
-                    self.sourceType = try container.decode(
-                        Components.Schemas.AiCitation.Case3Payload.SourceTypePayload.self,
-                        forKey: .sourceType
-                    )
-                    self.state = try container.decode(
-                        Components.Schemas.AiCitation.Case3Payload.StatePayload.self,
-                        forKey: .state
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "n",
-                        "sourceId",
-                        "sourceType",
-                        "state"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/AiCitation/case3`.
@@ -341,41 +256,6 @@ extension Components {
                 case resetAt
                 case retryAfterMs
                 case statusCode
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.code = try container.decode(
-                    Components.Schemas.AiQuotaExhaustedResponse.CodePayload.self,
-                    forKey: .code
-                )
-                self.error = try container.decode(
-                    Swift.String.self,
-                    forKey: .error
-                )
-                self.message = try container.decode(
-                    Swift.String.self,
-                    forKey: .message
-                )
-                self.resetAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .resetAt
-                )
-                self.retryAfterMs = try container.decode(
-                    Swift.Int.self,
-                    forKey: .retryAfterMs
-                )
-                self.statusCode = try container.decode(
-                    Swift.Int.self,
-                    forKey: .statusCode
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "code",
-                    "error",
-                    "message",
-                    "resetAt",
-                    "retryAfterMs",
-                    "statusCode"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/AiRequest`.
@@ -508,66 +388,6 @@ extension Components {
                 case scope
                 case status
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.error = try container.decodeIfPresent(
-                    Components.Schemas.AiRequest._ErrorPayload.self,
-                    forKey: .error
-                )
-                self.etaMs = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .etaMs
-                )
-                self.finishedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .finishedAt
-                )
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.kind = try container.decode(
-                    Components.Schemas.AiRequest.KindPayload.self,
-                    forKey: .kind
-                )
-                self.position = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .position
-                )
-                self.question = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .question
-                )
-                self.result = try container.decodeIfPresent(
-                    Components.Schemas.AiRequest.ResultPayload.self,
-                    forKey: .result
-                )
-                self.scope = try container.decode(
-                    Components.Schemas.AiScope.self,
-                    forKey: .scope
-                )
-                self.status = try container.decode(
-                    Components.Schemas.AiRequest.StatusPayload.self,
-                    forKey: .status
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "createdAt",
-                    "error",
-                    "etaMs",
-                    "finishedAt",
-                    "id",
-                    "kind",
-                    "position",
-                    "question",
-                    "result",
-                    "scope",
-                    "status"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/AiRequestError`.
         public struct AiRequestError: Codable, Hashable, Sendable {
@@ -600,21 +420,6 @@ extension Components {
                 case code
                 case message
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.code = try container.decode(
-                    Components.Schemas.AiRequestError.CodePayload.self,
-                    forKey: .code
-                )
-                self.message = try container.decode(
-                    Swift.String.self,
-                    forKey: .message
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "code",
-                    "message"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/AiResult`.
         public struct AiResult: Codable, Hashable, Sendable {
@@ -644,26 +449,6 @@ extension Components {
                 case sufficient
                 case text
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.citations = try container.decode(
-                    [Components.Schemas.AiCitation].self,
-                    forKey: .citations
-                )
-                self.sufficient = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .sufficient
-                )
-                self.text = try container.decode(
-                    Swift.String.self,
-                    forKey: .text
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "citations",
-                    "sufficient",
-                    "text"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/AiScope`.
         @frozen public enum AiScope: Codable, Hashable, Sendable {
@@ -692,21 +477,6 @@ extension Components {
                 public enum CodingKeys: String, CodingKey {
                     case _type = "type"
                     case workspaceSlug
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self._type = try container.decode(
-                        Components.Schemas.AiScope.Case1Payload._TypePayload.self,
-                        forKey: ._type
-                    )
-                    self.workspaceSlug = try container.decode(
-                        Swift.String.self,
-                        forKey: .workspaceSlug
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "type",
-                        "workspaceSlug"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/AiScope/case1`.
@@ -743,26 +513,6 @@ extension Components {
                     case _type = "type"
                     case workspaceSlug
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.projectKey = try container.decode(
-                        Swift.String.self,
-                        forKey: .projectKey
-                    )
-                    self._type = try container.decode(
-                        Components.Schemas.AiScope.Case2Payload._TypePayload.self,
-                        forKey: ._type
-                    )
-                    self.workspaceSlug = try container.decode(
-                        Swift.String.self,
-                        forKey: .workspaceSlug
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "projectKey",
-                        "type",
-                        "workspaceSlug"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/AiScope/case2`.
             case case2(Components.Schemas.AiScope.Case2Payload)
@@ -797,26 +547,6 @@ extension Components {
                     case channelId
                     case _type = "type"
                     case workspaceSlug
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.channelId = try container.decode(
-                        Swift.String.self,
-                        forKey: .channelId
-                    )
-                    self._type = try container.decode(
-                        Components.Schemas.AiScope.Case3Payload._TypePayload.self,
-                        forKey: ._type
-                    )
-                    self.workspaceSlug = try container.decode(
-                        Swift.String.self,
-                        forKey: .workspaceSlug
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "channelId",
-                        "type",
-                        "workspaceSlug"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/AiScope/case3`.
@@ -858,31 +588,6 @@ extension Components {
                     case rootMessageId
                     case _type = "type"
                     case workspaceSlug
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.channelId = try container.decode(
-                        Swift.String.self,
-                        forKey: .channelId
-                    )
-                    self.rootMessageId = try container.decode(
-                        Swift.String.self,
-                        forKey: .rootMessageId
-                    )
-                    self._type = try container.decode(
-                        Components.Schemas.AiScope.Case4Payload._TypePayload.self,
-                        forKey: ._type
-                    )
-                    self.workspaceSlug = try container.decode(
-                        Swift.String.self,
-                        forKey: .workspaceSlug
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "channelId",
-                        "rootMessageId",
-                        "type",
-                        "workspaceSlug"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/AiScope/case4`.
@@ -1011,51 +716,6 @@ extension Components {
                 case platform
                 case statusCode
                 case storeUrl
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.code = try container.decode(
-                    Components.Schemas.AppUpdateRequiredResponse.CodePayload.self,
-                    forKey: .code
-                )
-                self.error = try container.decode(
-                    Swift.String.self,
-                    forKey: .error
-                )
-                self.message = try container.decode(
-                    Swift.String.self,
-                    forKey: .message
-                )
-                self.minVersion = try container.decode(
-                    Swift.String.self,
-                    forKey: .minVersion
-                )
-                self.params = try container.decodeIfPresent(
-                    Components.Schemas.AppUpdateRequiredResponse.ParamsPayload.self,
-                    forKey: .params
-                )
-                self.platform = try container.decode(
-                    Components.Schemas.MobilePlatform.self,
-                    forKey: .platform
-                )
-                self.statusCode = try container.decode(
-                    Swift.Int.self,
-                    forKey: .statusCode
-                )
-                self.storeUrl = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .storeUrl
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "code",
-                    "error",
-                    "message",
-                    "minVersion",
-                    "params",
-                    "platform",
-                    "statusCode",
-                    "storeUrl"
-                ])
             }
         }
         /// Stable machine code of an error. Clients translate it; `message` is the English fallback.
@@ -1380,21 +1040,6 @@ extension Components {
                 case android
                 case ios
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.android = try container.decode(
-                    Components.Schemas.MobilePlatformConfig.self,
-                    forKey: .android
-                )
-                self.ios = try container.decode(
-                    Components.Schemas.MobilePlatformConfig.self,
-                    forKey: .ios
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "android",
-                    "ios"
-                ])
-            }
         }
         /// Value of the `X-Client` header a native app sends.
         ///
@@ -1424,21 +1069,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case minVersion
                 case storeUrl
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.minVersion = try container.decode(
-                    Swift.String.self,
-                    forKey: .minVersion
-                )
-                self.storeUrl = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .storeUrl
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "minVersion",
-                    "storeUrl"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/Passkey`.
@@ -1482,36 +1112,6 @@ extension Components {
                 case id
                 case lastUsedAt
                 case name
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.backedUp = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .backedUp
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.lastUsedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .lastUsedAt
-                )
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "backedUp",
-                    "createdAt",
-                    "id",
-                    "lastUsedAt",
-                    "name"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions`.
@@ -1576,31 +1176,6 @@ extension Components {
                     case residentKey
                     case userVerification
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.authenticatorAttachment = try container.decodeIfPresent(
-                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.AuthenticatorAttachmentPayload.self,
-                        forKey: .authenticatorAttachment
-                    )
-                    self.requireResidentKey = try container.decodeIfPresent(
-                        Swift.Bool.self,
-                        forKey: .requireResidentKey
-                    )
-                    self.residentKey = try container.decodeIfPresent(
-                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.ResidentKeyPayload.self,
-                        forKey: .residentKey
-                    )
-                    self.userVerification = try container.decodeIfPresent(
-                        Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.UserVerificationPayload.self,
-                        forKey: .userVerification
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "authenticatorAttachment",
-                        "requireResidentKey",
-                        "residentKey",
-                        "userVerification"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/authenticatorSelection`.
             public var authenticatorSelection: Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload?
@@ -1639,26 +1214,6 @@ extension Components {
                     case id
                     case transports
                     case _type = "type"
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.id = try container.decode(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.transports = try container.decodeIfPresent(
-                        [Swift.String].self,
-                        forKey: .transports
-                    )
-                    self._type = try container.decode(
-                        Swift.String.self,
-                        forKey: ._type
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "id",
-                        "transports",
-                        "type"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/excludeCredentials`.
@@ -1713,21 +1268,6 @@ extension Components {
                     case alg
                     case _type = "type"
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.alg = try container.decode(
-                        Swift.Int.self,
-                        forKey: .alg
-                    )
-                    self._type = try container.decode(
-                        Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload._TypePayload.self,
-                        forKey: ._type
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "alg",
-                        "type"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/pubKeyCredParams`.
             public typealias PubKeyCredParamsPayload = [Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayloadPayload]
@@ -1754,21 +1294,6 @@ extension Components {
                 public enum CodingKeys: String, CodingKey {
                     case id
                     case name
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.id = try container.decodeIfPresent(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.name = try container.decode(
-                        Swift.String.self,
-                        forKey: .name
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "id",
-                        "name"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/rp`.
@@ -1804,26 +1329,6 @@ extension Components {
                     case displayName
                     case id
                     case name
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.displayName = try container.decode(
-                        Swift.String.self,
-                        forKey: .displayName
-                    )
-                    self.id = try container.decode(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.name = try container.decode(
-                        Swift.String.self,
-                        forKey: .name
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "displayName",
-                        "id",
-                        "name"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyCreationOptions/user`.
@@ -1876,61 +1381,6 @@ extension Components {
                 case timeout
                 case user
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.attestation = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyCreationOptions.AttestationPayload.self,
-                    forKey: .attestation
-                )
-                self.authenticatorSelection = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyCreationOptions.AuthenticatorSelectionPayload.self,
-                    forKey: .authenticatorSelection
-                )
-                self.challenge = try container.decode(
-                    Swift.String.self,
-                    forKey: .challenge
-                )
-                self.excludeCredentials = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyCreationOptions.ExcludeCredentialsPayload.self,
-                    forKey: .excludeCredentials
-                )
-                self.extensions = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyCreationOptions.ExtensionsPayload.self,
-                    forKey: .extensions
-                )
-                self.hints = try container.decodeIfPresent(
-                    [Swift.String].self,
-                    forKey: .hints
-                )
-                self.pubKeyCredParams = try container.decode(
-                    Components.Schemas.PasskeyCreationOptions.PubKeyCredParamsPayload.self,
-                    forKey: .pubKeyCredParams
-                )
-                self.rp = try container.decode(
-                    Components.Schemas.PasskeyCreationOptions.RpPayload.self,
-                    forKey: .rp
-                )
-                self.timeout = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .timeout
-                )
-                self.user = try container.decode(
-                    Components.Schemas.PasskeyCreationOptions.UserPayload.self,
-                    forKey: .user
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "attestation",
-                    "authenticatorSelection",
-                    "challenge",
-                    "excludeCredentials",
-                    "extensions",
-                    "hints",
-                    "pubKeyCredParams",
-                    "rp",
-                    "timeout",
-                    "user"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions`.
         public struct PasskeyRequestOptions: Codable, Hashable, Sendable {
@@ -1965,26 +1415,6 @@ extension Components {
                     case id
                     case transports
                     case _type = "type"
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.id = try container.decode(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.transports = try container.decodeIfPresent(
-                        [Swift.String].self,
-                        forKey: .transports
-                    )
-                    self._type = try container.decode(
-                        Swift.String.self,
-                        forKey: ._type
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "id",
-                        "transports",
-                        "type"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/PasskeyRequestOptions/allowCredentials`.
@@ -2065,46 +1495,6 @@ extension Components {
                 case timeout
                 case userVerification
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.allowCredentials = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyRequestOptions.AllowCredentialsPayload.self,
-                    forKey: .allowCredentials
-                )
-                self.challenge = try container.decode(
-                    Swift.String.self,
-                    forKey: .challenge
-                )
-                self.extensions = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyRequestOptions.ExtensionsPayload.self,
-                    forKey: .extensions
-                )
-                self.hints = try container.decodeIfPresent(
-                    [Swift.String].self,
-                    forKey: .hints
-                )
-                self.rpId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .rpId
-                )
-                self.timeout = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .timeout
-                )
-                self.userVerification = try container.decodeIfPresent(
-                    Components.Schemas.PasskeyRequestOptions.UserVerificationPayload.self,
-                    forKey: .userVerification
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "allowCredentials",
-                    "challenge",
-                    "extensions",
-                    "hints",
-                    "rpId",
-                    "timeout",
-                    "userVerification"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PushConfigResponse`.
         public struct PushConfigResponse: Codable, Hashable, Sendable {
@@ -2119,16 +1509,6 @@ extension Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case publicKey
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.publicKey = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .publicKey
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "publicKey"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PushDevice`.
@@ -2176,36 +1556,6 @@ extension Components {
                 case lastSeenAt
                 case platform
                 case registeredAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.appVersion = try container.decode(
-                    Swift.String.self,
-                    forKey: .appVersion
-                )
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.lastSeenAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .lastSeenAt
-                )
-                self.platform = try container.decode(
-                    Components.Schemas.MobilePlatform.self,
-                    forKey: .platform
-                )
-                self.registeredAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .registeredAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "appVersion",
-                    "id",
-                    "lastSeenAt",
-                    "platform",
-                    "registeredAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PushSubscriptionRequest`.
@@ -2278,21 +1628,6 @@ extension Components {
                 case removed
                 case sent
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.removed = try container.decode(
-                    Swift.Int.self,
-                    forKey: .removed
-                )
-                self.sent = try container.decode(
-                    Swift.Int.self,
-                    forKey: .sent
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "removed",
-                    "sent"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PushUnsubscribeRequest`.
         public struct PushUnsubscribeRequest: Codable, Hashable, Sendable {
@@ -2356,36 +1691,6 @@ extension Components {
                 case message
                 case retryAfterMs
                 case statusCode
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.code = try container.decode(
-                    Components.Schemas.RateLimitedResponse.CodePayload.self,
-                    forKey: .code
-                )
-                self.error = try container.decode(
-                    Swift.String.self,
-                    forKey: .error
-                )
-                self.message = try container.decode(
-                    Swift.String.self,
-                    forKey: .message
-                )
-                self.retryAfterMs = try container.decode(
-                    Swift.Int.self,
-                    forKey: .retryAfterMs
-                )
-                self.statusCode = try container.decode(
-                    Swift.Int.self,
-                    forKey: .statusCode
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "code",
-                    "error",
-                    "message",
-                    "retryAfterMs",
-                    "statusCode"
-                ])
             }
         }
         /// `password` for an account with a password; `email_code` for a passwordless account (email link, GitHub, Google, Apple), which gets a 6-digit code at its profile address.
@@ -2456,26 +1761,6 @@ extension Components {
                 case id
                 case name
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.archivedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .archivedAt
-                )
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "archivedAt",
-                    "id",
-                    "name"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StandupConfig`.
         public struct StandupConfig: Codable, Hashable, Sendable {
@@ -2508,21 +1793,6 @@ extension Components {
                 public enum CodingKeys: String, CodingKey {
                     case id
                     case text
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.id = try container.decode(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.text = try container.decode(
-                        Swift.String.self,
-                        forKey: .text
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "id",
-                        "text"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/StandupConfig/questions`.
@@ -2569,46 +1839,6 @@ extension Components {
                 case tz
                 case updatedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.channelId = try container.decode(
-                    Swift.String.self,
-                    forKey: .channelId
-                )
-                self.days = try container.decode(
-                    [Swift.Int].self,
-                    forKey: .days
-                )
-                self.enabled = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .enabled
-                )
-                self.localTime = try container.decode(
-                    Swift.String.self,
-                    forKey: .localTime
-                )
-                self.questions = try container.decode(
-                    Components.Schemas.StandupConfig.QuestionsPayload.self,
-                    forKey: .questions
-                )
-                self.tz = try container.decode(
-                    Swift.String.self,
-                    forKey: .tz
-                )
-                self.updatedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .updatedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "channelId",
-                    "days",
-                    "enabled",
-                    "localTime",
-                    "questions",
-                    "tz",
-                    "updatedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StandupRun`.
         public struct StandupRun: Codable, Hashable, Sendable {
@@ -2645,21 +1875,6 @@ extension Components {
                 public enum CodingKeys: String, CodingKey {
                     case id
                     case text
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.id = try container.decode(
-                        Swift.String.self,
-                        forKey: .id
-                    )
-                    self.text = try container.decode(
-                        Swift.String.self,
-                        forKey: .text
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "id",
-                        "text"
-                    ])
                 }
             }
             /// - Remark: Generated from `#/components/schemas/StandupRun/questions`.
@@ -2704,46 +1919,6 @@ extension Components {
                 case questions
                 case threadRootId
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.answerCount = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .answerCount
-                )
-                self.channelId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .channelId
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.localDate = try container.decode(
-                    Swift.String.self,
-                    forKey: .localDate
-                )
-                self.questions = try container.decode(
-                    Components.Schemas.StandupRun.QuestionsPayload.self,
-                    forKey: .questions
-                )
-                self.threadRootId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .threadRootId
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "answerCount",
-                    "channelId",
-                    "createdAt",
-                    "id",
-                    "localDate",
-                    "questions",
-                    "threadRootId"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/TelegramLinkStartResponse`.
         public struct TelegramLinkStartResponse: Codable, Hashable, Sendable {
@@ -2768,21 +1943,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case expiresAt
                 case url
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                self.url = try container.decode(
-                    Swift.String.self,
-                    forKey: .url
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "expiresAt",
-                    "url"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/TelegramLinkStatus`.
@@ -2816,26 +1976,6 @@ extension Components {
                 case available
                 case linked
                 case linkedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.available = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .available
-                )
-                self.linked = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .linked
-                )
-                self.linkedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .linkedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "available",
-                    "linked",
-                    "linkedAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse`.
@@ -2871,31 +2011,6 @@ extension Components {
                 case room
                 case token
                 case url
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                self.room = try container.decode(
-                    Swift.String.self,
-                    forKey: .room
-                )
-                self.token = try container.decode(
-                    Swift.String.self,
-                    forKey: .token
-                )
-                self.url = try container.decode(
-                    Swift.String.self,
-                    forKey: .url
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "expiresAt",
-                    "room",
-                    "token",
-                    "url"
-                ])
             }
         }
     }
