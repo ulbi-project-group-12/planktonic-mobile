@@ -6,13 +6,20 @@ import app.mobile.auth.Session
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.auth.User
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AuthRepositoryTest {
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
@@ -23,7 +30,11 @@ class AuthRepositoryTest {
     private val logout = FakeLogoutApi()
     private val twoFactor = FakeTwoFactorApi()
     private val hookCalls = mutableListOf<String>()
-    private val hook = app.mobile.auth.SignOutHook { hookCalls += "cleared:" + (store.tokens.value?.accessToken ?: "none") }
+    private var hookGate: CompletableDeferred<Unit>? = null
+    private val hook = app.mobile.auth.SignOutHook {
+        hookCalls += "cleared:" + (store.tokens.value?.accessToken ?: "none")
+        hookGate?.await()
+    }
     private val emailLink = FakeEmailLinkApi()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository =
@@ -140,6 +151,82 @@ class AuthRepositoryTest {
         repository.signOut()
 
         assertNull(store.tokens.value)
+    }
+
+    @Test
+    fun aSlowSignOutLeavesANewerSessionAlone() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        val gate = CompletableDeferred<Unit>()
+        logout.answer = { gate.await() }
+        val signOut = async { repository.signOut() }
+        runCurrent()
+        repository.beginSession(Tokens("b1", "s1"))
+        hookCalls.clear()
+
+        gate.complete(Unit)
+
+        assertFalse(signOut.await())
+        assertEquals(listOf<String?>("r1"), logout.sent)
+        assertEquals(Tokens("b1", "s1"), store.tokens.value)
+        assertEquals("Ada", users.user.value?.name)
+        assertEquals("the new session's data stays", emptyList<String>(), hookCalls)
+    }
+
+    @Test
+    fun aSlowSignOutStillEndsItsOwnSessionAfterARefresh() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        logout.answer = { store.rotate("r1", Tokens("a2", "r2")) }
+
+        assertTrue(repository.signOut())
+
+        assertNull(store.tokens.value)
+        assertNull(users.user.value)
+    }
+
+    @Test
+    fun aLateProfileOfTheLastAccountIsDropped() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        val gate = CompletableDeferred<Unit>()
+        meApi.answer = {
+            gate.await()
+            me().copy(name = "Late")
+        }
+        val late = async { repository.refreshProfile() }
+        runCurrent()
+        meApi.answer = { me().copy(name = "Grace") }
+        repository.beginSession(Tokens("b1", "s1"))
+
+        gate.complete(Unit)
+        late.await()
+
+        assertEquals("Grace", users.user.value?.name)
+    }
+
+    @Test
+    fun aNewSessionNeverShowsTheLastAccountsProfile() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        // A rejected refresh ends the session without a sign-out.
+        store.rotate("r1", null)
+        meApi.answer = { throw IOException("offline") }
+
+        repository.beginSession(Tokens("b1", "s1"))
+
+        assertEquals(Session.SignedIn(null), repository.session.first())
+    }
+
+    @Test
+    fun aSignOutWaitsForASessionThatIsStarting() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        hookGate = CompletableDeferred()
+        val begin = async { repository.beginSession(Tokens("b1", "s1")) }
+        runCurrent()
+        val signOut = async { repository.signOut() }
+        runCurrent()
+        hookGate?.complete(Unit)
+
+        begin.await()
+        assertFalse(signOut.await())
+        assertEquals(Tokens("b1", "s1"), store.tokens.value)
     }
 
     @Test

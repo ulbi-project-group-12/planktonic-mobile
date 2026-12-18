@@ -373,7 +373,7 @@ class AuthViewModel @Inject constructor(
         googleState.value = null
         addPasskeyState.value = FormState()
         viewModelScope.launch {
-            repository.signOut()
+            if (!repository.signOut()) return@launch
             formState.value = FormState()
             noticeState.value = null
             destinationState.value = null

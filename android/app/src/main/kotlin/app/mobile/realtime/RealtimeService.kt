@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
 import app.mobile.config.AppConfiguration
@@ -84,9 +85,14 @@ class TokenRealtimeAuth @Inject constructor(
     private val store: TokenStore,
     private val refresher: TokenRefresher,
 ) : RealtimeAuth {
-    override fun token(): String? = store.tokens.value?.accessToken
+    /** The session the last [token] came from: a refusal is answered for that sign-in only (UL-775). */
+    @Volatile
+    private var used: StoredSession? = null
 
-    override suspend fun refresh(rejected: String): String? = refresher.refresh(rejected)
+    override fun token(): String? = store.session.value.also { used = it }?.tokens?.accessToken
+
+    override suspend fun refresh(rejected: String): String? =
+        used?.takeIf { it.tokens.accessToken == rejected }?.let { refresher.refresh(it) }
 }
 
 /**
@@ -117,11 +123,12 @@ class RealtimeService @Inject constructor(
         if (started) return
         started = true
         val foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }
-        val signedIn = tokens.tokens.map { it != null }
+        // The sign-in, not just "signed in": another account needs a connection of its own.
+        val signIn = tokens.session.map { it?.signIn }
         scope.launch {
-            combine(foreground, network(), signedIn) { visible, online, session -> visible && online && session }
+            combine(foreground, network(), signIn) { visible, online, session -> session.takeIf { visible && online } }
                 .distinctUntilChanged()
-                .collectLatest { wanted -> if (wanted) client.run() }
+                .collectLatest { wanted -> if (wanted != null) client.run() }
         }
     }
 

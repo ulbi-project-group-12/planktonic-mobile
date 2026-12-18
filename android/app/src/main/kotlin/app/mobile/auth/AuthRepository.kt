@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -158,6 +160,13 @@ class AuthRepository @Inject constructor(
     private val emailLinkSignInApi: EmailLinkSignInApi,
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
 ) {
+    /**
+     * One local change of account at a time: starting a session, ending one, storing its profile.
+     * Never held while a request to our server is out. The push hook may wait for FCM under it, for
+     * 5 seconds at most.
+     */
+    private val accountLock = Mutex()
+
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())
@@ -218,11 +227,14 @@ class AuthRepository @Inject constructor(
 
     /**
      * Saves a new session from any way in (the password, a letter, GitHub, Google, Apple, a passkey).
-     * What the previous account left cached (workspaces, a pending push) goes first.
+     * What the previous account left cached (the profile, workspaces, a pending push) goes first.
      */
     suspend fun beginSession(tokens: Tokens) {
-        signOutHooks.forEach { it.onSignOut() }
-        store.save(tokens)
+        accountLock.withLock {
+            signOutHooks.forEach { it.onSignOut() }
+            users.clear()
+            store.save(tokens)
+        }
         refreshProfile()
     }
 
@@ -247,12 +259,19 @@ class AuthRepository @Inject constructor(
         AuthResult.Success
     }
 
-    /** Reloads the profile into Room; offline or failing, the stored one stays. */
+    /**
+     * Reloads the profile into Room; offline or failing, the stored one stays. An answer that comes
+     * after the sign-in changed is dropped: it may be another account's.
+     */
     suspend fun refreshProfile() {
+        val asked = store.session.value ?: return
         try {
             val me = meApi.authMe()
-            users.clear()
-            users.upsert(CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz))
+            accountLock.withLock {
+                if (store.session.value?.signIn != asked.signIn) return
+                users.clear()
+                users.upsert(CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz))
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -262,21 +281,27 @@ class AuthRepository @Inject constructor(
     /**
      * Ends the session on the server (`POST /api/auth/logout` with this device's refresh token), then
      * locally. Offline, the local session still ends: the server one expires with its refresh token.
+     * False when another sign-in started meanwhile: that session and its data are left alone.
      */
-    suspend fun signOut() {
-        val refreshToken = store.tokens.value?.refreshToken
-        if (refreshToken != null) {
+    suspend fun signOut(): Boolean {
+        val ending = store.session.value
+        if (ending != null) {
             try {
-                logoutApi.authLogout(AuthLogoutRequest(refreshToken))
+                logoutApi.authLogout(AuthLogoutRequest(ending.tokens.refreshToken))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
             }
         }
-        store.save(null)
-        users.clear()
-        // Everything else cached for this account (workspaces, ...) goes with the session.
-        signOutHooks.forEach { it.onSignOut() }
+        accountLock.withLock {
+            val current = store.session.value
+            if (current != null && current.signIn != ending?.signIn) return false
+            store.save(null)
+            users.clear()
+            // Everything else cached for this account (workspaces, ...) goes with the session.
+            signOutHooks.forEach { it.onSignOut() }
+        }
+        return true
     }
 
     private suspend fun call(block: suspend () -> AuthResult): AuthResult =
