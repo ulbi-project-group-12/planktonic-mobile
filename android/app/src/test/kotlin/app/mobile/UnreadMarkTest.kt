@@ -116,7 +116,8 @@ class UnreadMarkTest {
         runCurrent()
 
         viewModel.setReadingActive(false)
-        advanceTimeBy(5_000)
+        // Shorter than the rest of the pause: one left running would end after the return.
+        advanceTimeBy(200)
         runCurrent()
         assertEquals(emptyList<String>(), marks())
 

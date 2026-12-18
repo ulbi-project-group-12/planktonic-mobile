@@ -113,21 +113,20 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   too, never polling. "New message" lists the workspace's people and opens the direct message with
   the one picked (`POST …/direct-messages`).
 - **Unread** (UL-779): every conversation row keeps the server's `lastReadSeq`, `unreadCount` and
-  `mentionCount`; seq values are `Long` because they do not fit every 32-bit case forever. A live
-  `message:new` moves them even when the channel's feed was never opened: someone else's message
-  raises the seq-distance counter, one's own moves the read pointer, `read:updated` lowers the
-  counters monotonically and `mention:new` raises only the mention badge. A list answer is merged
-  with the newer live state inside one Room transaction, so a message or a read that arrived while
-  the list request was out is not lost. While a channel is open in the foreground, the highest
-  visible unread seq that stays visible for one unbroken second is posted to
-  `POST /channels/:id/read`; leaving the foreground or scrolling away cancels the wait, only the
-  highest visible row posts, and a failed request waits for a new message, the row entering again
-  or a reconnect rather than retrying in a loop. The mark carries the sign-in stamp and its answer
-  is checked and written under `AccountLock`, as a list answer is, so neither can land in the next
-  account. An edit, a deletion or a mention reads the list again for its mention count, beside the
-  connection and once per burst. The list shows
-  the exact unread number (iOS does not cap it) and a `@count` mention pill, both hidden at zero and
-  spoken by TalkBack with English/Russian plurals.
+  `mentionCount`; seq values are `Long`. A live `message:new` moves them even when the channel's
+  feed was never opened: someone else's message raises the seq-distance counter, one's own moves the
+  read pointer, `read:updated` lowers the counters monotonically and `mention:new` raises only the
+  mention badge. A list answer is merged with the newer live state inside one Room transaction, so a
+  message or a read that arrived while the list request was out is not lost. While a channel is open
+  in the foreground, the highest visible unread seq (at least half of its row on screen, as on the
+  web) that stays visible for one unbroken second is posted to `POST /channels/:id/read`; leaving
+  the foreground or scrolling away cancels the wait, only the highest visible row posts, and a
+  failed request waits for a new message, the row entering again or a reconnect rather than retrying
+  in a loop. The mark carries the sign-in stamp and its answer is checked and written under
+  `AccountLock`, as a list answer is, so neither can land in the next account. An edit, a deletion
+  or a mention reads the list again for its mention count, beside the connection and once per burst.
+  The list shows the exact unread number (iOS does not cap it) and a `@count` mention pill, both
+  hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach

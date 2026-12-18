@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -193,6 +195,20 @@ fun ChannelFeed(
     }
 }
 
+/**
+ * The rows the reader can see, by the web's rule (use-mark-read.ts): at least half of the row, or of
+ * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
+ * content padding, such as a message that arrived below the edge.
+ */
+private fun LazyListLayoutInfo.seenItems(): List<LazyListItemInfo> {
+    // Offsets start after the padding before the content; the padding after it does not count either.
+    val end = viewportEndOffset - afterContentPadding
+    return visibleItemsInfo.filter { item ->
+        val shown = minOf(item.offset + item.size, end) - maxOf(item.offset, 0)
+        shown > 0 && shown * 2 >= minOf(item.size, end)
+    }
+}
+
 @Composable
 private fun MessageList(
     items: List<FeedItem>,
@@ -211,7 +227,7 @@ private fun MessageList(
     )
     LaunchedEffect(listState) {
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+            listState.layoutInfo.seenItems().mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
         }.collect(onVisibleSeqs)
