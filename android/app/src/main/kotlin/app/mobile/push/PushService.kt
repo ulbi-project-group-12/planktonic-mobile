@@ -29,8 +29,8 @@ class PushService : FirebaseMessagingService() {
         // Signed out (a sign-out the server did not hear of yet): another account's message is not shown.
         if (tokens.tokens.value == null) return
         val notification = message.notification ?: return
-        // Launchers sum Notification.number over the active notifications. Ours are one per
-        // conversation, so this one carries that conversation's count, never the app total twice.
+        // Some launchers aggregate Notification.number over the active notifications. Ours are
+        // one per conversation, so this one carries that conversation's count, never a total twice.
         val channelId = PushExtras.target(message.data::get)?.channelId
         val unread = channelId?.let { id ->
             runBlocking { withTimeoutOrNull(BADGE_QUERY_TIMEOUT_MS) { conversations.unreadCount(id) } }

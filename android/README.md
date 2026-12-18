@@ -168,13 +168,14 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   Notifications go to the "Messages" channel, one per conversation; a tap opens that conversation,
   switching workspace when needed.
 
-  Launcher badge: Android has no general badge API. On Android 8+ launchers that support numeric
-  badging sum `Notification.number` over the app's active notifications, so a message notification
-  received in the foreground carries its own conversation's stored unread count; since the app
-  keeps one notification per conversation, their sum is the count those notifications represent.
-  That is all the platform offers here: FCM posts notification pushes itself while the app is in
-  the background, before app code runs, so those carry no custom number; many launchers show a dot
-  or count notifications instead of the number; conversations without an active notification (or
+  Launcher badge: Android has no general badge API. On Android 8+ a launcher that supports numeric
+  badging may use the `Notification.number` of the app's active notifications, so a message
+  notification received in the foreground carries its own conversation's stored unread count; since
+  the app keeps one notification per conversation, a launcher that aggregates those counts can show
+  their combined count. Android promises no sum and every launcher decides what, if anything,
+  it shows. That is all the platform offers here: FCM posts notification pushes itself while the
+  app is in the background, before app code runs, so those carry no custom number; many launchers
+  show a dot or count notifications instead of the number; conversations without an active notification (or
   whose notification was dismissed) cannot contribute; and reading messages does not rewrite
   notifications that are already up. No badge-only notification is posted and no
   manufacturer-specific badge dependency is used.

@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** Android has no badge API: launchers that badge read the number of the app's notifications. */
+/** Android has no badge API: a launcher that numbers badges may read active notifications. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class MessageNotificationsTest {
