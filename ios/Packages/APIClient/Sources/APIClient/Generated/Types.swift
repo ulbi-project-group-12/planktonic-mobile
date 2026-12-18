@@ -158,6 +158,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/github/native/complete`.
     /// - Remark: Generated from `#/paths//api/auth/github/native/complete/post(Auth_completeGithubNative)`.
     func authCompleteGithubNative(_ input: Operations.AuthCompleteGithubNative.Input) async throws -> Operations.AuthCompleteGithubNative.Output
+    /// Finish linking a GitHub account in a native app
+    ///
+    /// Exchanges the code of GitHub's redirect with the app's PKCE verifier and links the account to the signed-in caller, like the web settings confirmation (UL-776). Needs `X-Client: ios|android`.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/complete`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)`.
+    func authCompleteGithubNativeLink(_ input: Operations.AuthCompleteGithubNativeLink.Input) async throws -> Operations.AuthCompleteGithubNativeLink.Output
+    /// Start linking a GitHub account from a native app
+    ///
+    /// Stores the app's PKCE S256 challenge with the signed-in user's id under a new state and returns the GitHub authorization address for the native redirect (UL-776). The address asks GitHub for the account picker, so the wrong account is not linked silently.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/start`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)`.
+    func authStartGithubNativeLink(_ input: Operations.AuthStartGithubNativeLink.Input) async throws -> Operations.AuthStartGithubNativeLink.Output
     /// Start sign-in with GitHub from a native app
     ///
     /// Stores the app's PKCE S256 challenge under a new state and returns the GitHub authorization address for the native redirect (UL-495). The app opens it in ASWebAuthenticationSession or a Custom Tab.
@@ -1187,6 +1201,36 @@ extension APIProtocol {
         body: Operations.AuthCompleteGithubNative.Input.Body
     ) async throws -> Operations.AuthCompleteGithubNative.Output {
         try await authCompleteGithubNative(Operations.AuthCompleteGithubNative.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish linking a GitHub account in a native app
+    ///
+    /// Exchanges the code of GitHub's redirect with the app's PKCE verifier and links the account to the signed-in caller, like the web settings confirmation (UL-776). Needs `X-Client: ios|android`.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/complete`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)`.
+    public func authCompleteGithubNativeLink(
+        headers: Operations.AuthCompleteGithubNativeLink.Input.Headers = .init(),
+        body: Operations.AuthCompleteGithubNativeLink.Input.Body
+    ) async throws -> Operations.AuthCompleteGithubNativeLink.Output {
+        try await authCompleteGithubNativeLink(Operations.AuthCompleteGithubNativeLink.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Start linking a GitHub account from a native app
+    ///
+    /// Stores the app's PKCE S256 challenge with the signed-in user's id under a new state and returns the GitHub authorization address for the native redirect (UL-776). The address asks GitHub for the account picker, so the wrong account is not linked silently.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/start`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)`.
+    public func authStartGithubNativeLink(
+        headers: Operations.AuthStartGithubNativeLink.Input.Headers = .init(),
+        body: Operations.AuthStartGithubNativeLink.Input.Body
+    ) async throws -> Operations.AuthStartGithubNativeLink.Output {
+        try await authStartGithubNativeLink(Operations.AuthStartGithubNativeLink.Input(
             headers: headers,
             body: body
         ))

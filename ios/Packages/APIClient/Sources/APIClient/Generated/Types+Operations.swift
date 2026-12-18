@@ -13241,6 +13241,116 @@ public enum Operations {
                     }
                 }
             }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubLink.Output.Unauthorized.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubLink.Output.Unauthorized.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/401/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubLink.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubLink.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubLink.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubLink.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// The account is no longer active
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/link/complete/post(Auth_completeGithubLink)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.AuthCompleteGithubLink.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.AuthCompleteGithubLink.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
             public struct Conflict: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/github/link/complete/POST/responses/409/content`.
                 @frozen public enum Body: Sendable, Hashable {
@@ -13812,19 +13922,86 @@ public enum Operations {
                         public struct Value2Payload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/code`.
                             @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                                case validation_failed = "validation.failed"
+                                case request_invalid = "request.invalid"
+                                case app_clientInvalid = "app.client_invalid"
+                                case app_versionInvalid = "app.version_invalid"
                             }
                             /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/code`.
                             public var code: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.CodePayload
-                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload`.
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/error`.
+                            public var error: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/params`.
+                            public var params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/statusCode`.
+                            public var statusCode: Swift.Int
+                            /// Creates a new `Value2Payload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - error:
+                            ///   - message:
+                            ///   - params:
+                            ///   - statusCode:
+                            public init(
+                                code: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.CodePayload,
+                                error: Swift.String,
+                                message: Swift.String,
+                                params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.ParamsPayload? = nil,
+                                statusCode: Swift.Int
+                            ) {
+                                self.code = code
+                                self.error = error
+                                self.message = message
+                                self.params = params
+                                self.statusCode = statusCode
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case error
+                                case message
+                                case params
+                                case statusCode
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2`.
+                        public var value2: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3`.
+                        public struct Value3Payload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/code`.
+                            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case validation_failed = "validation.failed"
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/code`.
+                            public var code: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.CodePayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload`.
                             public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
-                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/code`.
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/code`.
                                 public var code: Components.Schemas.ErrorCode
-                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/message`.
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/message`.
                                 public var message: Swift.String
-                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/params`.
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/params`.
                                 public struct ParamsPayload: Codable, Hashable, Sendable {
-                                    /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/params/value1`.
+                                    /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/params/value1`.
                                     public var value1: Components.Schemas.ErrorParams
                                     /// Creates a new `ParamsPayload`.
                                     ///
@@ -13840,9 +14017,9 @@ public enum Operations {
                                         try self.value1.encode(to: encoder)
                                     }
                                 }
-                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/params`.
-                                public var params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.IssuesPayloadPayload.ParamsPayload?
-                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/IssuesPayload/path`.
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/params`.
+                                public var params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload.ParamsPayload?
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/IssuesPayload/path`.
                                 public var path: Swift.String
                                 /// Creates a new `IssuesPayloadPayload`.
                                 ///
@@ -13854,7 +14031,7 @@ public enum Operations {
                                 public init(
                                     code: Components.Schemas.ErrorCode,
                                     message: Swift.String,
-                                    params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                    params: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload.ParamsPayload? = nil,
                                     path: Swift.String
                                 ) {
                                     self.code = code
@@ -13869,15 +14046,15 @@ public enum Operations {
                                     case path
                                 }
                             }
-                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/issues`.
-                            public typealias IssuesPayload = [Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.IssuesPayloadPayload]
-                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/issues`.
-                            public var issues: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.IssuesPayload
-                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/message`.
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/issues`.
+                            public typealias IssuesPayload = [Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/issues`.
+                            public var issues: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/message`.
                             public var message: Swift.String
-                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2/statusCode`.
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3/statusCode`.
                             public var statusCode: Swift.Int
-                            /// Creates a new `Value2Payload`.
+                            /// Creates a new `Value3Payload`.
                             ///
                             /// - Parameters:
                             ///   - code:
@@ -13885,8 +14062,8 @@ public enum Operations {
                             ///   - message:
                             ///   - statusCode:
                             public init(
-                                code: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.CodePayload,
-                                issues: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload.IssuesPayload,
+                                code: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.CodePayload,
+                                issues: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayload,
                                 message: Swift.String,
                                 statusCode: Swift.Int
                             ) {
@@ -13902,19 +14079,22 @@ public enum Operations {
                                 case statusCode
                             }
                         }
-                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value2`.
-                        public var value2: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/json/value3`.
+                        public var value3: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload?
                         /// Creates a new `JsonPayload`.
                         ///
                         /// - Parameters:
                         ///   - value1:
                         ///   - value2:
+                        ///   - value3:
                         public init(
                             value1: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value1Payload? = nil,
-                            value2: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload? = nil
+                            value2: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value2Payload? = nil,
+                            value3: Operations.AuthCompleteGithubNative.Output.BadRequest.Body.JsonPayload.Value3Payload? = nil
                         ) {
                             self.value1 = value1
                             self.value2 = value2
+                            self.value3 = value3
                         }
                         public init(from decoder: any Swift.Decoder) throws {
                             var errors: [any Swift.Error] = []
@@ -13928,10 +14108,16 @@ public enum Operations {
                             } catch {
                                 errors.append(error)
                             }
+                            do {
+                                self.value3 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
                             try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
                                 [
                                     self.value1,
-                                    self.value2
+                                    self.value2,
+                                    self.value3
                                 ],
                                 type: Self.self,
                                 codingPath: decoder.codingPath,
@@ -13941,6 +14127,7 @@ public enum Operations {
                         public func encode(to encoder: any Swift.Encoder) throws {
                             try self.value1?.encode(to: encoder)
                             try self.value2?.encode(to: encoder)
+                            try self.value3?.encode(to: encoder)
                         }
                     }
                     /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/400/content/application\/json`.
@@ -14620,6 +14807,1692 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.serviceUnavailable`.
             /// - SeeAlso: `.serviceUnavailable`.
             public var serviceUnavailable: Operations.AuthCompleteGithubNative.Output.ServiceUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Finish linking a GitHub account in a native app
+    ///
+    /// Exchanges the code of GitHub's redirect with the app's PKCE verifier and links the account to the signed-in caller, like the web settings confirmation (UL-776). Needs `X-Client: ios|android`.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/complete`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)`.
+    public enum AuthCompleteGithubNativeLink {
+        public static let id: Swift.String = "Auth_completeGithubNativeLink"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AuthCompleteGithubNativeLink.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AuthCompleteGithubNativeLink.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AuthCompleteGithubNativeLink.Input.Headers
+            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// The `code` of GitHub's redirect to the app.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody/json/code`.
+                    public var code: Swift.String
+                    /// The PKCE verifier the challenge of `native/start` was made from.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody/json/codeVerifier`.
+                    public var codeVerifier: Swift.String
+                    /// The `state` of the same redirect, as `native/start` returned it.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody/json/state`.
+                    public var state: Swift.String
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - code: The `code` of GitHub's redirect to the app.
+                    ///   - codeVerifier: The PKCE verifier the challenge of `native/start` was made from.
+                    ///   - state: The `state` of the same redirect, as `native/start` returned it.
+                    public init(
+                        code: Swift.String,
+                        codeVerifier: Swift.String,
+                        state: Swift.String
+                    ) {
+                        self.code = code
+                        self.codeVerifier = codeVerifier
+                        self.state = state
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case code
+                        case codeVerifier
+                        case state
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/requestBody/content/application\/json`.
+                case json(Operations.AuthCompleteGithubNativeLink.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AuthCompleteGithubNativeLink.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AuthCompleteGithubNativeLink.Input.Headers = .init(),
+                body: Operations.AuthCompleteGithubNativeLink.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// The primary verified address the account was linked with; null when unknown.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json/email`.
+                        public var email: Swift.String?
+                        /// When the link was created, UTC.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json/linkedAt`.
+                        public var linkedAt: Foundation.Date
+                        /// The GitHub username, for display.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json/login`.
+                        public var login: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json/provider`.
+                        @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case github = "github"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/json/provider`.
+                        public var provider: Operations.AuthCompleteGithubNativeLink.Output.Ok.Body.JsonPayload.ProviderPayload
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - email: The primary verified address the account was linked with; null when unknown.
+                        ///   - linkedAt: When the link was created, UTC.
+                        ///   - login: The GitHub username, for display.
+                        ///   - provider:
+                        public init(
+                            email: Swift.String? = nil,
+                            linkedAt: Foundation.Date,
+                            login: Swift.String,
+                            provider: Operations.AuthCompleteGithubNativeLink.Output.Ok.Body.JsonPayload.ProviderPayload
+                        ) {
+                            self.email = email
+                            self.linkedAt = linkedAt
+                            self.login = login
+                            self.provider = provider
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case email
+                            case linkedAt
+                            case login
+                            case provider
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/200/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The account is linked
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AuthCompleteGithubNativeLink.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AuthCompleteGithubNativeLink.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1`.
+                        public struct Value1Payload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/code`.
+                            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case auth_githubStateInvalid = "auth.github_state_invalid"
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/code`.
+                            public var code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload.CodePayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/error`.
+                            public var error: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/params`.
+                            public var params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1/statusCode`.
+                            public var statusCode: Swift.Int
+                            /// Creates a new `Value1Payload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - error:
+                            ///   - message:
+                            ///   - params:
+                            ///   - statusCode:
+                            public init(
+                                code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload.CodePayload,
+                                error: Swift.String,
+                                message: Swift.String,
+                                params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload.ParamsPayload? = nil,
+                                statusCode: Swift.Int
+                            ) {
+                                self.code = code
+                                self.error = error
+                                self.message = message
+                                self.params = params
+                                self.statusCode = statusCode
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case error
+                                case message
+                                case params
+                                case statusCode
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value1`.
+                        public var value1: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2`.
+                        public struct Value2Payload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/code`.
+                            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case request_invalid = "request.invalid"
+                                case app_clientInvalid = "app.client_invalid"
+                                case app_versionInvalid = "app.version_invalid"
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/code`.
+                            public var code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload.CodePayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/error`.
+                            public var error: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/params`.
+                            public var params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2/statusCode`.
+                            public var statusCode: Swift.Int
+                            /// Creates a new `Value2Payload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - error:
+                            ///   - message:
+                            ///   - params:
+                            ///   - statusCode:
+                            public init(
+                                code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload.CodePayload,
+                                error: Swift.String,
+                                message: Swift.String,
+                                params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload.ParamsPayload? = nil,
+                                statusCode: Swift.Int
+                            ) {
+                                self.code = code
+                                self.error = error
+                                self.message = message
+                                self.params = params
+                                self.statusCode = statusCode
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case error
+                                case message
+                                case params
+                                case statusCode
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value2`.
+                        public var value2: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3`.
+                        public struct Value3Payload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/code`.
+                            @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                                case validation_failed = "validation.failed"
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/code`.
+                            public var code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.CodePayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload`.
+                            public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/code`.
+                                public var code: Components.Schemas.ErrorCode
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/message`.
+                                public var message: Swift.String
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/params`.
+                                public struct ParamsPayload: Codable, Hashable, Sendable {
+                                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/params/value1`.
+                                    public var value1: Components.Schemas.ErrorParams
+                                    /// Creates a new `ParamsPayload`.
+                                    ///
+                                    /// - Parameters:
+                                    ///   - value1:
+                                    public init(value1: Components.Schemas.ErrorParams) {
+                                        self.value1 = value1
+                                    }
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        self.value1 = try .init(from: decoder)
+                                    }
+                                    public func encode(to encoder: any Swift.Encoder) throws {
+                                        try self.value1.encode(to: encoder)
+                                    }
+                                }
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/params`.
+                                public var params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload.ParamsPayload?
+                                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/IssuesPayload/path`.
+                                public var path: Swift.String
+                                /// Creates a new `IssuesPayloadPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - code:
+                                ///   - message:
+                                ///   - params:
+                                ///   - path:
+                                public init(
+                                    code: Components.Schemas.ErrorCode,
+                                    message: Swift.String,
+                                    params: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                    path: Swift.String
+                                ) {
+                                    self.code = code
+                                    self.message = message
+                                    self.params = params
+                                    self.path = path
+                                }
+                                public enum CodingKeys: String, CodingKey {
+                                    case code
+                                    case message
+                                    case params
+                                    case path
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/issues`.
+                            public typealias IssuesPayload = [Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayloadPayload]
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/issues`.
+                            public var issues: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayload
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3/statusCode`.
+                            public var statusCode: Swift.Int
+                            /// Creates a new `Value3Payload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - issues:
+                            ///   - message:
+                            ///   - statusCode:
+                            public init(
+                                code: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.CodePayload,
+                                issues: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload.IssuesPayload,
+                                message: Swift.String,
+                                statusCode: Swift.Int
+                            ) {
+                                self.code = code
+                                self.issues = issues
+                                self.message = message
+                                self.statusCode = statusCode
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case issues
+                                case message
+                                case statusCode
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/json/value3`.
+                        public var value3: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload?
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - value1:
+                        ///   - value2:
+                        ///   - value3:
+                        public init(
+                            value1: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value1Payload? = nil,
+                            value2: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value2Payload? = nil,
+                            value3: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload.Value3Payload? = nil
+                        ) {
+                            self.value1 = value1
+                            self.value2 = value2
+                            self.value3 = value3
+                        }
+                        public init(from decoder: any Swift.Decoder) throws {
+                            var errors: [any Swift.Error] = []
+                            do {
+                                self.value1 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
+                            do {
+                                self.value2 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
+                            do {
+                                self.value3 = try .init(from: decoder)
+                            } catch {
+                                errors.append(error)
+                            }
+                            try Swift.DecodingError.verifyAtLeastOneSchemaIsNotNil(
+                                [
+                                    self.value1,
+                                    self.value2,
+                                    self.value3
+                                ],
+                                type: Self.self,
+                                codingPath: decoder.codingPath,
+                                errors: errors
+                            )
+                        }
+                        public func encode(to encoder: any Swift.Encoder) throws {
+                            try self.value1?.encode(to: encoder)
+                            try self.value2?.encode(to: encoder)
+                            try self.value3?.encode(to: encoder)
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/400/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Unknown, spent or expired state, a state of another user or of a sign-in flow, a verifier that does not match, a request without a native X-Client, or a body that fails the contract
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.AuthCompleteGithubNativeLink.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.AuthCompleteGithubNativeLink.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/401/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// The account is no longer active
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.AuthCompleteGithubNativeLink.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.AuthCompleteGithubNativeLink.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_githubNoVerifiedEmail = "auth.github_no_verified_email"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/code`.
+                        public var code: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload.CodePayload,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/403/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// GitHub vouches for no verified email
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.AuthCompleteGithubNativeLink.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.AuthCompleteGithubNativeLink.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Conflict: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_githubAccountTaken = "auth.github_account_taken"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/code`.
+                        public var code: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload.CodePayload,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/409/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body
+                /// Creates a new `Conflict`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.Conflict.Body) {
+                    self.body = body
+                }
+            }
+            /// This GitHub account belongs to another user
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Operations.AuthCompleteGithubNativeLink.Output.Conflict)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Operations.AuthCompleteGithubNativeLink.Output.Conflict {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct TooManyRequests: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_tooManyGithubRequests = "auth.too_many_github_requests"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json/code`.
+                        public var code: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json/retryAfterSeconds`.
+                        public var retryAfterSeconds: Swift.Int
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - message:
+                        ///   - retryAfterSeconds:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body.JsonPayload.CodePayload,
+                            message: Swift.String,
+                            retryAfterSeconds: Swift.Int,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.message = message
+                            self.retryAfterSeconds = retryAfterSeconds
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case message
+                            case retryAfterSeconds
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/429/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body
+                /// Creates a new `TooManyRequests`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests.Body) {
+                    self.body = body
+                }
+            }
+            /// Too many attempts from this client
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            public var tooManyRequests: Operations.AuthCompleteGithubNativeLink.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadGateway: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_githubUpstream = "auth.github_upstream"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/code`.
+                        public var code: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload.CodePayload,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/502/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body
+                /// Creates a new `BadGateway`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.BadGateway.Body) {
+                    self.body = body
+                }
+            }
+            /// GitHub refused the code or did not answer
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/502`.
+            ///
+            /// HTTP response code: `502 badGateway`.
+            case badGateway(Operations.AuthCompleteGithubNativeLink.Output.BadGateway)
+            /// The associated value of the enum case if `self` is `.badGateway`.
+            ///
+            /// - Throws: An error if `self` is not `.badGateway`.
+            /// - SeeAlso: `.badGateway`.
+            public var badGateway: Operations.AuthCompleteGithubNativeLink.Output.BadGateway {
+                get throws {
+                    switch self {
+                    case let .badGateway(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badGateway",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct ServiceUnavailable: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/params`.
+                        public var params: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/complete/POST/responses/503/content/application\/json`.
+                    case json(Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body
+                /// Creates a new `ServiceUnavailable`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable.Body) {
+                    self.body = body
+                }
+            }
+            /// Sign-in with GitHub is unavailable
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/complete/post(Auth_completeGithubNativeLink)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Operations.AuthCompleteGithubNativeLink.Output.ServiceUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Start linking a GitHub account from a native app
+    ///
+    /// Stores the app's PKCE S256 challenge with the signed-in user's id under a new state and returns the GitHub authorization address for the native redirect (UL-776). The address asks GitHub for the account picker, so the wrong account is not linked silently.
+    ///
+    /// - Remark: HTTP `POST /api/auth/github/native/link/start`.
+    /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)`.
+    public enum AuthStartGithubNativeLink {
+        public static let id: Swift.String = "Auth_startGithubNativeLink"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AuthStartGithubNativeLink.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AuthStartGithubNativeLink.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AuthStartGithubNativeLink.Input.Headers
+            /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody/json`.
+                public struct JsonPayload: Codable, Hashable, Sendable {
+                    /// base64url(sha256(code_verifier)) without padding: the PKCE S256 challenge.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody/json/codeChallenge`.
+                    public var codeChallenge: Swift.String
+                    /// Only S256: GitHub refuses `plain`, and so does the api.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody/json/codeChallengeMethod`.
+                    @frozen public enum CodeChallengeMethodPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case s256 = "S256"
+                    }
+                    /// Only S256: GitHub refuses `plain`, and so does the api.
+                    ///
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody/json/codeChallengeMethod`.
+                    public var codeChallengeMethod: Operations.AuthStartGithubNativeLink.Input.Body.JsonPayload.CodeChallengeMethodPayload
+                    /// Creates a new `JsonPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - codeChallenge: base64url(sha256(code_verifier)) without padding: the PKCE S256 challenge.
+                    ///   - codeChallengeMethod: Only S256: GitHub refuses `plain`, and so does the api.
+                    public init(
+                        codeChallenge: Swift.String,
+                        codeChallengeMethod: Operations.AuthStartGithubNativeLink.Input.Body.JsonPayload.CodeChallengeMethodPayload
+                    ) {
+                        self.codeChallenge = codeChallenge
+                        self.codeChallengeMethod = codeChallengeMethod
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case codeChallenge
+                        case codeChallengeMethod
+                    }
+                }
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/requestBody/content/application\/json`.
+                case json(Operations.AuthStartGithubNativeLink.Input.Body.JsonPayload)
+            }
+            public var body: Operations.AuthStartGithubNativeLink.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AuthStartGithubNativeLink.Input.Headers = .init(),
+                body: Operations.AuthStartGithubNativeLink.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// The `github.com/login/oauth/authorize` address to open in the system browser.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content/json/authorizeUrl`.
+                        public var authorizeUrl: Swift.String
+                        /// Where GitHub returns: the app scheme or universal link the authentication session waits for.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content/json/redirectUri`.
+                        public var redirectUri: Swift.String
+                        /// The state GitHub must echo back; a redirect with any other state is not this flow.
+                        ///
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content/json/state`.
+                        public var state: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - authorizeUrl: The `github.com/login/oauth/authorize` address to open in the system browser.
+                        ///   - redirectUri: Where GitHub returns: the app scheme or universal link the authentication session waits for.
+                        ///   - state: The state GitHub must echo back; a redirect with any other state is not this flow.
+                        public init(
+                            authorizeUrl: Swift.String,
+                            redirectUri: Swift.String,
+                            state: Swift.String
+                        ) {
+                            self.authorizeUrl = authorizeUrl
+                            self.redirectUri = redirectUri
+                            self.state = state
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case authorizeUrl
+                            case redirectUri
+                            case state
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/200/content/application\/json`.
+                    case json(Operations.AuthStartGithubNativeLink.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthStartGithubNativeLink.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthStartGithubNativeLink.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthStartGithubNativeLink.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The authorization address and its state
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AuthStartGithubNativeLink.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AuthStartGithubNativeLink.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/params`.
+                        public var params: Operations.AuthStartGithubNativeLink.Output.BadRequest.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthStartGithubNativeLink.Output.BadRequest.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/400/content/application\/json`.
+                    case json(Operations.AuthStartGithubNativeLink.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthStartGithubNativeLink.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthStartGithubNativeLink.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthStartGithubNativeLink.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// A body that fails the contract
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.AuthStartGithubNativeLink.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.AuthStartGithubNativeLink.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct TooManyRequests: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json/code`.
+                        @frozen public enum CodePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                            case auth_tooManyGithubRequests = "auth.too_many_github_requests"
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json/code`.
+                        public var code: Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body.JsonPayload.CodePayload
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json/retryAfterSeconds`.
+                        public var retryAfterSeconds: Swift.Int
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - message:
+                        ///   - retryAfterSeconds:
+                        ///   - statusCode:
+                        public init(
+                            code: Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body.JsonPayload.CodePayload,
+                            message: Swift.String,
+                            retryAfterSeconds: Swift.Int,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.message = message
+                            self.retryAfterSeconds = retryAfterSeconds
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case message
+                            case retryAfterSeconds
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/429/content/application\/json`.
+                    case json(Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body
+                /// Creates a new `TooManyRequests`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthStartGithubNativeLink.Output.TooManyRequests.Body) {
+                    self.body = body
+                }
+            }
+            /// Too many attempts from this client
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.AuthStartGithubNativeLink.Output.TooManyRequests)
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            public var tooManyRequests: Operations.AuthStartGithubNativeLink.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct ServiceUnavailable: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/code`.
+                        public var code: Components.Schemas.ErrorCode
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/params`.
+                        public var params: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Components.Schemas.ErrorCode,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/auth/github/native/link/start/POST/responses/503/content/application\/json`.
+                    case json(Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body
+                /// Creates a new `ServiceUnavailable`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable.Body) {
+                    self.body = body
+                }
+            }
+            /// Sign-in with GitHub is unavailable
+            ///
+            /// - Remark: Generated from `#/paths//api/auth/github/native/link/start/post(Auth_startGithubNativeLink)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Operations.AuthStartGithubNativeLink.Output.ServiceUnavailable {
                 get throws {
                     switch self {
                     case let .serviceUnavailable(response):

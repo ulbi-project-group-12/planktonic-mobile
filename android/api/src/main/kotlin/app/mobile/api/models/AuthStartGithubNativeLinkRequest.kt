@@ -38,7 +38,7 @@ import kotlinx.serialization.encoding.Encoder
  */
 @Serializable
 
-data class AuthStartGithubNativeRequest (
+data class AuthStartGithubNativeLinkRequest (
 
     /* base64url(sha256(code_verifier)) without padding: the PKCE S256 challenge. */
     @SerialName(value = "codeChallenge")
@@ -46,7 +46,7 @@ data class AuthStartGithubNativeRequest (
 
     /* Only S256: GitHub refuses `plain`, and so does the api. */
     @SerialName(value = "codeChallengeMethod")
-    val codeChallengeMethod: AuthStartGithubNativeRequest.CodeChallengeMethod
+    val codeChallengeMethod: AuthStartGithubNativeLinkRequest.CodeChallengeMethod
 
 ) {
 

@@ -35,7 +35,7 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class AuthStartGithubNative200Response (
+data class AuthStartGithubNativeLink200Response (
 
     /* The `github.com/login/oauth/authorize` address to open in the system browser. */
     @Contextual @SerialName(value = "authorizeUrl")
