@@ -252,7 +252,7 @@ class AuthRepository @Inject constructor(
         try {
             val me = meApi.authMe()
             users.clear()
-            users.upsert(CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale?.value, me.tz))
+            users.upsert(CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -25,15 +25,10 @@ package app.mobile.api.models
 
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf1
-import app.mobile.api.models.ErrorCode
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -47,8 +42,8 @@ import kotlinx.serialization.encoding.Encoder
 
 data class AuthGithubComplete401Response (
 
-    @Contextual @SerialName(value = "code")
-    val code: ErrorCode,
+    @SerialName(value = "code")
+    val code: kotlin.String,
 
     @SerialName(value = "error")
     val error: kotlin.String,

@@ -29,10 +29,6 @@ import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param author
@@ -67,23 +63,13 @@ data class DecisionList200ResponseInner (
     val sourceMessage: DecisionList200ResponseInnerSourceMessage?,
 
     @SerialName(value = "status")
-    val status: DecisionList200ResponseInner.Status,
+    val status: kotlin.String,
 
     @SerialName(value = "title")
     val title: kotlin.String
 
 ) {
 
-    /**
-     * Values: PROPOSED,ACCEPTED,SUPERSEDED,DEPRECATED
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "PROPOSED") PROPOSED("PROPOSED"),
-        @SerialName(value = "ACCEPTED") ACCEPTED("ACCEPTED"),
-        @SerialName(value = "SUPERSEDED") SUPERSEDED("SUPERSEDED"),
-        @SerialName(value = "DEPRECATED") DEPRECATED("DEPRECATED");
-    }
 
 }
 

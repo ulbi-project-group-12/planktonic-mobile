@@ -17,6 +17,9 @@ enum MessageChannelLabel {
         case .group:
             return directory.title(for: id).flatMap { $0.isEmpty ? nil : $0 }
                 ?? String(localized: "Group conversation")
+        case .other:
+            return (name ?? directory.title(for: id)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? String(localized: "Conversation")
         }
     }
 
@@ -26,6 +29,7 @@ enum MessageChannelLabel {
         case .privateChannel: "lock"
         case .direct: "person"
         case .group: "person.2"
+        case .other: "bubble.left"
         }
     }
 }

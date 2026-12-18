@@ -2,6 +2,7 @@ package app.mobile.api
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthMe200Response
+import app.mobile.api.models.ChannelList200ResponseInner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,7 +31,7 @@ class AuthMeDecodingTest {
         assertEquals("Ada Lovelace", me.name)
         assertEquals("ada@example.com", me.email)
         assertEquals("Europe/Moscow", me.tz)
-        assertEquals(AuthMe200Response.Locale.RU, me.locale)
+        assertEquals("ru", me.locale)
         assertTrue(me.emailVerified)
     }
 
@@ -48,5 +49,28 @@ class AuthMeDecodingTest {
         val body = fixture("auth-me.json").trimEnd().removeSuffix("}") + ""","addedLater":{"nested":[1,2]}}"""
 
         assertEquals("Ada Lovelace", json.decodeFromString<AuthMe200Response>(body).name)
+    }
+
+    /** An installed app must keep reading the profile after the API adds a language (UL-778). */
+    @Test
+    fun readsALanguageAddedLater() {
+        val body = fixture("auth-me.json").replace(Regex("\"locale\":\\s*\"ru\""), "\"locale\":\"de\"")
+
+        val me = json.decodeFromString<AuthMe200Response>(body)
+
+        assertEquals("de", me.locale)
+        assertEquals("Ada Lovelace", me.name)
+    }
+
+    /** One channel of a type added later must not hide the rest of the list (UL-778). */
+    @Test
+    fun readsAListWithAChannelTypeAddedLater() {
+        fun channel(name: String, type: String) =
+            """{"id":"0b5c3f4e-8d2a-4f6b-9c1e-7a3d5e9f2b10","name":"$name","description":"","type":"$type",""" +
+                """"archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"""
+
+        val list = json.decodeFromString<List<ChannelList200ResponseInner>>("[${channel("general", "PUBLIC")},${channel("ideas", "FORUM")}]")
+
+        assertEquals(listOf("PUBLIC", "FORUM"), list.map { it.type })
     }
 }

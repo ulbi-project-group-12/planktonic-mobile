@@ -22,8 +22,8 @@ class AppUpdateRequiredDecodingTest {
         val body = json.decodeFromString<AppUpdateRequiredResponse>(text)
 
         assertEquals(426, body.statusCode)
-        assertEquals(AppUpdateRequiredResponse.Code.APP_PERIOD_UPDATE_REQUIRED, body.code)
-        assertEquals(MobilePlatform.IOS, body.platform)
+        assertEquals("app.update_required", body.code)
+        assertEquals(MobilePlatform.IOS.value, body.platform)
         assertEquals("1.10.0", body.minVersion)
         assertEquals(URI("https://apps.apple.com/app/id0000000000"), body.storeUrl)
     }

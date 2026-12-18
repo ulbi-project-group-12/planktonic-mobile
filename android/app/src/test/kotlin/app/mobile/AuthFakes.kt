@@ -110,7 +110,7 @@ class FakeEmailVerificationApi : EmailVerificationApi {
     override suspend fun authConfirmEmailVerification(authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmEmailVerification200Response {
         confirmAnswer()
         confirmed += authVerifyEmailLinkRequestAnyOf.token
-        return AuthConfirmEmailVerification200Response(AuthConfirmEmailVerification200Response.Status.CONFIRMED)
+        return AuthConfirmEmailVerification200Response("confirmed")
     }
 
     override suspend fun authResendEmailVerification(): AuthResendEmailVerification202Response =

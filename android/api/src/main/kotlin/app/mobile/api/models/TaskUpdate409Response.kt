@@ -28,10 +28,6 @@ import app.mobile.api.models.TaskList200ResponseInner
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -46,7 +42,7 @@ import kotlinx.serialization.encoding.Encoder
 data class TaskUpdate409Response (
 
     @SerialName(value = "code")
-    val code: TaskUpdate409Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "error")
     val error: kotlin.String,
@@ -66,13 +62,6 @@ data class TaskUpdate409Response (
 
 ) {
 
-    /**
-     * Values: TASK_PERIOD_VERSION_CONFLICT
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "task.version_conflict") TASK_PERIOD_VERSION_CONFLICT("task.version_conflict");
-    }
 
 }
 

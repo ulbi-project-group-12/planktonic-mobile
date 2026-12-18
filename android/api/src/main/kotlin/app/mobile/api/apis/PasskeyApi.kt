@@ -12,8 +12,8 @@ import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminEnterMode429Response
 import app.mobile.api.models.AuthAppleSignIn200Response
+import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthPasskeyList200Response
-import app.mobile.api.models.AuthPasskeyLogin429Response
 import app.mobile.api.models.AuthPasskeyLoginOptions200Response
 import app.mobile.api.models.AuthPasskeyLoginRequest
 import app.mobile.api.models.AuthPasskeyRegisterRequest

@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param email The primary verified address the account was linked with; null when unknown.
@@ -55,17 +51,10 @@ data class AuthCompleteGithubLink200Response (
     val login: kotlin.String,
 
     @SerialName(value = "provider")
-    val provider: AuthCompleteGithubLink200Response.Provider
+    val provider: kotlin.String
 
 ) {
 
-    /**
-     * Values: GITHUB
-     */
-    @Serializable
-    enum class Provider(val value: kotlin.String) {
-        @SerialName(value = "github") GITHUB("github");
-    }
 
 }
 

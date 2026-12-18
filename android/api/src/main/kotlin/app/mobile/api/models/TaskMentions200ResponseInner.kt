@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param key
@@ -45,23 +41,13 @@ data class TaskMentions200ResponseInner (
     val key: kotlin.String,
 
     @SerialName(value = "status")
-    val status: TaskMentions200ResponseInner.Status,
+    val status: kotlin.String,
 
     @SerialName(value = "title")
     val title: kotlin.String
 
 ) {
 
-    /**
-     * Values: TODO,IN_PROGRESS,REVIEW,DONE
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "TODO") TODO("TODO"),
-        @SerialName(value = "IN_PROGRESS") IN_PROGRESS("IN_PROGRESS"),
-        @SerialName(value = "REVIEW") REVIEW("REVIEW"),
-        @SerialName(value = "DONE") DONE("DONE");
-    }
 
 }
 

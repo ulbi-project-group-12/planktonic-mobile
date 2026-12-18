@@ -28,10 +28,6 @@ import app.mobile.api.models.HealthReady200ResponseDetailsValue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param details
@@ -53,18 +49,10 @@ data class HealthReady503Response (
     val info: kotlin.collections.Map<kotlin.String, HealthReady200ResponseDetailsValue>? = null,
 
     @SerialName(value = "status")
-    val status: HealthReady503Response.Status? = null
+    val status: kotlin.String? = null
 
 ) {
 
-    /**
-     * Values: ERROR,SHUTTING_DOWN
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "error") ERROR("error"),
-        @SerialName(value = "shutting_down") SHUTTING_DOWN("shutting_down");
-    }
 
 }
 

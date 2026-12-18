@@ -32,10 +32,6 @@ import app.mobile.api.models.PasskeyCreationOptionsUser
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param challenge Bytes as base64url without padding.
@@ -67,7 +63,7 @@ data class PasskeyCreationOptions (
     val user: PasskeyCreationOptionsUser,
 
     @SerialName(value = "attestation")
-    val attestation: PasskeyCreationOptions.Attestation? = null,
+    val attestation: kotlin.String? = null,
 
     @SerialName(value = "authenticatorSelection")
     val authenticatorSelection: PasskeyCreationOptionsAuthenticatorSelection? = null,
@@ -86,16 +82,6 @@ data class PasskeyCreationOptions (
 
 ) {
 
-    /**
-     * Values: DIRECT,ENTERPRISE,INDIRECT,NONE
-     */
-    @Serializable
-    enum class Attestation(val value: kotlin.String) {
-        @SerialName(value = "direct") DIRECT("direct"),
-        @SerialName(value = "enterprise") ENTERPRISE("enterprise"),
-        @SerialName(value = "indirect") INDIRECT("indirect"),
-        @SerialName(value = "none") NONE("none");
-    }
 
 }
 

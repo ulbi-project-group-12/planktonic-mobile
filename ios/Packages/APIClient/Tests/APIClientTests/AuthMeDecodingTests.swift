@@ -53,7 +53,7 @@ struct AuthMeDecodingTests {
         #expect(me.name == "Ada Lovelace")
         #expect(me.email == "ada@example.com")
         #expect(me.tz == "Europe/Moscow")
-        #expect(me.locale == .ru)
+        #expect(me.locale == "ru")
         #expect(me.emailVerified)
     }
 
@@ -71,6 +71,18 @@ struct AuthMeDecodingTests {
 
         let me = try await me(body: JSONSerialization.data(withJSONObject: json))
 
+        #expect(me.name == "Ada Lovelace")
+    }
+
+    /// An installed app must keep reading the profile after the API adds a language (UL-778).
+    @Test func readsALanguageAddedLater() async throws {
+        let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("auth-me.json"))
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["locale"] = "de"
+
+        let me = try await me(body: JSONSerialization.data(withJSONObject: json))
+
+        #expect(me.locale == "de")
         #expect(me.name == "Ada Lovelace")
     }
 

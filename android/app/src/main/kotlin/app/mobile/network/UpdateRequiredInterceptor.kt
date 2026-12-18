@@ -28,7 +28,7 @@ class UpdateRequiredInterceptor(
         try {
             val answer = Serializer.kotlinxSerializationJson.decodeFromString<AppUpdateRequiredResponse>(body)
             // The server answers for the platform in X-Client; anything else is not about this app.
-            if (answer.platform == MobilePlatform.ANDROID) MobileConfig(answer.minVersion, answer.storeUrl?.toString()) else null
+            if (answer.platform == MobilePlatform.ANDROID.value) MobileConfig(answer.minVersion, answer.storeUrl?.toString()) else null
         } catch (_: SerializationException) {
             null
         } catch (_: IllegalArgumentException) {

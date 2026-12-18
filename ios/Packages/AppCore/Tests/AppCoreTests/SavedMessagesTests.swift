@@ -280,6 +280,17 @@ struct SavedMessagesListTests {
         #expect(!list.hasMore)
     }
 
+    /// UL-778: a channel type added after this version must not hide the rest of the list.
+    @Test func aChannelTypeAddedLaterIsShownInAGeneralWay() async {
+        let pages: [String?: String] = [
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3, channel: otherChannel, type: "FORUM", name: "ideas"))],"nextCursor":null}"#
+        ]
+        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        await list.load()
+        #expect(list.items?.map(\.channelKind) == [.publicChannel, .other])
+        #expect(list.items?.last?.channelName == "ideas")
+    }
+
     @Test func aFailedFirstLoadReportsIt() async {
         let transport = SavedTransport { _, _ in (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)

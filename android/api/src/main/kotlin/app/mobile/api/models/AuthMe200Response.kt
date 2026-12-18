@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param email
@@ -54,7 +50,7 @@ data class AuthMe200Response (
     val id: java.util.UUID,
 
     @SerialName(value = "locale")
-    val locale: AuthMe200Response.Locale?,
+    val locale: kotlin.String?,
 
     @SerialName(value = "name")
     val name: kotlin.String,
@@ -64,14 +60,6 @@ data class AuthMe200Response (
 
 ) {
 
-    /**
-     * Values: EN,RU
-     */
-    @Serializable
-    enum class Locale(val value: kotlin.String) {
-        @SerialName(value = "en") EN("en"),
-        @SerialName(value = "ru") RU("ru");
-    }
 
 }
 

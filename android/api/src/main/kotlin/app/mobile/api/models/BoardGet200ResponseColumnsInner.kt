@@ -28,10 +28,6 @@ import app.mobile.api.models.BoardGet200ResponseColumnsInnerTasksInner
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param category
@@ -45,7 +41,7 @@ import kotlinx.serialization.encoding.Encoder
 data class BoardGet200ResponseColumnsInner (
 
     @SerialName(value = "category")
-    val category: BoardGet200ResponseColumnsInner.Category,
+    val category: kotlin.String,
 
     @Contextual @SerialName(value = "id")
     val id: java.util.UUID,
@@ -61,16 +57,6 @@ data class BoardGet200ResponseColumnsInner (
 
 ) {
 
-    /**
-     * Values: TODO,IN_PROGRESS,REVIEW,DONE
-     */
-    @Serializable
-    enum class Category(val value: kotlin.String) {
-        @SerialName(value = "TODO") TODO("TODO"),
-        @SerialName(value = "IN_PROGRESS") IN_PROGRESS("IN_PROGRESS"),
-        @SerialName(value = "REVIEW") REVIEW("REVIEW"),
-        @SerialName(value = "DONE") DONE("DONE");
-    }
 
 }
 

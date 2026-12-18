@@ -143,7 +143,7 @@ class WorkspaceRepository @Inject constructor(
         var preview: InvitePreview? = null
         val result = call {
             val invite = inviteApi.invitePreview(InviteAcceptRequest(token))
-            preview = InvitePreview(invite.workspaceName, invite.workspaceSlug, invite.role.value == "ADMIN")
+            preview = InvitePreview(invite.workspaceName, invite.workspaceSlug, invite.role == "ADMIN")
             WorkspaceResult.Success(invite.workspaceSlug)
         }
         return preview to result

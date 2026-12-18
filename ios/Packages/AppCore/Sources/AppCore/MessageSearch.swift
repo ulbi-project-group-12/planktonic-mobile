@@ -412,15 +412,8 @@ public final class MessageSearch {
         _ payload: Operations.SearchMessages.Output.Ok.Body.JsonPayload.ItemsPayloadPayload
     ) -> SearchHit? {
         guard let seq = Int64(payload.seq) else { return nil }
-        let kind: SavedMessage.ChannelKind =
-            switch payload.channel._type {
-            case ._public: .publicChannel
-            case ._private: .privateChannel
-            case .dm: .direct
-            case .group: .group
-            }
         return SearchHit(
-            id: payload.id, seq: seq, channelID: payload.channel.id, kind: kind,
+            id: payload.id, seq: seq, channelID: payload.channel.id, kind: .init(serverType: payload.channel._type),
             channelName: payload.channel.name, authorID: payload.author.id, authorName: payload.author.name,
             createdAt: payload.createdAt, editedAt: payload.editedAt, text: payload.text,
             fragments: payload.fragments.map { SearchFragment(text: $0.text, match: $0.match) })

@@ -8,10 +8,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthListSessions200ResponseInner
 import app.mobile.api.models.AuthRevokeOtherSessions200Response
 import app.mobile.api.models.AuthRevokeSession400Response
-import app.mobile.api.models.AuthRevokeSession404Response
 
 interface SessionsApi {
     /**

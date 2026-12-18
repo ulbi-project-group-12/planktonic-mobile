@@ -20,7 +20,7 @@ struct ProfileView: View {
                             Text(verbatim: user.name).font(.title2.bold())
                             Text(verbatim: user.email).foregroundStyle(.secondary)
                             Text(verbatim: user.tz).font(.callout).foregroundStyle(.secondary)
-                            Text((user.locale ?? ProfileLanguage.current.rawValue) == "ru" ? "Russian" : "English")
+                            profileLanguageName(user.locale ?? ProfileLanguage.current.rawValue)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -93,6 +93,15 @@ struct ProfileView: View {
     }
 }
 
+/// A language by its code, one this version does not offer included.
+private func profileLanguageName(_ code: String) -> Text {
+    switch ProfileLanguage(rawValue: code) {
+    case .en: Text("English")
+    case .ru: Text("Russian")
+    case nil: Text(verbatim: Locale.current.localizedString(forLanguageCode: code) ?? code)
+    }
+}
+
 /// Name, time zone and language editing (UL-712). The zone comes from the device's IANA catalog;
 /// client validation mirrors packages/contracts/src/user.ts so a wrong name never reaches the api.
 private struct EditProfileView: View {
@@ -142,6 +151,10 @@ private struct EditProfileView: View {
                     Picker("Language", selection: $language) {
                         Text("English").tag("en")
                         Text("Russian").tag("ru")
+                        // Saved by a newer app or the web: shown and kept until the user picks another.
+                        if let saved = user.locale, ProfileLanguage(rawValue: saved) == nil {
+                            profileLanguageName(saved).tag(saved)
+                        }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()

@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
@@ -43,7 +39,7 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthAppleSignIn429Response (
 
     @SerialName(value = "code")
-    val code: AuthAppleSignIn429Response.Code,
+    val code: kotlin.String,
 
     @SerialName(value = "message")
     val message: kotlin.String,
@@ -56,13 +52,6 @@ data class AuthAppleSignIn429Response (
 
 ) {
 
-    /**
-     * Values: AUTH_PERIOD_TOO_MANY_EXTERNAL_REQUESTS
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.too_many_external_requests") AUTH_PERIOD_TOO_MANY_EXTERNAL_REQUESTS("auth.too_many_external_requests");
-    }
 
 }
 

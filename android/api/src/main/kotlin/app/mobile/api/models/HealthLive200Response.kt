@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param details
@@ -56,17 +52,10 @@ data class HealthLive200Response (
     val instanceId: kotlin.String,
 
     @SerialName(value = "status")
-    val status: HealthLive200Response.Status
+    val status: kotlin.String
 
 ) {
 
-    /**
-     * Values: OK
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "ok") OK("ok");
-    }
 
 }
 

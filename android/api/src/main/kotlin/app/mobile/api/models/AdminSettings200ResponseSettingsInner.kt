@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param category Category of the platform admin rights table (A Registration … O).
@@ -57,7 +53,7 @@ data class AdminSettings200ResponseSettingsInner (
 
     /* Category of the platform admin rights table (A Registration … O). */
     @SerialName(value = "category")
-    val category: AdminSettings200ResponseSettingsInner.Category,
+    val category: kotlin.String,
 
     @SerialName(value = "categoryName")
     val categoryName: kotlin.String,
@@ -95,10 +91,10 @@ data class AdminSettings200ResponseSettingsInner (
     val secret: kotlin.Boolean,
 
     @SerialName(value = "source")
-    val source: AdminSettings200ResponseSettingsInner.Source,
+    val source: kotlin.String,
 
     @SerialName(value = "storage")
-    val storage: AdminSettings200ResponseSettingsInner.Storage,
+    val storage: kotlin.String,
 
     @Contextual @SerialName(value = "updatedAt")
     val updatedAt: java.time.OffsetDateTime?,
@@ -116,47 +112,6 @@ data class AdminSettings200ResponseSettingsInner (
 
 ) {
 
-    /**
-     * Category of the platform admin rights table (A Registration … O).
-     *
-     * Values: A,B,C,D,E,F,G,H,I,J,K,L,M,N,O
-     */
-    @Serializable
-    enum class Category(val value: kotlin.String) {
-        @SerialName(value = "A") A("A"),
-        @SerialName(value = "B") B("B"),
-        @SerialName(value = "C") C("C"),
-        @SerialName(value = "D") D("D"),
-        @SerialName(value = "E") E("E"),
-        @SerialName(value = "F") F("F"),
-        @SerialName(value = "G") G("G"),
-        @SerialName(value = "H") H("H"),
-        @SerialName(value = "I") I("I"),
-        @SerialName(value = "J") J("J"),
-        @SerialName(value = "K") K("K"),
-        @SerialName(value = "L") L("L"),
-        @SerialName(value = "M") M("M"),
-        @SerialName(value = "N") N("N"),
-        @SerialName(value = "O") O("O");
-    }
-    /**
-     * Values: ENV,DB,DEFAULT
-     */
-    @Serializable
-    enum class Source(val value: kotlin.String) {
-        @SerialName(value = "env") ENV("env"),
-        @SerialName(value = "db") DB("db"),
-        @SerialName(value = "default") DEFAULT("default");
-    }
-    /**
-     * Values: ENV,DB,DB_PLUS_ENV
-     */
-    @Serializable
-    enum class Storage(val value: kotlin.String) {
-        @SerialName(value = "ENV") ENV("ENV"),
-        @SerialName(value = "DB") DB("DB"),
-        @SerialName(value = "DB+ENV") DB_PLUS_ENV("DB+ENV");
-    }
 
 }
 

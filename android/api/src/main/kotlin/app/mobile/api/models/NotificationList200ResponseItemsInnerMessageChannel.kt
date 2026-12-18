@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param name
@@ -45,23 +41,13 @@ data class NotificationList200ResponseItemsInnerMessageChannel (
     val name: kotlin.String?,
 
     @SerialName(value = "type")
-    val type: NotificationList200ResponseItemsInnerMessageChannel.Type,
+    val type: kotlin.String,
 
     @SerialName(value = "workspaceSlug")
     val workspaceSlug: kotlin.String
 
 ) {
 
-    /**
-     * Values: PUBLIC,PRIVATE,DM,GROUP
-     */
-    @Serializable
-    enum class Type(val value: kotlin.String) {
-        @SerialName(value = "PUBLIC") PUBLIC("PUBLIC"),
-        @SerialName(value = "PRIVATE") PRIVATE("PRIVATE"),
-        @SerialName(value = "DM") DM("DM"),
-        @SerialName(value = "GROUP") GROUP("GROUP");
-    }
 
 }
 

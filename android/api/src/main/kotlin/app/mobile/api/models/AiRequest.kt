@@ -30,10 +30,6 @@ import app.mobile.api.models.AiScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param createdAt
@@ -65,7 +61,7 @@ data class AiRequest (
     val id: java.util.UUID,
 
     @SerialName(value = "kind")
-    val kind: AiRequest.Kind,
+    val kind: kotlin.String,
 
     @SerialName(value = "position")
     val position: kotlin.Int?,
@@ -80,37 +76,13 @@ data class AiRequest (
     val scope: AiScope,
 
     @SerialName(value = "status")
-    val status: AiRequest.Status,
+    val status: kotlin.String,
 
     @SerialName(value = "etaMs")
     val etaMs: kotlin.Int? = null
 
 ) {
 
-    /**
-     * Values: CATCHUP,QA,TASKS,PROJECT_SUMMARY,WEEKLY,STANDUP,DECISION
-     */
-    @Serializable
-    enum class Kind(val value: kotlin.String) {
-        @SerialName(value = "CATCHUP") CATCHUP("CATCHUP"),
-        @SerialName(value = "QA") QA("QA"),
-        @SerialName(value = "TASKS") TASKS("TASKS"),
-        @SerialName(value = "PROJECT_SUMMARY") PROJECT_SUMMARY("PROJECT_SUMMARY"),
-        @SerialName(value = "WEEKLY") WEEKLY("WEEKLY"),
-        @SerialName(value = "STANDUP") STANDUP("STANDUP"),
-        @SerialName(value = "DECISION") DECISION("DECISION");
-    }
-    /**
-     * Values: QUEUED,RUNNING,DONE,ERROR,CANCELLED
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "QUEUED") QUEUED("QUEUED"),
-        @SerialName(value = "RUNNING") RUNNING("RUNNING"),
-        @SerialName(value = "DONE") DONE("DONE"),
-        @SerialName(value = "ERROR") ERROR("ERROR"),
-        @SerialName(value = "CANCELLED") CANCELLED("CANCELLED");
-    }
 
 }
 

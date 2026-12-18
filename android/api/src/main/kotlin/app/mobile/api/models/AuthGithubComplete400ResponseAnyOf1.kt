@@ -23,6 +23,7 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.AdminAudit400ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -34,41 +35,34 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
- * @param error
+ * @param issues
  * @param message
  * @param statusCode
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
  */
 @Serializable
 
-data class InviteAccept410Response (
+data class AuthGithubComplete400ResponseAnyOf1 (
 
     @SerialName(value = "code")
-    val code: InviteAccept410Response.Code,
+    val code: AuthGithubComplete400ResponseAnyOf1.Code,
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    @SerialName(value = "issues")
+    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
 
     @SerialName(value = "message")
     val message: kotlin.String,
 
     @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
-
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    val statusCode: kotlin.Int
 
 ) {
 
     /**
-     * Values: INVITE_PERIOD_EXPIRED,INVITE_PERIOD_CONSUMED,INVITE_PERIOD_REVOKED
+     * Values: VALIDATION_PERIOD_FAILED
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "invite.expired") INVITE_PERIOD_EXPIRED("invite.expired"),
-        @SerialName(value = "invite.consumed") INVITE_PERIOD_CONSUMED("invite.consumed"),
-        @SerialName(value = "invite.revoked") INVITE_PERIOD_REVOKED("invite.revoked");
+        @SerialName(value = "validation.failed") VALIDATION_PERIOD_FAILED("validation.failed");
     }
 
 }

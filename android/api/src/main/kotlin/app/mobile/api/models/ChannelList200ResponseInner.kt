@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param archivedAt
@@ -65,23 +61,13 @@ data class ChannelList200ResponseInner (
     val name: kotlin.String,
 
     @SerialName(value = "type")
-    val type: ChannelList200ResponseInner.Type,
+    val type: kotlin.String,
 
     @SerialName(value = "unreadCount")
     val unreadCount: kotlin.Int
 
 ) {
 
-    /**
-     * Values: PUBLIC,PRIVATE,DM,GROUP
-     */
-    @Serializable
-    enum class Type(val value: kotlin.String) {
-        @SerialName(value = "PUBLIC") PUBLIC("PUBLIC"),
-        @SerialName(value = "PRIVATE") PRIVATE("PRIVATE"),
-        @SerialName(value = "DM") DM("DM"),
-        @SerialName(value = "GROUP") GROUP("GROUP");
-    }
 
 }
 

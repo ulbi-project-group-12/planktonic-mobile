@@ -8,10 +8,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
+import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AuthAppleSignIn200Response
-import app.mobile.api.models.AuthLogin401Response
-import app.mobile.api.models.AuthLogin429Response
-import app.mobile.api.models.AuthLogin503Response
+import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthLoginRequest
 
 interface LoginApi {

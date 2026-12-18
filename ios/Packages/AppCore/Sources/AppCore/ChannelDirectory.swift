@@ -421,16 +421,17 @@ public final class ChannelDirectory {
         return (error as? URLError)?.code == .cancelled
     }
 
-    /// A project channel, whether open or archived; conversation types (listed apart) are left out.
+    /// A project channel, whether open or archived; conversation types (listed apart) are left out,
+    /// and so is a type this version does not know: it cannot say who sees such a channel.
     private nonisolated static func channelSummary(
         _ channel: Operations.ChannelList.Output.Ok.Body.JsonPayloadPayload
     ) -> ChannelSummary? {
         switch channel._type {
-        case ._public:
+        case "PUBLIC":
             return ChannelSummary(id: channel.id, name: channel.name, access: .public, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
-        case ._private:
+        case "PRIVATE":
             return ChannelSummary(id: channel.id, name: channel.name, access: .private, unreadCount: channel.unreadCount, mentionCount: channel.mentionCount)
-        case .dm, .group: return nil
+        default: return nil
         }
     }
 

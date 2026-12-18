@@ -129,7 +129,7 @@ public final class LinkedAccounts {
             let answer = try await client.authListLinkedAccounts().ok.body.json
             guard started == loadGeneration, !retired else { return false }
             accounts = answer.compactMap { account in
-                LinkedAccount.Provider(rawValue: account.provider.rawValue).map {
+                LinkedAccount.Provider(rawValue: account.provider).map {
                     LinkedAccount(provider: $0, login: account.login, email: account.email, linkedAt: account.linkedAt)
                 }
             }

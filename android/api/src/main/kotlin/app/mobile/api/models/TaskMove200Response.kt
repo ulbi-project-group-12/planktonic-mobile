@@ -34,10 +34,6 @@ import app.mobile.api.models.TaskList200ResponseInnerThread
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param assignee
@@ -94,10 +90,10 @@ data class TaskMove200Response (
     val position: kotlin.String,
 
     @SerialName(value = "priority")
-    val priority: TaskMove200Response.Priority,
+    val priority: kotlin.String,
 
     @SerialName(value = "status")
-    val status: TaskMove200Response.Status,
+    val status: kotlin.String,
 
     @SerialName(value = "title")
     val title: kotlin.String,
@@ -119,26 +115,6 @@ data class TaskMove200Response (
 
 ) {
 
-    /**
-     * Values: LOW,MEDIUM,HIGH,URGENT
-     */
-    @Serializable
-    enum class Priority(val value: kotlin.String) {
-        @SerialName(value = "LOW") LOW("LOW"),
-        @SerialName(value = "MEDIUM") MEDIUM("MEDIUM"),
-        @SerialName(value = "HIGH") HIGH("HIGH"),
-        @SerialName(value = "URGENT") URGENT("URGENT");
-    }
-    /**
-     * Values: TODO,IN_PROGRESS,REVIEW,DONE
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "TODO") TODO("TODO"),
-        @SerialName(value = "IN_PROGRESS") IN_PROGRESS("IN_PROGRESS"),
-        @SerialName(value = "REVIEW") REVIEW("REVIEW"),
-        @SerialName(value = "DONE") DONE("DONE");
-    }
 
 }
 

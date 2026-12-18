@@ -10,8 +10,8 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.PushDevice
-import app.mobile.api.models.PushDevicesRemove404Response
 import app.mobile.api.models.RegisterPushDeviceRequest
 
 interface PushDevicesApi {

@@ -51,7 +51,7 @@ data class AiCitationOneOf (
     val sourceId: java.util.UUID,
 
     @SerialName(value = "sourceType")
-    val sourceType: AiCitationOneOf.SourceType,
+    val sourceType: kotlin.String,
 
     @SerialName(value = "state")
     val state: AiCitationOneOf.State,
@@ -64,16 +64,6 @@ data class AiCitationOneOf (
 
 ) {
 
-    /**
-     * Values: MESSAGE,TASK,DECISION,STANDUP_ANSWER
-     */
-    @Serializable
-    enum class SourceType(val value: kotlin.String) {
-        @SerialName(value = "MESSAGE") MESSAGE("MESSAGE"),
-        @SerialName(value = "TASK") TASK("TASK"),
-        @SerialName(value = "DECISION") DECISION("DECISION"),
-        @SerialName(value = "STANDUP_ANSWER") STANDUP_ANSWER("STANDUP_ANSWER");
-    }
     /**
      * Values: AVAILABLE
      */

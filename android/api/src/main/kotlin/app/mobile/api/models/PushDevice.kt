@@ -23,15 +23,10 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.MobilePlatform
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param appVersion
@@ -55,8 +50,8 @@ data class PushDevice (
     @Contextual @SerialName(value = "lastSeenAt")
     val lastSeenAt: java.time.OffsetDateTime,
 
-    @Contextual @SerialName(value = "platform")
-    val platform: MobilePlatform,
+    @SerialName(value = "platform")
+    val platform: kotlin.String,
 
     /* When this account first sent the token. */
     @Contextual @SerialName(value = "registeredAt")

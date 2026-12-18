@@ -28,10 +28,6 @@ import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param assignee
@@ -66,23 +62,13 @@ data class BoardGet200ResponseColumnsInnerTasksInner (
     val position: kotlin.String,
 
     @SerialName(value = "priority")
-    val priority: BoardGet200ResponseColumnsInnerTasksInner.Priority,
+    val priority: kotlin.String,
 
     @SerialName(value = "title")
     val title: kotlin.String
 
 ) {
 
-    /**
-     * Values: LOW,MEDIUM,HIGH,URGENT
-     */
-    @Serializable
-    enum class Priority(val value: kotlin.String) {
-        @SerialName(value = "LOW") LOW("LOW"),
-        @SerialName(value = "MEDIUM") MEDIUM("MEDIUM"),
-        @SerialName(value = "HIGH") HIGH("HIGH"),
-        @SerialName(value = "URGENT") URGENT("URGENT");
-    }
 
 }
 

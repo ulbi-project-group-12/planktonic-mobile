@@ -271,6 +271,16 @@
         }
       }
     },
+    "Conversation": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чат"
+          }
+        }
+      }
+    },
     "Couldn't load the pinned messages.": {
       "localizations": {
         "ru": {

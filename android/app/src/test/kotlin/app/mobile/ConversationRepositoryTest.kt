@@ -1,6 +1,5 @@
 package app.mobile
 
-import app.mobile.api.models.ChannelList200ResponseInner.Type
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
@@ -27,7 +26,7 @@ class ConversationRepositoryTest {
         workspaceApi.projects = { listOf(project("CORE"), project("WEB")) }
         channelsApi.channels = { key ->
             when (key) {
-                "CORE" -> listOf(channel("general"), channel("leads", Type.PRIVATE))
+                "CORE" -> listOf(channel("general"), channel("leads", "PRIVATE"))
                 else -> listOf(channel("frontend"))
             }
         }
@@ -53,7 +52,7 @@ class ConversationRepositoryTest {
     fun archivedChannelsAndStrayConversationTypesAreLeftOut() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = {
-            listOf(channel("general"), channel("old", archivedAt = OffsetDateTime.parse("2026-11-01T10:00:00Z")), channel("stray", Type.DM))
+            listOf(channel("general"), channel("old", archivedAt = OffsetDateTime.parse("2026-11-01T10:00:00Z")), channel("stray", "DM"), channel("later", "FORUM"))
         }
 
         repository.refresh("team")

@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param canCreateChannel
@@ -73,21 +69,13 @@ data class ProjectGetByKey200Response (
     val key: kotlin.String,
 
     @SerialName(value = "memberRole")
-    val memberRole: ProjectGetByKey200Response.MemberRole?,
+    val memberRole: kotlin.String?,
 
     @SerialName(value = "name")
     val name: kotlin.String
 
 ) {
 
-    /**
-     * Values: ADMIN,MEMBER
-     */
-    @Serializable
-    enum class MemberRole(val value: kotlin.String) {
-        @SerialName(value = "ADMIN") ADMIN("ADMIN"),
-        @SerialName(value = "MEMBER") MEMBER("MEMBER");
-    }
 
 }
 

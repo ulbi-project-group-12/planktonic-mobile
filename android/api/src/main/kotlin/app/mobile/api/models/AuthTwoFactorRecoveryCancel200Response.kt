@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param outcome
@@ -40,19 +36,10 @@ import kotlinx.serialization.encoding.Encoder
 data class AuthTwoFactorRecoveryCancel200Response (
 
     @SerialName(value = "outcome")
-    val outcome: AuthTwoFactorRecoveryCancel200Response.Outcome
+    val outcome: kotlin.String
 
 ) {
 
-    /**
-     * Values: CANCELLED,ALREADY_CANCELLED,SUPERSEDED
-     */
-    @Serializable
-    enum class Outcome(val value: kotlin.String) {
-        @SerialName(value = "cancelled") CANCELLED("cancelled"),
-        @SerialName(value = "already_cancelled") ALREADY_CANCELLED("already_cancelled"),
-        @SerialName(value = "superseded") SUPERSEDED("superseded");
-    }
 
 }
 

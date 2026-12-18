@@ -27,10 +27,6 @@ package app.mobile.api.models
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.encoding.Decoder
-import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param role
@@ -41,21 +37,13 @@ import kotlinx.serialization.encoding.Encoder
 data class InviteCreate201Response (
 
     @SerialName(value = "role")
-    val role: InviteCreate201Response.Role,
+    val role: kotlin.String,
 
     @SerialName(value = "token")
     val token: kotlin.String
 
 ) {
 
-    /**
-     * Values: MEMBER,ADMIN
-     */
-    @Serializable
-    enum class Role(val value: kotlin.String) {
-        @SerialName(value = "MEMBER") MEMBER("MEMBER"),
-        @SerialName(value = "ADMIN") ADMIN("ADMIN");
-    }
 
 }
 

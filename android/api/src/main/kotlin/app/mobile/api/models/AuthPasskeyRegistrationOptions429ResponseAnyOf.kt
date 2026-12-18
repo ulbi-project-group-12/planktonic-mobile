@@ -23,7 +23,6 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.ChannelUpdate409ResponseIssuesInner
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -35,43 +34,34 @@ import kotlinx.serialization.encoding.Encoder
 
 /**
  * @param code
- * @param error
- * @param issues
  * @param message
+ * @param retryAfterSeconds
  * @param statusCode
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
  */
 @Serializable
 
-data class ChannelUpdate409Response (
+data class AuthPasskeyRegistrationOptions429ResponseAnyOf (
 
     @SerialName(value = "code")
-    val code: ChannelUpdate409Response.Code,
-
-    @SerialName(value = "error")
-    val error: kotlin.String,
-
-    @SerialName(value = "issues")
-    val issues: kotlin.collections.List<ChannelUpdate409ResponseIssuesInner>,
+    val code: AuthPasskeyRegistrationOptions429ResponseAnyOf.Code,
 
     @SerialName(value = "message")
     val message: kotlin.String,
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+    @SerialName(value = "retryAfterSeconds")
+    val retryAfterSeconds: kotlin.Int,
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    @SerialName(value = "statusCode")
+    val statusCode: kotlin.Int
 
 ) {
 
     /**
-     * Values: CHANNEL_PERIOD_NAME_TAKEN
+     * Values: AUTH_PERIOD_TOO_MANY_PASSKEY_REQUESTS
      */
     @Serializable
     enum class Code(val value: kotlin.String) {
-        @SerialName(value = "channel.name_taken") CHANNEL_PERIOD_NAME_TAKEN("channel.name_taken");
+        @SerialName(value = "auth.too_many_passkey_requests") AUTH_PERIOD_TOO_MANY_PASSKEY_REQUESTS("auth.too_many_passkey_requests");
     }
 
 }
