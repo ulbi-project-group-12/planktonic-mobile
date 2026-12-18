@@ -56,7 +56,9 @@ const KOTLIN_GENERATOR_IMAGE =
  *    - `false`: the Swift decoder would reject a key it does not know, so a field added to a
  *      response would break every installed iOS app (UL-777). Without it both clients ignore
  *      unknown keys. In a `oneOf` the variants stay distinguishable by their required keys and
- *      one-value string enums; in an `anyOf` the generic error variant now also decodes.
+ *      one-value string enums. The exception is a task's `thread`, told apart by a boolean: Swift
+ *      tries the variants in order, so the one with more required keys (`readable: true`) must
+ *      stay first. In an `anyOf` the generic error variant now also decodes.
  *    - anything else: openapi-generator turns such an object into a data class that also extends
  *      HashMap, which does not compile.
  * 5. A free-form map (no `properties`, `additionalProperties` of `{}` or `true`) gets the value

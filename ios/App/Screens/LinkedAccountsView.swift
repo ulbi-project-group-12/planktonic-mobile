@@ -19,7 +19,11 @@ struct LinkedAccountsView: View {
             .navigationTitle("Linked accounts")
             .navigationBarTitleDisplayMode(.inline)
             .task { await accounts.load() }
-            .onAppear { screenVisible = true }
+            .onAppear {
+                screenVisible = true
+                // An action that failed after the user left is not this visit's news.
+                accounts.dismissActionFailure()
+            }
             .onDisappear {
                 screenVisible = false
                 accounts.dismissActionFailure()
