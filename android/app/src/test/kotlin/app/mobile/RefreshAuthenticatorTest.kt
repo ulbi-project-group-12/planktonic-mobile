@@ -1,15 +1,26 @@
 package app.mobile
 
+import app.mobile.api.apis.RefreshApi
+import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthRefresh200Response
 import app.mobile.auth.BearerTokenInterceptor
 import app.mobile.auth.RefreshAuthenticator
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.Tokens
+import app.mobile.auth.refreshClient
+import app.mobile.auth.sessionClient
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -18,6 +29,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The bearer interceptor and the authenticator in a real OkHttp client against a minimal HTTP server
@@ -37,6 +49,8 @@ class RefreshAuthenticatorTest {
     @Volatile
     private var onRequest: () -> Unit = {}
 
+    private val refreshes = AtomicInteger()
+
     init {
         Thread {
             while (!listener.isClosed) {
@@ -51,30 +65,46 @@ class RefreshAuthenticatorTest {
         }.apply { isDaemon = true }.start()
     }
 
-    /** Reads one request's head (a GET has no body) and answers 200 or 401 by its bearer token. */
+    /**
+     * Reads one request and answers 200 or 401 by its bearer token; the refresh route answers with
+     * the pair a2/r2.
+     */
     private fun answer(socket: Socket) {
         try {
             socket.use {
                 val reader = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                val isRefresh = reader.readLine()?.startsWith("POST /api/auth/refresh") ?: return
                 var token: String? = null
+                var length = 0
                 while (true) {
                     val line = reader.readLine() ?: return
                     if (line.isEmpty()) break
                     val colon = line.indexOf(':')
-                    if (colon > 0 && line.substring(0, colon).equals("Authorization", ignoreCase = true)) {
-                        token = line.substring(colon + 1).trim().removePrefix("Bearer ")
+                    val value = line.substring(colon + 1).trim()
+                    when (line.substring(0, colon.coerceAtLeast(0)).lowercase()) {
+                        "authorization" -> token = value.removePrefix("Bearer ")
+                        "content-length" -> length = value.toInt()
                     }
+                }
+                repeat(length) { reader.read() }
+                if (isRefresh) {
+                    refreshes.incrementAndGet()
+                    reply(it, "200 OK", """{"accessToken":"a2","refreshToken":"r2"}""")
+                    return
                 }
                 sentTokens += token
                 onRequest()
-                val status = if (token == validToken) "200 OK" else "401 Unauthorized"
-                val response = "HTTP/1.1 $status\r\nContent-Type: application/json\r\n" +
-                    "Content-Length: 2\r\nConnection: close\r\n\r\n{}"
-                it.getOutputStream().apply { write(response.toByteArray(Charsets.ISO_8859_1)); flush() }
+                reply(it, if (token == validToken) "200 OK" else "401 Unauthorized", "{}")
             }
         } catch (_: IOException) {
             // The client went away; the test's assertions report what matters.
         }
+    }
+
+    private fun reply(socket: Socket, status: String, body: String) {
+        val response = "HTTP/1.1 $status\r\nContent-Type: application/json\r\n" +
+            "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+        socket.getOutputStream().apply { write(response.toByteArray(Charsets.ISO_8859_1)); flush() }
     }
 
     @After
@@ -151,5 +181,61 @@ class RefreshAuthenticatorTest {
         assertEquals(401, get(client(store, api)))
         assertEquals(listOf<String?>("a1"), sentTokens.toList())
         assertEquals(Tokens("b1", "s1"), store.tokens.value)
+    }
+
+    /** The clients as the app builds them (AppModule), with the refresh going over HTTP too. */
+    private fun appClient(store: MemoryTokenStore, base: OkHttpClient = OkHttpClient()): OkHttpClient {
+        val api = Retrofit.Builder()
+            .baseUrl("http://127.0.0.1:${listener.localPort}/")
+            .client(refreshClient(base))
+            .addConverterFactory(Serializer.kotlinxSerializationJson.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(RefreshApi::class.java)
+        return sessionClient(base, store, TokenRefresher(store, api))
+    }
+
+    @Test
+    fun moreExpiredCallsThanTheHostLimitStillGetTheirRefresh() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val client = appClient(store)
+        // The first 401s go out only when every place of the dispatcher is taken.
+        val full = CountDownLatch(client.dispatcher.maxRequestsPerHost)
+        onRequest = {
+            full.countDown()
+            full.await(10, TimeUnit.SECONDS)
+        }
+        val codes = Collections.synchronizedList(mutableListOf<Int>())
+        val done = CountDownLatch(8)
+        repeat(8) {
+            client.newCall(Request.Builder().url(url).build()).enqueue(
+                object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { codes += it.code }
+                        done.countDown()
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        done.countDown()
+                    }
+                },
+            )
+        }
+
+        try {
+            assertTrue("the calls wait for a refresh that cannot start", done.await(15, TimeUnit.SECONDS))
+        } finally {
+            client.dispatcher.cancelAll()
+        }
+        assertEquals(List(8) { 200 }, codes.toList())
+        assertEquals(1, refreshes.get())
+        assertEquals(Tokens("a2", "r2"), store.tokens.value)
+    }
+
+    @Test
+    fun theRefreshHasALimitInAllAndOtherCallsDoNot() {
+        val base = OkHttpClient()
+
+        assertEquals(20_000, refreshClient(base).callTimeoutMillis)
+        assertEquals(0, sessionClient(base, MemoryTokenStore(), TokenRefresher(MemoryTokenStore(), FakeRefreshApi { error("not used") })).callTimeoutMillis)
     }
 }

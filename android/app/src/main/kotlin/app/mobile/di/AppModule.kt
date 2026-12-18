@@ -15,7 +15,6 @@ import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.TwoFactorApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.auth.AppleAndroidApi
-import app.mobile.auth.BearerTokenInterceptor
 import app.mobile.auth.EmailLinkSignInApi
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.EncryptedTokenStore
@@ -24,9 +23,10 @@ import app.mobile.auth.KeystoreCipher
 import app.mobile.auth.PasskeyApi
 import app.mobile.auth.PendingGitHubStore
 import app.mobile.auth.PreferencesSecretFile
-import app.mobile.auth.RefreshAuthenticator
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
+import app.mobile.auth.refreshClient
+import app.mobile.auth.sessionClient
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
@@ -142,20 +142,15 @@ object AppModule {
     @Provides
     @Singleton
     fun refreshApi(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): RefreshApi =
-        retrofit(configuration, client).create(RefreshApi::class.java)
+        retrofit(configuration, refreshClient(client)).create(RefreshApi::class.java)
 
-    /** Every other call: the access token on each request, one shared refresh on a 401 (UL-511). */
     @Provides
     @Singleton
     fun okHttpClient(
         @RefreshClient base: OkHttpClient,
         store: TokenStore,
         refresher: TokenRefresher,
-    ): OkHttpClient =
-        base.newBuilder()
-            .addInterceptor(BearerTokenInterceptor(store))
-            .authenticator(RefreshAuthenticator(refresher))
-            .build()
+    ): OkHttpClient = sessionClient(base, store, refresher)
 
     @Provides
     @Singleton
