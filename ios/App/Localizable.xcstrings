@@ -2154,6 +2154,26 @@
         }
       }
     },
+    "Clear the from date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить начальную дату"
+          }
+        }
+      }
+    },
+    "Clear the to date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить конечную дату"
+          }
+        }
+      }
+    },
     "Could not load more results.": {
       "localizations": {
         "ru": {

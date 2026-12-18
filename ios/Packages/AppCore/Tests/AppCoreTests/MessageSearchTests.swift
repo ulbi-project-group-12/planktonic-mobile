@@ -467,31 +467,31 @@ struct MessageSearchTests {
         #expect(!search.moreFailed)
     }
 
-    @Test func forgetDropsTheChannelsHitsAndAnInFlightAnswerCannotBringThemBack() async throws {
+    @Test func forgetDropsHitsAndAnInFlightPageCannotBringThemBackButANewSearchCan() async throws {
         let gate = RequestGate()
-        let answerFirst = Flag()
         let transport = SearchTransport { path in
-            if await answerFirst.raised == 0 {
-                await answerFirst.raise()
-                return (200, pageJSON([hitJSON(1)]))
-            }
-            await gate.wait()
-            return (200, pageJSON([hitJSON(2)]))
+            if queryValues("q", in: path).first == "held" { await gate.wait() }
+            return (200, pageJSON([hitJSON(1)]))
         }
         let search = makeSearch(transport)
         search.text = "first"
         _ = await search.submit()?.value
         #expect(search.hits?.map(\.id) == [searchMessageID(1)])
-
         search.forget(channels: [searchChannel.uppercased()])
         #expect(search.hits == [])
 
-        search.text = "second"
-        let second = try #require(search.submit())
+        search.text = "held"
+        let held = try #require(search.submit())
         await waitForEntries(gate, 1)
+        search.forget(channels: [searchChannel.uppercased()])
         await gate.release()
-        await second.value
+        await held.value
         #expect(search.hits == [])
+
+        // Added back to the channel: the server's answer to a new search is the truth again.
+        search.text = "first"
+        _ = await search.submit()?.value
+        #expect(search.hits?.map(\.id) == [searchMessageID(1)])
     }
 
     @Test func retireCancelsClearsAndNeverSendsOrAppliesAgain() async throws {

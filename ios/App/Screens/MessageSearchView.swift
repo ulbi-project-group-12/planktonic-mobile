@@ -1,6 +1,5 @@
 import AppCore
 import SwiftUI
-import UIKit
 
 /// The workspace's message search (UL-678, the web's UL-381): a query goes out only on Enter,
 /// filters narrow it, and choosing a hit opens the message in its channel. The store lives in
@@ -13,6 +12,8 @@ struct MessageSearchView: View {
         Group {
             if let search = directory.search {
                 MessageSearchContent(search: search, directory: directory, navigation: navigation)
+                    // Another workspace: an open filter sheet must not apply its draft there.
+                    .id(ObjectIdentifier(search))
             } else {
                 ContentUnavailableView(
                     "Choose a workspace to search its messages.", systemImage: "magnifyingglass")
@@ -63,8 +64,9 @@ private struct MessageSearchContent: View {
                 .multilineTextAlignment(.center)
                 .padding()
         } else if let hits = search.hits {
-            if hits.isEmpty {
-                Text("Nothing found for “\(search.query)”.")
+            // Every loaded hit can be gone (its channel was lost) while more pages exist.
+            if hits.isEmpty, !search.hasMore {
+                Text(verbatim: String(localized: "Nothing found for “\(search.query)”."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -94,11 +96,14 @@ private struct MessageSearchContent: View {
                 }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Results for \(search.query)")
+                    Text(verbatim: String(localized: "Results for \(search.query)"))
                     if search.approximate {
-                        Text("No exact matches for “\(search.query)”. Showing similar messages.")
+                        Text(verbatim: String(
+                            localized: "No exact matches for “\(search.query)”. Showing similar messages."))
                     }
                 }
+                // The query is the user's text: never shown in capitals.
+                .textCase(nil)
             }
             if search.hasMore {
                 Button {
@@ -125,6 +130,7 @@ private struct MessageSearchContent: View {
         let channel = MessageChannelLabel.title(
             kind: hit.kind, id: hit.channelID, name: hit.channelName, directory: directory)
         let date = hit.createdAt.formatted(.dateTime.day().month().year().hour().minute())
+        let text = hit.highlighted
         let editedMark = hit.editedAt == nil ? "" : " " + String(localized: "(edited)")
         return Button {
             navigation.open(channel: hit.channelID, message: hit.id, seq: hit.seq)
@@ -146,9 +152,11 @@ private struct MessageSearchContent: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-                Text(highlighted(hit))
+                Text(withBackground(text))
                     .font(.callout)
-                    .lineLimit(5)
+                    // Fragments are already cut around the matches, and cutting again could hide
+                    // one. A similar message comes whole and has no match to hide.
+                    .lineLimit(search.approximate ? 8 : nil)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -156,24 +164,24 @@ private struct MessageSearchContent: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Message by \(hit.authorName) in \(channel), \(date)\(editedMark): \(hit.text)")
+        .accessibilityLabel("Message by \(hit.authorName) in \(channel), \(date)\(editedMark): \(String(text.characters))")
         .accessibilityHint("Opens the message in the channel")
     }
 
     /// Matched runs are already bold through their presentation intent; the background is added
-    /// here as a SwiftUI attribute. It is an adaptive gray, so the primary text keeps its
-    /// contrast in both themes, and emphasis never rests on colour alone.
-    private func highlighted(_ hit: SearchHit) -> AttributedString {
-        var text = hit.highlighted
-        for run in text.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
-            text[run.range].swiftUI.backgroundColor = Color(uiColor: .systemGray5)
+    /// here as a SwiftUI attribute. A translucent yellow is pale on white and dark on black, so the
+    /// primary text keeps its contrast in both themes; emphasis never rests on colour alone.
+    private func withBackground(_ highlighted: AttributedString) -> AttributedString {
+        var text = highlighted
+        for run in highlighted.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+            text[run.range].swiftUI.backgroundColor = Color.yellow.opacity(0.35)
         }
         return text
     }
 }
 
 /// Announces the state changes a results list otherwise swaps silently: a first search starting,
-/// its failure, and an empty answer. Successful rows are there to be read, so they need no
+/// its failure, an empty answer, and a later page that failed. Successful rows are there to be read, so they need no
 /// announcement of their own.
 private struct SearchAnnouncements: ViewModifier {
     let search: MessageSearch
@@ -182,9 +190,10 @@ private struct SearchAnnouncements: ViewModifier {
         if search.query.isEmpty { return "" }
         if search.hits == nil, search.loading { return String(localized: "Searching…") }
         if search.hits == nil, search.loadFailure != nil { return String(localized: "Search failed.") }
-        if search.hits?.isEmpty == true {
+        if search.hits?.isEmpty == true, !search.hasMore {
             return String(localized: "Nothing found for “\(search.query)”.")
         }
+        if search.moreFailed { return String(localized: "Could not load more results.") }
         return ""
     }
 
@@ -257,8 +266,8 @@ private struct SearchFiltersSheet: View {
                     }
                 }
                 Section {
-                    OptionalDatePicker(title: "From date", date: $draft.from)
-                    OptionalDatePicker(title: "To date", date: $draft.to)
+                    OptionalDatePicker(title: "From date", clearLabel: "Clear the from date", date: $draft.from)
+                    OptionalDatePicker(title: "To date", clearLabel: "Clear the to date", date: $draft.to)
                 }
                 if !draft.isEmpty {
                     Section {
@@ -290,6 +299,8 @@ private struct SearchFiltersSheet: View {
 /// A date filter that can be absent: the button sets a day, the picker edits it, Clear unsets it.
 private struct OptionalDatePicker: View {
     let title: LocalizedStringKey
+    /// Two dates, two Clear buttons: VoiceOver has to tell them apart.
+    let clearLabel: LocalizedStringKey
     @Binding var date: Date?
 
     var body: some View {
@@ -303,6 +314,7 @@ private struct OptionalDatePicker: View {
                 },
                 displayedComponents: .date)
             Button("Clear") { date = nil }
+                .accessibilityLabel(clearLabel)
         } else {
             Button {
                 date = Date()
@@ -329,7 +341,7 @@ private struct AuthorFilterPicker: View {
 
     var body: some View {
         Group {
-            if search.membersFailed {
+            if search.membersFailed, search.members.isEmpty {
                 VStack(spacing: 12) {
                     Text("Couldn’t load members.")
                         .font(.callout)
@@ -378,9 +390,11 @@ private struct AuthorFilterPicker: View {
             if selected {
                 Image(systemName: "checkmark")
                     .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
             }
         }
         .contentShape(.rect)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func loadMembers() {

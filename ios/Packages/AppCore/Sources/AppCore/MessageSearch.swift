@@ -166,13 +166,15 @@ public final class MessageSearch {
     public let workspaceSlug: String
     private let client: Client
     /// Which search is current. Together with cancelling the task it keeps a stale answer or
-    /// error from replacing the newer search, however the two finish.
+    /// error from replacing the newer search, however the two finish. It moves before every
+    /// cancel here, so an error of the current search is always one to show.
     private var generation = 0
     private var membersGeneration = 0
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var moreTask: Task<Void, Never>?
     @ObservationIgnored private var membersTask: Task<Void, Never>?
-    /// Channels the user lost while answers may still be in flight, lowercased.
+    /// Channels the user lost during this search, lowercased: a page read before the loss must not
+    /// bring them back. A new search starts afresh, since the access may have been given back.
     @ObservationIgnored private var forgottenChannels: Set<String> = []
     /// Set when the session or workspace that owns this search ends. The client is shared and
     /// signs with the tokens current then, so a queued request must never go out afterwards.
@@ -248,7 +250,7 @@ public final class MessageSearch {
                 self.members = answer.map { SearchAuthor(id: $0.userId, name: $0.name) }
                 self.membersFailed = false
             } catch {
-                guard started == self.membersGeneration, !self.retired, !Self.isCancellation(error) else { return }
+                guard started == self.membersGeneration, !self.retired else { return }
                 self.membersFailed = true
             }
         }
@@ -295,6 +297,7 @@ public final class MessageSearch {
         let started = generation
         searchTask?.cancel()
         moreTask?.cancel()
+        forgottenChannels = []
         hits = nil
         approximate = false
         nextCursor = nil
@@ -328,7 +331,7 @@ public final class MessageSearch {
             loadFailure = nil
             moreFailed = false
         } catch {
-            guard started == generation, !retired, !Self.isCancellation(error) else { return }
+            guard started == generation, !retired else { return }
             loadFailure = WorkspaceFailure(error)
         }
     }
@@ -350,7 +353,7 @@ public final class MessageSearch {
             nextCursor = page.nextCursor
             moreFailed = false
         } catch {
-            guard started == generation, !retired, !Self.isCancellation(error) else { return }
+            guard started == generation, !retired else { return }
             moreFailed = true
         }
     }
@@ -392,11 +395,5 @@ public final class MessageSearch {
             channelName: payload.channel.name, authorID: payload.author.id, authorName: payload.author.name,
             createdAt: payload.createdAt, editedAt: payload.editedAt, text: payload.text,
             fragments: payload.fragments.map { SearchFragment(text: $0.text, match: $0.match) })
-    }
-
-    private nonisolated static func isCancellation(_ error: any Error) -> Bool {
-        if error is CancellationError { return true }
-        if let error = error as? ClientError { return isCancellation(error.underlyingError) }
-        return (error as? URLError)?.code == .cancelled
     }
 }
