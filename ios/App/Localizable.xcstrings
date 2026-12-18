@@ -2553,6 +2553,286 @@
           }
         }
       }
+    },
+    "Linked accounts": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Связанные аккаунты"
+          }
+        }
+      }
+    },
+    "The action failed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выполнить действие"
+          }
+        }
+      }
+    },
+    "Unlink the GitHub account?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отвязать аккаунт GitHub?"
+          }
+        }
+      }
+    },
+    "Unlink": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отвязать"
+          }
+        }
+      }
+    },
+    "You can link it again at any time. As long as email sign-in works on this server, you can also sign in with a link sent to your address — even without a password.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязать его заново можно в любой момент. Пока на этом сервере работает вход по почте, вы также сможете войти по ссылке из письма — даже без пароля."
+          }
+        }
+      }
+    },
+    "Link another GitHub account?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязать другой аккаунт GitHub?"
+          }
+        }
+      }
+    },
+    "Link another account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязать другой аккаунт"
+          }
+        }
+      }
+    },
+    "The current GitHub account will be replaced when the new one is linked.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Когда новый аккаунт будет привязан, он заменит текущий аккаунт GitHub."
+          }
+        }
+      }
+    },
+    "Couldn’t load linked accounts": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить связанные аккаунты"
+          }
+        }
+      }
+    },
+    "Loading linked accounts": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем связанные аккаунты"
+          }
+        }
+      }
+    },
+    "External accounts you can sign in with": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Внешние аккаунты, через которые можно входить"
+          }
+        }
+      }
+    },
+    "GitHub": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub"
+          }
+        }
+      }
+    },
+    "Not linked": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не привязан"
+          }
+        }
+      }
+    },
+    "linked %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "привязан %@"
+          }
+        }
+      }
+    },
+    "Link account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязать"
+          }
+        }
+      }
+    },
+    "Opens GitHub to link the account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает GitHub, чтобы привязать аккаунт"
+          }
+        }
+      }
+    },
+    "Opens GitHub to replace the linked account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает GitHub, чтобы заменить привязанный аккаунт"
+          }
+        }
+      }
+    },
+    "Linking GitHub account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязка аккаунта GitHub"
+          }
+        }
+      }
+    },
+    "Unlinking GitHub account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отвязка аккаунта GitHub"
+          }
+        }
+      }
+    },
+    "Unlink GitHub account @%@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отвязать аккаунт GitHub @%@"
+          }
+        }
+      }
+    },
+    "Shows external accounts you can sign in with": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает внешние аккаунты, через которые можно входить"
+          }
+        }
+      }
+    },
+    "The linking was interrupted or has expired. Start it again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Привязка была прервана или истекла. Начните её заново."
+          }
+        }
+      }
+    },
+    "You can’t unlink GitHub yet: it’s your only way to sign in, because the account has no password and email sign-in isn’t available on this server. Set a password first.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока нельзя отвязать GitHub: это ваш единственный способ входа — у аккаунта нет пароля, а вход по ссылке из письма на этом сервере недоступен. Сначала задайте пароль."
+          }
+        }
+      }
+    },
+    "Too many attempts. Try again a little later.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слишком много попыток. Попробуйте ещё раз чуть позже."
+          }
+        }
+      }
+    },
+    "GitHub didn’t answer or refused the request. Try again in a moment.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub не ответил или отклонил запрос. Попробуйте ещё раз через минуту."
+          }
+        }
+      }
+    },
+    "Check your internet connection and try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте подключение к сети и попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "The request failed. Try again a little later.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрос не выполнен. Попробуйте ещё раз чуть позже."
+          }
+        }
+      }
+    },
+    "Asks before unlinking this account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сначала спрашивает подтверждение"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

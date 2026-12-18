@@ -191,24 +191,16 @@ private struct SignInForm: View {
             case .success(let started):
                 authorization = started
             }
-            let callback: ASWebAuthenticationSession.Callback
-            switch authorization.callback {
-            case .customScheme(let scheme)?: callback = .customScheme(scheme)
-            case .https(let host, let path)?: callback = .https(host: host, path: path)
-            case nil:
-                failure = .githubUnavailable
-                return
-            }
+            let outcome = await GitHubBrowser.authenticate(authorization, session: webAuthenticationSession)
             let redirect: URL
-            do {
-                redirect = try await webAuthenticationSession.authenticate(
-                    using: authorization.authorizeURL, callback: callback, preferredBrowserSession: nil,
-                    additionalHeaderFields: [:])
-            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            switch outcome {
+            case .redirect(let url):
+                redirect = url
+            case .cancelled:
                 // The sheet was closed: say so, the way the web does.
                 failure = .githubDeclined
                 return
-            } catch {
+            case .unavailable:
                 // The sheet could not start or wait for this redirect: a setup problem, not GitHub's.
                 failure = .githubUnavailable
                 return
