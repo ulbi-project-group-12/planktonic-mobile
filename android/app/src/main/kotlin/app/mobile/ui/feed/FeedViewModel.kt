@@ -126,6 +126,9 @@ class FeedViewModel @Inject constructor(
 
     /** Rows whose second is over while a newer row was on screen: they need no second one. */
     private val readRows = mutableSetOf<Long>()
+
+    /** The furthest mark sent: it spoke for every row below it, so those start a new second. */
+    private var triedSeq = 0L
     private var readingActive = false
     private var lastReadSeq: Long? = null
 
@@ -233,7 +236,7 @@ class FeedViewModel @Inject constructor(
         markJobs[seq] = viewModelScope.launch {
             delay(READ_PAUSE_MS)
             markJobs.remove(seq)
-            if (visibleSeqs.maxOrNull() == seq) markIfStillVisible(seq, signIn) else readRows += seq
+            if (visibleSeqs.maxOrNull() == seq) markIfStillVisible(seq, signIn) else if (seq > triedSeq) readRows += seq
         }
     }
 
@@ -251,6 +254,8 @@ class FeedViewModel @Inject constructor(
         val pointer = lastReadSeq ?: return
         val id = channel.value ?: return
         if (!readingActive || !visibleSeqs.contains(seq) || visibleSeqs.maxOrNull() != seq || seq <= pointer) return
+        triedSeq = maxOf(triedSeq, seq)
+        readRows.removeAll { it <= seq }
         try {
             conversations.markRead(id, seq, signIn)
         } catch (cancelled: CancellationException) {
@@ -268,6 +273,7 @@ class FeedViewModel @Inject constructor(
         markJobs.values.forEach { it.cancel() }
         markJobs.clear()
         readRows.clear()
+        triedSeq = 0
     }
 
     /** The page above the oldest shown message; one at a time, and only while there is more. */

@@ -246,6 +246,35 @@ class UnreadMarkTest {
     }
 
     @Test
+    fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = noBurst((20L downTo 11L).toList())
+
+    @Test
+    fun norWhenTheOlderRowsFinishedTheirSecondFirst() = noBurst((11L..20L).toList())
+
+    private fun noBurst(visible: List<Long>) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        readStateApi.answer = { _, _ -> throw IOException("offline") }
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(visible)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("20"), marks())
+
+        for (top in 19L downTo 12L) {
+            viewModel.noteVisibleSeqs((top downTo 11L).toList())
+            advanceTimeBy(50)
+            runCurrent()
+        }
+        assertEquals(listOf("20"), marks())
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("20", "12"), marks())
+    }
+
+    @Test
     fun anOlderVisibleRowIsNeverMarkedBack() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()
