@@ -46,6 +46,8 @@ private struct FeedContent: View {
     @State private var atBottom = true
     @State private var unseenBelow = 0
     @State private var newestSeenSeq: Int64?
+    /// The feed's jump token as of the last newest-row change, to tell a jump from arrivals.
+    @State private var seenJumpToken = 0
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
     @State private var showsPins = false
@@ -388,6 +390,14 @@ private struct FeedContent: View {
     /// between the last two newest seqs is exactly how many messages arrived.
     private func newestChanged(from old: Int64?, to new: Int64?, using proxy: ScrollViewProxy) {
         guard let new else { return }
+        if feed.jumpToken != seenJumpToken {
+            // A jump (a pin, a saved message, the unread window) replaced the shown history: its
+            // newer end is history, not arrivals; "Back to latest" stays while newer pages exist.
+            seenJumpToken = feed.jumpToken
+            newestSeenSeq = new
+            unseenBelow = 0
+            return
+        }
         guard let seen = newestSeenSeq else {
             newestSeenSeq = new
             return

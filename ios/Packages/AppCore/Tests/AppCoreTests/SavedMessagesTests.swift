@@ -192,9 +192,9 @@ struct ChannelSavedMessagesTests {
     @Test func applyRemovedDropsTheMarkOfALoadedSet() async {
         let backend = SavedBackend([3, 5])
         let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
-        // Nothing loaded: nothing to patch, the refetch brings the server's set.
+        // Nothing loaded: only that message is known, the refetch brings the server's set.
         let first = saved.applyRemoved(messageID: savedMessageID(3))
-        #expect(saved.ids == nil)
+        #expect(saved.ids == [])
         await first.value
         #expect(saved.ids == [savedMessageID(3), savedMessageID(5)])
 
@@ -276,14 +276,46 @@ struct SavedMessagesListTests {
         #expect(await transport.count("DELETE", savePath(3)) == 1)
     }
 
-    @Test func aStalePageDoesNotBringBackARemovedEntry() async throws {
-        // The server's answer still carries the entry, as a page read before the removal would.
-        let pages: [String?: String] = [nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":null}"#]
-        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+    @Test func aReadOlderThanARemovalCannotBringItBackButALaterOneCan() async throws {
+        // The server keeps answering with the entry: as a read from before the removal would,
+        // and as a read after it would once the message is saved again on another device.
+        let gate = SavedBackend()
+        await gate.holdPut()
+        let page = #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":null}"#
+        let transport = SavedTransport { method, path in
+            if method == "GET", path.hasPrefix(listPath) { return (200, page) }
+            // The removal waits on the gate (the backend holds its next "PUT").
+            if method == "DELETE" { _ = await gate.write("PUT", 4) }
+            if method == "DELETE" { return (204, "") }
+            return (200, "[]")
+        }
+        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
         await list.load()
-        try await list.remove(try #require(list.items?.first))
+        let removal = Task { try await list.remove(try #require(list.items?.first)) }
+        while !(await gate.isHolding) { await Task.yield() }
+
+        // A refresh while the removal is out keeps the entry away.
         await list.load()
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
+
+        await gate.release()
+        try await removal.value
+        #expect(list.items?.map(\.id) == [savedMessageID(3)])
+        // A read that starts after the removal settled is the truth again.
+        await list.load()
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
+    }
+
+    @Test func aSuccessfulWriteIsKeptWhenNoListHasLoaded() async throws {
+        let backend = SavedBackend()
+        await backend.setFailingReads()
+        let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
+        await saved.load()
+        #expect(saved.ids == nil)
+
+        try await saved.setSaved(true, messageID: savedMessageID(7))
+        #expect(saved.isSaved(savedMessageID(7)))
+        #expect(!saved.isSaved(savedMessageID(8)))
     }
 
     @Test func removeGoesThroughTheOpenChannelSoItsMarkFollows() async throws {
