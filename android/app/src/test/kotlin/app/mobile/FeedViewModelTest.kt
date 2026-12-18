@@ -38,6 +38,12 @@ class FeedViewModelTest {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
     private val messages = MessageRepository(FakeMessageDao(), api, workspaceApi, users, scheduler, Clock { 1_765_000_000_000L })
+    private val conversationDao = FakeConversationDao()
+    private val readStateApi = FakeReadStateApi()
+    private val tokens = signedInStore()
+    private val conversations = app.mobile.chats.ConversationRepository(
+        conversationDao, FakeChannelsApi(), workspaceApi, users, readStateApi, tokens,
+    )
     private val channel = CHANNEL.toString()
 
     @Before
@@ -48,7 +54,7 @@ class FeedViewModelTest {
 
     private suspend fun opened(): FeedViewModel {
         workspaces.refresh()
-        return FeedViewModel(messages, workspaces, FakeRealtime()).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens).also { it.open(channel) }
     }
 
     @Test

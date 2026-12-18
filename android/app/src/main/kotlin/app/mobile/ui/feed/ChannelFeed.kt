@@ -31,6 +31,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +93,9 @@ fun ChannelFeedRoute(channelId: String) {
     // Back in the foreground: read what arrived meanwhile. The first start is the open above.
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
+        viewModel.setReadingActive(true)
         if (started) viewModel.refresh() else started = true
-        onStopOrDispose { }
+        onStopOrDispose { viewModel.setReadingActive(false) }
     }
     val items by viewModel.items.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
@@ -108,6 +111,7 @@ fun ChannelFeedRoute(channelId: String) {
         onRefresh = viewModel::refresh,
         onSend = viewModel::send,
         onRetry = viewModel::retry,
+        onVisibleSeqs = viewModel::noteVisibleSeqs,
         actions = MessageActions(
             onEdit = viewModel::startEdit,
             onDelete = viewModel::delete,
@@ -126,6 +130,7 @@ fun ChannelFeed(
     onSend: (String) -> Boolean,
     onRetry: (FeedItem) -> Unit,
     modifier: Modifier = Modifier,
+    onVisibleSeqs: (Set<Long>) -> Unit = {},
     actions: MessageActions = MessageActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
@@ -170,7 +175,7 @@ fun ChannelFeed(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
-                else -> MessageList(items, state, onLoadOlder, onRetry, onEdit = actions.onEdit, onDelete = { deleting = it })
+                else -> MessageList(items, state, onLoadOlder, onRetry, onVisibleSeqs, onEdit = actions.onEdit, onDelete = { deleting = it })
             }
         }
         state.notice?.let { notice ->
@@ -194,13 +199,25 @@ private fun MessageList(
     state: FeedUi,
     onLoadOlder: () -> Unit,
     onRetry: (FeedItem) -> Unit,
+    onVisibleSeqs: (Set<Long>) -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
+    val listState = rememberLazyListState()
+    val seqsByKey = rememberUpdatedState(
+        newestFirst.mapNotNull { item -> item.seq?.let { seq -> item.key to seq } }.toMap(),
+    )
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                (info.key as? String)?.let(seqsByKey.value::get)
+            }.toSet()
+        }.collect(onVisibleSeqs)
+    }
     LazyColumn(
-        state = rememberLazyListState(),
+        state = listState,
         reverseLayout = true,
         contentPadding = PaddingValues(vertical = 8.dp),
         modifier = Modifier.fillMaxSize(),
