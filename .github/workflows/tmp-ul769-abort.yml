@@ -1,0 +1,21 @@
+# TEMPORARY (UL-769): which construct aborts with Swift 6.3.3. Removed before the final head.
+name: tmp-ul769-abort
+on:
+  pull_request:
+    paths: ['.github/workflows/tmp-ul769-abort.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        cmd: ['prove.sh debug 120', 'prove.sh release 60']
+    name: probe ${{ matrix.cmd }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/tmp-ul769/${{ matrix.cmd }}
