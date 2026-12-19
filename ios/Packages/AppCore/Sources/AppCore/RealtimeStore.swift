@@ -245,6 +245,9 @@ public final class RealtimeStore {
             feed.pins.refetch()
             feed.saved.refetch()
         }
+        // Not awaited either: socket events, such as a lost channel, wait for this function. Its
+        // failure shows on the Saved screen with its own retry.
+        directory.savedMessagesList?.refetch()
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
@@ -363,6 +366,7 @@ public final class RealtimeStore {
             pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
+            directory.savedMessagesList?.applyMessage(feed)
             if let open = directory.openFeed(message.channelId) {
                 open.replace(feed)
                 if event.name == "message:updated" {
@@ -380,6 +384,7 @@ public final class RealtimeStore {
             await reloadLists()
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
+            directory.savedMessagesList?.forget(channels: removed.channelIds)
             directory.forget(channels: removed.channelIds)
             // Events buffered for a removed channel can never be applied: keeping them would
             // only hold the flush task polling. Ones whose list is still loading stay buffered.

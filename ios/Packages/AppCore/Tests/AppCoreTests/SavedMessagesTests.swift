@@ -6,31 +6,35 @@ import Testing
 
 @testable import AppCore
 
-private let savedChannel = "0190f5c4-0000-7000-8000-0000000000d1"
-private let otherChannel = "0190f5c4-0000-7000-8000-0000000000d2"
-private let savedAuthor = "00000000-0000-4000-8000-000000000002"
-private let savedSlug = "acme"
+let savedChannel = "0190f5c4-0000-7000-8000-0000000000d1"
+let otherChannel = "0190f5c4-0000-7000-8000-0000000000d2"
+let savedAuthor = "00000000-0000-4000-8000-000000000002"
+let savedSlug = "acme"
 private let idsPath = "/api/channels/\(savedChannel)/saved-messages"
 private let listPath = "/api/workspaces/\(savedSlug)/saved-messages"
 private let membersPath = "/api/workspaces/\(savedSlug)/members"
 
-private func savedMessageID(_ n: Int) -> String {
+func savedMessageID(_ n: Int) -> String {
     String(format: "0190f5c4-0000-7000-9000-%012d", n)
 }
 
-private func savePath(_ n: Int, channel: String = savedChannel) -> String {
+func savePath(_ n: Int, channel: String = savedChannel) -> String {
     "/api/channels/\(channel)/messages/\(savedMessageID(n))/saved"
 }
 
-private func itemJSON(_ n: Int, channel: String = savedChannel, type: String = "PUBLIC", name: String? = "general")
-    -> String
-{
+func itemJSON(
+    _ n: Int, channel: String = savedChannel, type: String = "PUBLIC", name: String? = "general",
+    body: String? = nil, edited: Bool = false, deleted: Bool = false, version: Int = 1
+) -> String {
     let channelName = name.map { #""\#($0)""# } ?? "null"
-    return #"{"savedAt":"2026-12-10T10:10:00.000Z","channel":{"id":"\#(channel)","type":"\#(type)","name":\#(channelName),"projectKey":null},"message":{"id":"\#(savedMessageID(n))","seq":"\#(n)","channelId":"\#(channel)","authorId":"\#(savedAuthor)","clientMsgId":"0190f5c4-0000-7000-8000-\#(String(format: "%012d", n))","body":"note \#(n)","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}"#
+    let text = body ?? (deleted ? "" : "note \(n)")
+    let editedAt = edited ? #""2026-12-10T10:04:00.000Z""# : "null"
+    let deletedAt = deleted ? #""2026-12-10T10:05:00.000Z""# : "null"
+    return #"{"savedAt":"2026-12-10T10:10:00.000Z","channel":{"id":"\#(channel)","type":"\#(type)","name":\#(channelName),"projectKey":null},"message":{"id":"\#(savedMessageID(n))","seq":"\#(n)","channelId":"\#(channel)","authorId":"\#(savedAuthor)","clientMsgId":"0190f5c4-0000-7000-8000-\#(String(format: "%012d", n))","body":"\#(text)","createdAt":"2026-12-10T10:00:00.000Z","version":\#(version),"editedAt":\#(editedAt),"deletedAt":\#(deletedAt),"deletedByModerator":false}}"#
 }
 
 /// The save endpoints share one path, so this stand-in hands the method to its handler.
-private actor SavedTransport: ClientTransport {
+actor SavedTransport: ClientTransport {
     typealias Handler = @Sendable (_ method: String, _ path: String) async -> (Int, String)
     private(set) var sent: [String] = []
     private let handler: Handler
@@ -55,12 +59,13 @@ private actor SavedTransport: ClientTransport {
 }
 
 /// The server's saved set for one channel; writes can be told to fail or to wait for a release.
-private actor SavedBackend {
+actor SavedBackend {
     private(set) var ids: [Int]
     var failWrites = false
     var failReads = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdNextPut = false
+    private var holdNextWrite = false
     private(set) var order: [String] = []
 
     init(_ ids: [Int] = []) { self.ids = ids }
@@ -69,9 +74,10 @@ private actor SavedBackend {
         #"{"messageIds":[\#(ids.map { #""\#(savedMessageID($0))""# }.joined(separator: ","))]}"#
     }
 
-    func setFailing() { failWrites = true }
+    func setFailing(_ failing: Bool = true) { failWrites = failing }
     func setFailingReads() { failReads = true }
     func holdPut() { holdNextPut = true }
+    func holdWrite() { holdNextWrite = true }
 
     func release() {
         held?.resume()
@@ -81,7 +87,8 @@ private actor SavedBackend {
     var isHolding: Bool { held != nil }
 
     func write(_ method: String, _ n: Int) async -> Int {
-        if method == "PUT", holdNextPut {
+        if holdNextWrite || (method == "PUT" && holdNextPut) {
+            holdNextWrite = false
             holdNextPut = false
             await withCheckedContinuation { held = $0 }
         }
@@ -96,7 +103,7 @@ private actor SavedBackend {
     }
 }
 
-private func savedServer(_ backend: SavedBackend) -> SavedTransport {
+func savedServer(_ backend: SavedBackend) -> SavedTransport {
     SavedTransport { method, path in
         if method == "GET", path == idsPath {
             if await backend.failReads { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
@@ -111,8 +118,54 @@ private func savedServer(_ backend: SavedBackend) -> SavedTransport {
     }
 }
 
-private func testClient(_ transport: SavedTransport) -> Client {
+func testClient(_ transport: SavedTransport) -> Client {
     client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+}
+
+
+/// Waits for a queued write by yielding, never by the clock, and never forever: a regression
+/// fails the test instead of hanging it.
+@MainActor
+func queuedWritesEventually(_ saved: ChannelSavedMessages, equals count: Int) async -> Bool {
+    for _ in 0..<1_000 {
+        if saved.queuedWrites == count { return true }
+        await Task.yield()
+    }
+    return false
+}
+
+@MainActor
+func rowsEventually(_ list: SavedMessagesList, _ ids: [String]) async -> Bool {
+    for _ in 0..<1_000 {
+        if list.items?.map(\.id) == ids { return true }
+        await Task.yield()
+    }
+    return false
+}
+
+/// The per-channel stores behind a list on its own, kept for its life as the directory keeps them.
+@MainActor
+private final class SavedListStores {
+    private let client: Client
+    private var stores: [String: ChannelSavedMessages] = [:]
+
+    init(client: Client) { self.client = client }
+
+    func store(for channelID: String) -> ChannelSavedMessages {
+        let id = channelID.lowercased()
+        if let store = stores[id] { return store }
+        let store = ChannelSavedMessages(client: client, channelID: id)
+        stores[id] = store
+        return store
+    }
+}
+
+@MainActor
+func standAloneList(_ client: Client) -> SavedMessagesList {
+    let stores = SavedListStores(client: client)
+    return SavedMessagesList(
+        client: client, workspaceSlug: savedSlug,
+        channelSaves: { stores.store(for: $0) })
 }
 
 @MainActor
@@ -160,7 +213,7 @@ struct ChannelSavedMessagesTests {
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         await backend.release()
         _ = await save.result
         _ = await remove.result
@@ -180,7 +233,7 @@ struct ChannelSavedMessagesTests {
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The removal flips the mark at once but waits for the save on the wire.
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         #expect(!saved.isSaved(savedMessageID(7)))
         #expect(await backend.order.isEmpty)
 
@@ -204,7 +257,7 @@ struct ChannelSavedMessagesTests {
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         saved.retire()
         await backend.release()
 
@@ -264,7 +317,7 @@ struct SavedMessagesListTests {
             nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3, channel: otherChannel, type: "DM", name: nil))],"nextCursor":"\#(Self.cursor)"}"#,
             Self.cursor: #"{"items":[\#(itemJSON(3, channel: otherChannel, type: "DM", name: nil)),\#(itemJSON(1, type: "PRIVATE", name: "secret"))],"nextCursor":null}"#,
         ]
-        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(Self.listServer(pages: pages)))
         await list.load()
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
         #expect(list.items?.map(\.channelKind) == [.publicChannel, .direct])
@@ -285,7 +338,7 @@ struct SavedMessagesListTests {
         let pages: [String?: String] = [
             nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3, channel: otherChannel, type: "FORUM", name: "ideas"))],"nextCursor":null}"#
         ]
-        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(Self.listServer(pages: pages)))
         await list.load()
         #expect(list.items?.map(\.channelKind) == [.publicChannel, .other])
         #expect(list.items?.last?.channelName == "ideas")
@@ -293,7 +346,7 @@ struct SavedMessagesListTests {
 
     @Test func aFailedFirstLoadReportsIt() async {
         let transport = SavedTransport { _, _ in (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         #expect(list.items == nil)
         #expect(list.loadFailure != nil)
@@ -301,15 +354,14 @@ struct SavedMessagesListTests {
 
     @Test func removeDropsTheItemAndPutsItBackWhenTheRequestFails() async throws {
         let pages: [String?: String] = [nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3)),\#(itemJSON(2))],"nextCursor":null}"#]
-        let failing = SavedMessagesList(
-            client: testClient(Self.listServer(pages: pages, removeStatus: 503)), workspaceSlug: savedSlug)
+        let failing = standAloneList(testClient(Self.listServer(pages: pages, removeStatus: 503)))
         await failing.load()
         let middle = try #require(failing.items?[1])
         await #expect(throws: (any Error).self) { try await failing.remove(middle) }
         #expect(failing.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2)])
 
         let transport = Self.listServer(pages: pages)
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         try await list.remove(try #require(list.items?[1]))
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(2)])
@@ -329,7 +381,7 @@ struct SavedMessagesListTests {
             if method == "DELETE" { return (204, "") }
             return (200, "[]")
         }
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         let removal = Task { try await list.remove(try #require(list.items?.first)) }
         while !(await gate.isHolding) { await Task.yield() }
@@ -367,7 +419,7 @@ struct SavedMessagesListTests {
         let listTransport = Self.listServer(pages: pages)
         let list = SavedMessagesList(
             client: testClient(listTransport), workspaceSlug: savedSlug,
-            channelSaves: { $0 == savedChannel ? channel : nil })
+            channelSaves: { _ in channel })
         await list.load()
 
         try await list.remove(try #require(list.items?.first))

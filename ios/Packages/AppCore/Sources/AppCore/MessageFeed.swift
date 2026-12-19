@@ -132,6 +132,7 @@ public final class MessageFeed {
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
         conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
         conversationIsGroup: Bool = false, unread: ChannelUnread? = nil,
+        saved: ChannelSavedMessages? = nil,
         readPause: Duration = .seconds(1),
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
@@ -141,7 +142,7 @@ public final class MessageFeed {
         self.channelID = channelID
         self.authorID = authorID
         pins = ChannelPins(client: client, channelID: channelID)
-        saved = ChannelSavedMessages(client: client, channelID: channelID)
+        self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]

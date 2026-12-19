@@ -43,7 +43,7 @@ struct SavedMessagesSheet: View {
     @ViewBuilder private func content(_ list: SavedMessagesList) -> some View {
         if let items = list.items {
             // Removing every loaded entry still leaves "Show older" while older pages exist.
-            if items.isEmpty, !list.hasMore {
+            if items.isEmpty, !list.hasMore, list.loadFailure == nil {
                 Text("Nothing saved yet. Use \u{201C}Add to saved\u{201D} in a message\u{2019}s menu to keep it here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -51,6 +51,18 @@ struct SavedMessagesSheet: View {
                     .padding()
             } else {
                 List {
+                    // Above the rows: they are the last known ones, and the list can be long.
+                    if list.loadFailure != nil {
+                        Section {
+                            VStack(spacing: 8) {
+                                Text("Couldn\u{2019}t load saved messages.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Button("Try again") { Task { await list.catchUp() } }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
                     if !items.isEmpty {
                         Section {
                             ForEach(items) { item in

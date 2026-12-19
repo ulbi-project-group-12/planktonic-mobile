@@ -38,10 +38,17 @@ public final class ChannelSavedMessages {
     @ObservationIgnored public private(set) var retired = false
     /// Writes waiting for an earlier write of the same message; tests wait on it.
     @ObservationIgnored private(set) var queuedWrites = 0
+    /// The latest write of one message has settled (successfully or not): the workspace list
+    /// refetches, as the web invalidates it after either outcome.
+    @ObservationIgnored private let onWriteSettled: @MainActor (String) -> Void
 
-    public init(client: Client, channelID: String) {
+    public init(
+        client: Client, channelID: String,
+        onWriteSettled: @escaping @MainActor (String) -> Void = { _ in }
+    ) {
         self.client = client
         self.channelID = channelID
+        self.onWriteSettled = onWriteSettled
     }
 
     public func isSaved(_ messageID: String) -> Bool {
@@ -49,6 +56,7 @@ public final class ChannelSavedMessages {
     }
 
     public func load() async {
+        guard !retired else { return }
         loadGeneration += 1
         let started = loadGeneration
         do {
@@ -73,7 +81,11 @@ public final class ChannelSavedMessages {
     /// Saves (`PUT`) or removes (`DELETE`) the message; both are idempotent on the server. A loaded
     /// set flips at once; once the message's writes settle it shows what the server confirmed.
     /// Requests for one message go out in the order they were made; others do not wait.
-    public func setSaved(_ saved: Bool, messageID: String) async throws {
+    /// [settled] runs in that order right after each request, before the ids refetch: true when
+    /// the server applied the write.
+    public func setSaved(
+        _ saved: Bool, messageID: String, settled: (@MainActor (Bool) -> Void)? = nil
+    ) async throws {
         choices[messageID] = saved
         showConfirmedAndChoices()
         pendingWrites += 1
@@ -89,25 +101,35 @@ public final class ChannelSavedMessages {
                 _ = await previous.result
                 self.queuedWrites -= 1
             }
-            // Checked on the main actor right before the request goes out, after the queue.
-            guard !self.retired else { throw CancellationError() }
-            if saved {
-                _ = try await client.savedMessageSave(path: .init(channelId: channelID, messageId: messageID)).noContent
-            } else {
-                _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
+            do {
+                // Checked on the main actor right before the request goes out, after the queue.
+                guard !self.retired else { throw CancellationError() }
+                if saved {
+                    _ = try await client.savedMessageSave(path: .init(channelId: channelID, messageId: messageID)).noContent
+                } else {
+                    _ = try await client.savedMessageRemove(path: .init(channelId: channelID, messageId: messageID)).noContent
+                }
+            } catch {
+                settled?(false)
+                throw error
             }
             // Confirmed inside the queue, in the order the server applied the writes: the callers
             // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
             self.confirm(saved, messageID: messageID)
+            settled?(true)
         }
         lastWrite[messageID] = write
         let outcome = await write.result
-        if lastWrite[messageID] == write {
+        let latestForMessage = lastWrite[messageID] == write
+        if latestForMessage {
             lastWrite[messageID] = nil
             choices[messageID] = nil
         }
         pendingWrites -= 1
         showConfirmedAndChoices()
+        // Only the end of the message's queue is the server's final answer to the user's taps:
+        // an earlier write settling while another waits behind it says nothing about that end.
+        if latestForMessage, !retired { onWriteSettled(messageID) }
         if pendingWrites == 0 { await load() }
         if case .failure(let error) = outcome { throw error }
     }
@@ -197,11 +219,20 @@ public struct SavedMessage: Equatable, Identifiable, Sendable {
         self.channelName = channelName
         self.message = message
     }
+
+    /// The same entry with another copy of its message (a live edit or deletion).
+    func replacingMessage(_ message: FeedMessage) -> SavedMessage {
+        SavedMessage(
+            savedAt: savedAt, channelID: channelID, channelKind: channelKind, channelName: channelName,
+            message: message)
+    }
 }
 
 /// The workspace's "Saved" screen (UL-250): the user's saved messages, newest save first, a page
 /// at a time. The server already leaves out channels the user can no longer read and sends a
-/// deleted message as a textless tombstone; this only pages, names authors and removes.
+/// deleted message as a textless tombstone. While the screen lives, message and access events patch
+/// the loaded pages; a reconnect or a settled write refetches the same page span without letting an
+/// answer read before an event replace its newer copy.
 @MainActor
 @Observable
 public final class SavedMessagesList {
@@ -215,23 +246,38 @@ public final class SavedMessagesList {
     public private(set) var moreFailed = false
     /// Workspace members' names by user id, for the author line.
     public private(set) var names: [String: String] = [:]
+    /// Set when the session or workspace that owns this list ends. Answers already on their way
+    /// are dropped with it, so they cannot reach another account's list.
+    public private(set) var retired = false
 
     public let workspaceSlug: String
     private let client: Client
-    /// Where a removal goes when the message's channel is open: its own ids then flip with the
-    /// list, and its writes stay in order. nil sends the request from here.
-    private let channelSaves: @MainActor (String) -> ChannelSavedMessages?
+    /// Where a removal goes: the channel's own write queue, shared with its feed whether or not
+    /// the feed exists.
+    private let channelSaves: @MainActor (String) -> ChannelSavedMessages
     private var generation = 0
     /// Orders reads and removals: a read that started before a removal settled may still carry
     /// the entry and must not bring it back; a read that started after it is the truth (the
     /// message may have been saved again elsewhere).
     @ObservationIgnored private var clock = 0
-    @ObservationIgnored private var pendingRemovals: Set<String> = []
+    /// Removals still out, counted by message: a message saved again can be removed a second time.
+    @ObservationIgnored private var pendingRemovals: [String: Int] = [:]
     @ObservationIgnored private var removedAt: [String: Int] = [:]
+    /// `channel:removed` events by lowercased channel id. A read that started before the event may
+    /// still carry the channel's entries; one that starts after it is the server's truth again,
+    /// so access regained can bring the entries back.
+    @ObservationIgnored private var channelRemovedAt: [String: Int] = [:]
+    /// Live edits and deletions of messages not shown, kept while a read or a removal is out so
+    /// that neither brings the old copy back.
+    @ObservationIgnored private var pendingChanges: [String: FeedMessage] = [:]
+    /// How many default-size pages the loaded span occupies. A catch-up refetches the same span,
+    /// so older entries already on screen neither vanish nor lose their place.
+    @ObservationIgnored private var loadedPages = 0
+    private static let pageLimit = 50
 
     public init(
         client: Client, workspaceSlug: String,
-        channelSaves: @escaping @MainActor (String) -> ChannelSavedMessages? = { _ in nil }
+        channelSaves: @escaping @MainActor (String) -> ChannelSavedMessages
     ) {
         self.client = client
         self.workspaceSlug = workspaceSlug
@@ -242,6 +288,7 @@ public final class SavedMessagesList {
 
     /// The first page, replacing what was loaded. Called each time the screen opens.
     public func load() async {
+        guard !retired else { return }
         generation += 1
         let started = generation
         clock += 1
@@ -251,16 +298,17 @@ public final class SavedMessagesList {
         async let members: Void = loadNames()
         do {
             let page = try await client.savedMessageList(path: .init(slug: workspaceSlug), query: .init()).ok.body.json
-            guard started == generation else {
+            guard started == generation, !retired else {
                 await members
                 return
             }
-            items = page.items.compactMap(Self.item).filter { admits($0.id, readAt: readAt) }
+            items = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
             nextCursor = page.nextCursor
+            loadedPages = 1
             loadFailure = nil
             moreFailed = false
         } catch {
-            if started == generation, !isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+            if started == generation, !retired, !isCancellation(error) { loadFailure = WorkspaceFailure(error) }
         }
         await members
     }
@@ -268,7 +316,7 @@ public final class SavedMessagesList {
     /// The next, older page. A reload started meanwhile wins: its answer replaces this one.
     public func loadMore() async {
         // A refresh replaces the pages: a page read from the old cursor must not follow it.
-        guard let cursor = nextCursor, !loadingMore, !loading, items != nil else { return }
+        guard !retired, let cursor = nextCursor, !loadingMore, !loading, items != nil else { return }
         let started = generation
         clock += 1
         let readAt = clock
@@ -278,57 +326,213 @@ public final class SavedMessagesList {
             let page = try await client.savedMessageList(
                 path: .init(slug: workspaceSlug), query: .init(cursor: cursor)
             ).ok.body.json
-            guard started == generation else { return }
+            guard started == generation, !retired else { return }
             // Appended to the list as it is now: a removal that failed meanwhile has put its entry back.
-            let older = page.items.compactMap(Self.item).filter { admits($0.id, readAt: readAt) }
+            let older = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
             items = Self.appending(older, to: items ?? [])
             nextCursor = page.nextCursor
+            loadedPages += 1
             moreFailed = false
         } catch {
-            guard started == generation, !isCancellation(error) else { return }
+            guard started == generation, !retired, !isCancellation(error) else { return }
             moreFailed = true
+        }
+    }
+
+    /// Reads the span already on screen again: after a reconnect, when events may have been missed,
+    /// after a settled write, or as the retry of a failed reload. A failure keeps the rows and
+    /// sets [loadFailure].
+    public func catchUp() async {
+        guard !retired else { return }
+        if items == nil { await load() } else { await refreshLoadedPages() }
+    }
+
+    /// Catches up without waiting for it.
+    func refetch() {
+        Task { await catchUp() }
+    }
+
+    /// The message queue's latest write settled. As on the web, the workspace list is read again
+    /// after either outcome: a failed removal returns to the server's state, and a message saved
+    /// again takes the place its new `savedAt` gives it.
+    func savedWriteSettled() {
+        refetch()
+    }
+
+    /// Refetches as many default-size pages as are on screen, replacing them only when the whole
+    /// span answers. Row identities stay stable, so the scroll position and the older-page state
+    /// survive; the version-aware merge keeps copies newer than the answer.
+    private func refreshLoadedPages() async {
+        generation += 1
+        let started = generation
+        clock += 1
+        let readAt = clock
+        let pageCount = max(loadedPages, 1)
+        // Paging from a cursor of the span being replaced would load the wrong page; the button
+        // stays disabled for this short read instead of spending a request that must be dropped.
+        loading = true
+        defer { if started == generation { loading = false } }
+        var rawPages: [[Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload]] = []
+        var cursor: String?
+        var endCursor: String?
+        var fetchedPages = 0
+        do {
+            while fetchedPages < pageCount {
+                let page = try await client.savedMessageList(
+                    path: .init(slug: workspaceSlug),
+                    query: .init(cursor: cursor, limit: String(Self.pageLimit))
+                ).ok.body.json
+                guard started == generation, !retired else { return }
+                rawPages.append(page.items)
+                cursor = page.nextCursor
+                endCursor = page.nextCursor
+                fetchedPages += 1
+                if page.nextCursor == nil { break }
+            }
+            // Everything since the first page is part of the list now; adjust the whole span at once.
+            var refreshed: [SavedMessage] = []
+            for payloads in rawPages {
+                let batch = liveAdjusted(payloads, readAt: readAt, current: items ?? [])
+                refreshed = Self.appending(batch, to: refreshed)
+            }
+            items = refreshed
+            nextCursor = endCursor
+            loadedPages = max(1, fetchedPages)
+            loadFailure = nil
+            moreFailed = false
+        } catch {
+            // A newer read reports its own outcome.
+            guard started == generation, !retired, !isCancellation(error) else { return }
+            loadFailure = WorkspaceFailure(error)
         }
     }
 
     /// Removes the message from the saved list. It leaves the screen at once and comes back where
     /// it was if the request fails.
     public func remove(_ item: SavedMessage) async throws {
+        guard !retired else { throw CancellationError() }
+        clock += 1
+        let removalStartedAt = clock
         let index = items?.firstIndex { $0.id == item.id }
         items?.removeAll { $0.id == item.id }
-        pendingRemovals.insert(item.id)
-        defer { pendingRemovals.remove(item.id) }
-        do {
-            if let saves = channelSaves(item.channelID) {
-                try await saves.setSaved(false, messageID: item.message.id)
-            } else {
-                _ = try await client.savedMessageRemove(
-                    path: .init(channelId: item.channelID, messageId: item.message.id)
-                ).noContent
+        pendingRemovals[item.id, default: 0] += 1
+        // Handled when the request settles, not when the ids refetch after it ends: by then the
+        // message may have been saved or removed again, or read from the server.
+        try await channelSaves(item.channelID).setSaved(false, messageID: item.message.id) { [weak self] applied in
+            guard let self else { return }
+            let others = pendingRemovals[item.id, default: 1] - 1
+            pendingRemovals[item.id] = others > 0 ? others : nil
+            guard !retired else { return }
+            if applied {
+                clock += 1
+                removedAt[item.id] = clock
+            } else if others == 0, let index {
+                restore(item, at: index, removalStartedAt: removalStartedAt)
             }
-            clock += 1
-            removedAt[item.id] = clock
-        } catch {
-            if let index, var current = items, !current.contains(where: { $0.id == item.id }) {
-                current.insert(item, at: min(index, current.count))
+        }
+    }
+
+    private func restore(_ item: SavedMessage, at index: Int, removalStartedAt: Int) {
+        // Only a channel lost while this removal is out keeps a failed removal away: access,
+        // not the personal mark, decides whether the row may be shown. A settled write
+        // refetches the list, so regained access still brings the server's row back.
+        let channelLost = channelRemovedAt[item.channelID.lowercased()].map { $0 > removalStartedAt } ?? false
+        guard !channelLost, var current = items, !current.contains(where: { $0.id == item.id }) else { return }
+        var restored = item
+        if let change = pendingChanges[item.id], change.version > restored.message.version {
+            restored = restored.replacingMessage(change)
+        }
+        current.insert(restored, at: min(index, current.count))
+        items = current
+    }
+
+    /// An edit or a deletion that arrived live: the loaded copy is replaced in place; one not
+    /// loaded yet is remembered for the page already on its way. Deleted messages stay in the
+    /// list as tombstones, exactly as the server returns them.
+    public func applyMessage(_ message: FeedMessage) {
+        guard !retired else { return }
+        if var current = items, let index = current.firstIndex(where: { $0.id == message.id }) {
+            if current[index].message.version < message.version {
+                current[index] = current[index].replacingMessage(message)
                 items = current
             }
-            throw error
+            return
+        }
+        rememberPendingChange(message)
+    }
+
+    /// Channels the user can no longer read: their entries leave the list at once. A page read
+    /// before the event cannot bring them back; a read started after it is trusted again.
+    public func forget(channels: [String]) {
+        guard !retired, !channels.isEmpty else { return }
+        clock += 1
+        let happenedAt = clock
+        let lost = Set(channels.map { $0.lowercased() })
+        for id in lost { channelRemovedAt[id] = happenedAt }
+        items?.removeAll { lost.contains($0.channelID.lowercased()) }
+    }
+
+    /// Ends the list with its session or workspace: reads and removals already on their way drop
+    /// their answers instead of touching the next account's state.
+    public func retire() {
+        retired = true
+        generation += 1
+    }
+
+    private func rememberPendingChange(_ message: FeedMessage) {
+        guard loading || loadingMore || !pendingRemovals.isEmpty else {
+            // The next read starts after these changes and brings them itself.
+            pendingChanges.removeAll()
+            return
+        }
+        if let kept = pendingChanges[message.id], kept.version >= message.version { return }
+        pendingChanges[message.id] = message
+    }
+
+    /// The server's page items as the list may admit them now, with live changes that arrived
+    /// while the request was out and with any newer copy already on screen kept over a stale read.
+    private func liveAdjusted(
+        _ payloads: [Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload],
+        readAt: Int, current: [SavedMessage]
+    ) -> [SavedMessage] {
+        let shown = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return payloads.compactMap(Self.item).filter { admits($0, readAt: readAt) }.map { item in
+            var item = item
+            if let change = pendingChanges[item.id], change.version > item.message.version {
+                item = item.replacingMessage(change)
+            }
+            if let existing = shown[item.id], existing.message.version > item.message.version {
+                item = item.replacingMessage(existing.message)
+            }
+            return item
         }
     }
 
     /// Whether an entry of a read that started at [readAt] may show: not while its removal is out,
-    /// and not if its removal settled after the read began.
-    private func admits(_ id: String, readAt: Int) -> Bool {
-        if pendingRemovals.contains(id) { return false }
-        if let settled = removedAt[id], settled > readAt { return false }
+    /// not if its removal settled after the read began, and not if its channel was lost after the
+    /// read began.
+    private func admits(_ item: SavedMessage, readAt: Int) -> Bool {
+        if pendingRemovals[item.id] != nil { return false }
+        if let settled = removedAt[item.id], settled > readAt { return false }
+        if let lost = channelRemovedAt[item.channelID.lowercased()], lost > readAt { return false }
         return true
     }
 
     /// [page] after [list], without a second copy of a message already shown: a save made while
-    /// paging shifts the pages by one.
+    /// paging shifts the pages by one. When the shifted copy is the newer one, it updates the row
+    /// already shown instead of disappearing with the duplicate.
     public nonisolated static func appending(_ page: [SavedMessage], to list: [SavedMessage]) -> [SavedMessage] {
-        let shown = Set(list.map(\.id))
-        return list + page.filter { !shown.contains($0.id) }
+        var result = list
+        var positions = Dictionary(list.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        for item in page {
+            if let index = positions[item.id] {
+                if item.message.version > result[index].message.version { result[index] = item }
+            } else {
+                positions[item.id] = result.count
+                result.append(item)
+            }
+        }
+        return result
     }
 
     private func loadNames() async {
