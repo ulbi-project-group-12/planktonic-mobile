@@ -122,6 +122,27 @@ func testClient(_ transport: SavedTransport) -> Client {
     client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
 }
 
+
+/// Waits for a queued write by yielding, never by the clock, and never forever: a regression
+/// fails the test instead of hanging it.
+@MainActor
+func queuedWritesEventually(_ saved: ChannelSavedMessages, equals count: Int) async -> Bool {
+    for _ in 0..<1_000 {
+        if saved.queuedWrites == count { return true }
+        await Task.yield()
+    }
+    return false
+}
+
+@MainActor
+func rowsEventually(_ list: SavedMessagesList, _ ids: [String]) async -> Bool {
+    for _ in 0..<1_000 {
+        if list.items?.map(\.id) == ids { return true }
+        await Task.yield()
+    }
+    return false
+}
+
 /// The per-channel stores behind a list on its own, kept for its life as the directory keeps them.
 @MainActor
 private final class SavedListStores {
@@ -192,7 +213,7 @@ struct ChannelSavedMessagesTests {
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         await backend.release()
         _ = await save.result
         _ = await remove.result
@@ -212,7 +233,7 @@ struct ChannelSavedMessagesTests {
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The removal flips the mark at once but waits for the save on the wire.
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         #expect(!saved.isSaved(savedMessageID(7)))
         #expect(await backend.order.isEmpty)
 
@@ -236,7 +257,7 @@ struct ChannelSavedMessagesTests {
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
         saved.retire()
         await backend.release()
 

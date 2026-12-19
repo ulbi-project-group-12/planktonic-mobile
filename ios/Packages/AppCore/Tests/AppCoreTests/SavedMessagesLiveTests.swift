@@ -486,7 +486,7 @@ struct SavedMessagesSharedQueueTests {
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
-        while saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(saved, equals: 1))
 
         await backend.release()
         try await save.value
@@ -514,9 +514,9 @@ struct SavedMessagesSharedQueueTests {
         #expect(!feed.saved.isSaved(savedMessageID(4)))
 
         let secondRemoval = Task { try await feed.saved.setSaved(false, messageID: savedMessageID(4)) }
-        while feed.saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(feed.saved, equals: 1))
         let saveAgain = Task { try await feed.saved.setSaved(true, messageID: savedMessageID(4)) }
-        while feed.saved.queuedWrites < 2 { await Task.yield() }
+        #expect(await queuedWritesEventually(feed.saved, equals: 2))
         #expect(await backend.order.isEmpty)
 
         await backend.release()
@@ -527,9 +527,7 @@ struct SavedMessagesSharedQueueTests {
         // Taps for one message reach the server in their tap order, so the last one — saved — wins.
         #expect(await backend.order == ["DELETE 4", "DELETE 4", "PUT 4"])
         #expect(feed.saved.isSaved(savedMessageID(4)))
-        #expect(await eventually {
-            await MainActor.run { list.items?.map(\.id) == [savedMessageID(4)] }
-        })
+        #expect(await rowsEventually(list, [savedMessageID(4)]))
     }
 
     @Test func aRecreatedFeedJoinsTheSameWriteQueue() async throws {
@@ -546,7 +544,7 @@ struct SavedMessagesSharedQueueTests {
         directory.forget(channels: [savedChannel])
         let recreated = try #require(directory.feed(for: savedChannel, authorID: "u1"))
         let remove = Task { try await recreated.saved.setSaved(false, messageID: savedMessageID(7)) }
-        while recreated.saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(recreated.saved, equals: 1))
 
         await backend.release()
         try await save.value
@@ -588,7 +586,7 @@ struct SavedMessagesSharedQueueTests {
         let save = Task { try await feed.saved.setSaved(true, messageID: savedMessageID(7)) }
         while !(await backend.isHolding) { await Task.yield() }
         let remove = Task { try await feed.saved.setSaved(false, messageID: savedMessageID(7)) }
-        while feed.saved.queuedWrites == 0 { await Task.yield() }
+        #expect(await queuedWritesEventually(feed.saved, equals: 1))
 
         directory.reset()
         await backend.release()
