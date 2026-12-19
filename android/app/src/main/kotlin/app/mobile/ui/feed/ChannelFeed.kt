@@ -292,32 +292,46 @@ private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
     }
 }
 
-/** What the list composed last, for [keepPlaceInWindow]. */
+/** What the list composed last, for [keepPlace]. */
 private class ComposedRows {
     var newestFirst = emptyList<FeedItem>()
-    var hasMoreAfter = false
+    var inWindow = false
 }
 
 /**
- * A page toward the end must not move the rows on screen. The list keeps the place of its first item
- * by key, but at a window's end that item may be the "newer" row or an unsent message, and both stay
- * below the new page. Then the last message that was there before keeps its place instead. This cannot
- * rely on a frame without the "newer" row: a page that arrives in the background comes with none.
+ * LazyColumn looks for the key of its first item only near the index it had: in the block of 30
+ * indexes around it and 100 more on each side (`LazyLayoutNearestRangeState`, Compose 1.13). Past
+ * that it stays at the old index. The end of that range, exclusive.
  */
-private fun keepPlaceInWindow(listState: LazyListState, before: ComposedRows, newestFirst: List<FeedItem>, newerRows: Int) {
-    if (!before.hasMoreAfter || before.newestFirst === newestFirst) return
+private fun keySearchEnd(firstIndex: Int): Int = firstIndex / 30 * 30 + 30 + 100
+
+/**
+ * Newer rows must not move the ones on screen. The list keeps the place of its first item by key, but
+ * - at a window's end that item may be the "newer" row or an unsent message, and both stay below the
+ *   new page; a frame without the "newer" row cannot be relied on, since a page that arrives in the
+ *   background comes with none;
+ * - a page together with the stored rows it joins moves a message further than the list looks for it.
+ * Then the first message on screen that is still there keeps its place. A request stops a scroll
+ * under way, so the list is left alone whenever it finds the item by itself.
+ */
+private fun keepPlace(listState: LazyListState, before: ComposedRows, newestFirst: List<FeedItem>, newerRows: Int) {
+    if (before.newestFirst === newestFirst) return
     val visible = listState.layoutInfo.visibleItemsInfo
+    val first = visible.firstOrNull { it.index == listState.firstVisibleItemIndex } ?: return
     val confirmed = before.newestFirst.filter { it.seq != null }
-    val first = visible.firstOrNull() ?: return
-    // The list keeps this one by itself; a request would only stop a scroll under way.
-    if (confirmed.any { it.key == first.key }) return
+    val confirmedKeys = confirmed.mapTo(mutableSetOf()) { it.key }
+    if (first.key !in confirmedKeys && !before.inWindow) return
     val indexByKey = newestFirst.withIndex().associate { (index, item) -> item.key to index }
-    val anchor = confirmed.firstOrNull { it.key in indexByKey } ?: return
-    val index = indexByKey.getValue(anchor.key)
-    if (newestFirst.take(index).none { it.seq != null }) return
+    val shown = visible.firstOrNull { it.index >= first.index && it.key in confirmedKeys && it.key in indexByKey }
+    val anchorKey = shown?.key ?: confirmed.firstOrNull { it.key in indexByKey }?.key ?: return
+    val index = indexByKey.getValue(anchorKey as String)
+    if (anchorKey == first.key && index + newerRows < keySearchEnd(first.index)) return
+    // Only confirmed rows that came below it would move it: an own message being sent is to be seen.
+    val below = confirmed.indexOfFirst { it.key == anchorKey }
+    if (newestFirst.take(index).count { it.seq != null } <= below) return
     // On a very low list the "newer" row may hide the anchor, which starts where that row ends. An
     // unsent message that fills the list hides it too, and stays itself.
-    val offset = visible.firstOrNull { it.key == anchor.key }?.offset
+    val offset = shown?.offset
         ?: visible.last().takeIf { it.key == "newer" }?.let { it.offset + it.size }
         ?: return
     listState.requestScrollToItem(index + newerRows, -offset)
@@ -361,9 +375,9 @@ private fun MessageList(
     val composed = remember { ComposedRows() }
     SideEffect {
         // A jump in the same composition is placed after this and decides the position itself.
-        keepPlaceInWindow(listState, composed, newestFirst, newerRows)
+        keepPlace(listState, composed, newestFirst, newerRows)
         composed.newestFirst = newestFirst
-        composed.hasMoreAfter = state.hasMoreAfter
+        composed.inWindow = state.windowActive || state.hasMoreAfter
     }
 
     // A jump waits for its target to be in the page it loaded; a newer answer replaces the token.

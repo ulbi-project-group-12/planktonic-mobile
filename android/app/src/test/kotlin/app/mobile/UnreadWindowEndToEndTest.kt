@@ -269,14 +269,14 @@ class UnreadWindowEndToEndTest {
         compose.runOnUiThread { screen.registry.currentState = Lifecycle.State.RESUMED }
     }
 
-    /** A full-size screen at the end of the opening window, whose next page failed. */
-    private fun failedAtTheWindowsEnd(lifecycle: ScreenLifecycle? = null): FeedViewModel {
-        api.seed(500)
+    /** A full-size screen of a channel with [total] messages, 40 of them read, at its opening window. */
+    private fun openedWindow(total: Int, lifecycle: ScreenLifecycle? = null): FeedViewModel {
+        api.seed(total)
         runBlocking {
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }
             channelsApi.channels = {
-                listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = 460))
+                listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = total - 40))
             }
             conversations.refresh("team")
         }
@@ -294,6 +294,12 @@ class UnreadWindowEndToEndTest {
             }
         }
         pumpUntil("the opening window") { viewModel.items.value?.lastOrNull()?.seq == 90L }
+        return viewModel
+    }
+
+    /** The end of the opening window, whose next page failed. */
+    private fun failedAtTheWindowsEnd(lifecycle: ScreenLifecycle? = null): FeedViewModel {
+        val viewModel = openedWindow(500, lifecycle)
         api.listFailure = { IOException("offline") }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         pumpUntil("the next page failed") { viewModel.newerFailed.value }
@@ -397,5 +403,33 @@ class UnreadWindowEndToEndTest {
         val refresh = CompletableDeferred<Unit>()
         api.beforeList = { afterSeq, _, _ -> if (afterSeq != null) nextPage.await() else refresh.await() }
         return refresh
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aPageThatJoinsTheStoredNewestPageBehindAnotherAppKeepsTheReadersPlace() {
+        val screen = resumedScreen()
+        val viewModel = openedWindow(230, screen)
+        // Away and back: the refresh stores the newest page, 181..230, below the window.
+        screen.moveTo(Lifecycle.State.CREATED)
+        screen.moveTo(Lifecycle.State.RESUMED)
+        pumpUntil("the newest page is stored") { dao.messages.value.any { it.seq == 230L } && !viewModel.refreshing.value }
+        api.beforeList = { afterSeq, _, _ -> if (afterSeq != null) nextPage.await() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        pumpUntil("the next page is requested") { viewModel.loadingNewer.value }
+        pump()
+        dwellForReadMark()
+        assertTrue("at the window's end: ${shown()}", shown().last() == 90)
+
+        screen.moveTo(Lifecycle.State.CREATED)
+        nextPage.complete(Unit)
+        pumpUntil("the page arrives in the background") { !viewModel.loadingNewer.value }
+        screen.moveTo(Lifecycle.State.RESUMED)
+        pumpUntil("the page and the stored rows") { viewModel.items.value?.lastOrNull()?.seq == 230L }
+        dwellForReadMark()
+
+        val rows = shown()
+        assertTrue("the rows on screen stay: $rows", 90 in rows)
+        assertTrue("marks ${marks.marks.map { it.second }}, shown $rows", marks.marks.all { it.second.toInt() <= rows.last() })
     }
 }

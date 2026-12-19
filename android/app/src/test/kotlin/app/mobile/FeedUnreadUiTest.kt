@@ -680,4 +680,35 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("msg 100").assertIsDisplayed()
     }
+
+    /** A window read near its end, its newest rows just below the screen, as while a page is out. */
+    private fun showAboveWindowsEnd(firstIndex: Int) {
+        val rows = (1L..90L).map(::message)
+        show(rows, FeedUi(items = rows, hasMoreAfter = true, loadingNewer = true, windowActive = true))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(firstIndex)
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun aPageWithItsJoinKeepsTheRowsOnScreenHoweverManyRowsCome() {
+        for ((firstIndex, added) in listOf(0 to 129, 0 to 130, 0 to 140, 0 to 400, 29 to 100, 29 to 101, 30 to 129, 30 to 130)) {
+            if (firstIndex == 0 && added == 129) showAboveWindowsEnd(firstIndex) else resetAboveWindowsEnd(firstIndex)
+            val newest = 90L - firstIndex
+            val before = top(newest)
+            items = (1L..90L + added).map(::message)
+            ui = ui.copy(hasMoreAfter = false, loadingNewer = false, windowActive = false)
+            compose.waitForIdle()
+            assertEquals("first $firstIndex, $added rows", before, top(newest))
+            assertTrue("first $firstIndex, $added rows, seen $seen", seen.max() <= newest + 1)
+        }
+    }
+
+    private fun resetAboveWindowsEnd(firstIndex: Int) {
+        val rows = (1L..90L).map(::message)
+        items = rows
+        ui = FeedUi(items = rows, hasMoreAfter = true, loadingNewer = true, windowActive = true)
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(firstIndex)
+        compose.waitForIdle()
+    }
 }
