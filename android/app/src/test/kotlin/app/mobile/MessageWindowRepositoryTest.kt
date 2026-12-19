@@ -159,6 +159,23 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun anAnswerStoredDuringARemovalOrASignOutLeavesNothingBehind() = runTest {
+        val removals = listOf<suspend () -> Unit>({ messages.removeChannels(listOf(channel)) }, { messages.onSignOut() })
+        for (removal in removals) {
+            val row = messages.entityFromWire(serverMessage(90))
+            dao.upsert(listOf(row))
+            dao.afterFind = {
+                dao.afterFind = {}
+                launch { removal() }
+                runCurrent()
+            }
+            messages.storeWindowAnswer(row.copy(body = "edited", version = row.version + 1))
+            runCurrent()
+            assertTrue(dao.messages.value.isEmpty())
+        }
+    }
+
+    @Test
     fun aWindowReadBeforeItsChannelWasRemovedNeverJoins() = runTest {
         val rows = (90L..92L).map { messages.entityFromWire(serverMessage(it)) }
         val beforeRemoval = messages.removals(channel)

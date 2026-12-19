@@ -165,6 +165,9 @@ class FakeMessageDao : MessageDao() {
 
     /** Test hook after they were read, before the reader gets them. */
     var afterSeqs: suspend (String) -> Unit = {}
+
+    /** Test hook after a message was looked up, before the reader gets it. */
+    var afterFind: suspend () -> Unit = {}
     val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
     val history = MutableStateFlow<Map<String, ChannelHistoryEntity>>(emptyMap())
     val members = MutableStateFlow<List<MemberEntity>>(emptyList())
@@ -182,7 +185,7 @@ class FakeMessageDao : MessageDao() {
         messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING }.sortedBy { it.createdAt }
 
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
-        messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }
+        messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
 
     override suspend fun upsert(messages: List<MessageEntity>) {
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()

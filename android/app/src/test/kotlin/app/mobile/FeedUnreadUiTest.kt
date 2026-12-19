@@ -764,6 +764,37 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun aJumpThatComesUnderAFingerIsPlacedOnceItLetsGo() {
+        show((1L..40L).map(::message), FeedUi(emptyList(), navigationLoading = true))
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, viewConfiguration.touchSlop + 2f))
+        }
+        items = (1L..90L).map(::message)
+        ui = FeedUi(emptyList(), firstUnreadSeq = 41, jumpSeq = 41, jumpToken = 1, hasMoreAfter = true, windowActive = true)
+        compose.waitForIdle()
+        list.performTouchInput { moveBy(Offset(0f, 5f)) }
+        compose.waitForIdle()
+        assertTrue("rows held before the jump are not read: $seen", seen.isEmpty())
+        assertEquals(0, loadNewerCalls)
+        // The "newer" row goes while the finger is down: the target has another index now.
+        ui = ui.copy(loadingNewer = true)
+        compose.waitForIdle()
+        list.performTouchInput { up() }
+        compose.waitForIdle()
+        val bounds = compose.onNodeWithText("msg 41").getBoundsInRoot()
+        val middle = (list.getBoundsInRoot().top + list.getBoundsInRoot().bottom) / 2
+        assertTrue("$bounds is in the middle, $middle", (bounds.top + bounds.bottom) / 2 - middle in (-20).dp..20.dp)
+        assertTrue("$seen", 41L in seen)
+
+        ui = ui.copy(loadingNewer = false)
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertTrue("paging goes on", loadNewerCalls > 0)
+    }
+
+    @Test
     fun aPageTheListPlacesByItselfDoesNotStopAFling() {
         showAboveWindowsEnd(10)
         compose.mainClock.autoAdvance = false

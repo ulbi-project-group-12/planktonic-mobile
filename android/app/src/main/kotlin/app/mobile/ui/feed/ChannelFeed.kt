@@ -73,6 +73,7 @@ import app.mobile.ui.realtime.ConnectionBanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -283,6 +284,18 @@ private data class VisibleFeedState(
 /** Between the pill and the list's end. */
 private val PILL_MARGIN = 12.dp
 
+/** Runs [scroll], which a finger on the list cancels: then again once the finger lets go. */
+private suspend fun scrollAfterFinger(listState: LazyListState, scroll: suspend () -> Unit) {
+    while (true) {
+        try {
+            return scroll()
+        } catch (stopped: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+        }
+    }
+}
+
 /** Centre [index]; a row taller than the viewport starts at its top instead. */
 private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
     listState.scrollToItem(index)
@@ -373,6 +386,7 @@ private fun MessageList(
     var pillHeight by remember { mutableIntStateOf(0) }
     val showNewerRow = state.hasMoreAfter && (!state.loadingNewer || state.newerFailed)
     val newerRows = if (showNewerRow) 1 else 0
+    val currentNewerRows = rememberUpdatedState(newerRows)
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
     }
@@ -392,17 +406,19 @@ private fun MessageList(
     LaunchedEffect(state.jumpToken, items) {
         if (state.jumpToken == handledJumpToken) return@LaunchedEffect
         val target = state.jumpSeq
-        val targetIndex = if (target == null) {
+        val targetRow = if (target == null) {
             0
         } else {
             items.indexOfFirst { (it.seq ?: 0) >= target }
                 .takeIf { it >= 0 }
-                ?.let { items.size - 1 - it + newerRows }
+                ?.let { items.size - 1 - it }
                 ?: return@LaunchedEffect
         }
         previousNewestSeq = newestFirstState.value.firstOrNull()?.seq
         atBottom = target == null || target == newestFirstState.value.firstOrNull()?.seq
-        if (target == null) listState.scrollToItem(targetIndex) else centreJumpTarget(listState, targetIndex)
+        scrollAfterFinger(listState) {
+            if (target == null) listState.scrollToItem(0) else centreJumpTarget(listState, targetRow + currentNewerRows.value)
+        }
         handledJumpToken = state.jumpToken
     }
 
@@ -471,7 +487,8 @@ private fun MessageList(
                 // Reaching the live end by hand clears the pill just as tapping it does.
                 if (visible.newBelowCount > 0) onClearNewBelow()
             }
-            onVisibleSeqs(if (visible.navigationLoading) emptySet() else visible.seen)
+            // Nor did they ask for rows that a finger holds on screen until the jump can be placed.
+            onVisibleSeqs(if (visible.jumpSettled) visible.seen else emptySet())
         }
     }
 

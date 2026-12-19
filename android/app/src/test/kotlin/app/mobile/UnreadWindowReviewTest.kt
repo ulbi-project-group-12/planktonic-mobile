@@ -323,6 +323,33 @@ class UnreadWindowReviewTest {
     }
 
     @Test
+    fun retryOfAJumpWhoseTargetIsStoredByNowClearsItsErrorOnly() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("500", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailureFor = { _, _, _ -> IOException("offline") }
+        viewModel.refresh()
+        advanceUntilIdle()
+        viewModel.jumpTo(500)
+        advanceUntilIdle()
+        assertEquals("placed in the stored rows", 500L, viewModel.jumpSeq.value)
+        assertTrue("a jump inside the stored rows does not hide another error", viewModel.syncFailed.value)
+
+        viewModel.jumpTo(300)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+        val stored = (300L..500L).map { messages.entityFromWire(serverMessage(it)) }
+        assertTrue(messages.joinWindow(channel, stored, hasMoreBefore = true))
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(300L, viewModel.jumpSeq.value)
+        assertFalse(viewModel.windowActive.value)
+        assertFalse("the jump was placed", viewModel.syncFailed.value)
+    }
+
+    @Test
     fun theCountIsTheUnreadAndLiveTailBelowTheReader() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(500)
@@ -828,6 +855,41 @@ class UnreadWindowReviewTest {
         old.complete(Unit)
         advanceUntilIdle()
         assertEquals((550L..849L).toList(), viewModel.items.value?.map { it.seq })
+    }
+
+    /** Jumps to 400 again from a window paged both ways; [page] asks for more while the jump is out. */
+    private suspend fun TestScope.jumpToTheSameMessageAgain(page: (FeedViewModel) -> Unit): FeedViewModel {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(900)
+        val viewModel = opened("399", 501)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.loadNewer()
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        val pages = CompletableDeferred<Unit>()
+        api.beforeList = { after, before, _ -> if (after != null || before != null) pages.await() }
+        viewModel.jumpTo(400)
+        page(viewModel)
+        advanceUntilIdle()
+        val fresh = viewModel.items.value?.map { it.seq }
+        pages.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("the page of the old window is dropped", fresh, viewModel.items.value?.map { it.seq })
+        return viewModel
+    }
+
+    @Test
+    fun aNewerPageOfTheOldWindowLeavesNoHoleInTheSameJumpsNewOne() = runTest {
+        val viewModel = jumpToTheSameMessageAgain { assertTrue(it.loadNewer()) }
+        assertTrue("and can be asked for again", viewModel.loadNewer())
+    }
+
+    @Test
+    fun anOlderPageOfTheOldWindowLeavesNoHoleInTheSameJumpsNewOne() = runTest {
+        val viewModel = jumpToTheSameMessageAgain { it.loadOlder() }
+        assertFalse(viewModel.loadingOlder.value)
     }
 
     @Test

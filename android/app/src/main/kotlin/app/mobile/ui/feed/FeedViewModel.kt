@@ -431,8 +431,7 @@ class FeedViewModel @Inject constructor(
     fun refresh() {
         val retry = retryJumpSeq
         if (retry != null) {
-            retryJumpSeq = null
-            jumpTo(retry)
+            startJump(retry, retried = true)
             return
         }
         val id = channel.value ?: return
@@ -453,11 +452,13 @@ class FeedViewModel @Inject constructor(
     }
 
     /** One entry point for first unread now and pins, saved, search and notifications later. */
-    fun jumpTo(seq: Long) {
+    fun jumpTo(seq: Long) = startJump(seq, retried = false)
+
+    private fun startJump(seq: Long, retried: Boolean) {
         val id = channel.value ?: return
         if (seq <= 0) return
         val generation = beginNavigation(suppressReads = true)
-        viewModelScope.launch { jumpToInternal(id, seq, generation) }
+        viewModelScope.launch { jumpToInternal(id, seq, generation, retried) }
     }
 
     /** Back to Room's newest run; used by the pill and by an own send from a window. */
@@ -467,12 +468,16 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch { jumpToLatestInternal(id, generation) }
     }
 
-    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int): Boolean {
+    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int, retried: Boolean = false): Boolean {
         var reading = false
         try {
             val range = messages.seqRange(id)
             if (range?.contains(seq) == true) {
-                if (isCurrent(id, generation)) commitLocalJump(id, generation, seq)
+                if (isCurrent(id, generation)) {
+                    commitLocalJump(id, generation, seq)
+                    // The error was this jump's own; any other one stays.
+                    if (retried) noteSync(failed = false)
+                }
                 return isCurrent(id, generation)
             }
 
@@ -860,6 +865,8 @@ class FeedViewModel @Inject constructor(
                 val rows = withLiveChanges(page.messages)
                 val current = windowState.value?.takeIf { !it.joined && it.window.targetSeq == started.targetSeq }
                 if (current != null) {
+                    // A jump to the same message started over: its window does not touch this page.
+                    if (current.window.firstSeq != first) return
                     windowState.value = current.copy(window = current.window.merged(rows).copy(hasMoreBefore = page.hasMoreBefore))
                     // The page may have closed the gap between a window at the live end and Room's run.
                     joinShown(id)
@@ -891,6 +898,8 @@ class FeedViewModel @Inject constructor(
                 joinMutex.withLock {
                     if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                     val current = windowState.value?.takeIf { !it.joined && it.window.targetSeq == window.targetSeq } ?: return@launch
+                    // A jump to the same message started over: its window does not touch this page.
+                    if (current.window.endSeq != end) return@launch
                     val updated = current.window.merged(withLiveChanges(page.messages))
                     val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
                     if (!hasMore) noteKnownEnd(updated.endSeq)
