@@ -13,11 +13,14 @@ private const val BEARER = "Bearer "
 /**
  * Adds the session's access token to every request that does not carry its own, and tags the request
  * with that session, so a 401 is answered for the sign-in that sent it ([RefreshAuthenticator]).
+ * A request made inside [sentAs] fails instead of going out under another sign-in.
  */
 class BearerTokenInterceptor(private val store: TokenStore) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val session = store.session.value
+        val asked = request.tag(AskedSignIn::class.java)
+        if (asked != null && session?.signIn != asked.signIn) throw SignInChangedException()
         if (session == null || request.header(AUTHORIZATION) != null) return chain.proceed(request)
         return chain.proceed(
             request.newBuilder()

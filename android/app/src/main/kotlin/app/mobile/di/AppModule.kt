@@ -1,5 +1,6 @@
 package app.mobile.di
 
+import app.mobile.auth.SignInCalls
 import android.content.Context
 import androidx.room.Room
 import app.mobile.BuildConfig
@@ -13,6 +14,7 @@ import app.mobile.api.apis.MobileConfigApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.TwoFactorApi
+import app.mobile.api.apis.UsersApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.EmailLinkSignInApi
@@ -37,6 +39,10 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.MobileConfigDao
 import app.mobile.network.ClientHeadersInterceptor
 import app.mobile.network.UpdateRequiredInterceptor
+import app.mobile.profile.AndroidAppLanguage
+import app.mobile.profile.AppLanguage
+import app.mobile.settings.PreferencesThemeStore
+import app.mobile.settings.ThemeStore
 import app.mobile.version.AppVersion
 import dagger.Binds
 import dagger.Lazy
@@ -50,6 +56,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -79,6 +86,13 @@ annotation class GoogleWebClientId
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class OAuthRedirectScheme
+
+/**
+ * The generated client's JSON, without null fields: the api's optional fields may be absent but not
+ * null, so a PATCH leaves out what it does not change (the Swift client does the same). A request
+ * where null means something (a task's `assigneeId`, `TaskMoveRequest`) must put it in by itself.
+ */
+val apiJson = Json(Serializer.kotlinxSerializationJson) { explicitNulls = false }
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -161,8 +175,8 @@ object AppModule {
             // A build without a domain never sends a request (the app stops at the configuration
             // error), but Retrofit still needs a well-formed base URL to be built.
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
-            .client(client)
-            .addConverterFactory(Serializer.kotlinxSerializationJson.asConverterFactory("application/json".toMediaType()))
+            .callFactory(SignInCalls(client))
+            .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
             .build()
 
     @Provides
@@ -177,6 +191,9 @@ object AppModule {
 
     @Provides
     fun meApi(retrofit: Retrofit): MeApi = retrofit.create(MeApi::class.java)
+
+    @Provides
+    fun usersApi(retrofit: Retrofit): UsersApi = retrofit.create(UsersApi::class.java)
 
     @Provides
     fun emailVerificationApi(retrofit: Retrofit): EmailVerificationApi = retrofit.create(EmailVerificationApi::class.java)
@@ -233,4 +250,10 @@ interface RepositoryModule {
 
     @Binds
     fun tokenStore(store: EncryptedTokenStore): TokenStore
+
+    @Binds
+    fun themeStore(store: PreferencesThemeStore): ThemeStore
+
+    @Binds
+    fun appLanguage(language: AndroidAppLanguage): AppLanguage
 }

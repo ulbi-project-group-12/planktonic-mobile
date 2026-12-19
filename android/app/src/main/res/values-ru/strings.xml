@@ -4,7 +4,6 @@
     <string name="environment_staging">Стейджинг</string>
     <string name="environment_prod">Продакшен</string>
 
-    <string name="home_placeholder">Рабочие пространства и каналы появятся в следующих версиях.</string>
     <string name="home_server">Сервер %1$s · версия %2$s</string>
 
     <string name="update_title">Обновите приложение</string>
@@ -209,4 +208,34 @@
     <string name="error_github_unlinked">Этот аккаунт GitHub был отвязан. Войдите другим способом и привяжите его заново в настройках в веб-версии.</string>
     <string name="error_github_account_taken">Этот аккаунт GitHub уже привязан к другому пользователю.</string>
     <string name="error_github_email_ambiguous">Адреса этого аккаунта GitHub совпадают с несколькими аккаунтами здесь. Войдите другим способом и привяжите GitHub в настройках в веб-версии.</string>
+
+    <string name="profile_edit">Изменить</string>
+    <string name="settings_title">Настройки</string>
+    <string name="profile_edit_title">Редактировать профиль</string>
+    <string name="action_save">Сохранить</string>
+    <string name="field_time_zone">Часовой пояс</string>
+    <string name="field_language">Язык</string>
+    <string name="language_en">English</string>
+    <string name="language_ru">Русский</string>
+    <string name="profile_name_hint">2–15 символов, как в веб-версии.</string>
+    <string name="profile_time_zone_hint">Используется для дат, напоминаний и времени встреч.</string>
+    <string name="profile_language_hint">Письма, push-уведомления и интерфейс используют этот язык.</string>
+    <string name="profile_language_hint_device">Письма и push-уведомления используют этот язык. На этой версии Android интерфейс использует язык устройства.</string>
+    <string name="profile_time_zone_search">Поиск часовых поясов</string>
+    <string name="profile_time_zone_empty">Подходящего часового пояса нет.</string>
+    <string name="error_name_too_short">Используйте не меньше 2 символов.</string>
+    <string name="error_name_too_long">Используйте не больше 15 символов.</string>
+    <string name="error_name_null_character">Имя не может содержать нулевой символ.</string>
+    <string name="error_time_zone_invalid">Выберите корректный часовой пояс IANA.</string>
+    <string name="error_language_invalid">Выберите один из языков.</string>
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme_system">Как в системе</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_language_follows_profile">Язык приложения следует языку профиля. Изменить его можно на экране профиля.</string>
+    <string name="settings_language_device">На этой версии Android приложение использует язык устройства. Письма и push-уведомления всё равно используют язык профиля.</string>
+    <string name="settings_about">О приложении</string>
+    <string name="settings_version">Версия</string>
+    <string name="settings_environment">Окружение</string>
+    <string name="settings_server">Сервер</string>
 </resources>

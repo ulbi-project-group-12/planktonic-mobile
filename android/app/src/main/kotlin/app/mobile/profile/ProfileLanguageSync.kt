@@ -1,0 +1,40 @@
+package app.mobile.profile
+
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import app.mobile.auth.AuthRepository
+import app.mobile.di.ApplicationScope
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+
+/**
+ * Watches returns to the foreground. A language picked for this app in the system settings is then
+ * reconciled with the signed-in profile; the exact direction is AuthRepository's decision.
+ */
+@Singleton
+class ProfileLanguageSync @Inject constructor(
+    private val repository: AuthRepository,
+    @ApplicationScope private val scope: CoroutineScope,
+) {
+    private var started = false
+
+    /** Called on the main thread. A return to the foreground while a sync is out leaves one more to do. */
+    fun start(lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle) {
+        if (started) return
+        started = true
+        val foregrounds = Channel<Unit>(Channel.CONFLATED)
+        scope.launch { for (foreground in foregrounds) repository.syncSystemLanguage() }
+        lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    foregrounds.trySend(Unit)
+                }
+            },
+        )
+    }
+}

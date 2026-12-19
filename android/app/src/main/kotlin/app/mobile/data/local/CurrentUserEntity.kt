@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -29,4 +30,11 @@ interface CurrentUserDao {
 
     @Query("DELETE FROM current_user")
     suspend fun clear()
+
+    /** In one transaction: the screens never see a moment without a user, which would close the editor. */
+    @Transaction
+    suspend fun replace(user: CurrentUserEntity) {
+        clear()
+        upsert(user)
+    }
 }

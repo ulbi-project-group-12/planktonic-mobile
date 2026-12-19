@@ -56,7 +56,7 @@ class GoogleSignInTest {
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(), AccountLock()
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
     )
     private val api = FakeGoogleApi()
     private val google = GoogleSignInRepository(api, store, auth, CLIENT_ID)
