@@ -241,7 +241,9 @@ public final class ChannelDirectory {
             filterChannels = channelsForFilter
             projects = loadedProjects
             conversations = loadedConversations
-            search?.forget(channels: listedBefore.filter { !listedNow.contains($0) })
+            let lost = listedBefore.filter { !listedNow.contains($0) }
+            search?.forget(channels: lost)
+            savedMessagesList?.forget(channels: lost)
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
