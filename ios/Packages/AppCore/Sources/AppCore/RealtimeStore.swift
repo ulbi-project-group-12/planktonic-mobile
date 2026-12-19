@@ -63,6 +63,7 @@ private struct ChannelsRemovedEvent: Decodable { let channelIds: [String] }
 private struct ReadUpdatedEvent: Decodable {
     let channelId: String
     let lastReadSeq: String
+    let unreadCount: Int?
     let mentionCount: Int?
 }
 private struct MentionEvent: Decodable {
@@ -291,6 +292,7 @@ public final class RealtimeStore {
     private func flushPendingMessages(userID: String) {
         guard !pendingMessages.isEmpty else { return }
         var waiting: [(channelID: String, seq: Int64, authorId: String)] = []
+        var needsServerState = false
         for pending in pendingMessages {
             // A list snapshot can still be on its way. Without its unread state the event would
             // be dropped, so keep it buffered until that channel exists.
@@ -298,11 +300,17 @@ public final class RealtimeStore {
                 waiting.append(pending)
                 continue
             }
-            directory.applyMessage(
+            let effect = directory.applyMessage(
                 channelID: pending.channelID, seq: pending.seq,
                 own: pending.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+            needsServerState = needsServerState || effect == .uncertain
         }
         pendingMessages = waiting
+        // Buffered events obey the same rule as live ones: an uncertain own interval is settled
+        // by the server, never guessed.
+        if needsServerState {
+            Task { await reloadLists() }
+        }
     }
 
 
@@ -337,9 +345,11 @@ public final class RealtimeStore {
                 let seq = feed.seq
             else { return }
             if let userID = currentUserID() {
-                directory.applyMessage(
-                    channelID: message.channelId, seq: seq,
-                    own: message.authorId.caseInsensitiveCompare(userID) == .orderedSame)
+                let own = message.authorId.caseInsensitiveCompare(userID) == .orderedSame
+                let effect = directory.applyMessage(channelID: message.channelId, seq: seq, own: own)
+                // When the rows before this own send are not all known, only the server can say
+                // whether its transaction moved the pointer; reload instead of guessing.
+                if effect == .uncertain { await reloadLists() }
             } else {
                 // The profile refresh has not named the user yet: whose message it is decides
                 // whether the counter moves, so the event waits rather than guessing.
@@ -353,7 +363,9 @@ public final class RealtimeStore {
             }
         case "read:updated":
             guard let read = try? event.argument(ReadUpdatedEvent.self), let seq = Int64(read.lastReadSeq) else { return }
-            directory.applyRead(channelID: read.channelId, lastReadSeq: seq, mentionCount: read.mentionCount)
+            directory.applyRead(
+                channelID: read.channelId, lastReadSeq: seq, unreadCount: read.unreadCount,
+                mentionCount: read.mentionCount)
         case "pin:added":
             guard let added = try? event.argument(PinAddedEventPayload.self), let pin = added.pin.channelPin,
                 let pins = directory.openFeed(pin.channelID)?.pins
@@ -366,6 +378,7 @@ public final class RealtimeStore {
             pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
+            if let seq = feed.seq { directory.forgetMention(channelID: message.channelId, seq: seq) }
             directory.savedMessagesList?.applyMessage(feed)
             if let open = directory.openFeed(message.channelId) {
                 open.replace(feed)

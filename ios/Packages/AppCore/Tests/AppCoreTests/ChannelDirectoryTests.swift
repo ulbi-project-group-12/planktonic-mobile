@@ -52,21 +52,47 @@ struct ChannelDirectoryTests {
         #expect(directory.totalUnreadCount == 0)
     }
 
+    @Test func anArchivedChannelKeepsItsUnreadStateForTheOpenFeed() async {
+        let transport = ScriptedTransport { path, _, _ in
+            switch path {
+            case "/api/workspaces/team/projects":
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
+            case "/api/workspaces/team/projects/BE/channels":
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"5","unreadCount":2,"mentionCount":1}]"#)
+            case "/api/workspaces/team/direct-messages", "/api/workspaces/team/group-conversations":
+                return (200, "[]")
+            default:
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        let archivedID = "0190f5c4-0000-7000-8000-0000000000c3"
+
+        #expect(directory.isArchived(archivedID))
+        #expect(directory.projects.allSatisfy { $0.channels.isEmpty })
+        #expect(directory.unread(for: archivedID) == ChannelUnread(lastReadSeq: 5, unreadCount: 2, mentionCount: 1))
+        #expect(directory.feed(for: archivedID, authorID: "00000000-0000-4000-8000-000000000001")?.unreadState == ChannelUnread(lastReadSeq: 5, unreadCount: 2, mentionCount: 1))
+    }
+
     @Test func liveUnreadCountersMoveForwardAndNeverBack() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
         let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
         await directory.load(workspace: "team")
-        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 5)
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
-        // A message at 16 makes the gap 10...16 six long; a repeated older event changes nothing.
+        // A foreign message adds exactly one. A repeated event for the same position does not.
         directory.applyMessage(channelID: channelID, seq: 16, own: false)
-        #expect(directory.unread(for: channelID)?.unreadCount == 6)
-        directory.applyMessage(channelID: channelID, seq: 14, own: false)
-        #expect(directory.unread(for: channelID)?.unreadCount == 6)
-        #expect(directory.projects[0].channels[0].unreadCount == 6)
-        #expect(directory.totalUnreadCount == 6)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
+        directory.applyMessage(channelID: channelID, seq: 16, own: false)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
+        directory.applyMessage(channelID: channelID, seq: 17, own: false)
+        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+        #expect(directory.projects[0].channels[0].unreadCount == 2)
+        #expect(directory.totalUnreadCount == 2)
 
-        // Reading 11...14 leaves 15 and 16. An older mark or event never moves the pointer back.
+        // The server's count at 14 wins, floored only by foreign positions that arrived after its
+        // snapshot. An older mark or event never moves the pointer back.
         directory.applyRead(channelID: channelID, lastReadSeq: 14, unreadCount: 0)
         #expect(directory.unread(for: channelID)?.lastReadSeq == 14)
         #expect(directory.unread(for: channelID)?.unreadCount == 2)
@@ -74,26 +100,76 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID)?.lastReadSeq == 14)
         #expect(directory.unread(for: channelID)?.unreadCount == 2)
 
-        // The author's own message is read by definition.
-        directory.applyMessage(channelID: channelID, seq: 15, own: true)
+        // Own 15 is adjacent to the pointer: the empty interval is foreign-free, so the pointer
+        // may move. It does not clear either foreign unread message.
+        #expect(directory.applyMessage(channelID: channelID, seq: 15, own: true) == .moved)
         #expect(directory.unread(for: channelID)?.lastReadSeq == 15)
+        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+    }
+
+    @Test func anOwnMessageIsBlockedByAKnownForeignOneBetween() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
+        directory.applyMessage(channelID: channelID, seq: 11, own: false)
+
+        // The server cannot have moved the sender's pointer to 12 in the send transaction: a
+        // foreign message lies in between. Locally that fact is known, so 12 is blocked and the
+        // foreign unread stays counted.
+        #expect(directory.applyMessage(channelID: channelID, seq: 12, own: true) == .blocked)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 10)
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
+    }
+
+    @Test func anOwnMessageAcrossUnknownPositionsIsUncertainNotAGuess() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
+
+        // Position 11 is not known. Since seq is gapless it may be foreign, so own 12 cannot move
+        // the pointer locally; the realtime store reloads the server state for this effect.
+        #expect(directory.applyMessage(channelID: channelID, seq: 12, own: true) == .uncertain)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 10)
+
+        // When own 11 arrives later, the consecutive own chain proves 11 and 12 together.
+        #expect(directory.applyMessage(channelID: channelID, seq: 11, own: true) == .moved)
+        #expect(directory.unread(for: channelID)?.lastReadSeq == 12)
+    }
+
+    @Test func aMentionAndItsMessageAreOneUnreadPositionInEitherEventOrder() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
+
+        directory.applyMention(channelID: channelID, seq: 12)
+        #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 1, mentionCount: 1))
+        directory.applyMessage(channelID: channelID, seq: 12, own: false)
+        #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 1, mentionCount: 1))
+        directory.applyMention(channelID: channelID, seq: 12)
+        #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 1, mentionCount: 1))
+
+        directory.applyMessage(channelID: channelID, seq: 13, own: false)
+        directory.applyMention(channelID: channelID, seq: 13)
+        #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 2, mentionCount: 2))
     }
 
     @Test func aReloadPublishesTheMergedCountsNotTheStaleSnapshot() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
         let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
         await directory.load(workspace: "team")
-        // Live traffic after the list was read: five messages behind the pointer of the snapshot.
+        // Live traffic after the list was read: one foreign message behind the pointer of the snapshot.
         directory.applyMessage(channelID: channelID, seq: 5, own: false)
-        #expect(directory.projects[0].channels[0].unreadCount == 5)
+        #expect(directory.projects[0].channels[0].unreadCount == 1)
 
         // The reload's snapshot is the stale one the server captured earlier (lastReadSeq 0,
         // unread 0): the rows must keep the merged count, not fall back to it.
         await directory.load(workspace: "team")
         #expect(directory.loadFailure == nil)
-        #expect(directory.projects[0].channels[0].unreadCount == 5)
-        #expect(directory.totalUnreadCount == 5)
+        #expect(directory.projects[0].channels[0].unreadCount == 1)
+        #expect(directory.totalUnreadCount == 1)
     }
 
     @Test func aReloadAheadOfThePointerKeepsTheLiveUnreadTail() async {
@@ -112,9 +188,9 @@ struct ChannelDirectoryTests {
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
-        // The live tail: 11 and 12 unread here while the other device reads 11 alone.
+        // The live tail: foreign 12 is unread here while the other device reads 11 alone.
         directory.applyMessage(channelID: channelID, seq: 12, own: false)
-        #expect(directory.unread(for: channelID)?.unreadCount == 2)
+        #expect(directory.unread(for: channelID)?.unreadCount == 1)
 
         await read11.raise()
         await directory.load(workspace: "team")
@@ -159,6 +235,8 @@ struct ChannelDirectoryTests {
         directory.applyMessage(channelID: channelID, seq: 12, own: false)
         directory.applyMention(channelID: channelID, seq: 12)
         #expect(directory.unread(for: channelID)?.mentionCount == 1)
+        // The edit event for message 12 forgets the optimistic mention before the reload.
+        directory.forgetMention(channelID: channelID, seq: 12)
         await edited.raise()
         await directory.load(workspace: "team")
         #expect(directory.unread(for: channelID)?.mentionCount == 0)

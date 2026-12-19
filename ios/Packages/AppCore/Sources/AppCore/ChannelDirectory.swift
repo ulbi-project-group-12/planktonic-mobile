@@ -102,6 +102,9 @@ public final class ChannelDirectory {
     @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
     /// Unread state by channel id, lowercased, from the loaded lists and the live events.
     @ObservationIgnored private var unreadStates: [String: ChannelUnread] = [:]
+    /// Live foreign/own positions by channel id. They make repeated events idempotent and keep
+    /// every counter away from seq-distance arithmetic.
+    @ObservationIgnored private var livePositions: [String: LiveUnreadPositions] = [:]
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
     /// keeps reading its history and must not offer actions that change it.
     private var archivedChannels: Set<String> = []
@@ -136,6 +139,7 @@ public final class ChannelDirectory {
             conversationNames = [:]
             conversationMembers = [:]
             unreadStates = [:]
+            livePositions = [:]
             archivedChannels = []
             filterChannels = [:]
             search?.retire()
@@ -152,7 +156,7 @@ public final class ChannelDirectory {
 
             let listed = try await projectList
             let channels = try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary]).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)]).self
             ) { group in
                 for (index, project) in listed.enumerated() {
                     group.addTask {
@@ -162,16 +166,16 @@ public final class ChannelDirectory {
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
                             return (
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
-                                filter: answer.compactMap(Self.channelSummary))
+                                filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState))
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [])
+                            return (index: index, summaries: [], archived: [], filter: [], states: [])
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary])] = [:]
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)])] = [:]
                 for try await result in group {
-                    byIndex[result.index] = (result.summaries, result.archived, result.filter)
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states)
                 }
                 return byIndex
             }
@@ -187,7 +191,7 @@ public final class ChannelDirectory {
                 channelsForFilter[project.id] = channels[index]?.filter ?? []
             }
             for entries in channels.values {
-                for (channel, state) in entries.summaries { unread[channel.id.lowercased()] = state }
+                for (channelID, state) in entries.states { unread[channelID.lowercased()] = state }
                 archived.formUnion(entries.archived)
             }
             let (dms, groupList) = try await (directMessages, groups)
@@ -233,7 +237,7 @@ public final class ChannelDirectory {
             // A list answer can have been read before a live event or a mark that already changed
             // the local state. Keep the further pointer and the larger end of the two snapshots.
             var merged: [String: ChannelUnread] = [:]
-            for (id, state) in unread { merged[id] = Self.mergedUnread(loaded: state, current: unreadStates[id]) }
+            for (id, state) in unread { merged[id] = mergedUnread(loaded: state, current: unreadStates[id], channelID: id) }
             unreadStates = merged
             // A channel that was listed and no longer is was lost while its event was missed.
             let listedBefore = filterChannels.values.joined().map(\.id) + conversations.map(\.id)
@@ -329,49 +333,126 @@ public final class ChannelDirectory {
         } + conversations.reduce(0) { $0 + ($1.unreadCount ?? 0) }
     }
 
+    /// What the live positions could prove about the sender's own message.
+    public enum OwnMessageEffect: Equatable, Sendable {
+        case moved
+        case blocked
+        case uncertain
+        case absent
+    }
+
     /// The channel was read up to [lastReadSeq]: this device's mark, or `read:updated` from
-    /// another one. Monotonic; a server count is a floor because a message can arrive after it was counted.
+    /// another one. Monotonic. The server's counts are exact for their snapshot and win when the
+    /// pointer is newer; without one (an older api) subtract only foreign positions this device
+    /// knows were read, never `seq − lastReadSeq`.
     public func applyRead(
         channelID: String, lastReadSeq: Int64, unreadCount serverUnread: Int? = nil,
         mentionCount serverMentions: Int? = nil
     ) {
         let id = channelID.lowercased()
         guard let state = unreadStates[id], lastReadSeq > state.lastReadSeq else { return }
-        let moved = max(0, state.unreadCount - Int(lastReadSeq - state.lastReadSeq))
-        let unread = max(serverUnread ?? 0, moved)
-        let mentions = min(serverMentions ?? state.mentionCount, unread)
+        var positions = livePositions[id] ?? LiveUnreadPositions()
+        let foreignAbove = positions.foreignAbove(lastReadSeq).count
+        let mentionsAbove = positions.mentionsAbove(lastReadSeq).count
+        let knownReadForeign = positions.foreignReadBetween(from: state.lastReadSeq, through: lastReadSeq)
+        let knownReadMentions = positions.mentionsReadBetween(from: state.lastReadSeq, through: lastReadSeq)
+        let unread = serverUnread.map { max($0, foreignAbove) } ?? max(0, state.unreadCount - knownReadForeign)
+        let mentions = min(
+            serverMentions.map { max($0, mentionsAbove) } ?? max(0, state.mentionCount - knownReadMentions),
+            unread)
         let next = ChannelUnread(lastReadSeq: lastReadSeq, unreadCount: unread, mentionCount: mentions)
+        unreadStates[id] = next
+        positions.pruneThrough(lastReadSeq)
+        livePositions[id] = positions
+        updateListUnread(channelID: id, count: unread, mentions: mentions)
+        feeds[id]?.updateReadState(next)
+    }
+
+    /// A message arrived while its channel may be closed. A foreign message adds exactly one,
+    /// once. An own message moves the pointer only when known consecutive own positions prove its
+    /// interval foreign-free; otherwise the server state must answer (`uncertain`).
+    @discardableResult
+    public func applyMessage(channelID: String, seq: Int64, own: Bool) -> OwnMessageEffect? {
+        let id = channelID.lowercased()
+        if own {
+            var positions = livePositions[id] ?? LiveUnreadPositions()
+            positions.noteOwn(seq)
+            livePositions[id] = positions
+            guard let state = unreadStates[id] else { return .absent }
+            guard seq > state.lastReadSeq else { return .blocked }
+            if positions.foreignBetween(from: state.lastReadSeq, to: seq) {
+                return state.lastReadSeq == 0 ? .uncertain : .blocked
+            }
+            let target = positions.provenOwnThrough(from: state.lastReadSeq)
+            guard target >= seq else { return .uncertain }
+            let next = ChannelUnread(
+                lastReadSeq: target, unreadCount: state.unreadCount, mentionCount: state.mentionCount)
+            unreadStates[id] = next
+            positions.pruneThrough(target)
+            livePositions[id] = positions
+            updateListUnread(channelID: id, count: next.unreadCount, mentions: next.mentionCount)
+            feeds[id]?.updateReadState(next)
+            return .moved
+        }
+        var positions = livePositions[id] ?? LiveUnreadPositions()
+        let first = positions.noteForeign(seq)
+        livePositions[id] = positions
+        guard first, let state = unreadStates[id], seq > state.lastReadSeq else { return nil }
+        let unread = state.unreadCount + 1
+        let next = ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: unread, mentionCount: state.mentionCount)
+        unreadStates[id] = next
+        updateListUnread(channelID: id, count: unread, mentions: state.mentionCount)
+        feeds[id]?.updateReadState(next)
+        return nil
+    }
+
+    /// A mention arrived (`mention:new`). It is always a foreign unread message too; whichever of
+    /// the paired events arrives first owns the single unread increment.
+    public func applyMention(channelID: String, seq: Int64) {
+        let id = channelID.lowercased()
+        var positions = livePositions[id] ?? LiveUnreadPositions()
+        let firstForeign = positions.noteForeign(seq)
+        let firstMention = positions.noteMention(seq)
+        livePositions[id] = positions
+        guard let state = unreadStates[id], seq > state.lastReadSeq else { return }
+        let unread = state.unreadCount + (firstForeign ? 1 : 0)
+        let mentions = min(state.mentionCount + (firstMention ? 1 : 0), unread)
+        let next = ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: unread, mentionCount: mentions)
         unreadStates[id] = next
         updateListUnread(channelID: id, count: unread, mentions: mentions)
         feeds[id]?.updateReadState(next)
     }
 
-    /// A message arrived while its channel may be closed. Own messages are read by their author;
-    /// someone else's raise the counter to `seq − lastReadSeq` unless it already says more.
-    public func applyMessage(channelID: String, seq: Int64, own: Bool) {
-        if own {
-            applyRead(channelID: channelID, lastReadSeq: seq)
-            return
-        }
-        let id = channelID.lowercased()
-        guard let state = unreadStates[id], seq > state.lastReadSeq else { return }
-        let unread = max(state.unreadCount, Int(seq - state.lastReadSeq))
-        guard unread != state.unreadCount else { return }
-        let next = ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: unread, mentionCount: state.mentionCount)
-        unreadStates[id] = next
-        updateListUnread(channelID: id, count: unread, mentions: state.mentionCount)
+    /// An edit or delete may remove this mention server-side. Forget the optimistic position so
+    /// the reloaded server count is not held up by it; the foreign unread position stays because
+    /// a tombstone is still an unread message.
+    public func forgetMention(channelID: String, seq: Int64) {
+        livePositions[channelID.lowercased()]?.forgetMention(seq)
     }
 
-    /// A mention arrived (`mention:new`). It raises only the mention counter: the paired
-    /// `message:new` owns the unread counter, and the read pointer or the next server list brings
-    /// this badge down again. Events at or below the pointer are already read.
-    public func applyMention(channelID: String, seq: Int64) {
-        let id = channelID.lowercased()
-        guard let state = unreadStates[id], seq > state.lastReadSeq else { return }
-        let mentions = state.mentionCount + 1
-        unreadStates[id] = ChannelUnread(
-            lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount, mentionCount: mentions)
-        updateListUnread(channelID: id, count: state.unreadCount, mentions: mentions)
+    /// A list answer merged with the state already here. No endpoint arithmetic: whichever pointer
+    /// is newer wins; at the same pointer the larger aggregate is conservative because a live
+    /// event may postdate the server's snapshot, while positions are only a floor.
+    private func mergedUnread(loaded: ChannelUnread, current: ChannelUnread?, channelID: String) -> ChannelUnread {
+        guard let current else { return loaded }
+        var positions = livePositions[channelID] ?? LiveUnreadPositions()
+        if current.lastReadSeq > loaded.lastReadSeq { return current }
+        if loaded.lastReadSeq > current.lastReadSeq {
+            positions.pruneThrough(loaded.lastReadSeq)
+            livePositions[channelID] = positions
+            let unread = max(loaded.unreadCount, positions.foreignAbove(loaded.lastReadSeq).count)
+            let mentions = min(max(loaded.mentionCount, positions.mentionsAbove(loaded.lastReadSeq).count), unread)
+            return ChannelUnread(lastReadSeq: loaded.lastReadSeq, unreadCount: unread, mentionCount: mentions)
+        }
+        let unread = max(loaded.unreadCount, current.unreadCount)
+        // Mentions can genuinely drop at the same pointer when an edit or delete removes them.
+        // With no optimistic mention position left, the server's reloaded count wins; otherwise a
+        // mention that may postdate the snapshot is kept by the conservative maximum.
+        let liveMentions = positions.mentionsAbove(loaded.lastReadSeq)
+        let mentions = liveMentions.isEmpty
+            ? min(loaded.mentionCount, unread)
+            : min(max(loaded.mentionCount, current.mentionCount), unread)
+        return ChannelUnread(lastReadSeq: loaded.lastReadSeq, unreadCount: unread, mentionCount: mentions)
     }
 
     private func updateListUnread(channelID id: String, count: Int, mentions: Int) {
@@ -414,6 +495,7 @@ public final class ChannelDirectory {
             let id = channelID.lowercased()
             feeds[id] = nil
             unreadStates[id] = nil
+            livePositions[id] = nil
             archivedChannels.remove(id)
         }
     }
@@ -426,6 +508,7 @@ public final class ChannelDirectory {
         conversationNames = [:]
         conversationMembers = [:]
         unreadStates = [:]
+        livePositions = [:]
         archivedChannels = []
         filterChannels = [:]
         search?.retire()
@@ -474,35 +557,18 @@ public final class ChannelDirectory {
         return (summary, unread(channel.lastReadSeq, channel.unreadCount, channel.mentionCount))
     }
 
+    /// The unread state of any project channel, including an archived one. Archived channels stay
+    /// out of the sidebar, but their old unread rows still need the in-channel bar and pointer.
+    private nonisolated static func unreadState(
+        _ channel: Operations.ChannelList.Output.Ok.Body.JsonPayloadPayload
+    ) -> (String, ChannelUnread)? {
+        guard channelSummary(channel) != nil else { return nil }
+        return (channel.id, unread(channel.lastReadSeq, channel.unreadCount, channel.mentionCount))
+    }
+
     private nonisolated static func unread(_ lastReadSeq: String, _ unreadCount: Int, _ mentionCount: Int) -> ChannelUnread {
         ChannelUnread(lastReadSeq: Int64(lastReadSeq) ?? 0, unreadCount: unreadCount, mentionCount: mentionCount)
     }
 
-    private nonisolated static func mergedUnread(loaded: ChannelUnread, current: ChannelUnread?) -> ChannelUnread {
-        guard let current else { return loaded }
-        guard current.lastReadSeq != loaded.lastReadSeq else {
-            return ChannelUnread(
-                lastReadSeq: loaded.lastReadSeq, unreadCount: max(loaded.unreadCount, current.unreadCount),
-                mentionCount: loaded.mentionCount)
-        }
-        // Whichever pointer is ahead wins, but the unread tail is a contiguous end of messages:
-        // a live message that arrived while the page was in flight must survive the merge even
-        // when the loaded pointer moved past it, so the endpoint is the larger of the two.
-        guard current.lastReadSeq > loaded.lastReadSeq else {
-            let end = max(
-                loaded.lastReadSeq + Int64(loaded.unreadCount),
-                current.lastReadSeq + Int64(current.unreadCount))
-            return ChannelUnread(
-                lastReadSeq: loaded.lastReadSeq, unreadCount: Int(max(0, end - loaded.lastReadSeq)),
-                mentionCount: loaded.mentionCount)
-        }
-        let end = max(
-            loaded.lastReadSeq + Int64(loaded.unreadCount),
-            current.lastReadSeq + Int64(current.unreadCount))
-        // This device read further while the page was in flight: the loaded mention count still
-        // covers messages above the older pointer, so the local count (the mark's answer) wins.
-        return ChannelUnread(
-            lastReadSeq: current.lastReadSeq, unreadCount: Int(max(0, end - current.lastReadSeq)),
-            mentionCount: current.mentionCount)
-    }
+
 }
