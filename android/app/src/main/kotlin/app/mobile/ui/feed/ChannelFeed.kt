@@ -12,15 +12,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,20 +32,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,11 +71,17 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.UUID
 
 /** What the feed shows; [items] is oldest first, null while loading for the first time. */
 data class FeedUi(
@@ -76,6 +94,18 @@ data class FeedUi(
     /** The own message being edited in the composer (UL-519). */
     val editing: FeedItem? = null,
     val notice: FeedNotice? = null,
+    val hasMoreAfter: Boolean = false,
+    val loadingNewer: Boolean = false,
+    val newerFailed: Boolean = false,
+    val firstUnreadSeq: Long? = null,
+    val jumpSeq: Long? = null,
+    val jumpToken: Int = 0,
+    val ownSendToken: Int = 0,
+    val newBelowCount: Int = 0,
+    val navigationLoading: Boolean = false,
+    val windowActive: Boolean = false,
+    /** The view-model lifetime; process death starts a new one. */
+    val restorationId: String = "",
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -91,7 +121,9 @@ data class MessageActions(
 @Composable
 fun ChannelFeedRoute(channelId: String) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
-    LaunchedEffect(channelId) { viewModel.open(channelId) }
+    // Restored across rotation, new when this destination is entered again.
+    val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
+    LaunchedEffect(channelId, visitId) { viewModel.open(channelId, visitId) }
     // Back in the foreground: read what arrived meanwhile. The first start is the open above.
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
@@ -107,9 +139,26 @@ fun ChannelFeedRoute(channelId: String) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val editing by viewModel.editing.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
+    val hasMoreAfter by viewModel.hasMoreAfter.collectAsStateWithLifecycle()
+    val loadingNewer by viewModel.loadingNewer.collectAsStateWithLifecycle()
+    val newerFailed by viewModel.newerFailed.collectAsStateWithLifecycle()
+    val firstUnreadSeq by viewModel.firstUnreadSeq.collectAsStateWithLifecycle()
+    val jumpSeq by viewModel.jumpSeq.collectAsStateWithLifecycle()
+    val jumpToken by viewModel.jumpToken.collectAsStateWithLifecycle()
+    val ownSendToken by viewModel.ownSendToken.collectAsStateWithLifecycle()
+    val newBelowCount by viewModel.newBelowCount.collectAsStateWithLifecycle()
+    val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
+    val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
     ChannelFeed(
-        FeedUi(items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice),
+        FeedUi(
+            items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
+            hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
+            ownSendToken, newBelowCount, navigationLoading, windowActive, viewModel.restorationId,
+        ),
         onLoadOlder = viewModel::loadOlder,
+        onLoadNewer = viewModel::loadNewer,
+        onJumpToLatest = viewModel::jumpToLatest,
+        onClearNewBelow = viewModel::clearNewBelow,
         onRefresh = viewModel::refresh,
         onSend = viewModel::send,
         onRetry = viewModel::retry,
@@ -132,6 +181,9 @@ fun ChannelFeed(
     onSend: (String) -> Boolean,
     onRetry: (FeedItem) -> Unit,
     modifier: Modifier = Modifier,
+    onLoadNewer: () -> Boolean = { false },
+    onJumpToLatest: () -> Unit = {},
+    onClearNewBelow: (Long) -> Unit = {},
     onVisibleSeqs: (Set<Long>) -> Unit = {},
     actions: MessageActions = MessageActions(),
 ) {
@@ -177,7 +229,10 @@ fun ChannelFeed(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
-                else -> MessageList(items, state, onLoadOlder, onRetry, onVisibleSeqs, onEdit = actions.onEdit, onDelete = { deleting = it })
+                else -> MessageList(
+                    items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
+                    onEdit = actions.onEdit, onDelete = { deleting = it },
+                )
             }
         }
         state.notice?.let { notice ->
@@ -200,13 +255,108 @@ fun ChannelFeed(
  * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
  * content padding, such as a message that arrived below the edge.
  */
-private fun LazyListLayoutInfo.seenItems(): List<LazyListItemInfo> {
+private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int): List<LazyListItemInfo> {
     // Offsets start after the padding before the content; the padding after it does not count either.
     val end = viewportEndOffset - afterContentPadding
     return visibleItemsInfo.filter { item ->
-        val shown = minOf(item.offset + item.size, end) - maxOf(item.offset, 0)
-        shown > 0 && shown * 2 >= minOf(item.size, end)
+        // The divider stands above its message in the same row, at the far end of the reversed list.
+        val size = if (item.key == dividerKey) item.size - dividerHeight else item.size
+        val shown = minOf(item.offset + size, end) - maxOf(item.offset, 0)
+        shown > 0 && shown * 2 >= minOf(size, end)
     }
+}
+
+private data class VisibleFeedState(
+    val seen: Set<Long>,
+    val endVisible: Boolean,
+    val newestSeq: Long?,
+    val newestOwn: Boolean,
+    val newerVisible: Boolean,
+    val navigationLoading: Boolean,
+    val hasMoreAfter: Boolean,
+    val windowActive: Boolean,
+    val newBelowCount: Int,
+    val jumpSettled: Boolean,
+    val refreshing: Boolean,
+    val loadingNewer: Boolean,
+    val newerFailed: Boolean,
+)
+
+/** Between the pill and the list's end. */
+private val PILL_MARGIN = 12.dp
+
+/** Runs [scroll], which a finger on the list cancels: then again once the finger lets go. */
+internal suspend fun scrollAfterFinger(listState: LazyListState, scroll: suspend () -> Unit) {
+    while (true) {
+        try {
+            return scroll()
+        } catch (stopped: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // A touch that has just taken the list does not show as a scroll yet: without a frame in
+            // between, this would go round without ever suspending and freeze the app.
+            withFrameNanos { }
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+        }
+    }
+}
+
+/** Centre [index]; a row taller than the viewport starts at its top instead. */
+private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
+    listState.scrollToItem(index)
+    listState.scroll {
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return@scroll
+        val start = layout.viewportStartOffset + layout.beforeContentPadding
+        val visible = layout.viewportEndOffset - layout.afterContentPadding - start
+        val desired = if (item.size >= visible) start else start + (visible - item.size) / 2
+        val distance = item.offset - desired
+        if (distance != 0) scrollBy(distance.toFloat())
+    }
+}
+
+/** What the list composed last, for [keepPlace]. */
+private class ComposedRows {
+    var newestFirst = emptyList<FeedItem>()
+    var inWindow = false
+}
+
+/**
+ * LazyColumn looks for the key of its first item only near the index it had: in the block of 30
+ * indexes around it and 100 more on each side (`LazyLayoutNearestRangeState`, Compose 1.13). Past
+ * that it stays at the old index. The end of that range, exclusive.
+ */
+private fun keySearchEnd(firstIndex: Int): Int = firstIndex / 30 * 30 + 30 + 100
+
+/**
+ * Newer rows must not move the ones on screen. The list keeps the place of its first item by key, but
+ * - at a window's end that item may be the "newer" row or an unsent message, and both stay below the
+ *   new page; a frame without the "newer" row cannot be relied on, since a page that arrives in the
+ *   background comes with none;
+ * - a page together with the stored rows it joins moves a message further than the list looks for it.
+ * Then the first message on screen that is still there keeps its place. A request stops a scroll
+ * under way, so the list is left alone whenever it finds the item by itself.
+ */
+private fun keepPlace(listState: LazyListState, before: ComposedRows, newestFirst: List<FeedItem>, newerRows: Int) {
+    if (before.newestFirst === newestFirst) return
+    val visible = listState.layoutInfo.visibleItemsInfo
+    val first = visible.firstOrNull { it.index == listState.firstVisibleItemIndex } ?: return
+    val confirmed = before.newestFirst.filter { it.seq != null }
+    val confirmedKeys = confirmed.mapTo(mutableSetOf()) { it.key }
+    if (first.key !in confirmedKeys && !before.inWindow) return
+    val indexByKey = newestFirst.withIndex().associate { (index, item) -> item.key to index }
+    val shown = visible.firstOrNull { it.index >= first.index && it.key in confirmedKeys && it.key in indexByKey }
+    val anchorKey = shown?.key ?: confirmed.firstOrNull { it.key in indexByKey }?.key ?: return
+    val index = indexByKey.getValue(anchorKey as String)
+    if (anchorKey == first.key && index + newerRows < keySearchEnd(first.index)) return
+    // Only confirmed rows that came below it would move it: an own message being sent is to be seen.
+    val below = confirmed.indexOfFirst { it.key == anchorKey }
+    if (newestFirst.take(index).count { it.seq != null } <= below) return
+    // On a very low list the "newer" row may hide the anchor, which starts where that row ends. An
+    // unsent message that fills the list hides it too, and stays itself.
+    val offset = shown?.offset
+        ?: visible.last().takeIf { it.key == "newer" }?.let { it.offset + it.size }
+        ?: return
+    listState.requestScrollToItem(index + newerRows, -offset)
 }
 
 @Composable
@@ -214,6 +364,9 @@ private fun MessageList(
     items: List<FeedItem>,
     state: FeedUi,
     onLoadOlder: () -> Unit,
+    onLoadNewer: () -> Boolean,
+    onJumpToLatest: () -> Unit,
+    onClearNewBelow: (Long) -> Unit,
     onRetry: (FeedItem) -> Unit,
     onVisibleSeqs: (Set<Long>) -> Unit,
     onEdit: (FeedItem) -> Unit,
@@ -222,32 +375,240 @@ private fun MessageList(
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val newestFirstState = rememberUpdatedState(newestFirst)
+    val currentState = rememberUpdatedState(state)
     val seqsByKey = rememberUpdatedState(
         newestFirst.mapNotNull { item -> item.seq?.let { seq -> item.key to seq } }.toMap(),
     )
+    var atBottom by remember { mutableStateOf(true) }
+    var previousNewestSeq by remember { mutableStateOf<Long?>(null) }
+    var wasDetached by remember { mutableStateOf(state.windowActive || state.hasMoreAfter) }
+    var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
+    var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
+    var newerReached by remember { mutableStateOf(false) }
+    /** At the list's end a tall unsent message covers messages still to be seen. */
+    var newestCovered by remember { mutableStateOf(false) }
+    var pillHeight by remember { mutableIntStateOf(0) }
+    val showNewerRow = state.hasMoreAfter && (!state.loadingNewer || state.newerFailed)
+    val newerRows = if (showNewerRow) 1 else 0
+    val currentNewerRows = rememberUpdatedState(newerRows)
+    val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
+        unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
+    }
+
+    val currentDividerKey = rememberUpdatedState(dividerKey)
+    var dividerHeight by remember { mutableIntStateOf(0) }
+
+    val composed = remember { ComposedRows() }
+    SideEffect {
+        // A jump in the same composition is placed after this and decides the position itself.
+        keepPlace(listState, composed, newestFirst, newerRows)
+        composed.newestFirst = newestFirst
+        composed.inWindow = state.windowActive || state.hasMoreAfter
+    }
+
+    // A jump waits for its target to be in the page it loaded; a newer answer replaces the token.
+    LaunchedEffect(state.jumpToken, items) {
+        if (state.jumpToken == handledJumpToken) return@LaunchedEffect
+        val target = state.jumpSeq
+        val targetRow = if (target == null) {
+            0
+        } else {
+            items.indexOfFirst { (it.seq ?: 0) >= target }
+                .takeIf { it >= 0 }
+                ?.let { items.size - 1 - it }
+                ?: return@LaunchedEffect
+        }
+        previousNewestSeq = newestFirstState.value.firstOrNull()?.seq
+        atBottom = target == null || target == newestFirstState.value.firstOrNull()?.seq
+        scrollAfterFinger(listState) {
+            if (target == null) listState.scrollToItem(0) else centreJumpTarget(listState, targetRow + currentNewerRows.value)
+        }
+        handledJumpToken = state.jumpToken
+    }
+
+    LaunchedEffect(state.ownSendToken) {
+        if (state.ownSendToken != handledOwnSendToken) {
+            handledOwnSendToken = state.ownSendToken
+            listState.scrollToItem(0)
+        }
+    }
+
     LaunchedEffect(listState) {
         snapshotFlow {
-            listState.layoutInfo.seenItems().mapNotNull { info ->
+            val newest = newestFirstState.value.firstOrNull()
+            val endVisible = newest?.key == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newest?.key }
+            val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
+            val seen = listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight).mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
-        }.collect(onVisibleSeqs)
+            VisibleFeedState(
+                seen,
+                endVisible,
+                newest?.seq,
+                newest?.own == true,
+                newerVisible,
+                currentState.value.navigationLoading,
+                currentState.value.hasMoreAfter,
+                currentState.value.windowActive,
+                currentState.value.newBelowCount,
+                !currentState.value.navigationLoading && currentState.value.jumpToken == handledJumpToken,
+                currentState.value.refreshing,
+                currentState.value.loadingNewer,
+                currentState.value.newerFailed,
+            )
+        }.collect { visible ->
+            // Judge an arrival with the position from before it expanded the list; only then update it.
+            val detached = visible.windowActive || visible.hasMoreAfter
+            if (visible.newestSeq != previousNewestSeq) {
+                val seq = visible.newestSeq
+                val liveGrowth = seq != null && previousNewestSeq != null && seq > previousNewestSeq!! &&
+                    !detached && !wasDetached && !visible.navigationLoading
+                val follows = liveGrowth && (atBottom || visible.newestOwn)
+                if (follows) {
+                    try {
+                        listState.scrollToItem(0)
+                    } catch (stopped: CancellationException) {
+                        // The reader's finger holds the list: it wins, and the rows are still watched.
+                        currentCoroutineContext().ensureActive()
+                    }
+                } else {
+                    atBottom = visible.endVisible
+                }
+                previousNewestSeq = seq
+            } else {
+                atBottom = visible.endVisible
+            }
+            wasDetached = detached
+            // A navigation drops the page that was out, so its end is a reason to ask again.
+            if ((!visible.newerVisible && !visible.loadingNewer) || visible.navigationLoading) newerReached = false
+            if (visible.newerVisible && !newerReached && visible.jumpSettled && !visible.refreshing &&
+                !visible.loadingNewer && !visible.newerFailed
+            ) {
+                if (onLoadNewer()) newerReached = true
+            }
+            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty()
+            // Before the opening jump is placed the screen shows stored rows the reader never asked for.
+            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
+                // Reaching the live end by hand clears the pill just as tapping it does.
+                // A tall unsent message may fill the list, so only confirmed rows on screen count.
+                if (visible.newBelowCount > 0) visible.seen.maxOrNull()?.let(onClearNewBelow)
+            }
+            // Nor did they ask for rows that a finger holds on screen until the jump can be placed.
+            onVisibleSeqs(if (visible.jumpSettled) visible.seen else emptySet())
+        }
     }
-    LazyColumn(
-        state = listState,
-        reverseLayout = true,
-        contentPadding = PaddingValues(vertical = 8.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        items(newestFirst, key = { it.key }) { item -> MessageView(item, onRetry, onEdit, onDelete) }
-        if (state.hasMoreBefore || state.loadingOlder) {
-            item(key = "older") {
-                // Reaching the top asks for the page above; again after each page while it shows.
-                LaunchedEffect(items.size) { onLoadOlder() }
-                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            reverseLayout = true,
+            contentPadding = PaddingValues(vertical = 8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (showNewerRow) {
+                item(key = "newer") {
+                    // The pill floats over the list's end; the retry and the spinner stand above it.
+                    val pillSpace = with(LocalDensity.current) { pillHeight.toDp() } + PILL_MARGIN
+                    Box(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = pillSpace),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.newerFailed) {
+                            TextButton(onClick = { onLoadNewer() }) { Text(stringResource(R.string.action_retry)) }
+                        } else {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
+            }
+            items(newestFirst, key = { it.key }) { item ->
+                Column {
+                    if (item.key == dividerKey) NewMessagesDivider(Modifier.onSizeChanged { dividerHeight = it.height })
+                    MessageView(item, onRetry, onEdit, onDelete)
+                }
+            }
+            if (state.hasMoreBefore || state.loadingOlder) {
+                item(key = "older") {
+                    // Reaching the top asks for the page above; a refresh only defers that ask.
+                    LaunchedEffect(items.size, state.refreshing) { if (!state.refreshing) onLoadOlder() }
+                    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
                 }
             }
         }
+        val pillCount = state.newBelowCount
+        if (!atBottom || newestCovered || state.hasMoreAfter || state.windowActive) {
+            NewMessagesPill(
+                count = pillCount,
+                backOnly = pillCount == 0,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PILL_MARGIN).onSizeChanged { pillHeight = it.height },
+                onClick = {
+                    if (state.windowActive) {
+                        // The count is cleared only when this jump succeeds; until then the pill is its retry.
+                        onJumpToLatest()
+                    } else {
+                        // Reaching the end reports the rows and clears the count through the visibility pass.
+                        val newest = if (newestCovered) newestFirst.indexOfFirst { it.seq != null } else 0
+                        scope.launch { listState.scrollToItem(newest.coerceAtLeast(0)) }
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** The row above which the frozen first-unread divider stands; null when the past before it is unknown. */
+internal fun unreadDividerKey(items: List<FeedItem>, boundary: Long?, hasMoreBefore: Boolean): String? {
+    if (boundary == null) return null
+    var olderLoaded = false
+    for (item in items) {
+        val seq = item.seq ?: continue
+        if (seq < boundary) {
+            olderLoaded = true
+            continue
+        }
+        if (item.own) continue
+        return if (olderLoaded || !hasMoreBefore) item.key else null
+    }
+    return null
+}
+
+/** The frozen boundary above the messages that were unread when the channel opened. */
+@Composable
+private fun NewMessagesDivider(modifier: Modifier = Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+        Text(
+            stringResource(R.string.feed_new_divider),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** Floating way back down: with a count while new messages wait below, otherwise out of a window. */
+@Composable
+private fun NewMessagesPill(count: Int, backOnly: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Button(onClick = onClick, modifier = modifier) {
+        Text(
+            if (backOnly) {
+                stringResource(R.string.feed_back_to_latest)
+            } else {
+                pluralStringResource(R.plurals.feed_new_below, count, count)
+            },
+        )
     }
 }
 

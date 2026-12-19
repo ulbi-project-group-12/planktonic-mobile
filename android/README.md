@@ -127,6 +127,16 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   or a mention reads the list again for its mention count, beside the connection and once per burst.
   The list shows the exact unread number (iOS does not cap it) and a `@count` mention pill, both
   hidden at zero and spoken by TalkBack with English/Russian plurals.
+- **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),
+  centred on the first unread message under a "New" divider frozen where the channel opened (none when
+  everything is read, or while the page starts at that message and what is before it is unknown). When that
+  message is not in the stored run, a window around its `seq` is kept in memory only
+  (`chats/HistoryWindow.kt`): Room holds nothing but the newest gapless run. The window joins Room only
+  when their contiguous union is known to reach the live end, and its rows stay on screen until Room's
+  rows contain the join, so a join is one atomic switch. Whenever the live end is not on screen the
+  pill is there; its count is the unread-at-entry and live tail below the reader, never a page of
+  history, and at zero it is "Back to latest". `FeedViewModel.jumpTo(seq)` is the one entry point for
+  jumps; pins, saved messages, search and notifications are to use it.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach

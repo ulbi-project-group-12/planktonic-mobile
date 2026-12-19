@@ -84,17 +84,6 @@ abstract class MessageDao {
     @Query("UPDATE messages SET status = 'FAILED' WHERE channelId = :channelId AND status = 'PENDING'")
     abstract suspend fun failPending(channelId: String)
 
-    /** The server's messages of a channel; what is still being sent stays. */
-    @Query("DELETE FROM messages WHERE channelId = :channelId AND status = 'SENT'")
-    abstract suspend fun clearSent(channelId: String)
-
-    /** A newest page that does not reach the stored ones replaces them: no gap in the feed. */
-    @Transaction
-    open suspend fun replaceSent(channelId: String, messages: List<MessageEntity>) {
-        clearSent(channelId)
-        upsert(messages)
-    }
-
     @Query("SELECT * FROM channel_history WHERE channelId = :channelId")
     abstract fun observeHistory(channelId: String): Flow<ChannelHistoryEntity?>
 
@@ -115,6 +104,21 @@ abstract class MessageDao {
     /** The server's messages up to [top] go: a reset forgets a gap it will not fill. */
     @Query("DELETE FROM messages WHERE channelId = :channelId AND status = 'SENT' AND seq <= :top")
     abstract suspend fun clearSentUpTo(channelId: String, top: Long)
+
+    /** A newest page that does not reach the stored run replaces it: no gap in the feed. */
+    @Transaction
+    open suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) {
+        clearSentUpTo(history.channelId, top)
+        upsert(messages)
+        upsertHistory(history)
+    }
+
+    /** Rows without their history would be a channel that takes no live events and never catches up. */
+    @Transaction
+    open suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) {
+        upsert(messages)
+        upsertHistory(history)
+    }
 
     @Query("DELETE FROM messages WHERE channelId = :channelId")
     abstract suspend fun clearChannelMessages(channelId: String)
