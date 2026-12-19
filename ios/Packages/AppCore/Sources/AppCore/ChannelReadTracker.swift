@@ -1,0 +1,232 @@
+import Foundation
+
+/// One channel visit's contiguous reading state (UL-769). A foreign row counts after a full pause
+/// on screen in the active app; the reader's own rows never need that pause and never block. The
+/// frontier moves only from the stored pointer through positions proven foreign-read or own, so
+/// rows seen after a jump are remembered for the visit but are not sent before the stretch reaches
+/// them.
+@MainActor
+public final class ChannelReadTracker {
+    public private(set) var readThrough: Int64
+    /// Whether the stored pointer is known at all. Until then a row may be watched, but its pause
+    /// does not start: guessing a pointer could mark skipped history read.
+    public private(set) var ready: Bool
+
+    private struct Row {
+        var dwell: Task<Void, Never>?
+        var read = false
+    }
+
+    private var rows: [Int64: Row] = [:]
+    /// Foreign rows whose full pause is done, including ones beyond a gap.
+    private var seenForeign: Set<Int64> = []
+    /// Positions the feed has proven to be the reader's own messages.
+    private var knownOwn: Set<Int64> = []
+    private var active: Bool
+    /// The newest value the server is known to have accepted (or already had).
+    private var confirmed: Int64
+    /// The newest value a request was started for; a failure rolls it back to `confirmed`.
+    private var attempted: Int64
+    /// A failed value is not sent again by the cooldown alone: that would be a tight loop. A new
+    /// contiguous advance, a return to the app, a reconnect or leaving the channel retries it.
+    private var failedThrough: Int64?
+    private var retryRequested = false
+    private var coolingDown = false
+    private var disposed = false
+
+    private let dwellPause: Duration
+    private let sendPause: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let send: @MainActor (Int64) async throws -> Void
+    private let onReadThrough: @MainActor (Int64) -> Void
+
+    public init(
+        active: Bool,
+        readThroughSeq: Int64?,
+        dwellPause: Duration,
+        sendPause: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        send: @escaping @MainActor (Int64) async throws -> Void,
+        onReadThrough: @escaping @MainActor (Int64) -> Void = { _ in }
+    ) {
+        self.active = active
+        readThrough = readThroughSeq ?? 0
+        ready = readThroughSeq != nil
+        confirmed = readThroughSeq ?? 0
+        attempted = readThroughSeq ?? 0
+        self.dwellPause = dwellPause
+        self.sendPause = sendPause
+        self.sleep = sleep
+        self.send = send
+        self.onReadThrough = onReadThrough
+    }
+
+    /// A row entered or left the screen. Rows are keyed by seq: a channel has exactly one message
+    /// at a position, tombstones included.
+    public func update(seq: Int64, onScreen: Bool) {
+        guard !disposed else { return }
+        if !onScreen {
+            if var row = rows[seq] {
+                row.dwell?.cancel()
+                row.dwell = nil
+                rows[seq] = row.read ? row : nil
+            }
+            return
+        }
+        guard seq > readThrough else { return }
+        if rows[seq] == nil { rows[seq] = Row() }
+        startDwell(seq)
+    }
+
+    /// A loaded message is the reader's own, whether or not its row is ever visible.
+    public func noteOwn(seq: Int64) {
+        guard !disposed, seq > readThrough else { return }
+        if let row = rows[seq] {
+            row.dwell?.cancel()
+            rows[seq] = nil
+        }
+        knownOwn.insert(seq)
+        // Without the stored pointer there is no contiguous start yet. Keep the authorship fact:
+        // when the pointer arrives it may use this row, but until then nothing moves on a guess.
+        if ready { advance() }
+    }
+
+    /// The app's foreground state. Time in the background does not count toward the pause.
+    public func setActive(_ next: Bool) {
+        guard !disposed, active != next else { return }
+        active = next
+        for seq in Array(rows.keys) {
+            if next { startDwell(seq) } else {
+                rows[seq]?.dwell?.cancel()
+                rows[seq]?.dwell = nil
+            }
+        }
+        if next { retryFailed() }
+    }
+
+    /// The stored read pointer moved forward (a mark reply, or `read:updated` from another
+    /// device). Never backwards: the tracker keeps the furthest contiguous position it knows.
+    public func setReadThrough(_ seq: Int64) {
+        guard !disposed else { return }
+        if !ready {
+            ready = true
+            readThrough = seq
+            confirmed = max(confirmed, seq)
+            attempted = max(attempted, seq)
+            seenForeign = seenForeign.filter { $0 > seq }
+            knownOwn = knownOwn.filter { $0 > seq }
+            for row in Array(rows.keys) { startDwell(row) }
+            advance()
+            return
+        }
+        guard seq > readThrough else { return }
+        readThrough = seq
+        confirmed = max(confirmed, seq)
+        attempted = max(attempted, seq)
+        if failedThrough.map({ $0 <= seq }) == true { failedThrough = nil }
+        seenForeign = seenForeign.filter { $0 > seq }
+        knownOwn = knownOwn.filter { $0 > seq }
+        for (rowSeq, row) in Array(rows) where rowSeq <= seq {
+            row.dwell?.cancel()
+            rows[rowSeq] = row.read ? row : nil
+        }
+        // Rows read ahead in this visit count as soon as the stored stretch reaches them; an
+        // explicit mark from another device is one way the stretch can move without a row here.
+        advance()
+    }
+
+    /// Sends a failed frontier again now. This is deliberately event-driven (returning to the app,
+    /// a reconnect, leaving the channel), never a timer loop.
+    public func retryFailed() {
+        guard !disposed, active else { return }
+        retryRequested = true
+        flush()
+    }
+
+    /// The pause of [seq] finished. Internal rather than private so a test can decide the exact
+    /// order of simultaneous pauses.
+    func completeDwell(_ seq: Int64) {
+        guard active, var row = rows[seq], !row.read else { return }
+        row.dwell?.cancel()
+        row.dwell = nil
+        row.read = true
+        rows[seq] = row
+        seenForeign.insert(seq)
+        advance()
+    }
+
+    /// Sends what was read and not sent yet now (leaving the channel) and stops the tracker.
+    public func dispose() {
+        guard !disposed else { return }
+        for seq in rows.keys {
+            rows[seq]?.dwell?.cancel()
+            rows[seq]?.dwell = nil
+        }
+        disposed = true
+        if readThrough > attempted {
+            let value = readThrough
+            attempted = value
+            Task { @MainActor [send] in try? await send(value) }
+        }
+    }
+
+    private func startDwell(_ seq: Int64) {
+        guard active, ready, !disposed, seq > readThrough, rows[seq]?.read == false,
+            rows[seq]?.dwell == nil
+        else { return }
+        let pause = dwellPause
+        let sleep = sleep
+        rows[seq]?.dwell = Task { [weak self] in
+            try? await sleep(pause)
+            guard let self, !Task.isCancelled else { return }
+            self.completeDwell(seq)
+        }
+    }
+
+    /// Moves the contiguous frontier over positions proven foreign-read or own.
+    private func advance() {
+        var moved = false
+        while true {
+            let next = readThrough + 1
+            let foreignRead = seenForeign.remove(next) != nil
+            let own = knownOwn.remove(next) != nil
+            guard foreignRead || own else { break }
+            readThrough = next
+            moved = true
+        }
+        if moved {
+            retryRequested = false
+            onReadThrough(readThrough)
+            flush()
+        }
+    }
+
+    private func flush() {
+        guard ready, active, !coolingDown, readThrough > attempted else { return }
+        if failedThrough == readThrough, !retryRequested { return }
+        retryRequested = false
+        let value = readThrough
+        attempted = value
+        coolingDown = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.send(value)
+                self.confirmed = max(self.confirmed, value)
+                if self.failedThrough == value { self.failedThrough = nil }
+            } catch {
+                if self.attempted == value {
+                    self.attempted = self.confirmed
+                    self.failedThrough = value
+                }
+            }
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.sleep(self.sendPause)
+            guard !Task.isCancelled else { return }
+            self.coolingDown = false
+            self.flush()
+        }
+    }
+}
