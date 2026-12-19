@@ -164,23 +164,30 @@ class EditProfileScreenTest {
     }
 
     @Test
-    fun aSaveOfAnEarlierSignInDoesNotCloseTheEditorOfTheSameAccount() {
-        val gate = CompletableDeferred<Unit>()
-        usersApi.answer = {
-            gate.await()
-            me(verified = true)
-        }
+    fun aSaveOfAnEarlierSignInNeitherBlocksNorClosesTheEditorOfTheSameAccount() {
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        usersApi.answer = { (if (usersApi.sent.size == 1) first else second).await(); me(verified = true) }
         show()
         compose.onNodeWithText("Ada").performTextReplacement("Grace")
         compose.onNodeWithText("Save").performScrollTo().performClick()
         compose.waitForIdle()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
 
         runTest { repository.beginSession(Tokens("b1", "s1")) }
-        gate.complete(Unit)
         compose.waitForIdle()
+        compose.onNodeWithText("Save").assertIsEnabled().performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("the new sign-in saves while the old request is out", 2, usersApi.sent.size)
 
+        first.complete(Unit)
+        compose.waitForIdle()
         assertFalse(closed)
-        compose.onNodeWithText("Save").assertIsEnabled()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+
+        second.complete(Unit)
+        compose.waitForIdle()
+        assertTrue(closed)
     }
 
     @Test

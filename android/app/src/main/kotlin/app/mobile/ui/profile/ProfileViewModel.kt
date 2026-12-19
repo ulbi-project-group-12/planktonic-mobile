@@ -12,8 +12,11 @@ import app.mobile.settings.ThemeStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** One profile save at a time; [result] keeps Success once so the editor can close itself. */
@@ -34,8 +37,15 @@ class ProfileViewModel @Inject constructor(
     val theme: StateFlow<Appearance> = themeStore.appearance
     val perAppLanguageSupported: Boolean get() = appLanguage.perAppSupported
 
-    private val saveState = MutableStateFlow(ProfileSaveState())
-    val save: StateFlow<ProfileSaveState> = saveState.asStateFlow()
+    /** The last save and the sign-in it was started in. */
+    private data class Save(val signIn: Int?, val state: ProfileSaveState)
+
+    private val lastSave = MutableStateFlow(Save(null, ProfileSaveState()))
+
+    /** Only a save of the current sign-in: an earlier one, also of the same account, neither blocks nor closes the editor. */
+    val save: StateFlow<ProfileSaveState> = combine(lastSave, repository.signIns) { last, signIn ->
+        if (last.signIn == signIn) last.state else ProfileSaveState()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ProfileSaveState())
 
     /** The app language an account without a saved one starts from (`en` or `ru`). */
     fun currentLanguage(): String = appLanguage.current()
@@ -44,17 +54,19 @@ class ProfileViewModel @Inject constructor(
 
     /** Null fields are not sent, so a save does not undo a change made meanwhile on the web. */
     fun saveProfile(name: String?, timeZone: String?, locale: String?) {
-        if (saveState.value.busy) return
-        saveState.value = ProfileSaveState(busy = true)
         val signIn = repository.signIn
+        if (busyIn(signIn)) return
+        lastSave.value = Save(signIn, ProfileSaveState(busy = true))
         viewModelScope.launch {
             val result = repository.updateProfile(name = name, timeZone = timeZone, locale = locale)
-            // Signed out and in again meanwhile: the result is not for the editor open now.
-            saveState.value = ProfileSaveState(result = result.takeIf { repository.signIn == signIn })
+            // A later sign-in may have started its own save: that one stays.
+            lastSave.update { if (it.signIn == signIn) Save(signIn, ProfileSaveState(result = result)) else it }
         }
     }
 
     fun clearSave() {
-        if (!saveState.value.busy) saveState.value = ProfileSaveState()
+        if (!busyIn(repository.signIn)) lastSave.value = Save(null, ProfileSaveState())
     }
+
+    private fun busyIn(signIn: Int?) = lastSave.value.let { it.signIn == signIn && it.state.busy }
 }

@@ -331,6 +331,9 @@ class AuthRepository @Inject constructor(
     /** The current sign-in, to tell an answer asked for in an earlier one, also of the same account. */
     val signIn: Int? get() = store.session.value?.signIn
 
+    /** [signIn] as it changes; a token refresh keeps it. */
+    val signIns: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
+
     /**
      * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
      * [locale] is omitted, never rewritten. Only a save of the language changes the app's language.
