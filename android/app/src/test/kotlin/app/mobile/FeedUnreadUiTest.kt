@@ -75,7 +75,10 @@ class FeedUnreadUiTest {
                         onRefresh = {},
                         onLoadNewer = {},
                         onJumpToLatest = { jumpLatestCalls++ },
-                        onClearNewBelow = { clearCountCalls++ },
+                        onClearNewBelow = {
+                            clearCountCalls++
+                            ui = ui.copy(newBelowCount = 0)
+                        },
                         onSend = { true },
                         onRetry = {},
                         onVisibleSeqs = { seen = it },
@@ -210,6 +213,26 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("1 new message").assertDoesNotExist()
+    }
+
+    @Test
+    fun reachingTheLiveEndWhenAWindowJoinsClearsItsCount() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                hasMoreAfter = true,
+                newBelowCount = 3,
+                windowActive = true,
+            ),
+        )
+        compose.onNodeWithText("3 new messages").assertIsDisplayed()
+
+        ui = ui.copy(hasMoreAfter = false, windowActive = false)
+        compose.waitForIdle()
+
+        assertEquals(1, clearCountCalls)
+        compose.onNodeWithText("3 new messages").assertDoesNotExist()
     }
 
     @Test

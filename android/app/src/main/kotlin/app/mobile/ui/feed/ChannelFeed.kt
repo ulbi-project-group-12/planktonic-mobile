@@ -250,6 +250,14 @@ private fun LazyListLayoutInfo.seenItems(): List<LazyListItemInfo> {
     }
 }
 
+private data class VisibleFeedState(
+    val seen: Set<Long>,
+    val endVisible: Boolean,
+    val navigationLoading: Boolean,
+    val hasMoreAfter: Boolean,
+    val newBelowCount: Int,
+)
+
 @Composable
 private fun MessageList(
     items: List<FeedItem>,
@@ -345,15 +353,21 @@ private fun MessageList(
             val seen = listState.layoutInfo.seenItems().mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
-            Triple(seen, endVisible, currentState.value.navigationLoading)
-        }.collect { (seen, endVisible, loading) ->
-            atBottom = endVisible
-            if (endVisible && !currentState.value.hasMoreAfter) {
+            VisibleFeedState(
+                seen,
+                endVisible,
+                currentState.value.navigationLoading,
+                currentState.value.hasMoreAfter,
+                currentState.value.newBelowCount,
+            )
+        }.collect { visible ->
+            atBottom = visible.endVisible
+            if (visible.endVisible && !visible.hasMoreAfter) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
                 unseenBelow = 0
-                if (currentState.value.newBelowCount > 0) onClearNewBelow()
+                if (visible.newBelowCount > 0) onClearNewBelow()
             }
-            onVisibleSeqs(if (loading) emptySet() else seen)
+            onVisibleSeqs(if (visible.navigationLoading) emptySet() else visible.seen)
         }
     }
 
