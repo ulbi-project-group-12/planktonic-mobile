@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -164,12 +165,12 @@ fun ChannelFeed(
     state: FeedUi,
     onLoadOlder: () -> Unit,
     onRefresh: () -> Unit,
-    onLoadNewer: () -> Unit = {},
-    onJumpToLatest: () -> Unit = {},
-    onClearNewBelow: () -> Unit = {},
     onSend: (String) -> Boolean,
     onRetry: (FeedItem) -> Unit,
     modifier: Modifier = Modifier,
+    onLoadNewer: () -> Unit = {},
+    onJumpToLatest: () -> Unit = {},
+    onClearNewBelow: () -> Unit = {},
     onVisibleSeqs: (Set<Long>) -> Unit = {},
     actions: MessageActions = MessageActions(),
 ) {
@@ -281,11 +282,11 @@ private fun MessageList(
         newestFirst.mapNotNull { item -> item.seq?.let { seq -> item.key to seq } }.toMap(),
     )
     var atBottom by remember { mutableStateOf(true) }
-    var unseenBelow by remember { mutableStateOf(0) }
+    var unseenBelow by remember { mutableIntStateOf(0) }
     var newestSeenSeq by remember { mutableStateOf<Long?>(null) }
-    var handledJumpToken by remember { mutableStateOf(0) }
-    var handledHistoryToken by remember { mutableStateOf(0) }
-    var handledOwnSendToken by remember { mutableStateOf(0) }
+    var handledJumpToken by remember { mutableIntStateOf(0) }
+    var handledHistoryToken by remember { mutableIntStateOf(0) }
+    var handledOwnSendToken by remember { mutableIntStateOf(0) }
     val newerRows = if (state.hasMoreAfter || state.loadingNewer) 1 else 0
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
