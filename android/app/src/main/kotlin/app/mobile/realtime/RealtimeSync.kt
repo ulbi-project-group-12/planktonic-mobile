@@ -11,16 +11,19 @@ import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,12 +42,13 @@ class RealtimeSync @Inject constructor(
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
 
     /**
-     * Events that wait for the profile (is it the user's own?). Every position is kept in arrival
-     * order: counts are no seq distances, and events that arrived before the first list answer must
-     * still floor that answer. Once authorship is known the ledger accepts positions even before
-     * the channel's row exists.
+     * Events that wait for the profile (is it the user's own?), in arrival order: counts are no seq
+     * distances, so every position matters. Once authorship is known the ledger accepts positions
+     * even before the channel's row exists. Past [PENDING_LIMIT] the oldest go, and the list is read
+     * again once the profile is there: its counts have them.
      */
     private val pendingMessages = linkedSetOf<PendingMessage>()
+    private var pendingDropped = false
 
     private data class WaitingRead(val seq: Long, val unreadCount: Int?, val mentionCount: Int?)
 
@@ -55,6 +59,9 @@ class RealtimeSync @Inject constructor(
     /** Asks for the current list once more; requests made while one is being read become one. */
     private val listReloads = Channel<Unit>(Channel.CONFLATED)
 
+    /** Doubtful counts, see [settleCounts]. */
+    private val settlements = Channel<Unit>(Channel.CONFLATED)
+
     @Volatile
     private var currentUserId: String? = null
 
@@ -64,9 +71,8 @@ class RealtimeSync @Inject constructor(
         scope.launch {
             for (request in listReloads) refreshCurrentList()
         }
-        scope.launch {
-            conversations.countSettlementRequests.collect { listReloads.trySend(Unit) }
-        }
+        scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
+        scope.launch { settleCounts() }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
             workspaces.current.collectLatest { workspace ->
@@ -108,12 +114,15 @@ class RealtimeSync @Inject constructor(
                 messages.receiveLive(LiveMessageKind.NEW, message)
             }
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
-                data["message"]?.let {
-                    val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
-                    messages.receiveLive(kind, decodeMessage(it))
-                }
                 // An edit can remove a mention and a deletion always does: the list has the count.
                 listReloads.trySend(Unit)
+                data["message"]?.let {
+                    val message = decodeMessage(it)
+                    val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
+                    val seq = message.seq.toLongOrNull()
+                    if (kind == LiveMessageKind.DELETED && seq != null) conversations.applyDeleted(message.channelId.toString(), seq)
+                    messages.receiveLive(kind, message)
+                }
             }
             READ_UPDATED -> {
                 val channelId = text(data, "channelId") ?: return
@@ -146,6 +155,26 @@ class RealtimeSync @Inject constructor(
 
     private suspend fun currentSlug(): String? = workspaces.current.first()?.slug
 
+    /**
+     * One list reload for a doubtful count, after a pause that collects what else comes. The pause
+     * starts at once and never restarts, so steady traffic cannot postpone the reload; it doubles
+     * while doubts keep coming, so a busy channel is no request loop.
+     */
+    private suspend fun settleCounts() {
+        var pause = FIRST_SETTLE_PAUSE_MS
+        var asked = false
+        while (true) {
+            if (!asked) settlements.receive()
+            delay(pause)
+            settlements.tryReceive()
+            // Any other reload may have settled it meanwhile.
+            val slug = currentSlug()
+            if (slug != null && conversations.needsSettling(slug)) listReloads.trySend(Unit)
+            asked = withTimeoutOrNull(SETTLE_BACKOFF_WINDOW_MS) { settlements.receive() } != null
+            pause = if (asked) minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS) else FIRST_SETTLE_PAUSE_MS
+        }
+    }
+
     private suspend fun refreshCurrentList() {
         val slug = currentSlug() ?: return
         try {
@@ -153,7 +182,10 @@ class RealtimeSync @Inject constructor(
             flushPendingMessages()
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: IOException) {
+            // Offline: the next connect reads the list.
         } catch (_: Exception) {
+            if (conversations.needsSettling(slug)) settlements.trySend(Unit)
         }
     }
 
@@ -169,7 +201,7 @@ class RealtimeSync @Inject constructor(
                 conversations.applyMessage(channelId, seq, own)
                 return
             }
-            pendingMessages += PendingMessage(channelId, seq, authorId)
+            wait(PendingMessage(channelId, seq, authorId))
         }
     }
 
@@ -180,7 +212,16 @@ class RealtimeSync @Inject constructor(
                 conversations.applyMention(channelId, seq)
                 return
             }
-            pendingMessages += PendingMessage(channelId, seq, authorId, mention = true)
+            wait(PendingMessage(channelId, seq, authorId, mention = true))
+        }
+    }
+
+    /** Under [pendingLock]. */
+    private fun wait(message: PendingMessage) {
+        pendingMessages += message
+        if (pendingMessages.size > PENDING_LIMIT) {
+            pendingMessages.remove(pendingMessages.first())
+            pendingDropped = true
         }
     }
 
@@ -208,17 +249,20 @@ class RealtimeSync @Inject constructor(
     }
 
     private suspend fun flushPendingLocked(userId: String) {
+        if (pendingDropped) {
+            pendingDropped = false
+            listReloads.trySend(Unit)
+        }
         if (pendingMessages.isEmpty() && pendingReads.isEmpty()) return
         val counted = conversations.countedChannels()
-        val ready = pendingMessages.toList()
-        for (waiting in ready) {
+        for (waiting in pendingMessages) {
             if (waiting.mention) {
                 conversations.applyMention(waiting.channelId, waiting.seq)
             } else {
                 conversations.applyMessage(waiting.channelId, waiting.seq, own = userId.equals(waiting.authorId, ignoreCase = true))
             }
         }
-        pendingMessages.removeAll(ready.toSet())
+        pendingMessages.clear()
         val reads = pendingReads.filterKeys { it in counted }
         for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
         pendingReads.keys.removeAll(reads.keys)
@@ -228,6 +272,7 @@ class RealtimeSync @Inject constructor(
         currentUserId = null
         pendingLock.withLock {
             pendingMessages.clear()
+            pendingDropped = false
             pendingReads.clear()
         }
     }
@@ -243,6 +288,13 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         private const val PENDING_LIMIT = 500
+
+        internal const val FIRST_SETTLE_PAUSE_MS = 2_000L
+        internal const val LONGEST_SETTLE_PAUSE_MS = 60_000L
+
+        /** Doubts again within this time after a settling reload double the pause before the next one. */
+        private const val SETTLE_BACKOFF_WINDOW_MS = 120_000L
+
         private fun text(data: JsonObject, key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
 
         private fun number(data: JsonObject, key: String): Int? = text(data, key)?.toIntOrNull()

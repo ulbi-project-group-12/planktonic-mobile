@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
@@ -33,6 +34,7 @@ import java.time.OffsetDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeSyncTest {
+    private var now = { 0L }
     private val messageDao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
@@ -43,10 +45,11 @@ class RealtimeSyncTest {
     private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock(), Clock { now() })
     private val channel = CHANNEL.toString()
 
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
+        now = { testScheduler.currentTime }
         val job = SupervisorJob()
         val sync = RealtimeSync(
             messages, conversations, workspaces,
@@ -280,6 +283,149 @@ class RealtimeSyncTest {
         }
 
         assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    private fun mention(seq: Long) = buildJsonObject { put("channelId", channel); put("seq", "$seq"); put("authorId", idOf("user:Ada").toString()) }
+
+    private fun readElsewhere(seq: Long, unread: Int?) = buildJsonObject {
+        put("channelId", channel)
+        put("lastReadSeq", "$seq")
+        if (unread != null) put("unreadCount", unread)
+    }
+
+    /** Counts the list reads from here on; each gives [lastReadSeq] and [unreadCount]. */
+    private suspend fun countingLists(lastReadSeq: String, unreadCount: Int, mentionCount: Int = 0): () -> Int {
+        listed(lastReadSeq, unreadCount, mentionCount)
+        val answer = channelsApi.channels
+        var reads = 0
+        channelsApi.channels = { key -> reads++; answer(key) }
+        return { reads }
+    }
+
+    @Test
+    fun aDoubtfulCountIsSettledByOneListReadAfterAPause() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+        runCurrent()
+
+        // Position 15 may be one of the three the list has just counted.
+        sync.onEvent("message:new", json(serverMessage(15)))
+        assertEquals(ChannelUnread(9, 4, 0), conversations.observeUnread(channel).first())
+        runCurrent()
+        assertEquals(0, reads())
+
+        advanceTimeBy(RealtimeSync.FIRST_SETTLE_PAUSE_MS + 1)
+        assertEquals(1, reads())
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(600_000)
+        assertEquals(1, reads())
+    }
+
+    @Test
+    fun aDoubtFoundWhileAListIsMergedIsSettledToo() = runSyncTest { sync ->
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 3)) }
+
+        // The answer may have 15 among its three, or not.
+        withChannelListInFlight { sync.onEvent("message:new", json(serverMessage(15))) }
+        assertEquals(ChannelUnread(9, 4, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(RealtimeSync.FIRST_SETTLE_PAUSE_MS + 1)
+
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aReadWithoutCountsIsSettledToo() = runSyncTest { sync ->
+        listed(unreadCount = 5)
+        runCurrent()
+        val answer = channelsApi.channels
+        channelsApi.channels = { key -> answer(key).map { it.copy(lastReadSeq = "12", unreadCount = 0) } }
+
+        sync.onEvent("read:updated", readElsewhere(12, unread = null))
+        assertEquals(ChannelUnread(12, 5, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(RealtimeSync.FIRST_SETTLE_PAUSE_MS + 1)
+
+        assertEquals(ChannelUnread(12, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aBusyChannelNeitherStormsTheServerNorPostponesTheSettling() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+        runCurrent()
+
+        // Ten minutes of a message each second, every one above a hole the list may have counted.
+        for (i in 0L until 600) {
+            sync.onEvent("message:new", json(serverMessage(15 + 2 * i)))
+            advanceTimeBy(1_000)
+            if (i == 3L) assertEquals(1, reads())
+        }
+
+        assertTrue("reads ${reads()}", reads() in 5..20)
+    }
+
+    @Test
+    fun aFailedSettlingIsTriedAgain() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+        runCurrent()
+        val answer = channelsApi.channels
+        var failures = 1
+        channelsApi.channels = { key -> answer(key).also { if (failures-- > 0) throw httpError(503) } }
+
+        sync.onEvent("message:new", json(serverMessage(15)))
+        advanceTimeBy(60_000)
+
+        assertEquals(2, reads())
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMentionAfterTheDeleteOfItsMessageStaysOut() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        val answer = channelsApi.channels
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 1) } }
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:deleted", json(serverMessage(10)))
+        sync.onEvent("mention:new", mention(10))
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(60_000)
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun theAnswerOfAnOlderListRequestDoesNotReplaceANewerOne() = runSyncTest {
+        listed(unreadCount = 1)
+        val old = channelsApi.channels
+        val release = CompletableDeferred<Unit>()
+        channelsApi.channels = { key -> release.await(); old(key) }
+        val late = async { conversations.refresh("team") }
+        runCurrent()
+
+        channelsApi.channels = { old(it) + channel("new") }
+        conversations.refresh("team")
+        release.complete(Unit)
+        late.await()
+
+        assertEquals(listOf("general", "new"), conversations.observe("team").first().map { it.name })
+    }
+
+    @Test
+    fun eventsWaitingForTheProfileAreBoundedAndTheListMakesUpForTheRest() = runSyncTest { sync ->
+        val me = users.user.value
+        users.user.value = null
+        val reads = countingLists(lastReadSeq = "0", unreadCount = 0)
+        runCurrent()
+        (1L..700L).forEach { sync.onEvent("message:new", json(serverMessage(it))) }
+        val answer = channelsApi.channels
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 700) } }
+
+        users.user.value = me
+        runCurrent()
+
+        assertEquals(1, reads())
+        assertEquals(ChannelUnread(0, 700, 0), conversations.observeUnread(channel).first())
     }
 
     @Test

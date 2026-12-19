@@ -7,12 +7,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -20,8 +24,10 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -40,6 +46,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
+import app.mobile.ui.feed.MarkAllOutcome
 import app.mobile.ui.feed.UnreadAboveUi
 import app.mobile.ui.feed.scrollAfterFinger
 import app.mobile.ui.feed.unreadDividerKey
@@ -77,6 +84,9 @@ class FeedUnreadUiTest {
     private var firstUnreadCalls = 0
     private var markAllCalls = 0
     private var acceptNewer = true
+    private var covered = false
+    private var windowFocused by mutableStateOf(true)
+    private var feedShown by mutableStateOf(true)
 
     private fun message(seq: Long, body: String = "msg $seq", own: Boolean = false) = FeedItem(
         authorId = if (own) "me" else "ada",
@@ -111,7 +121,14 @@ class FeedUnreadUiTest {
         acceptNewer = acceptNewerRequests
         val content: @Composable () -> Unit = {
             AppTheme {
-                Box(Modifier.size(width, height)) {
+                // Robolectric leaves the focus with the window under a dialog: the test says who has it.
+                val window = LocalWindowInfo.current
+                val info = remember(window) {
+                    object : WindowInfo by window {
+                        override val isWindowFocused get() = windowFocused
+                    }
+                }
+                if (feedShown) CompositionLocalProvider(LocalWindowInfo provides info) { Box(Modifier.size(width, height)) {
                     ChannelFeed(
                         ui.copy(items = items),
                         onLoadOlder = { loadOlderCalls++ },
@@ -128,14 +145,15 @@ class FeedUnreadUiTest {
                         onVisibleSeqs = { seen = it },
                         onJumpToFirstUnread = {
                             firstUnreadCalls++
-                            ui = ui.copy(jumpSeq = 1, jumpToken = ui.jumpToken + 1)
+                            ui = ui.copy(jumpSeq = 1, jumpToken = ui.jumpToken + 1, firstUnreadToken = ui.jumpToken + 1)
                         },
                         onMarkAllRead = {
                             markAllCalls++
-                            ui = ui.copy(unreadAbove = null)
+                            ui = ui.copy(unreadAbove = null, markAllOutcome = MarkAllOutcome(markAllCalls, ok = true))
                         },
+                        onFeedCovered = { covered = it },
                     )
-                }
+                } }
             }
         }
         if (restoration == null) compose.setContent(content) else restoration.setContent(content)
@@ -331,8 +349,77 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         val withBar = seen
 
-        assertTrue("without $withoutBar with $withBar", withBar.size < withoutBar.size)
-        assertTrue(withoutBar.containsAll(withBar))
+        // Only the oldest rows, at the visual top, lie under it: the newest one stays readable.
+        assertTrue("without $withoutBar with $withBar", withBar.min() > withoutBar.min())
+        assertEquals(withoutBar.filter { it >= withBar.min() }.toSet(), withBar)
+    }
+
+    @Test
+    fun anotherJumpIsNotAnnouncedAsTheFirstUnreadOne() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+
+        // The action was pressed, but a later jump is the one that landed.
+        ui = ui.copy(jumpSeq = 20, jumpToken = 2, firstUnreadToken = 1)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("msg 20").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Jumped to the first unread message").assertDoesNotExist()
+    }
+
+    @Test
+    fun theFocusOfTheActionIsNotTakenAgainWhenItsRowComesBack() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+        compose.onNodeWithText("Go to first unread").performClick()
+        compose.waitForIdle()
+        compose.onNode(isFocused()).fetchSemanticsNode()
+
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("msg 1").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun aJumpWaitsForItsOwnRowsInsteadOfSettlingForALaterOne() {
+        val newest = (150L..200L).map(::message)
+        show(newest, FeedUi(newest, hasMoreBefore = true))
+
+        // The token is there before the window's rows are.
+        ui = ui.copy(jumpSeq = 41, jumpToken = 1)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText("msg 150").fetchSemanticsNodes().isEmpty())
+
+        items = (20L..70L).map(::message)
+        compose.waitForIdle()
+        compose.onNodeWithText("msg 41").assertIsDisplayed()
+    }
+
+    @Test
+    fun aDialogOfAnyScreenCoversTheFeedAndEveryCoverIsReleased() {
+        val rows = listOf(message(1, own = true))
+        show(rows, FeedUi(rows))
+        assertFalse(covered)
+        windowFocused = false
+        compose.waitForIdle()
+        assertTrue(covered)
+        windowFocused = true
+        compose.waitForIdle()
+        assertFalse(covered)
+
+        compose.onNodeWithText("msg 1").performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitForIdle()
+        assertTrue(covered)
+        // The channel closes under its own dialog.
+        feedShown = false
+        compose.waitForIdle()
+        assertFalse(covered)
     }
 
     @Test

@@ -3,9 +3,7 @@ package app.mobile
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.ChannelReadPosition
-import app.mobile.chats.firstUnreadInLoaded
 import app.mobile.chats.firstUnreadPosition
-import app.mobile.chats.firstUnreadTarget
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import org.junit.Assert.assertEquals
@@ -22,34 +20,14 @@ class UnreadPositionsTest {
         range.map { row(it, if (it in own) me else "ada") }
 
     @Test
-    fun theFirstUnreadIsTheFirstForeignPositionNotPointerPlusOne() {
-        val rows = rows(1L..5L, own = setOf(2, 3))
-
-        assertEquals(4L, firstUnreadInLoaded(rows, lastReadSeq = 1, currentUserId = me))
-    }
-
-    @Test
-    fun aHolePreventsProofOfTheFirstUnread() {
-        val rows = listOf(row(1), row(2), row(4), row(5))
-
-        assertNull(firstUnreadInLoaded(rows, lastReadSeq = 2, currentUserId = me))
-    }
-
-    @Test
-    fun theOpeningWindowChoiceNeverUsesTheCountAsADistance() {
-        val unread = ChannelReadPosition(100, 4, 0)
-
-        assertEquals(101L, firstUnreadTarget(unread, rows(150L..160L), me))
-        assertNull(firstUnreadTarget(unread, rows(99L..110L, own = setOf(101, 102)), me))
-        assertNull(firstUnreadTarget(ChannelReadPosition(100, 0, 0), rows(101L..110L), me))
-    }
-
-    @Test
-    fun theFirstUnreadActionFallsBackToTheEarliestPossiblePosition() {
+    fun theFirstUnreadIsTheFirstPositionNotProvenToBeOwn() {
         val unread = ChannelReadPosition(200, 10, 0)
 
         assertEquals(210L, firstUnreadPosition(unread, rows(199L..220L, own = (201L..209L).toSet()), me))
+        // Loaded rows that start later do not stand in for it, and neither does one above a hole.
         assertEquals(201L, firstUnreadPosition(unread, rows(210L..220L), me))
+        assertEquals(203L, firstUnreadPosition(unread, listOf(row(201, me), row(202, me), row(204)), me))
+        assertNull(firstUnreadPosition(ChannelReadPosition(200, 0, 0), rows(201L..210L), me))
     }
 
     @Test
@@ -96,11 +74,12 @@ class UnreadPositionsTest {
     }
 
     @Test
-    fun halfARowOrHalfTheViewportCountsButTheCoveredStripDoesNot() {
-        assertTrue(qualifiesForReading(rowTop = 0, rowBottom = 100, viewportTop = 0, viewportBottom = 200))
-        assertTrue(qualifiesForReading(rowTop = -50, rowBottom = 50, viewportTop = 0, viewportBottom = 200))
-        assertTrue(qualifiesForReading(rowTop = 0, rowBottom = 500, viewportTop = 0, viewportBottom = 100))
-        assertFalse(qualifiesForReading(rowTop = 0, rowBottom = 100, viewportTop = 0, viewportBottom = 200, coveredTop = 51))
-        assertFalse(qualifiesForReading(rowTop = 0, rowBottom = 0, viewportTop = 0, viewportBottom = 200))
+    fun halfARowOrHalfTheViewportCountsButTheStripUnderTheBarDoesNot() {
+        assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 100, viewportStart = 0, viewportEnd = 200))
+        assertTrue(qualifiesForReading(rowStart = -50, rowEnd = 50, viewportStart = 0, viewportEnd = 200))
+        assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 500, viewportStart = 0, viewportEnd = 100))
+        assertFalse(qualifiesForReading(rowStart = 100, rowEnd = 200, viewportStart = 0, viewportEnd = 200, coveredEnd = 51))
+        assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 100, viewportStart = 0, viewportEnd = 200, coveredEnd = 51))
+        assertFalse(qualifiesForReading(rowStart = 0, rowEnd = 0, viewportStart = 0, viewportEnd = 200))
     }
 }

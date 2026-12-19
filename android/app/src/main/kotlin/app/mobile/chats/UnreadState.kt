@@ -13,7 +13,13 @@ data class ChannelReadPosition(
 
 enum class OwnMessageEffect { MOVED, BLOCKED, UNCERTAIN, ABSENT }
 
-enum class UnreadChange { NONE, EXACT, UNCERTAIN }
+enum class UnreadChange {
+    NONE,
+    EXACT,
+
+    /** The count may be too high; only a fresh list answer can tell. */
+    UNCERTAIN,
+}
 
 /**
  * One channel's unread counters: the server's last answer plus the live events since.
@@ -40,17 +46,28 @@ class UnreadLedger private constructor(
     var state: ChannelReadPosition? = initialState
         private set
 
-    /** The last pointer the server named. The local one may be ahead of it, over own positions only. */
-    var serverPointer: Long = initialState?.lastReadSeq ?: 0
-        private set
+    /**
+     * The last pointer the server named in this process. The local one may be ahead of it, over own
+     * positions only. A stored state is this device's own count, which may be too high: it never
+     * makes a server answer look old.
+     */
+    private var serverPointer = 0L
 
     /** The count it named there. At one pointer it only grows, so a smaller one is an older snapshot. */
-    var serverUnread: Int = initialState?.unreadCount ?: 0
-        private set
+    private var serverUnread = 0
+
+    /** The last answer of this process named mentions; until one does, a mention is never taken as counted. */
+    private var mentionsCounted = false
 
     private val foreign = mutableMapOf<Long, Arrival>()
     private val own = mutableSetOf<Long>()
     private val mentions = mutableSetOf<Long>()
+
+    /** Deleted messages: their positions stay unread, their mentions are gone for good. */
+    private val deleted = mutableSetOf<Long>()
+
+    /** The newest message from somebody else that came live and is above the pointer. */
+    val newestForeign: Long? get() = foreign.keys.maxOrNull()
 
     /** Every position from the pointer to the newest known one is known. */
     private val positionsAreComplete: Boolean
@@ -72,25 +89,40 @@ class UnreadLedger private constructor(
         return (newest - pointer).toInt() - own.count { it > pointer }
     }
 
-    /** `message:new` from somebody else, or the message behind `mention:new`. */
+    /** `message:new` from somebody else, or the message behind `mention:new`. At most one per position. */
     fun message(seq: Long, mentionsReader: Boolean = false, at: Long): UnreadChange {
-        val first = foreign[seq] == null
-        if (first) foreign[seq] = Arrival(at)
-        val firstMention = mentionsReader && mentions.add(seq)
         val current = state
-        if ((!first && !firstMention) || current == null || seq <= current.lastReadSeq) return UnreadChange.NONE
+        if (current != null && seq <= current.lastReadSeq) return UnreadChange.NONE
+        val known = foreign[seq]
+        val arrival = known ?: Arrival(at).also { foreign[seq] = it }
+        val firstMention = mentionsReader && seq !in deleted && mentions.add(seq)
+        if (current == null || (known != null && !firstMention)) return UnreadChange.NONE
 
-        var unread = current.unreadCount
-        if (first && unread < ceiling(current.lastReadSeq)) unread++
-        val addedMention = firstMention && foreign[seq]?.counted != true
+        val added = known == null && current.unreadCount < ceiling(current.lastReadSeq)
+        // A server's count with no room for a new position has it already. A count raised here proves nothing.
+        val serversOwn = mentionsCounted && foreign.values.all { it.counted || it === arrival }
+        if (known == null && !added && serversOwn) arrival.counted = true
+        // So is its mention, unless an edit added that since: only a fresh answer can tell.
+        val mentionAdded = firstMention && !arrival.counted
+        val unread = current.unreadCount + if (added) 1 else 0
         val next = ChannelReadPosition(
             lastReadSeq = current.lastReadSeq,
             unreadCount = unread,
-            mentionCount = minOf(current.mentionCount + if (addedMention) 1 else 0, unread),
+            mentionCount = minOf(current.mentionCount + if (mentionAdded) 1 else 0, unread),
         )
-        if (next == current) return UnreadChange.NONE
         state = next
-        return if (unread > current.unreadCount && !positionsAreComplete) UnreadChange.UNCERTAIN else UnreadChange.EXACT
+        return when {
+            firstMention && !added && (arrival.counted || known == null) -> UnreadChange.UNCERTAIN
+            next == current -> UnreadChange.NONE
+            added && !positionsAreComplete -> UnreadChange.UNCERTAIN
+            else -> UnreadChange.EXACT
+        }
+    }
+
+    /** A message was deleted: a mention event still on its way must not count it again. */
+    fun messageDeleted(seq: Long) {
+        mentions -= seq
+        if (seq > (state?.lastReadSeq ?: 0)) deleted += seq
     }
 
     /** The reader's own message: it moves the pointer only when consecutive own positions prove it. */
@@ -116,26 +148,48 @@ class UnreadLedger private constructor(
      */
     fun read(pointer: Long, unreadCount: Int?, mentionCount: Int?): UnreadChange {
         val current = state
-        if (current == null || pointer <= current.lastReadSeq) return UnreadChange.NONE
+        if (current == null || pointer < current.lastReadSeq) return UnreadChange.NONE
+        if (pointer == current.lastReadSeq) {
+            // The same read told twice. Live messages since explain a higher local count; more than
+            // that is a count that was too high, and it must not outlive a channel read to its end.
+            val since = foreign.values.count { !it.counted }
+            val explained = unreadCount == null || current.unreadCount <= unreadCount + since
+            return if (explained) UnreadChange.NONE else UnreadChange.UNCERTAIN
+        }
+        // Without a mention count the old one stands, less what is known to be read, and never below
+        // the mentions known above the new pointer.
+        val (readMentions, leftMentions) = mentions.partition { it <= pointer }
+        val keptMentions = maxOf(leftMentions.size, current.mentionCount - readMentions.size)
+        // That is a guess either way: a mention may have been deleted, or added by an edit, unheard.
+        val mentionsGuessed = mentionCount == null && current.mentionCount > 0
         if (unreadCount == null) {
             // An older api sends no count: subtract what is known to be read, never a distance.
             serverPointer = pointer
             serverUnread = 0
-            val read = foreign.keys.count { it > current.lastReadSeq && it <= pointer }
-            val readMentions = mentions.count { it > current.lastReadSeq && it <= pointer }
+            mentionsCounted = false
+            val read = foreign.keys.count { it <= pointer }
+            val known = read + own.count { it <= pointer }
+            // A position nobody told about may have been unread: the count stays high until a list settles it.
+            val complete = known.toLong() >= pointer - current.lastReadSeq
             val unread = maxOf(0, current.unreadCount - read)
             state = ChannelReadPosition(
                 lastReadSeq = pointer,
                 unreadCount = unread,
-                mentionCount = minOf(mentionCount ?: maxOf(0, current.mentionCount - readMentions), unread),
+                mentionCount = minOf(mentionCount ?: keptMentions, unread),
             )
             prune(pointer)
-            return UnreadChange.EXACT
+            return if (unread == 0 || (complete && !mentionsGuessed)) UnreadChange.EXACT else UnreadChange.UNCERTAIN
         }
-        return answer(
-            ChannelReadPosition(pointer, unreadCount, mentionCount ?: current.mentionCount),
-            requestedAt = null,
-        )
+        if (mentionCount != null) {
+            return answer(ChannelReadPosition(pointer, unreadCount, mentionCount), requestedAt = null)
+        }
+        val change = answer(ChannelReadPosition(pointer, unreadCount, minOf(keptMentions, unreadCount)), requestedAt = null)
+        // The server said nothing about mentions: one whose event is still to come is not counted.
+        foreign.values.forEach { it.counted = false }
+        mentionsCounted = false
+        val counted = state ?: return change
+        state = counted.copy(mentionCount = minOf(keptMentions, counted.unreadCount))
+        return if (mentionsGuessed && counted.unreadCount > 0) UnreadChange.UNCERTAIN else change
     }
 
     /** A list answer whose request started at [requestedAt] on the repository's event clock. */
@@ -166,6 +220,7 @@ class UnreadLedger private constructor(
     private fun answer(server: ChannelReadPosition, requestedAt: Long?): UnreadChange {
         serverPointer = server.lastReadSeq
         serverUnread = server.unreadCount
+        mentionsCounted = true
         prune(server.lastReadSeq)
         val late = foreign.filter { requestedAt == null || it.value.at > requestedAt }.keys
         val possible = minOf(server.unreadCount + late.size, ceiling(server.lastReadSeq))
@@ -190,9 +245,11 @@ class UnreadLedger private constructor(
         foreign.keys.removeAll { it <= seq }
         own.removeAll { it <= seq }
         mentions.removeAll { it <= seq }
+        deleted.removeAll { it <= seq }
     }
 
     companion object {
+        /** How long after an answer an event it already counted may still arrive. */
         const val RACE_WINDOW_MS = 10_000L
 
         fun empty(): UnreadLedger = UnreadLedger(null)

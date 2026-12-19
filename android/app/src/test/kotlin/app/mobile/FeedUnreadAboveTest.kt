@@ -10,11 +10,13 @@ import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -52,15 +54,16 @@ class FeedUnreadAboveTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private suspend fun opened(lastReadSeq: String = "40", unreadCount: Int = 160): FeedViewModel {
+    private suspend fun opened(lastReadSeq: String = "40", unreadCount: Int = 160, server: () -> Unit = {}): FeedViewModel {
         api.seed(200)
+        server()
         workspaces.refresh()
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = {
             listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount))
         }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
+        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(Dispatchers.Main))
             .also { it.open(channel) }
     }
 
@@ -93,6 +96,20 @@ class FeedUnreadAboveTest {
     }
 
     @Test
+    fun theEndOfAWindowIsNotTakenForTheLiveEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        // Room's run reaches the live end from here on; the window of the next jump does not.
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+
+        assertEquals(160, viewModel.unreadAbove.value?.count)
+    }
+
+    @Test
     fun goToFirstUnreadUsesTheLoadedRowInsteadOfANetworkJump() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()
@@ -108,6 +125,180 @@ class FeedUnreadAboveTest {
 
         assertEquals(41L, viewModel.jumpSeq.value)
         assertFalse(viewModel.syncFailed.value)
+        // The window that has the row stays on screen: Room's rows start far below it.
+        assertTrue(viewModel.items.value.orEmpty().any { it.seq == 41L })
+        assertEquals(viewModel.jumpToken.value, viewModel.firstUnreadToken.value)
+    }
+
+    private fun ownOnServer(seqs: LongRange) {
+        for (seq in seqs) api.server[seq.toInt() - 1] = serverMessage(seq, author = ME)
+    }
+
+    @Test
+    fun goToFirstUnreadPassesOwnMessagesEvenMoreThanAPageOfThem() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(unreadCount = 60)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        ownOnServer(41L..140L)
+        viewModel.jumpTo(180)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs((180L..185L).toSet())
+        runCurrent()
+
+        viewModel.jumpToFirstUnread()
+        advanceUntilIdle()
+
+        assertEquals(141L, viewModel.jumpSeq.value)
+        assertEquals(viewModel.jumpToken.value, viewModel.firstUnreadToken.value)
+        assertTrue(viewModel.items.value.orEmpty().any { it.seq == 141L && !it.own })
+    }
+
+    @Test
+    fun aCountWithNoForeignMessageBehindItOpensTheEndAndIsAskedAbout() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var settlements = 0
+        backgroundScope.launch { conversations.countSettlementRequests.collect { settlements++ } }
+        val viewModel = opened(lastReadSeq = "189", unreadCount = 2) { ownOnServer(190L..200L) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertNull(viewModel.firstUnreadSeq.value)
+        assertNull(viewModel.jumpSeq.value)
+        assertFalse(viewModel.navigationLoading.value)
+        assertEquals(1, settlements)
+    }
+
+    @Test
+    fun aJumpThatTookOverIsNotTheFirstUnreadOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(120)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs((120L..125L).toSet())
+        runCurrent()
+
+        viewModel.jumpToFirstUnread()
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+
+        assertEquals(150L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.firstUnreadToken.value != viewModel.jumpToken.value)
+    }
+
+    @Test
+    fun aNewVisitToTheSameRowsReadsOnPastOwnMessages() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "197", unreadCount = 2) { ownOnServer(199L..199L) }
+        viewModel.setReadingActive(true)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        // The same view model opens the channel again; Room has nothing new to say.
+        viewModel.open(channel)
+        advanceUntilIdle()
+        // The own 199 is never half on screen itself.
+        viewModel.noteVisibleSeqs(setOf(198L, 200L))
+        advanceTimeBy(1_100)
+        advanceUntilIdle()
+
+        assertEquals("200", readStateApi.marks.last().second)
+    }
+
+    @Test
+    fun theLastMarkOfAVisitIsSentThoughAnotherChannelOpened() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "197", unreadCount = 3)
+        viewModel.setReadingActive(true)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(198L))
+        advanceTimeBy(300)
+        viewModel.noteVisibleSeqs(setOf(198L, 199L))
+        advanceTimeBy(1_001)
+        // 199 is read, and its mark waits for the pause after the one before it.
+        assertEquals(listOf(CHANNEL to "198"), readStateApi.marks)
+        viewModel.open(idOf("elsewhere").toString())
+        advanceUntilIdle()
+
+        assertEquals(CHANNEL to "199", readStateApi.marks.last())
+    }
+
+    @Test
+    fun theNextUserStartsFromTheirOwnPointer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "197", unreadCount = 3)
+        viewModel.setReadingActive(true)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        tokens.save(app.mobile.auth.Tokens("other", "other"))
+        runCurrent()
+        // The old rows are still on screen and nothing is known about the new user's pointer.
+        viewModel.noteVisibleSeqs(setOf(198L, 199L, 200L))
+        advanceTimeBy(5_000)
+        advanceUntilIdle()
+
+        assertTrue(readStateApi.marks.isEmpty())
+    }
+
+    @Test
+    fun markAllReadOfAFeedAtItsEndIsBoundedByThePress() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "150", unreadCount = 50)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs((198L..200L).toSet())
+        runCurrent()
+        api.listFailure = { IOException("no lookup is needed") }
+
+        viewModel.markAllRead()
+        // The press has been made; this one came after it.
+        conversations.applyMessage(channel, 201, own = false)
+        api.server += serverMessage(201)
+        advanceUntilIdle()
+
+        assertEquals(listOf(CHANNEL to "200"), readStateApi.marks)
+        assertEquals(true, viewModel.markAllOutcome.value?.ok)
+    }
+
+    @Test
+    fun theNewestLiveMessageKnownAtThePressBoundsASlowLookup() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        conversations.applyMessage(channel, 201, own = false)
+        runCurrent()
+
+        viewModel.markAllRead()
+        // The feed hears of 201 late: it was known at the press. 202 and 203 were not.
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        api.server += (201L..203L).map { serverMessage(it) }
+        advanceUntilIdle()
+
+        assertEquals(listOf(CHANNEL to "201"), readStateApi.marks)
+    }
+
+    @Test
+    fun aMarkThatLeavesTheBarUpCanBePressedAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        readStateApi.answer = { id, _ -> app.mobile.api.models.ChannelMarkRead200Response(id, "60", 0, 140) }
+
+        viewModel.markAllRead()
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.unreadAbove.value?.marking)
+        assertEquals(false, viewModel.unreadAbove.value?.failed)
     }
 
     @Test

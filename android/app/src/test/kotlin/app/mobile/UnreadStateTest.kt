@@ -142,11 +142,102 @@ class UnreadStateTest {
         val ledger = ledger(unread = 3, mentions = 1)
         ledger.message(11, at = 1)
 
-        assertEquals(UnreadChange.EXACT, ledger.read(12, unreadCount = null, mentionCount = null))
-
+        // Nobody told about 12: it may have been unread, so only a list can settle the count.
+        assertEquals(UnreadChange.UNCERTAIN, ledger.read(12, unreadCount = null, mentionCount = null))
         assertEquals(ChannelReadPosition(12, 2, 1), ledger.state)
+
+        val known = ledger(unread = 3)
+        known.message(11, at = 1)
+        assertEquals(UnreadChange.EXACT, known.read(11, unreadCount = null, mentionCount = null))
     }
 
+    @Test
+    fun aStoredCountThatIsTooHighDoesNotMakeTheServersLookOld() {
+        val ledger = ledger(pointer = 9, unread = 7, mentions = 2)
+
+        assertEquals(UnreadChange.EXACT, ledger.loaded(ChannelReadPosition(9, 1, 0), requestedAt = 0))
+
+        assertEquals(ChannelReadPosition(9, 1, 0), ledger.state)
+    }
+
+    @Test
+    fun mentionsNeverExceedAnUnreadCountThatCameAlone() {
+        val ledger = ledger(unread = 5, mentions = 4)
+
+        assertEquals(UnreadChange.UNCERTAIN, ledger.read(13, unreadCount = 2, mentionCount = null))
+
+        assertEquals(ChannelReadPosition(13, 2, 2), ledger.state)
+    }
+
+    @Test
+    fun aReadWithoutAMentionCountKeepsTheMentionsKnownAboveIt() {
+        val ledger = ledger(pointer = 9)
+        ledger.message(10, at = 1)
+        ledger.message(11, mentionsReader = true, at = 2)
+        ledger.loaded(ChannelReadPosition(9, 2, 1), requestedAt = 2)
+        // An edit mentions the reader in 10; the count of one does not have it yet.
+        ledger.message(10, mentionsReader = true, at = 3)
+
+        ledger.read(10, unreadCount = 1, mentionCount = null)
+
+        assertEquals(ChannelReadPosition(10, 1, 1), ledger.state)
+    }
+
+    @Test
+    fun aReadWithoutAMentionCountIsAGuessEvenWhenNoneIsLeft() {
+        val ledger = ledger(pointer = 9)
+        ledger.message(10, mentionsReader = true, at = 1)
+        // The one the list counts may be another: 10 may have been deleted and a later one missed.
+        ledger.loaded(ChannelReadPosition(9, 3, 1), requestedAt = 1)
+
+        assertEquals(UnreadChange.UNCERTAIN, ledger.read(10, unreadCount = 2, mentionCount = null))
+
+        assertEquals(ChannelReadPosition(10, 2, 0), ledger.state)
+    }
+
+    @Test
+    fun aMentionEventAfterItsMessageWasDeletedIsNotCounted() {
+        val ledger = ledger()
+        ledger.message(11, at = 1)
+        ledger.messageDeleted(11)
+
+        ledger.message(11, mentionsReader = true, at = 2)
+
+        // The position stays unread, as on the server.
+        assertEquals(ChannelReadPosition(10, 1, 0), ledger.state)
+    }
+
+    @Test
+    fun aMentionOfACountedMessageIsNotAddedButAskedAbout() {
+        val ledger = ledger(pointer = 9)
+        ledger.message(10, at = 1)
+        ledger.loaded(ChannelReadPosition(9, 1, 0), requestedAt = 1)
+
+        // Either the list had it, or an edit has just added it: the server knows.
+        assertEquals(UnreadChange.UNCERTAIN, ledger.message(10, mentionsReader = true, at = 2))
+        assertEquals(ChannelReadPosition(9, 1, 0), ledger.state)
+    }
+
+    @Test
+    fun aMentionEventWhoseMessageTheListCountedIsNotAddedEvenWhenItComesFirst() {
+        val ledger = UnreadLedger.empty()
+        ledger.loaded(ChannelReadPosition(9, 3, 1), requestedAt = 0)
+
+        assertEquals(UnreadChange.UNCERTAIN, ledger.message(12, mentionsReader = true, at = 1))
+
+        assertEquals(ChannelReadPosition(9, 3, 1), ledger.state)
+    }
+
+    @Test
+    fun aRepeatedReadWithALowerCountAsksForTheList() {
+        val ledger = ledger(pointer = 12, unread = 2)
+        assertEquals(UnreadChange.UNCERTAIN, ledger.read(12, unreadCount = 0, mentionCount = 0))
+
+        // A live message since the read explains the difference.
+        val live = ledger(pointer = 12)
+        live.message(13, at = 1)
+        assertEquals(UnreadChange.NONE, live.read(12, unreadCount = 0, mentionCount = 0))
+    }
 
     private enum class ModelKind { FOREIGN, MENTION, OWN }
 

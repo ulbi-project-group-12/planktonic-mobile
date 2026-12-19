@@ -112,21 +112,24 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
   too, never polling. "New message" lists the workspace's people and opens the direct message with
   the one picked (`POST …/direct-messages`).
-- **Unread** (UL-779): every conversation row keeps the server's `lastReadSeq`, `unreadCount` and
-  `mentionCount`; seq values are `Long`. A live `message:new` moves them even when the channel's
-  feed was never opened: someone else's message raises the seq-distance counter, one's own moves the
-  read pointer, `read:updated` lowers the counters monotonically and `mention:new` raises only the
-  mention badge. A list answer is merged with the newer live state inside one Room transaction, so a
-  message or a read that arrived while the list request was out is not lost. While a channel is open
-  in the foreground, the highest visible unread seq (at least half of its row on screen, as on the
-  web) that stays visible for one unbroken second is posted to `POST /channels/:id/read`; leaving
-  the foreground or scrolling away cancels the wait, only the highest visible row posts, and a
-  failed request waits for a new message, the row entering again or a reconnect rather than retrying
-  in a loop. The mark carries the sign-in stamp and its answer is checked and written under
-  `AccountLock`, as a list answer is, so neither can land in the next account. An edit, a deletion
-  or a mention reads the list again for its mention count, beside the connection and once per burst.
-  The list shows the exact unread number (iOS does not cap it) and a `@count` mention pill, both
-  hidden at zero and spoken by TalkBack with English/Russian plurals.
+- **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
+  and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
+  between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and
+  decides what a list answer, a mark's answer and an event mean together; Room holds only the result.
+  Where the order cannot be known the count stays too high, never too low, and the list is read again
+  to settle it: after two seconds, once for a burst, and less and less often while doubts keep coming.
+  An edit or a deletion reads the list for its mention count, beside the connection.
+- **Reading** (UL-789): the read pointer moves only through an unbroken stretch
+  (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row
+  on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);
+  the reader's own and deleted messages never block. What was seen past a gap is remembered for the
+  visit and sent when the stretch reaches it, so a jump marks nothing it skipped. Marks go out at most
+  twice a second; a failed one waits for the next message, the return to the app or a reconnect. Each
+  carries its channel and sign-in, and its answer is checked and written under `AccountLock`.
+- **Unread above** (UL-789): when unread messages were skipped above the screen a bar shows how many,
+  with "Go to first unread" and "Mark all read". The second one reaches the newest message known at
+  the press, never one that came after it. The list shows the exact unread number (iOS does not cap
+  it) and a `@count` mention pill, both hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),
   centred on the first unread message under a "New" divider frozen where the channel opened (none when
   everything is read, or while the page starts at that message and what is before it is unknown). When that

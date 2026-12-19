@@ -18,6 +18,7 @@ import app.mobile.data.local.CurrentUserDao
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,7 +66,7 @@ sealed interface OpenResult {
  * Channels and direct messages offline-first (UL-516): the list lives in Room per workspace and the
  * screens observe it; [refresh] replaces it with the server's. Counters are reconciled in memory
  * before that write (UL-789): live positions that arrived after a list request survive its answer,
- * and a count that may be too high asks for one bounded settling reload.
+ * and a count that may be too high asks for a settling reload ([countSettlementRequests]).
  */
 @Singleton
 class ConversationRepository @Inject constructor(
@@ -82,19 +84,40 @@ class ConversationRepository @Inject constructor(
     private val unreadLock = Mutex()
     private var eventClock = 0L
 
-    /** The newest list request start in event time; an answer requested after an event covers it. */
-    private var latestListRequestAt = 0L
+    /** List requests in the order they started, and the newest one whose answer each workspace has. */
+    private var listRequests = 0L
+    private val answeredRequests = mutableMapOf<String, Long>()
 
-    /** The newest event for which a settling reload was already asked. */
-    private var settleRequestedThrough = 0L
+    /** When the server last told each channel's count: an event it already counted may follow shortly. */
+    private val answeredAt = mutableMapOf<String, Long>()
 
-    /** When a server count was last accepted; possible inclusion is a short race, not a loop. */
-    private var countAnsweredAt = Long.MIN_VALUE / 2
+    /** Channels whose count may be too high, with the event time of the doubt. */
+    private val unsettled = mutableMapOf<String, Long>()
 
-    private val settlements = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val newestForeign = ConcurrentHashMap<String, Long>()
 
-    /** One bounded request each time a live event may already have been counted by the server. */
+    private val settlements = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * A count may be too high: the current list is to be read again, soon and once for a burst. The
+     * collector waits, so nobody who handles an event or an answer does.
+     */
     val countSettlementRequests: Flow<Unit> = settlements.asSharedFlow()
+
+    /** Whether a list answer of [slug] could still correct a doubtful count. */
+    suspend fun needsSettling(slug: String): Boolean = unreadLock.withLock { hasUnsettled(slug) }
+
+    private suspend fun hasUnsettled(slug: String): Boolean =
+        unsettled.isNotEmpty() && dao.workspaceRows(slug).any { it.id in unsettled }
+
+    /** The newest message from somebody else that came live above the read pointer. */
+    fun newestLiveForeign(channelId: String): Long? = newestForeign[channelId]
+
+    /** The loaded messages contradict the channel's count: the list has to say it again. */
+    suspend fun doubtCount(channelId: String) {
+        unreadLock.withLock { unsettled[channelId] = ++eventClock }
+        settlements.tryEmit(Unit)
+    }
 
     fun observe(slug: String): Flow<List<Conversation>> =
         dao.observe(slug).map { rows -> rows.map(::toConversation) }.distinctUntilChanged()
@@ -115,9 +138,7 @@ class ConversationRepository @Inject constructor(
      */
     suspend fun refresh(slug: String) {
         val asked = tokens.session.value ?: return
-        val requestedAt = unreadLock.withLock {
-            eventClock.also { latestListRequestAt = maxOf(latestListRequestAt, it) }
-        }
+        val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         val rows = coroutineScope {
             val directs = async { channelsApi.channelListDirectMessages(slug) }
             val groups = async { channelsApi.channelListGroupConversations(slug) }
@@ -156,6 +177,9 @@ class ConversationRepository @Inject constructor(
         accountLock.withLock {
             if (tokens.session.value?.signIn != asked.signIn) return@withLock
             unreadLock.withLock {
+                // A later request was answered first: this list and its counts are the older ones.
+                if (request < (answeredRequests[slug] ?: 0)) return@withLock
+                answeredRequests[slug] = request
                 val before = dao.workspaceRows(slug).map { it.id }.toSet()
                 val listed = rows.map { it.id }.toSet()
                 val merged = rows.map { loaded ->
@@ -164,36 +188,42 @@ class ConversationRepository @Inject constructor(
                         loaded
                     } else {
                         val ledger = ledgerFor(loaded.id)
-                        ledger.loaded(answer.toPosition(), requestedAt)
-                        countAnsweredAt = clock.now()
+                        val change = ledger.loaded(answer.toPosition(), requestedAt)
+                        answeredAt[loaded.id] = clock.now()
+                        if (change == UnreadChange.UNCERTAIN) {
+                            unsettled[loaded.id] = eventClock
+                        } else if (change == UnreadChange.EXACT && (unsettled[loaded.id] ?: 0) <= requestedAt) {
+                            unsettled -= loaded.id
+                        }
+                        noteNewest(loaded.id, ledger)
                         val state = ledger.state
                         loaded.copy(lastReadSeq = state?.lastReadSeq, unreadCount = state?.unreadCount, mentionCount = state?.mentionCount)
                     }
                 }
-                for (id in before - listed) ledgerFor(id).unlist()
+                for (id in before - listed) unlist(id)
                 dao.replaceWorkspace(slug, merged)
+                if (hasUnsettled(slug)) settlements.tryEmit(Unit)
             }
         }
     }
 
     /** A live message in a channel whose feed may never have been opened. */
     suspend fun applyMessage(channelId: String, seq: Long, own: Boolean): OwnMessageEffect {
-        var effect = OwnMessageEffect.ABSENT
-        var askSettlement = false
-        unreadLock.withLock {
-            val ledger = ledgerFor(channelId)
-            if (own) {
-                effect = ledger.ownMessage(seq)
-            } else {
-                val at = ++eventClock
-                val change = ledger.message(seq, at = at)
-                askSettlement = change == UnreadChange.UNCERTAIN && shouldSettle(at)
-            }
-            writeLedgerState(channelId, ledger)
+        if (!own) {
+            applyForeign(channelId, seq, mentionsReader = false)
+            return OwnMessageEffect.ABSENT
         }
-        if (own && effect == OwnMessageEffect.UNCERTAIN) settlements.tryEmit(Unit)
-        if (askSettlement) settlements.tryEmit(Unit)
-        return effect
+        return unreadLock.withLock {
+            val ledger = ledgerFor(channelId)
+            val effect = ledger.ownMessage(seq)
+            when (effect) {
+                OwnMessageEffect.MOVED -> writeLedgerState(channelId, ledger)
+                // Only the server can say whether it moved the pointer over the unknown positions.
+                OwnMessageEffect.UNCERTAIN -> doubt(channelId, ++eventClock)
+                else -> Unit
+            }
+            effect
+        }
     }
 
     /** `read:updated` from another device; either count may be absent on an older api. */
@@ -201,16 +231,45 @@ class ConversationRepository @Inject constructor(
         unreadLock.withLock { applyReadLocked(channelId, lastReadSeq, unreadCount, mentionCount) }
     }
 
-    suspend fun applyMention(channelId: String, seq: Long) {
-        var askSettlement = false
+    suspend fun applyMention(channelId: String, seq: Long) = applyForeign(channelId, seq, mentionsReader = true)
+
+    /** `message:deleted`: its position stays counted, its mention does not come back with a late event. */
+    suspend fun applyDeleted(channelId: String, seq: Long) {
+        unreadLock.withLock { ledgerFor(channelId).messageDeleted(seq) }
+    }
+
+    private suspend fun applyForeign(channelId: String, seq: Long, mentionsReader: Boolean) {
         unreadLock.withLock {
             val ledger = ledgerFor(channelId)
             val at = ++eventClock
-            val change = ledger.message(seq, mentionsReader = true, at = at)
-            askSettlement = change == UnreadChange.UNCERTAIN && shouldSettle(at)
+            val before = ledger.state
+            val change = ledger.message(seq, mentionsReader, at)
+            noteNewest(channelId, ledger)
+            if (change == UnreadChange.NONE) return
             writeLedgerState(channelId, ledger)
+            // Only a message that raced a server answer can be counted twice. A mention left out as
+            // counted already is asked about at any time: an edit may have added it.
+            val raced = answeredAt[channelId]?.let { clock.now() - it < UnreadLedger.RACE_WINDOW_MS } == true
+            if (change == UnreadChange.UNCERTAIN && (raced || ledger.state == before)) doubt(channelId, at)
         }
-        if (askSettlement) settlements.tryEmit(Unit)
+    }
+
+    /** Under [unreadLock]. */
+    private fun doubt(channelId: String, at: Long) {
+        unsettled[channelId] = at
+        settlements.tryEmit(Unit)
+    }
+
+    /** Under [unreadLock]. */
+    private fun noteNewest(channelId: String, ledger: UnreadLedger) {
+        val newest = ledger.newestForeign
+        if (newest == null) newestForeign.remove(channelId) else newestForeign[channelId] = newest
+    }
+
+    /** Under [unreadLock]: the channel left the list, so nothing here can settle its count. */
+    private suspend fun unlist(channelId: String) {
+        ledgerFor(channelId).unlist()
+        unsettled -= channelId
     }
 
     /**
@@ -267,7 +326,7 @@ class ConversationRepository @Inject constructor(
     /** `channel:removed`: the user lost these channels; they leave every workspace's list. */
     suspend fun removeChannels(ids: List<String>) {
         if (ids.isEmpty()) return
-        unreadLock.withLock { ids.forEach { ledgerFor(it).unlist() } }
+        unreadLock.withLock { ids.forEach { unlist(it) } }
         dao.deleteIds(ids)
     }
 
@@ -275,9 +334,10 @@ class ConversationRepository @Inject constructor(
         unreadLock.withLock {
             ledgers.clear()
             eventClock = 0
-            latestListRequestAt = 0
-            settleRequestedThrough = 0
-            countAnsweredAt = Long.MIN_VALUE / 2
+            answeredRequests.clear()
+            answeredAt.clear()
+            unsettled.clear()
+            newestForeign.clear()
         }
         dao.clear()
     }
@@ -294,24 +354,16 @@ class ConversationRepository @Inject constructor(
     private suspend fun applyReadLocked(channelId: String, lastReadSeq: Long, unreadCount: Int?, mentionCount: Int?) {
         val ledger = ledgerFor(channelId)
         val change = ledger.read(lastReadSeq, unreadCount, mentionCount)
-        if (change != UnreadChange.NONE) countAnsweredAt = clock.now()
+        noteNewest(channelId, ledger)
+        if (change == UnreadChange.NONE) return
+        answeredAt[channelId] = clock.now()
         writeLedgerState(channelId, ledger)
+        if (change == UnreadChange.UNCERTAIN) doubt(channelId, ++eventClock)
     }
 
     /** Writes a ledger state that exists; an unlisted channel simply has no row to receive it. */
     private suspend fun writeLedgerState(channelId: String, ledger: UnreadLedger) {
         ledger.state?.let { dao.writeUnread(channelId, it.toPublic()) }
-    }
-
-    /**
-     * One settling reload per uncertain live position, only inside the short window in which a
-     * server answer may already have counted it. A list request started after the event covers it.
-     */
-    private fun shouldSettle(at: Long): Boolean {
-        if (at <= settleRequestedThrough || latestListRequestAt >= at) return false
-        if (clock.now() - countAnsweredAt >= UnreadLedger.RACE_WINDOW_MS) return false
-        settleRequestedThrough = at
-        return true
     }
 
     private companion object {

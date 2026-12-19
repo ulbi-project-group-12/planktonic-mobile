@@ -1,10 +1,9 @@
 package app.mobile.chats
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -45,7 +44,6 @@ class ChannelReadTracker(
     private val passable = mutableSetOf<Long>()
 
     private var active = active
-    private val activityChanges = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     private var confirmed = readThroughSeq ?: 0
     private var attempted = readThroughSeq ?: 0
     private var failedThrough: Long? = null
@@ -110,11 +108,13 @@ class ChannelReadTracker(
             advance()
             return
         }
-        if (seq <= readThrough) return
-        readThrough = seq
+        // The server has this position even when this visit had read that far already: a mark that
+        // failed here needs no second try, and a later failure does not go back below it.
         confirmed = maxOf(confirmed, seq)
         attempted = maxOf(attempted, seq)
         if (failedThrough?.let { it <= seq } == true) failedThrough = null
+        if (seq <= readThrough) return
+        readThrough = seq
         seenForeign.removeAll { it <= seq }
         passable.removeAll { it <= seq }
         rows.keys.filter { it <= seq }.forEach { rows.remove(it)?.job?.cancel() }
@@ -129,11 +129,7 @@ class ChannelReadTracker(
         flush()
     }
 
-    /** One final event-driven retry when the visit ends. */
-    fun endVisit() = retryFailed()
-
-    /** A test seam and the dwell job's completion path. */
-    fun completeDwell(seq: Long) {
+    private fun completeDwell(seq: Long) {
         if (!active || disposed) return
         val row = rows.remove(seq) ?: return
         row.job = null
@@ -167,16 +163,8 @@ class ChannelReadTracker(
     private fun startDwell(seq: Long, row: Row) {
         if (!active || !ready || disposed || seq <= readThrough || row.job != null) return
         row.job = scope.launch {
-            var remaining = dwellPauseMs
-            while (remaining > 0) {
-                while (!active && !disposed) activityChanges.first { it }
-                if (disposed) return@launch
-                val slice = minOf(DWELL_SLICE_MS, remaining)
-                delay(slice)
-                // Only a slice spent fully active counts. If the app covered the feed in the middle,
-                // that slice is simply waited again: background time never finishes a pause early.
-                if (active) remaining -= slice
-            }
+            // Leaving the screen, the foreground or an uncovered feed cancels the pause (setActive).
+            delay(dwellPauseMs)
             completeDwell(seq)
         }
     }
@@ -199,9 +187,9 @@ class ChannelReadTracker(
         }
     }
 
-    /** Sends the owed frontier at once; [whileInactive] is only for foreground loss and channel exit. */
-    fun flush(whileInactive: Boolean = false) {
-        if (disposed || !ready || (!active && !whileInactive) || coolingDown || readThrough <= attempted) return
+    /** Sends the owed frontier, at most once per cooldown. */
+    private fun flush() {
+        if (disposed || !ready || !active || coolingDown || readThrough <= attempted) return
         if (failedThrough == readThrough && !retryRequested) return
         retryRequested = false
         coolingDown = true
@@ -221,7 +209,7 @@ class ChannelReadTracker(
                 send(value)
                 confirmed = maxOf(confirmed, value)
                 if (failedThrough == value) failedThrough = null
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (attempted == value) {
@@ -230,10 +218,5 @@ class ChannelReadTracker(
                 }
             }
         }
-    }
-    
-    private companion object {
-        /** Fine enough not to lend inactive time to a pause, coarse enough not to busy-wait. */
-        const val DWELL_SLICE_MS = 25L
     }
 }

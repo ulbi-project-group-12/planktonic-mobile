@@ -2,7 +2,6 @@ package app.mobile
 
 import app.mobile.chats.ChannelReadTracker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -166,6 +165,25 @@ class ChannelReadTrackerTest {
     }
 
     @Test
+    fun aFailedMarkDoesNotGoBackBelowWhatTheServerConfirmedMeanwhile() = runTest {
+        val sent = mutableListOf<Long>()
+        val tracker = ChannelReadTracker(true, 10, 1_000, 1_000, backgroundScope, {
+            sent += it
+            throw IOException("offline")
+        })
+        tracker.notePassable(11)
+        runCurrent()
+        assertEquals(listOf(11L), sent)
+
+        // Another device read the same position: nothing is owed any more.
+        tracker.setReadThrough(11)
+        tracker.retryFailed()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(11L), sent)
+    }
+
+    @Test
     fun disposalFlushesOnlyWhenItMaySend() = runTest {
         val sent = mutableListOf<Long>()
         val tracker = ChannelReadTracker(true, 10, 1_000, 1_000, backgroundScope, { sent += it })
@@ -183,6 +201,7 @@ class ChannelReadTrackerTest {
         runCurrent()
         assertEquals(listOf(11L), blockedSent)
     }
+
     @Test
     fun disposalRepeatsAnUnconfirmedFrontierInTheExitSender() = runTest {
         val sent = mutableListOf<Long>()

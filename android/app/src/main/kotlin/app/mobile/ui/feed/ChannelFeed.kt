@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -80,6 +82,7 @@ import app.mobile.R
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
+import app.mobile.chats.qualifiesForReading
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
@@ -120,6 +123,9 @@ data class FeedUi(
     val windowActive: Boolean = false,
     /** The view-model lifetime; process death starts a new one. */
     val restorationId: String = "",
+    /** The [jumpToken] that leads to the first unread message because the reader asked for it. */
+    val firstUnreadToken: Int = 0,
+    val markAllOutcome: MarkAllOutcome? = null,
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -162,6 +168,8 @@ fun ChannelFeedRoute(channelId: String) {
     val ownSendToken by viewModel.ownSendToken.collectAsStateWithLifecycle()
     val newBelowCount by viewModel.newBelowCount.collectAsStateWithLifecycle()
     val unreadAbove by viewModel.unreadAbove.collectAsStateWithLifecycle()
+    val firstUnreadToken by viewModel.firstUnreadToken.collectAsStateWithLifecycle()
+    val markAllOutcome by viewModel.markAllOutcome.collectAsStateWithLifecycle()
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
     val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
     ChannelFeed(
@@ -169,6 +177,7 @@ fun ChannelFeedRoute(channelId: String) {
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
+            firstUnreadToken, markAllOutcome,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -209,7 +218,14 @@ fun ChannelFeed(
     actions: MessageActions = MessageActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
-    LaunchedEffect(deleting != null) { onFeedCovered(deleting != null) }
+    // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
+    // the page's focus too. Leaving the composition uncovers: nothing else would.
+    val covered = deleting != null || !LocalWindowInfo.current.isWindowFocused
+    val currentOnFeedCovered by rememberUpdatedState(onFeedCovered)
+    DisposableEffect(covered) {
+        currentOnFeedCovered(covered)
+        onDispose { if (covered) currentOnFeedCovered(false) }
+    }
     deleting?.let { item ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -278,15 +294,13 @@ fun ChannelFeed(
  * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
  * content padding, such as a message that arrived below the edge.
  */
-private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int, coveredTop: Int = 0): List<LazyListItemInfo> {
+private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int, coveredEnd: Int = 0): List<LazyListItemInfo> {
     // Offsets start after the padding before the content; the padding after it does not count either.
-    val end = viewportEndOffset - afterContentPadding
-    val top = coveredTop.coerceAtMost(end)
+    val bottom = viewportEndOffset - afterContentPadding
     return visibleItemsInfo.filter { item ->
         // The divider stands above its message in the same row, at the far end of the reversed list.
         val size = if (item.key == dividerKey) item.size - dividerHeight else item.size
-        val shown = minOf(item.offset + size, end) - maxOf(item.offset, top)
-        shown > 0 && shown * 2 >= minOf(size, end - top)
+        qualifiesForReading(item.offset, item.offset + size, 0, bottom, coveredEnd)
     }
 }
 
@@ -420,9 +434,12 @@ private fun MessageList(
     val jumpedToFirstUnreadText = stringResource(R.string.feed_jumped_to_first_unread)
     val markedReadText = stringResource(R.string.feed_channel_marked_read)
     val markAllFailedText = stringResource(R.string.feed_mark_all_failed)
-    var focusKey by key(state.restorationId) { remember { mutableStateOf<String?>(null) } }
-    var announceFirstUnread by remember { mutableStateOf(false) }
-    var announceMarkAll by remember { mutableStateOf(false) }
+    var focusKey by remember { mutableStateOf<String?>(null) }
+    /** Focus moves once, and only while the action that asked for it is the newest one. */
+    var focusWanted by remember { mutableStateOf(false) }
+    var landedKey by remember { mutableStateOf<String?>(null) }
+    var announcedFirstUnread by remember { mutableIntStateOf(state.firstUnreadToken) }
+    var announcedMarkAll by remember { mutableIntStateOf(state.markAllOutcome?.token ?: 0) }
     var accessibilityAnnouncement by remember { mutableStateOf<String?>(null) }
     var announcementToken by remember { mutableIntStateOf(0) }
     val announceAction: (String) -> Unit = {
@@ -454,8 +471,10 @@ private fun MessageList(
         val targetRow = if (target == null) {
             0
         } else {
+            // The rows on screen may still be the ones from before the jump: a later row never stands
+            // in for the target, unless the rows around the target prove that it is missing.
             items.indexOfFirst { (it.seq ?: 0) >= target }
-                .takeIf { it >= 0 }
+                .takeIf { it >= 0 && (items[it].seq == target || !state.hasMoreBefore || items.any { row -> (row.seq ?: target) < target }) }
                 ?.let { items.size - 1 - it }
                 ?: return@LaunchedEffect
         }
@@ -465,32 +484,33 @@ private fun MessageList(
             if (target == null) listState.scrollToItem(0) else centreJumpTarget(listState, targetRow + currentNewerRows.value)
         }
         handledJumpToken = state.jumpToken
-        if (announceFirstUnread) {
-            val key = target?.let { seq -> items.firstOrNull { (it.seq ?: 0) >= seq }?.key }
-            if (key != null) {
-                focusKey = key
-                announceAction(jumpedToFirstUnreadText)
-            }
-            announceFirstUnread = false
-        }
+        landedKey = target?.let { seq -> items.firstOrNull { it.seq == seq }?.key }
+        focusWanted = false
+    }
+
+    // The view model says which jump was the action's and reached its message; any other one is silent.
+    LaunchedEffect(state.firstUnreadToken, handledJumpToken) {
+        val key = landedKey ?: return@LaunchedEffect
+        if (state.firstUnreadToken != handledJumpToken || state.firstUnreadToken == announcedFirstUnread) return@LaunchedEffect
+        announcedFirstUnread = state.firstUnreadToken
+        focusKey = key
+        focusWanted = true
+        announceAction(jumpedToFirstUnreadText)
     }
 
     // Only the action's result is announced: the changing count itself must not chatter.
-    LaunchedEffect(state.unreadAbove) {
-        if (!announceMarkAll) return@LaunchedEffect
-        val unread = state.unreadAbove
-        when {
-            unread == null -> {
-                focusKey = listState.layoutInfo.visibleItemsInfo
-                    .mapNotNull { info -> (info.key as? String)?.takeIf(seqsByKey.value::containsKey)?.let { it to info.offset } }
-                    .minByOrNull { it.second }?.first
-                announceAction(markedReadText)
-                announceMarkAll = false
-            }
-            unread.failed && !unread.marking -> {
-                announceAction(markAllFailedText)
-                announceMarkAll = false
-            }
+    LaunchedEffect(state.markAllOutcome) {
+        val outcome = state.markAllOutcome?.takeIf { it.token != announcedMarkAll } ?: return@LaunchedEffect
+        announcedMarkAll = outcome.token
+        if (outcome.ok) {
+            // The bar and its focused button go; the row at the top takes the focus.
+            focusKey = listState.layoutInfo.visibleItemsInfo
+                .mapNotNull { info -> (info.key as? String)?.takeIf(seqsByKey.value::containsKey)?.let { it to info.offset } }
+                .maxByOrNull { it.second }?.first
+            focusWanted = true
+            announceAction(markedReadText)
+        } else {
+            announceAction(markAllFailedText)
         }
     }
 
@@ -506,8 +526,9 @@ private fun MessageList(
             val newest = newestFirstState.value.firstOrNull()
             val endVisible = newest?.key == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newest.key }
             val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
-            val coveredTop = if (currentState.value.unreadAbove != null) unreadBarHeight else 0
-            val seen = listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, coveredTop).mapNotNull { info ->
+            // The bar floats over the visual top, where the reversed list ends.
+            val coveredEnd = if (currentState.value.unreadAbove != null) unreadBarHeight else 0
+            val seen = listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, coveredEnd).mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
             VisibleFeedState(
@@ -594,9 +615,11 @@ private fun MessageList(
                 val focusRequester = remember { FocusRequester() }
                 val focusTarget = item.key == focusKey
                 if (focusTarget) {
-                    LaunchedEffect(item.key) {
+                    LaunchedEffect(focusWanted) {
+                        if (!focusWanted) return@LaunchedEffect
                         // The focus target modifier is attached in this same composition.
                         withFrameNanos { }
+                        focusWanted = false
                         focusRequester.requestFocus()
                     }
                 }
@@ -645,14 +668,8 @@ private fun MessageList(
         state.unreadAbove?.let { unread ->
             UnreadAboveBar(
                 unread,
-                onJumpToFirstUnread = {
-                    announceFirstUnread = true
-                    onJumpToFirstUnread()
-                },
-                onMarkAllRead = {
-                    announceMarkAll = true
-                    onMarkAllRead()
-                },
+                onJumpToFirstUnread = onJumpToFirstUnread,
+                onMarkAllRead = onMarkAllRead,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).onSizeChanged { unreadBarHeight = it.height },
             )
         }

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
@@ -28,6 +29,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import app.mobile.api.models.ChannelMarkRead200Response
 import app.mobile.auth.AccountLock
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -243,6 +245,36 @@ class UnreadWindowEndToEndTest {
         // Rows 45 and later passed too quickly for their one second. The rows dwelled on after each
         // page are remembered for this visit, but the contiguous frontier is still stopped at 45.
         assertEquals(listOf("44"), marks.marks.map { it.second })
+    }
+
+    /** A jump ahead in the real route: nothing it skipped is read, and both of the bar's actions work. */
+    @Test
+    fun aJumpMarksNothingItSkippedAndTheBarLeadsBackAndMarksAll() {
+        marks.answer = { id, seq -> ChannelMarkRead200Response(id, seq, mentionCount = 0, unreadCount = 500 - seq.toInt()) }
+        val viewModel = openedWindow(500, resumedScreen())
+        dwellForReadMark()
+        val before = marks.marks.map { it.second.toLong() }.max()
+        assertTrue("$before", before in 41..50)
+
+        viewModel.jumpTo(300)
+        pumpUntil("the jump") { viewModel.items.value.orEmpty().any { it.seq == 300L } }
+        pump()
+        dwellForReadMark()
+        assertTrue(300 in shown())
+        assertEquals(before, marks.marks.map { it.second.toLong() }.max())
+
+        compose.onNodeWithText("Go to first unread").performClick()
+        pumpUntil("the first unread message") { viewModel.items.value.orEmpty().any { it.seq == before + 1 } }
+        pump()
+        assertTrue("${shown()}", (before + 1).toInt() in shown())
+
+        viewModel.jumpTo(300)
+        pumpUntil("the second jump") { viewModel.items.value.orEmpty().any { it.seq == 300L } }
+        pump()
+        compose.onNodeWithText("Mark all read").performClick()
+        pumpUntil("the mark") { marks.marks.last().second == "500" }
+        pump()
+        compose.onNodeWithText("Mark all read").assertDoesNotExist()
     }
 
     private val nextPage = CompletableDeferred<Unit>()

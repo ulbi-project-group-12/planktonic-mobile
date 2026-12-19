@@ -18,46 +18,23 @@ fun uniqueBySeq(messages: Iterable<SeqAuthorship>, currentUserId: String): List<
 }
 
 /**
- * The first foreign unread position when [messages] prove it. They must cover every seq position
- * from the first loaded one through that position: seq is gapless and an unloaded position may be
- * foreign. Null means the loaded rows do not prove where the first unread is.
+ * The first position from [from] on that [messages] do not prove to be the reader's own: the first
+ * unread one when it is loaded, otherwise the earliest place it can be. A jump goes there and never
+ * to a later loaded row, since a position that is not loaded may be foreign.
  */
-fun firstUnreadInLoaded(messages: List<SeqAuthorship>, lastReadSeq: Long, currentUserId: String?): Long? {
-    if (currentUserId == null || messages.isEmpty()) return null
-    val boundary = lastReadSeq + 1
+fun firstNotOwn(from: Long, messages: List<SeqAuthorship>, currentUserId: String?): Long {
+    if (currentUserId == null) return from
     val me = currentUserId.lowercase()
-    val rows = uniqueBySeq(messages, currentUserId)
-    val first = rows.firstOrNull()?.seq ?: return null
-    if (first > boundary) return null
-    var expected = first
-    for (message in rows) {
-        val seq = message.seq
-        if (seq < expected) continue
-        if (seq != expected) return null
-        if (seq >= boundary && message.authorId.lowercase() != me) return seq
-        expected = seq + 1
-    }
-    return null
+    val own = uniqueBySeq(messages, currentUserId).filter { it.authorId.lowercase() == me }.mapTo(mutableSetOf()) { it.seq }
+    var seq = from
+    while (seq in own) seq++
+    return seq
 }
 
-/**
- * Where the unread opening window must load, if anywhere. The unread count is deliberately not a
- * distance: the live page may stay open only when its rows prove that they contain the first
- * foreign message above the pointer. Null means no window is needed.
- */
-fun firstUnreadTarget(unread: ChannelReadPosition?, liveMessages: List<SeqAuthorship>?, currentUserId: String?): Long? {
-    if (unread == null || unread.unreadCount <= 0) return null
-    if (liveMessages != null && firstUnreadInLoaded(liveMessages, unread.lastReadSeq, currentUserId) != null) return null
-    return unread.lastReadSeq + 1
-}
-
-/**
- * Where "go to the first unread" jumps. Contiguous loaded rows may prove a later foreign position
- * when own rows follow the pointer; otherwise `lastReadSeq + 1` is the earliest possible one.
- */
+/** Where the first unread message is or can be at the earliest; null when nothing is unread. */
 fun firstUnreadPosition(unread: ChannelReadPosition?, messages: List<SeqAuthorship>, currentUserId: String?): Long? {
     if (unread == null || unread.unreadCount <= 0) return null
-    return firstUnreadInLoaded(messages, unread.lastReadSeq, currentUserId) ?: unread.lastReadSeq + 1
+    return firstNotOwn(unread.lastReadSeq + 1, messages, currentUserId)
 }
 
 /**
@@ -169,14 +146,14 @@ fun newDividerSeq(
 }
 
 /**
- * Visibility for reading: at least half of the row, or half of the viewport for a taller row. The
- * strip covered by the floating unread bar does not count as visible.
+ * Visibility for reading: at least half of the row, or half of the viewport for a taller row. Positions
+ * grow from [viewportStart]; the last [coveredEnd] of them lie under the floating unread bar.
  */
-fun qualifiesForReading(rowTop: Int, rowBottom: Int, viewportTop: Int, viewportBottom: Int, coveredTop: Int = 0): Boolean {
-    val top = viewportTop + coveredTop
-    val height = viewportBottom - top
-    val rowHeight = rowBottom - rowTop
+fun qualifiesForReading(rowStart: Int, rowEnd: Int, viewportStart: Int, viewportEnd: Int, coveredEnd: Int = 0): Boolean {
+    val end = viewportEnd - coveredEnd
+    val height = end - viewportStart
+    val rowHeight = rowEnd - rowStart
     if (height <= 0 || rowHeight <= 0) return false
-    val shown = minOf(rowBottom, viewportBottom) - maxOf(rowTop, top)
-    return shown * 2 >= minOf(rowHeight, height)
+    val shown = minOf(rowEnd, end) - maxOf(rowStart, viewportStart)
+    return shown > 0 && shown * 2 >= minOf(rowHeight, height)
 }
