@@ -34,7 +34,7 @@ class AuthViewModelTest {
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository = AuthRepository(
         store, FakeCurrentUserDao(), login, FakeRegisterApi(), FakeMeApi { me() }, FakeEmailVerificationApi(), FakeLogoutApi(), twoFactor,
-        FakeEmailLinkApi(), emailLinkSignIn, emptySet(), AccountLock()
+        FakeEmailLinkApi(), emailLinkSignIn, FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
     )
     private val appLinks = appLinksFor()
 

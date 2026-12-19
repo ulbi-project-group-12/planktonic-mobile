@@ -13,6 +13,7 @@ import app.mobile.api.apis.MobileConfigApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.TwoFactorApi
+import app.mobile.api.apis.UsersApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.EmailLinkSignInApi
@@ -37,6 +38,10 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.MobileConfigDao
 import app.mobile.network.ClientHeadersInterceptor
 import app.mobile.network.UpdateRequiredInterceptor
+import app.mobile.profile.AndroidAppLanguage
+import app.mobile.profile.AppLanguage
+import app.mobile.settings.PreferencesThemeStore
+import app.mobile.settings.ThemeStore
 import app.mobile.version.AppVersion
 import dagger.Binds
 import dagger.Lazy
@@ -179,6 +184,9 @@ object AppModule {
     fun meApi(retrofit: Retrofit): MeApi = retrofit.create(MeApi::class.java)
 
     @Provides
+    fun usersApi(retrofit: Retrofit): UsersApi = retrofit.create(UsersApi::class.java)
+
+    @Provides
     fun emailVerificationApi(retrofit: Retrofit): EmailVerificationApi = retrofit.create(EmailVerificationApi::class.java)
 
     @Provides
@@ -233,4 +241,10 @@ interface RepositoryModule {
 
     @Binds
     fun tokenStore(store: EncryptedTokenStore): TokenStore
+
+    @Binds
+    fun themeStore(store: PreferencesThemeStore): ThemeStore
+
+    @Binds
+    fun appLanguage(language: AndroidAppLanguage): AppLanguage
 }

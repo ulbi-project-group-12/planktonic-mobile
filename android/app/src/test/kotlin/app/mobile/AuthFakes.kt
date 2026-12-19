@@ -137,11 +137,11 @@ class FakeRefreshApi(var answer: suspend (String?) -> AuthRefresh200Response) : 
     }
 }
 
-fun me(verified: Boolean = false) = AuthMe200Response(
+fun me(verified: Boolean = false, locale: String? = "en") = AuthMe200Response(
     email = "ada@example.com",
     emailVerified = verified,
     id = UUID.fromString("00000000-0000-4000-8000-000000000001"),
-    locale = null,
+    locale = locale,
     name = "Ada",
     tz = "UTC",
 )
@@ -233,3 +233,38 @@ val LINK_TOKEN = "A".repeat(20) + "b_-" + "9".repeat(20)
 
 fun appLinksFor(baseUrl: String = "https://app.example.com") =
     app.mobile.auth.AppLinks(app.mobile.config.AppConfiguration.Ready(app.mobile.config.AppEnvironment.PROD, baseUrl))
+
+/** Records every profile PATCH; [answer] programs the next one. */
+class FakeUsersApi(
+    var answer: suspend (app.mobile.api.models.UsersUpdateMeRequest) -> app.mobile.api.models.AuthMe200Response = { me() },
+) : app.mobile.api.apis.UsersApi {
+    val sent = mutableListOf<app.mobile.api.models.UsersUpdateMeRequest>()
+
+    override suspend fun usersUpdateMe(usersUpdateMeRequest: app.mobile.api.models.UsersUpdateMeRequest): app.mobile.api.models.AuthMe200Response {
+        sent += usersUpdateMeRequest
+        return answer(usersUpdateMeRequest)
+    }
+}
+
+/** The app language in memory: [current] is what the app shows, [applied] what the profile asked for. */
+class FakeAppLanguage(
+    var current: String = "en",
+    override val perAppSupported: Boolean = true,
+    override val explicitChoice: Boolean = false,
+) : app.mobile.profile.AppLanguage {
+    val applied = mutableListOf<String>()
+    private val synced = mutableMapOf<String, String>()
+
+    override fun current(): String = current
+
+    override fun apply(language: String) {
+        applied += language
+        current = language
+    }
+
+    override fun lastSynced(userId: String): String? = synced[userId]
+
+    override fun markSynced(userId: String, language: String) {
+        synced[userId] = language
+    }
+}

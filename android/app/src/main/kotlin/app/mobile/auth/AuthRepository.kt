@@ -7,6 +7,7 @@ import app.mobile.api.apis.LogoutApi
 import app.mobile.api.apis.MeApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.TwoFactorApi
+import app.mobile.api.apis.UsersApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.AuthLogoutRequest
@@ -16,12 +17,15 @@ import app.mobile.api.models.AuthTwoFactorLoginRequest
 import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
+import app.mobile.api.models.UsersUpdateMeRequest
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -30,6 +34,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,7 +49,24 @@ fun interface SignOutHook {
 }
 
 /** The signed-in user as the screens see it. */
-data class User(val id: String, val email: String, val name: String, val emailVerified: Boolean)
+data class User(
+    val id: String,
+    val email: String,
+    val name: String,
+    val emailVerified: Boolean,
+    /** The interface, letter and push language (`en` or `ru`); null only on old accounts. */
+    val locale: String?,
+    /** IANA time zone id (`Europe/Berlin`). */
+    val timeZone: String,
+)
+
+/** One field problem of an api validation answer (`issues[]` in packages/contracts/src/errors.ts). */
+data class ApiIssue(
+    val path: String,
+    val code: String?,
+    val minimum: Int? = null,
+    val maximum: Int? = null,
+)
 
 sealed interface Session {
     data object SignedOut : Session
@@ -70,8 +93,8 @@ sealed interface AuthResult {
 
     data object EmailTaken : AuthResult
 
-    /** The server rejected a field: [code] is its error code (e.g. `auth.password_too_short`). */
-    data class Invalid(val code: String?) : AuthResult
+    /** The server rejected fields: [code] is the first error code, [issues] each field's problem. */
+    data class Invalid(val code: String?, val issues: List<ApiIssue> = emptyList()) : AuthResult
 
     /** A verification link that was already used (409) or is expired, superseded or unknown (410). */
     data object LinkUsed : AuthResult
@@ -156,9 +179,18 @@ class AuthRepository @Inject constructor(
     private val twoFactorApi: TwoFactorApi,
     private val emailLinkApi: EmailLinkApi,
     private val emailLinkSignInApi: EmailLinkSignInApi,
+    private val usersApi: UsersApi,
+    private val appLanguage: AppLanguage,
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
     private val accountLock: AccountLock,
 ) {
+    // Manual profile saves are a generation: a load or an older save must not overwrite a newer one.
+    private val profileWriteGeneration = AtomicLong(0)
+    // Saves out per sign-in: an overlapping load of the same account is dropped, but a save one
+    // account has out never stands in the way of the next account's first load.
+    private val explicitWritesInFlight = HashMap<Int, Int>()
+    // Automatic locale writes never wait for one another or for a manual save: the later one wins locally.
+    private val automaticLocaleWrite = AtomicBoolean(false)
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())
@@ -257,17 +289,156 @@ class AuthRepository @Inject constructor(
      */
     suspend fun refreshProfile() {
         val asked = store.session.value ?: return
+        val write = profileWriteGeneration.get()
+        val overlappedManualSave = manualSaveOut(asked.signIn)
         try {
             val me = meApi.authMe()
+            var loaded: CurrentUserEntity? = null
             accountLock.withLock {
                 if (store.session.value?.signIn != asked.signIn) return
+                // A save started before or during this load can be newer than the answer: never undo it.
+                if (overlappedManualSave || profileWriteGeneration.get() != write) return
+                val entity = CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz)
                 users.clear()
-                users.upsert(CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz))
+                users.upsert(entity)
+                loaded = entity
             }
+            val entity = loaded
+            if (entity != null) reconcileLanguage(entity)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
         }
+    }
+
+    /** Reconciles the stored profile's language with the app language currently in use. */
+    suspend fun syncSystemLanguage() {
+        if (store.session.value == null) return
+        val user = users.observe().first()
+        if (user != null) reconcileLanguage(user)
+    }
+
+    /**
+     * Saves the editable profile fields (UL-713). An unknown [locale] is omitted, never rewritten.
+     * The answer of a save an account change or a newer save overtook changes nothing locally.
+     */
+    suspend fun updateProfile(name: String? = null, timeZone: String? = null, locale: String? = null): AuthResult {
+        val asked = store.session.value ?: return AuthResult.Unavailable
+        val write = profileWriteGeneration.incrementAndGet()
+        manualSaveStarted(asked.signIn)
+        try {
+            return call {
+                val answer = usersApi.usersUpdateMe(
+                    UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone),
+                )
+                var accepted = false
+                accountLock.withLock {
+                    if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
+                    users.clear()
+                    users.upsert(CurrentUserEntity(answer.id.toString(), answer.email, answer.name, answer.emailVerified, answer.locale, answer.tz))
+                    accepted = true
+                }
+                if (accepted) {
+                    answer.locale?.takeIf(AppLanguage::isKnown)?.let { applyProfileLanguage(answer.id.toString(), it) }
+                }
+                AuthResult.Success
+            }
+        } finally {
+            manualSaveFinished(asked.signIn)
+        }
+    }
+
+    private fun manualSaveStarted(signIn: Int) = synchronized(explicitWritesInFlight) {
+        explicitWritesInFlight[signIn] = (explicitWritesInFlight[signIn] ?: 0) + 1
+    }
+
+    private fun manualSaveFinished(signIn: Int) = synchronized(explicitWritesInFlight) {
+        val left = (explicitWritesInFlight[signIn] ?: 1) - 1
+        if (left > 0) explicitWritesInFlight[signIn] = left else explicitWritesInFlight.remove(signIn)
+    }
+
+    /** True while this sign-in has a save out; another sign-in's saves do not count here. */
+    private fun manualSaveOut(signIn: Int): Boolean = synchronized(explicitWritesInFlight) {
+        (explicitWritesInFlight[signIn] ?: 0) > 0
+    }
+
+    /**
+     * Profile and system app language can both change. The per-account marker is the last profile
+     * language this device reconciled: if the app language still matches it, the server's newer
+     * value wins and is applied; if it does not, the user changed the app language in the system
+     * settings and that value is written to the profile once. This makes one direction per state,
+     * so applying a language is never read back as the user's system change and cannot loop.
+     */
+    private suspend fun reconcileLanguage(user: CurrentUserEntity) {
+        val saved = user.locale
+        if (saved == null) {
+            // Accounts from before UL-451 have no language: save what the user is reading once.
+            writeAutomaticLocale(user.id, appLanguage.current())
+            return
+        }
+        if (!AppLanguage.isKnown(saved) || !appLanguage.perAppSupported) return
+        val current = appLanguage.current()
+        if (current == saved) {
+            appLanguage.markSynced(user.id, saved)
+            return
+        }
+        val synced = appLanguage.lastSynced(user.id)
+        when {
+            // A first sync with no explicit system choice is the profile's: the server wins.
+            synced == null && !appLanguage.explicitChoice -> applyProfileLanguage(user.id, saved)
+            // The app language moved away from the last reconciled one: the system's choice wins.
+            synced != null && current != synced -> writeAutomaticLocale(user.id, current)
+            // The app language is where the last sync left it, so this is a newer server value.
+            synced != null -> applyProfileLanguage(user.id, saved)
+            // An app-specific language existed before this feature: treat it as the user's choice.
+            else -> writeAutomaticLocale(user.id, current)
+        }
+    }
+
+    private fun applyProfileLanguage(userId: String, language: String) {
+        if (!appLanguage.perAppSupported) return
+        appLanguage.markSynced(userId, language)
+        if (appLanguage.current() != language) appLanguage.apply(language)
+    }
+
+    /**
+     * Backfill and system-setting uploads are automatic: they do not advance the manual-save
+     * generation and are dropped when a manual save is out or starts meanwhile. They also never
+     * wait for another automatic write, so a user's save is never queued behind them.
+     */
+    private suspend fun writeAutomaticLocale(userId: String, language: String) {
+        val asked = store.session.value ?: return
+        if (!AppLanguage.isKnown(language) || manualSaveOut(asked.signIn)) return
+        if (!automaticLocaleWrite.compareAndSet(false, true)) return
+        val write = profileWriteGeneration.get()
+        try {
+            val answer = usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language)))
+            var accepted = false
+            accountLock.withLock {
+                if (store.session.value?.signIn != asked.signIn ||
+                    profileWriteGeneration.get() != write ||
+                    manualSaveOut(asked.signIn)
+                ) return@withLock
+                users.clear()
+                users.upsert(CurrentUserEntity(answer.id.toString(), answer.email, answer.name, answer.emailVerified, answer.locale, answer.tz))
+                accepted = true
+            }
+            if (accepted) {
+                answer.locale?.takeIf(AppLanguage::isKnown)?.let { applyProfileLanguage(userId, it) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Offline or refused: the next profile load or foreground sync may try again.
+        } finally {
+            automaticLocaleWrite.set(false)
+        }
+    }
+
+    private fun updateLocale(locale: String?): UsersUpdateMeRequest.Locale? = when (locale) {
+        "en" -> UsersUpdateMeRequest.Locale.EN
+        "ru" -> UsersUpdateMeRequest.Locale.RU
+        else -> null
     }
 
     /**
@@ -331,14 +502,26 @@ class AuthRepository @Inject constructor(
                 status == 409 && code == "auth.email_taken" -> AuthResult.EmailTaken
                 status == 409 -> AuthResult.LinkUsed
                 status == 410 -> AuthResult.LinkExpired
-                status == 400 -> AuthResult.Invalid(firstIssueCode(json) ?: code)
+                status == 400 -> {
+                    val issues = issueList(json)
+                    AuthResult.Invalid(issues.firstOrNull()?.code ?: code, issues)
+                }
                 else -> AuthResult.Unavailable
             }
         }
 
-        private fun firstIssueCode(json: JsonObject?): String? =
-            (json?.get("issues") as? kotlinx.serialization.json.JsonArray)?.firstOrNull()
-                ?.let { it as? JsonObject }?.get("code")?.jsonPrimitive?.contentOrNull
+        private fun issueList(json: JsonObject?): List<ApiIssue> =
+            ((json?.get("issues") as? kotlinx.serialization.json.JsonArray) ?: emptyList()).mapNotNull { element ->
+                val issue = element as? JsonObject ?: return@mapNotNull null
+                val path = issue["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val params = issue["params"] as? JsonObject
+                ApiIssue(
+                    path = path,
+                    code = issue["code"]?.jsonPrimitive?.contentOrNull,
+                    minimum = params?.get("minimum")?.jsonPrimitive?.intOrNull,
+                    maximum = params?.get("maximum")?.jsonPrimitive?.intOrNull,
+                )
+            }
 
         // TwoFactorCodeSchema in packages/contracts/src/auth/two-factor.ts.
         private val TWO_FACTOR_CODE = Regex("""^(\d{6}|[A-Za-z2-9]{4}-[A-Za-z2-9]{4})$""")
@@ -360,4 +543,4 @@ class AuthRepository @Inject constructor(
     }
 }
 
-private fun CurrentUserEntity.toUser() = User(id, email, name, emailVerified)
+private fun CurrentUserEntity.toUser() = User(id, email, name, emailVerified, locale, timeZone)

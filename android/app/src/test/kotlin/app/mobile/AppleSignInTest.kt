@@ -63,7 +63,7 @@ class AppleSignInTest {
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(), AccountLock()
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
     )
     private val api = FakeAppleAndroidApi()
     private val pending = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile())
