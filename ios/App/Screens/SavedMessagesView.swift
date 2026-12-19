@@ -58,7 +58,7 @@ struct SavedMessagesSheet: View {
                                 Text("Couldn\u{2019}t load saved messages.")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
-                                Button("Try again") { Task { await list.load() } }
+                                Button("Try again") { Task { await list.catchUp() } }
                             }
                             .frame(maxWidth: .infinity)
                         }

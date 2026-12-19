@@ -74,7 +74,7 @@ actor SavedBackend {
         #"{"messageIds":[\#(ids.map { #""\#(savedMessageID($0))""# }.joined(separator: ","))]}"#
     }
 
-    func setFailing() { failWrites = true }
+    func setFailing(_ failing: Bool = true) { failWrites = failing }
     func setFailingReads() { failReads = true }
     func holdPut() { holdNextPut = true }
     func holdWrite() { holdNextWrite = true }

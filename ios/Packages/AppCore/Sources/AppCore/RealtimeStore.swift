@@ -245,12 +245,12 @@ public final class RealtimeStore {
             feed.pins.refetch()
             feed.saved.refetch()
         }
+        // Not awaited either: socket events, such as a lost channel, wait for this function. Its
+        // failure shows on the Saved screen with its own retry.
+        directory.savedMessagesList?.refetch()
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
-            }
-            if let saved = directory.savedMessagesList {
-                group.addTask { await saved.catchUp() }
             }
             var all = true
             for await done in group where !done { all = false }

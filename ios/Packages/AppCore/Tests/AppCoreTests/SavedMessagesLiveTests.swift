@@ -54,6 +54,7 @@ private actor AnswerGate {
 private actor SavedPages {
     private var pages: [String?: String]
     private(set) var reads: [String?] = []
+    private(set) var failing = false
 
     init(_ pages: [String?: String]) { self.pages = pages }
 
@@ -62,6 +63,8 @@ private actor SavedPages {
         reads.append(cursor)
         return pages[cursor] ?? #"{"items":[],"nextCursor":null}"#
     }
+
+    func setFailing(_ failing: Bool) { self.failing = failing }
 
     func set(_ document: String, cursor: String? = nil) {
         pages[cursor] = document
@@ -78,8 +81,9 @@ private func workspaceServer(
             // The document is the answer as read; only its delivery waits, so a test can place
             // an event after the server read but before the client applies the answer.
             let document = await pages.answer(path: path)
+            let failing = await pages.failing
             if let listGate { await listGate.wait() }
-            return (200, document)
+            return failing ? (503, #"{"statusCode":503,"message":"Unavailable"}"#) : (200, document)
         }
         if method == "GET", path == savedMembersPath {
             return (200, #"[{"userId":"\#(savedAuthor)","name":"Ada","role":"MEMBER"}]"#)
@@ -265,7 +269,8 @@ struct SavedMessagesLiveListTests {
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
 
         await gate.release()
-        #expect(await reread.value)
+        await reread.value
+        #expect(list.loadFailure == nil)
         // The answer was read before the access event, so its copy of the lost channel stays out.
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
 
@@ -355,7 +360,8 @@ struct SavedMessagesLiveListTests {
         try await removal.value
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
         await gate.release()
-        #expect(await reread.value)
+        await reread.value
+        #expect(list.loadFailure == nil)
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
 
         // Saved again in the channel meanwhile, it is the server's truth for a read that starts
@@ -383,7 +389,8 @@ struct SavedMessagesLiveListTests {
 
         // The answer was read before the removal, but the removal is still out: the row stays away.
         await gate.release()
-        #expect(await reread.value)
+        await reread.value
+        #expect(list.loadFailure == nil)
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
 
         await backend.release()
@@ -428,7 +435,8 @@ struct SavedMessagesLiveListTests {
         while !(await gate.isHolding) { await Task.yield() }
         await list.loadMore()
         await gate.release()
-        #expect(await refresh.value)
+        await refresh.value
+        #expect(list.loadFailure == nil)
 
         // Initial page, initial older page, then the two catch-up pages: no fourth cursor read.
         #expect(await pages.reads == [nil, liveCursor, nil, liveCursor])
@@ -468,7 +476,8 @@ struct SavedMessagesLiveListTests {
         await pages.set(#"{"items":[\#(itemJSON(4, body: "fixed", edited: true, version: 2))],"nextCursor":null}"#)
         await gate.release()
 
-        #expect(await reread.value)
+        await reread.value
+        #expect(list.loadFailure == nil)
         #expect(list.retired)
         #expect(list.items?.first?.message.body == "note 4")
         #expect(list.items?.first?.message.version == 1)
@@ -489,6 +498,8 @@ struct SavedMessagesLiveListTests {
         await pages.set(
             #"{"items":[\#(itemJSON(4, body: "fixed", edited: true, version: 2)),\#(itemJSON(3, deleted: true, version: 2))],"nextCursor":"\#(liveCursor)"}"#)
         await store.connected()
+        while await pages.reads.count < 4 { await Task.yield() }
+        while list.loading { await Task.yield() }
 
         // Both loaded pages are read again; the rows keep their order and place while the edit lands.
         #expect(await pages.reads == [nil, liveCursor, nil, liveCursor])
@@ -516,7 +527,8 @@ struct SavedMessagesLiveListTests {
         list.applyMessage(feedMessage(4, body: "fixed", version: 2))
         await gate.release()
 
-        #expect(await refresh.value)
+        await refresh.value
+        #expect(list.loadFailure == nil)
         #expect(list.items?.first?.message.body == "fixed")
         #expect(list.items?.first?.message.version == 2)
     }
@@ -538,7 +550,8 @@ struct SavedMessagesLiveListTests {
         list.applyMessage(feedMessage(3, deleted: true, version: 2))
         await gate.release()
 
-        #expect(await refresh.value)
+        await refresh.value
+        #expect(list.loadFailure == nil)
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2), savedMessageID(1)])
         #expect(list.items?[1].message.deletedAt != nil)
         #expect(list.items?[1].message.version == 2)
@@ -561,7 +574,8 @@ struct SavedMessagesLiveListTests {
         list.forget(channels: [savedChannel])
         await gate.release()
 
-        #expect(await refresh.value)
+        await refresh.value
+        #expect(list.loadFailure == nil)
         #expect(list.items == [])
     }
 
@@ -589,7 +603,7 @@ struct SavedMessagesLiveListTests {
         #expect(list.items?.first?.id == item.id)
         await gate.release()
 
-        #expect(await refresh.value)
+        await refresh.value
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2), savedMessageID(1)])
     }
 
@@ -682,6 +696,168 @@ struct SavedMessagesLiveListTests {
         try await removal.value
         try await save.value
         #expect(list.items?.map(\.id) == [savedMessageID(4)])
+    }
+
+    @Test func aSlowSavedReadDoesNotHoldTheReconnect() async throws {
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let gate = AnswerGate()
+        let (store, directory) = await makeWorld(
+            workspaceServer(backend: SavedBackend(), pages: pages, listGate: gate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+
+        await gate.holdNextAnswer()
+        let connect = Task { await store.connected() }
+        while !(await gate.isHolding) { await Task.yield() }
+        var connected = false
+        for _ in 0..<5_000 where !connected {
+            connected = store.state == .connected
+            await Task.yield()
+        }
+        #expect(connected)
+
+        await store.handle(liveEvent("channel:removed", #"{"channelIds":["\#(savedChannel)"]}"#))
+        #expect(list.items == [])
+        await gate.release()
+        await connect.value
+        while list.loading { await Task.yield() }
+        #expect(list.items == [])
+    }
+
+    @Test func aFailedReloadKeepsTheRowsAndItsRetryReadsTheWholeSpan() async throws {
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2))],"nextCursor":null}"#,
+        ])
+        let list = standAloneList(testClient(workspaceServer(backend: SavedBackend(), pages: pages)))
+        await list.load()
+        await list.loadMore()
+
+        await pages.setFailing(true)
+        await list.catchUp()
+        #expect(list.loadFailure != nil)
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(2)])
+
+        await pages.setFailing(false)
+        await list.catchUp()
+        #expect(list.loadFailure == nil)
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(2)])
+    }
+
+    @Test func anEarlierRemovalDoesNotEndTheMarkOfALaterOne() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let idsGate = AnswerGate()
+        let list = standAloneList(
+            testClient(workspaceServer(backend: backend, pages: pages, idsGate: idsGate)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await idsGate.holdNextAnswer()
+        let first = Task { try await list.remove(item) }
+        while !(await idsGate.isHolding) { await Task.yield() }
+        // Saved again elsewhere: a read that starts now shows it.
+        await list.load()
+        #expect(list.items?.count == 1)
+
+        await backend.holdWrite()
+        let second = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        await idsGate.release()
+        try await first.value
+        await list.load()
+        #expect(list.items == [])
+
+        await backend.release()
+        try await second.value
+        #expect(list.items == [])
+    }
+
+    @Test func aFailedRemovalWaitsForTheSecondTapOnTheSameRow() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.setFailing()
+        await backend.holdWrite()
+        let first = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        let second = Task { try await list.remove(item) }
+        await backend.holdWrite()
+        await backend.release()
+        while await backend.order.isEmpty { await Task.yield() }
+        while !(await backend.isHolding) { await Task.yield() }
+        #expect(list.items == [])
+
+        await backend.setFailing(false)
+        await backend.release()
+        await #expect(throws: (any Error).self) { try await first.value }
+        try await second.value
+        #expect(list.items == [])
+    }
+
+    @Test func aFailedRemovalDoesNotUndoALaterSuccessfulOne() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let idsGate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(backend: backend, pages: pages, idsGate: idsGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+        let feed = try #require(directory.feed(for: savedChannel, authorID: "u1"))
+        let item = try #require(list.items?.first)
+
+        await backend.setFailing()
+        await idsGate.holdNextAnswer()
+        let failed = Task { try await list.remove(item) }
+        while !(await idsGate.isHolding) { await Task.yield() }
+        await backend.setFailing(false)
+        await pages.set(#"{"items":[],"nextCursor":null}"#)
+        try await feed.saved.setSaved(false, messageID: item.id)
+        // Both writes have settled and the list has been read after them.
+        while await pages.reads.count < 3 { await Task.yield() }
+        while list.loading { await Task.yield() }
+        #expect(list.items == [])
+
+        await idsGate.release()
+        await #expect(throws: (any Error).self) { try await failed.value }
+        while list.loading { await Task.yield() }
+        #expect(list.items == [])
+    }
+
+    @Test func manyOtherChangesDoNotDropTheCopyARemovalNeeds() async throws {
+        let backend = SavedBackend([4])
+        await backend.setFailing()
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let removal = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(4, deleted: true, version: 2))
+        for n in 1_000..<1_600 { list.applyMessage(feedMessage(n, version: 2)) }
+        await backend.release()
+
+        await #expect(throws: (any Error).self) { try await removal.value }
+        #expect(list.items?.first?.message.deletedAt != nil)
+    }
+
+    @Test func aRetiredStoreReadsNothing() async {
+        let backend = SavedBackend([4])
+        let transport = savedServer(backend)
+        let saved = ChannelSavedMessages(client: testClient(transport), channelID: savedChannel)
+        await backend.holdWrite()
+        let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
+        while !(await backend.isHolding) { await Task.yield() }
+        saved.retire()
+        await backend.release()
+        _ = await save.result
+        await saved.load()
+        #expect(await transport.count("GET", savedIdsPath) == 0)
     }
 }
 
