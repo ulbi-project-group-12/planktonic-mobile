@@ -267,6 +267,55 @@ class FeedUnreadAboveTest {
     }
 
     @Test
+    fun markAllReadAtAnEndThatMissedMessagesLeadsToThem() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "150", unreadCount = 50)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs((198L..200L).toSet())
+        // Two messages nobody told the device about, on a connection that stayed up.
+        api.server += (201L..202L).map { serverMessage(it) }
+        readStateApi.answer = { id, seq -> app.mobile.api.models.ChannelMarkRead200Response(id, seq, 0, 202 - seq.toInt()) }
+
+        viewModel.markAllRead()
+        advanceUntilIdle()
+        assertEquals(listOf(CHANNEL to "200"), readStateApi.marks)
+        assertEquals(202L, viewModel.items.value?.last()?.seq)
+
+        // The bar counts the missed one above the screen, and a second press clears everything.
+        viewModel.noteVisibleSeqs(setOf(202L))
+        runCurrent()
+        assertEquals(1, viewModel.unreadAbove.value?.count)
+        viewModel.markAllRead()
+        advanceUntilIdle()
+        assertEquals(CHANNEL to "202", readStateApi.marks.last())
+        assertEquals(0, conversations.unreadCount(channel))
+    }
+
+    @Test
+    fun aLiveMessageIsNotTakenForAMissedOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "200", unreadCount = 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        var reads = 0
+        api.beforeList = { _, _, _ -> reads++ }
+
+        for (seq in 201L..205L) {
+            api.server += serverMessage(seq)
+            conversations.applyMessage(channel, seq, own = false)
+            advanceUntilIdle()
+            messages.receiveLive(LiveMessageKind.NEW, serverMessage(seq))
+            advanceUntilIdle()
+        }
+
+        assertEquals(0, reads)
+        assertEquals(205L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
     fun theNewestLiveMessageKnownAtThePressBoundsASlowLookup() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()

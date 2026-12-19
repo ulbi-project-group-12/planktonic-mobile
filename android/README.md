@@ -116,8 +116,9 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and
   decides what a list answer, a mark's answer and an event mean together; Room holds only the result.
-  Where the order cannot be known the count stays too high, never too low, and the list is read again
-  to settle it: after two seconds, once for a burst, and less and less often while doubts keep coming.
+  Where the order cannot be known, a message the device heard of is never left out; the count may be too
+  high, or miss messages whose events were lost, until the list is read again to settle it: after two
+  seconds, once for a burst, and less and less often while doubts or failed reads keep coming.
   An edit or a deletion reads the list for its mention count, beside the connection.
 - **Reading** (UL-789): the read pointer moves only through an unbroken stretch
   (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row

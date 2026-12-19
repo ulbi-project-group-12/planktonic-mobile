@@ -135,6 +135,32 @@ class UnreadMarkTest {
     }
 
     @Test
+    fun aCoveredFeedReadsNothingAndTheSecondStartsAgainAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(11L))
+        advanceTimeBy(900)
+
+        viewModel.setFeedCovered(true)
+        advanceTimeBy(60_000)
+        // A return to the app under the same dialog uncovers nothing.
+        viewModel.setReadingActive(false)
+        viewModel.setReadingActive(true)
+        advanceTimeBy(60_000)
+        assertEquals(emptyList<String>(), marks())
+
+        viewModel.setFeedCovered(false)
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+    }
+
+    @Test
     fun scrollingAwayCancelsThePause() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()

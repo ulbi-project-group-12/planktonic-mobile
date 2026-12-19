@@ -17,7 +17,7 @@ enum class UnreadChange {
     NONE,
     EXACT,
 
-    /** The count may be too high; only a fresh list answer can tell. */
+    /** The count may be too high, or miss messages nobody told about; only a fresh list answer can tell. */
     UNCERTAIN,
 }
 
@@ -249,9 +249,6 @@ class UnreadLedger private constructor(
     }
 
     companion object {
-        /** How long after an answer an event it already counted may still arrive. */
-        const val RACE_WINDOW_MS = 10_000L
-
         fun empty(): UnreadLedger = UnreadLedger(null)
 
         /** Resumes from the row persisted by an earlier process or written before this ledger existed. */

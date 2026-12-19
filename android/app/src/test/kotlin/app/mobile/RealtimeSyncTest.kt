@@ -30,11 +30,11 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.time.OffsetDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeSyncTest {
-    private var now = { 0L }
     private val messageDao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
@@ -45,11 +45,10 @@ class RealtimeSyncTest {
     private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock(), Clock { now() })
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
     private val channel = CHANNEL.toString()
 
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
-        now = { testScheduler.currentTime }
         val job = SupervisorJob()
         val sync = RealtimeSync(
             messages, conversations, workspaces,
@@ -363,19 +362,97 @@ class RealtimeSyncTest {
         assertTrue("reads ${reads()}", reads() in 5..20)
     }
 
+    /** HTTP errors and timeouts alike: the socket may outlive both. */
+    private val listFailures = listOf<() -> Throwable>({ httpError(503) }, { IOException("timeout") })
+
     @Test
-    fun aFailedSettlingIsTriedAgain() = runSyncTest { sync ->
-        val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+    fun aFailedSettlingIsTriedAgain() {
+        for (failure in listFailures) runSyncTest { sync ->
+            conversations.onSignOut()
+            val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+            runCurrent()
+            val answer = channelsApi.channels
+            var failures = 1
+            channelsApi.channels = { key -> answer(key).also { if (failures-- > 0) throw failure() } }
+
+            sync.onEvent("message:new", json(serverMessage(15)))
+            advanceTimeBy(60_000)
+
+            assertEquals(2, reads())
+            assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+        }
+    }
+
+    @Test
+    fun aFailedListReadOfAConnectIsTriedAgain() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
         runCurrent()
         val answer = channelsApi.channels
         var failures = 1
-        channelsApi.channels = { key -> answer(key).also { if (failures-- > 0) throw httpError(503) } }
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 20) }.also { if (failures-- > 0) throw IOException("timeout") } }
 
-        sync.onEvent("message:new", json(serverMessage(15)))
+        sync.onConnected()
         advanceTimeBy(60_000)
 
         assertEquals(2, reads())
-        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+        assertEquals(ChannelUnread(9, 20, 0), conversations.observeUnread(channel).first())
+
+        // Nothing is owed any more: a doubt that another read settles asks for none of its own.
+        advanceTimeBy(600_000)
+        sync.onEvent("message:new", json(serverMessage(60)))
+        conversations.refresh("team")
+        advanceTimeBy(600_000)
+        assertEquals(3, reads())
+    }
+
+    @Test
+    fun aDoubtIsSettledHoweverLongAgoTheLastAnswerWas() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        val answer = channelsApi.channels
+        advanceTimeBy(3_600_000)
+
+        // Twenty messages were missed and nobody said so: the 21st one shows the hole.
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 21) } }
+        sync.onEvent("message:new", json(serverMessage(30)))
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(60_000)
+        assertEquals(ChannelUnread(9, 21, 0), conversations.observeUnread(channel).first())
+
+        // An event far behind the list that counted it.
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 22) } }
+        conversations.refresh("team")
+        advanceTimeBy(3_600_000)
+        sync.onEvent("message:new", json(serverMessage(40)))
+        assertEquals(ChannelUnread(9, 23, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(60_000)
+        assertEquals(ChannelUnread(9, 22, 0), conversations.observeUnread(channel).first())
+        assertEquals(3, reads())
+    }
+
+    @Test
+    fun steadyTrafficWithAFailingListIsNoStorm() {
+        for (failure in listFailures) runSyncTest { sync ->
+            conversations.onSignOut()
+            val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+            runCurrent()
+            val answer = channelsApi.channels
+            var down = true
+            channelsApi.channels = { key -> answer(key).also { if (down) throw failure() } }
+
+            for (i in 0L until 600) {
+                sync.onEvent("message:new", json(serverMessage(15 + 2 * i)))
+                advanceTimeBy(1_000)
+            }
+            assertTrue("reads ${reads()}", reads() in 5..20)
+
+            // It comes back: the next try settles the count, and then it is quiet.
+            down = false
+            advanceTimeBy(RealtimeSync.LONGEST_SETTLE_PAUSE_MS + 1_000)
+            assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+            val settled = reads()
+            advanceTimeBy(3_600_000)
+            assertEquals(settled, reads())
+        }
     }
 
     @Test

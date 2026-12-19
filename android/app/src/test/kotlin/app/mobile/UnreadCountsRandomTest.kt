@@ -28,11 +28,14 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.HttpException
+import java.io.IOException
 import kotlin.random.Random
 
 /**
  * Random traffic between a small model of the server and the real repository and sync (UL-789):
- * events, list answers and mark answers overtake each other, and a lost connection loses events.
+ * events, list answers and mark answers overtake each other, list reads fail, and a lost connection
+ * loses events.
  * At no moment is a message the device was told about missing from the count; once it is quiet the
  * count is the server's without anybody asking; and that takes few list requests.
  */
@@ -55,7 +58,7 @@ class UnreadCountsRandomTest {
         private val channelsApi = FakeChannelsApi()
         private val readStateApi = FakeReadStateApi()
         private val tokens = signedInStore()
-        private val conversations = ConversationRepository(dao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock(), clock)
+        private val conversations = ConversationRepository(dao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
         private val sync = RealtimeSync(messages, conversations, workspaces, scope)
 
         // The server.
@@ -65,6 +68,9 @@ class UnreadCountsRandomTest {
         // The socket; a null event is a new connection.
         private val socket = Channel<Pair<String, JsonObject>?>(Channel.UNLIMITED)
         private var connected = true
+
+        /** What list reads fail with for now. */
+        private var failure: Throwable? = null
         private val told = mutableSetOf<Long>()
         private val toldMentions = mutableSetOf<Long>()
 
@@ -89,6 +95,7 @@ class UnreadCountsRandomTest {
             channelsApi.channels = {
                 listReads++
                 lag()
+                failure?.let { throw it }
                 val answer = server()
                 lag()
                 listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "${answer.lastReadSeq}", unreadCount = answer.unreadCount, mentionCount = answer.mentionCount))
@@ -101,8 +108,7 @@ class UnreadCountsRandomTest {
                 ChannelMarkRead200Response(id, "${answer.lastReadSeq}", answer.mentionCount, answer.unreadCount)
             }
             workspaces.refresh()
-            asked++
-            conversations.refresh("team")
+            readList()
             scope.launch {
                 for (event in socket) {
                     lag()
@@ -120,6 +126,15 @@ class UnreadCountsRandomTest {
         }
 
         fun stop() = job.cancel()
+
+        private suspend fun readList() {
+            asked++
+            try {
+                conversations.refresh("team")
+            } catch (_: IOException) {
+            } catch (_: HttpException) {
+            }
+        }
 
         private fun push(name: String, data: JsonObject) {
             if (connected) socket.trySend(name to data)
@@ -166,7 +181,7 @@ class UnreadCountsRandomTest {
         fun step() {
             val seq = if (log.isEmpty()) 0 else random.nextLong(log.size.toLong()) + 1
             val position = log.getOrNull(seq.toInt() - 1)
-            when (random.nextInt(16)) {
+            when (random.nextInt(18)) {
                 in 0..4 -> post(own = false)
                 5, 6 -> post(own = false, mention = true)
                 7 -> post(own = true)
@@ -188,15 +203,21 @@ class UnreadCountsRandomTest {
                     scope.launch { conversations.markRead(CHANNEL.toString(), mark, tokens.current.signIn) }
                 }
                 13 -> {
-                    asked++
-                    scope.launch { conversations.refresh("team") }
+                    scope.launch { readList() }
                 }
                 14 -> connected = false
+                15 -> failure = if (random.nextBoolean()) httpError(503) else IOException("timeout")
+                16 -> failure = null
                 else -> connect()
             }
         }
 
-        fun connect() {
+        fun recover() {
+            failure = null
+            connect()
+        }
+
+        private fun connect() {
             if (connected) return
             connected = true
             socket.trySend(null)
@@ -232,7 +253,7 @@ class UnreadCountsRandomTest {
                     advanceTimeBy(if (random.nextInt(3) == 0) random.nextLong(6_000) else random.nextLong(200))
                     world.assertNothingHidden("seed $seed, step $step")
                 }
-                world.connect()
+                world.recover()
                 advanceTimeBy(10 * 60_000)
 
                 world.assertSettled("seed $seed")

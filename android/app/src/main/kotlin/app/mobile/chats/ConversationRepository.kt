@@ -9,7 +9,6 @@ import app.mobile.auth.AccountLock
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenStore
 import app.mobile.auth.sentAs
-import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
@@ -77,7 +76,6 @@ class ConversationRepository @Inject constructor(
     private val readStateApi: ReadStateApi,
     private val tokens: TokenStore,
     private val accountLock: AccountLock,
-    private val clock: Clock = Clock(System::currentTimeMillis),
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -88,10 +86,7 @@ class ConversationRepository @Inject constructor(
     private var listRequests = 0L
     private val answeredRequests = mutableMapOf<String, Long>()
 
-    /** When the server last told each channel's count: an event it already counted may follow shortly. */
-    private val answeredAt = mutableMapOf<String, Long>()
-
-    /** Channels whose count may be too high, with the event time of the doubt. */
+    /** Channels whose count may be wrong, with the event time of the doubt. */
     private val unsettled = mutableMapOf<String, Long>()
 
     private val newestForeign = ConcurrentHashMap<String, Long>()
@@ -99,7 +94,7 @@ class ConversationRepository @Inject constructor(
     private val settlements = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /**
-     * A count may be too high: the current list is to be read again, soon and once for a burst. The
+     * A count may be wrong: the current list is to be read again, soon and once for a burst. The
      * collector waits, so nobody who handles an event or an answer does.
      */
     val countSettlementRequests: Flow<Unit> = settlements.asSharedFlow()
@@ -189,7 +184,6 @@ class ConversationRepository @Inject constructor(
                     } else {
                         val ledger = ledgerFor(loaded.id)
                         val change = ledger.loaded(answer.toPosition(), requestedAt)
-                        answeredAt[loaded.id] = clock.now()
                         if (change == UnreadChange.UNCERTAIN) {
                             unsettled[loaded.id] = eventClock
                         } else if (change == UnreadChange.EXACT && (unsettled[loaded.id] ?: 0) <= requestedAt) {
@@ -242,15 +236,13 @@ class ConversationRepository @Inject constructor(
         unreadLock.withLock {
             val ledger = ledgerFor(channelId)
             val at = ++eventClock
-            val before = ledger.state
             val change = ledger.message(seq, mentionsReader, at)
             noteNewest(channelId, ledger)
             if (change == UnreadChange.NONE) return
             writeLedgerState(channelId, ledger)
-            // Only a message that raced a server answer can be counted twice. A mention left out as
-            // counted already is asked about at any time: an edit may have added it.
-            val raced = answeredAt[channelId]?.let { clock.now() - it < UnreadLedger.RACE_WINDOW_MS } == true
-            if (change == UnreadChange.UNCERTAIN && (raced || ledger.state == before)) doubt(channelId, at)
+            // However long ago the last answer was: it may have counted this message, or messages
+            // before this one may have been missed and never counted.
+            if (change == UnreadChange.UNCERTAIN) doubt(channelId, at)
         }
     }
 
@@ -335,7 +327,6 @@ class ConversationRepository @Inject constructor(
             ledgers.clear()
             eventClock = 0
             answeredRequests.clear()
-            answeredAt.clear()
             unsettled.clear()
             newestForeign.clear()
         }
@@ -356,7 +347,6 @@ class ConversationRepository @Inject constructor(
         val change = ledger.read(lastReadSeq, unreadCount, mentionCount)
         noteNewest(channelId, ledger)
         if (change == UnreadChange.NONE) return
-        answeredAt[channelId] = clock.now()
         writeLedgerState(channelId, ledger)
         if (change == UnreadChange.UNCERTAIN) doubt(channelId, ++eventClock)
     }

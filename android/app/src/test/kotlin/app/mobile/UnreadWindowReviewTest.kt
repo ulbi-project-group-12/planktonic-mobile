@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -116,6 +117,71 @@ class UnreadWindowReviewTest {
         }
         assertEquals(200L, viewModel.items.value?.last()?.seq)
         assertFalse(viewModel.hasMoreAfter.value)
+    }
+
+    /** The run on the device ends at 200 and has the first unread message, 199; the server is at [end]. */
+    private suspend fun openedBehindTheServer(end: Long): FeedViewModel {
+        api.seed(200)
+        messages.refreshLatest(channel)
+        api.server += (201L..end).map { serverMessage(it) }
+        return opened("198", (end - 198).toInt())
+    }
+
+    @Test
+    fun anOpeningWhoseFirstUnreadIsStoredStillReadsTheNewestMessages() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val answer = CompletableDeferred<Unit>()
+        val viewModel = openedBehindTheServer(202)
+        api.beforeList = { _, _, _ -> answer.await() }
+        viewModel.setReadingActive(true)
+        collectItems(viewModel)
+        advanceTimeBy(30_000)
+
+        // The stored rows show at once; nothing is read until the opening position is known.
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+        viewModel.noteVisibleSeqs(setOf(199L, 200L))
+        advanceTimeBy(30_000)
+        assertTrue(readStateApi.marks.isEmpty())
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(202L, viewModel.items.value?.last()?.seq)
+        assertEquals(199L, viewModel.jumpSeq.value)
+        assertEquals(199L, viewModel.firstUnreadSeq.value)
+        assertFalse(viewModel.syncFailed.value)
+        assertTrue(readStateApi.marks.isEmpty())
+    }
+
+    @Test
+    fun anOpeningFarBehindTheServerGoesOnToItsEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = openedBehindTheServer(300)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(199L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.items.value.orEmpty().any { it.seq == 199L })
+        assertTrue("the feed must not end at the stored run", viewModel.hasMoreAfter.value)
+        var guard = 0
+        while (viewModel.hasMoreAfter.value && guard++ < 5) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        assertEquals(300L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun anOfflineOpeningShowsTheStoredFirstUnreadWithTheUsualError() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = openedBehindTheServer(230)
+        api.listFailure = { IOException("offline") }
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(199L, viewModel.jumpSeq.value)
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+        assertTrue(viewModel.syncFailed.value)
+        assertFalse(viewModel.navigationLoading.value)
     }
 
     @Test

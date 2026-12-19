@@ -502,6 +502,9 @@ class FeedViewModel @Inject constructor(
                 return
             }
 
+            // Room's run may end before the server does, and only a read of the newest page can tell:
+            // it extends the run, replaces it, or fails with the usual error and the stored rows stay.
+            if (messages.seqRange(id)?.contains(target) == true) loadLatestForNavigation(id, generation)
             // A row in Room's run is used directly. A window that itself reaches the end joins Room
             // and the feed becomes the live one.
             if (jumpToInternal(id, target, generation, toFirstUnread = true) && isCurrent(id, generation)) {
@@ -929,8 +932,11 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun updateReadingActivity() {
-        readTracker?.setActive(readingActive && !feedCovered && !navigationLoadingState.value)
+        readTracker?.setActive(canRead())
     }
+
+    /** The rows on screen are really in front of the reader. */
+    private fun canRead(): Boolean = readingActive && !feedCovered && !navigationLoadingState.value
 
     /** Creates the per-visit contiguous tracker, pinned to the channel and the sign-in. */
     private fun ensureReadTracker(): ChannelReadTracker? {
@@ -945,7 +951,7 @@ class FeedViewModel @Inject constructor(
             if (!conversations.markRead(id, seq, signIn)) throw IllegalStateException("stale account")
         }
         val tracker = ChannelReadTracker(
-            active = readingActive && !feedCovered && !navigationLoadingState.value,
+            active = canRead(),
             readThroughSeq = lastReadSeq,
             dwellPauseMs = READ_PAUSE_MS,
             sendPauseMs = SEND_PAUSE_MS,
@@ -974,6 +980,25 @@ class FeedViewModel @Inject constructor(
         if (current == null || state.lastReadSeq > current) lastReadSeq = state.lastReadSeq
         lastReadSeq?.let { ensureReadTracker()?.setReadThrough(it) }
         refreshUnreadAbove()
+        readMissedEnd(state)
+    }
+
+    /**
+     * Unread messages past the end of a feed that counts as live: their events were lost on a
+     * connection that stayed up. Nothing on screen leads to them, so the newest page is read again.
+     */
+    private fun readMissedEnd(state: ChannelUnread) {
+        val id = channel.value ?: return
+        val end = shownItems().mapNotNull { it.seq }.maxOrNull() ?: return
+        // A live message is counted before its row is stored: that one is on its way.
+        val arriving = (conversations.newestLiveForeign(id) ?: 0) > end
+        if (state.unreadCount <= 0 || state.lastReadSeq < end || arriving || !showsLiveEnd() || navigationLoadingState.value) return
+        runIsCurrent = false
+        val generation = navigationGeneration
+        viewModelScope.launch {
+            val ok = fetchLatest(id)
+            if (!ok && isCurrent(id, generation)) noteSync(failed = true)
+        }
     }
 
     /** The rows of the open channel, never those of the one before it. */

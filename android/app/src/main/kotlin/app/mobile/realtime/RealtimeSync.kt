@@ -23,7 +23,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -59,8 +58,12 @@ class RealtimeSync @Inject constructor(
     /** Asks for the current list once more; requests made while one is being read become one. */
     private val listReloads = Channel<Unit>(Channel.CONFLATED)
 
-    /** Doubtful counts, see [settleCounts]. */
+    /** Doubtful counts and failed list reads, see [settleCounts]. */
     private val settlements = Channel<Unit>(Channel.CONFLATED)
+
+    /** The last read of the current list failed. */
+    @Volatile
+    private var listOwed = false
 
     @Volatile
     private var currentUserId: String? = null
@@ -92,14 +95,7 @@ class RealtimeSync @Inject constructor(
 
     override suspend fun onConnected() {
         // Channel lists may have changed while away (joined, left, renamed): read the current one.
-        currentSlug()?.let { slug ->
-            try {
-                conversations.refresh(slug)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-            }
-        }
+        currentSlug()?.let { readList(it) }
         messages.catchUpAll()
         flushPendingMessages()
     }
@@ -156,7 +152,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun currentSlug(): String? = workspaces.current.first()?.slug
 
     /**
-     * One list reload for a doubtful count, after a pause that collects what else comes. The pause
+     * One list reload for a doubtful count or a failed read, after a pause that collects what else comes. The pause
      * starts at once and never restarts, so steady traffic cannot postpone the reload; it doubles
      * while doubts keep coming, so a busy channel is no request loop.
      */
@@ -169,7 +165,7 @@ class RealtimeSync @Inject constructor(
             settlements.tryReceive()
             // Any other reload may have settled it meanwhile.
             val slug = currentSlug()
-            if (slug != null && conversations.needsSettling(slug)) listReloads.trySend(Unit)
+            if (slug != null && (listOwed || conversations.needsSettling(slug))) listReloads.trySend(Unit)
             asked = withTimeoutOrNull(SETTLE_BACKOFF_WINDOW_MS) { settlements.receive() } != null
             pause = if (asked) minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS) else FIRST_SETTLE_PAUSE_MS
         }
@@ -177,16 +173,23 @@ class RealtimeSync @Inject constructor(
 
     private suspend fun refreshCurrentList() {
         val slug = currentSlug() ?: return
-        try {
-            conversations.refresh(slug)
-            flushPendingMessages()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
-            // Offline: the next connect reads the list.
-        } catch (_: Exception) {
-            if (conversations.needsSettling(slug)) settlements.trySend(Unit)
-        }
+        if (readList(slug)) flushPendingMessages()
+    }
+
+    /**
+     * A read that fails is owed: nobody else may ask again, since the connection can outlive a
+     * timeout. [settleCounts] repeats it, with the same growing pause whatever the failure was.
+     */
+    private suspend fun readList(slug: String): Boolean = try {
+        conversations.refresh(slug)
+        listOwed = false
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        listOwed = true
+        settlements.trySend(Unit)
+        false
     }
 
     /**
@@ -270,6 +273,7 @@ class RealtimeSync @Inject constructor(
 
     override suspend fun onSignOut() {
         currentUserId = null
+        listOwed = false
         pendingLock.withLock {
             pendingMessages.clear()
             pendingDropped = false
