@@ -29,6 +29,9 @@ public final class ChannelSavedMessages {
     /// Writes not settled yet: a list read meanwhile may predate them, so it is not applied and
     /// the last write to settle fetches again.
     @ObservationIgnored private var pendingWrites = 0
+    /// What the server last applied in a message's queue still running. A failed write behind it
+    /// leaves this state, whoever sent the one that succeeded.
+    @ObservationIgnored private var appliedInQueue: [String: Bool] = [:]
     /// The last write per message. A Remove tapped while its Save is still out must reach the
     /// server after it, or the message would stay saved against the user's last choice.
     @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
@@ -61,13 +64,13 @@ public final class ChannelSavedMessages {
         let started = loadGeneration
         do {
             let answer = try await client.savedMessageListInChannel(path: .init(channelId: channelID)).ok.body.json
-            guard started == loadGeneration, pendingWrites == 0 else { return }
+            guard !retired, started == loadGeneration, pendingWrites == 0 else { return }
             confirmed = Set(answer.messageIds)
             known = [:]
             showConfirmedAndChoices()
             loadFailure = nil
         } catch {
-            guard started == loadGeneration, !isCancellation(error) else { return }
+            guard !retired, started == loadGeneration, !isCancellation(error) else { return }
             loadFailure = WorkspaceFailure(error)
         }
     }
@@ -86,6 +89,10 @@ public final class ChannelSavedMessages {
     public func setSaved(
         _ saved: Bool, messageID: String, settled: (@MainActor (Bool) -> Void)? = nil
     ) async throws {
+        guard !retired else {
+            settled?(false)
+            throw CancellationError()
+        }
         choices[messageID] = saved
         showConfirmedAndChoices()
         pendingWrites += 1
@@ -116,6 +123,7 @@ public final class ChannelSavedMessages {
             // Confirmed inside the queue, in the order the server applied the writes: the callers
             // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
             self.confirm(saved, messageID: messageID)
+            self.appliedInQueue[messageID] = saved
             settled?(true)
         }
         lastWrite[messageID] = write
@@ -124,6 +132,7 @@ public final class ChannelSavedMessages {
         if latestForMessage {
             lastWrite[messageID] = nil
             choices[messageID] = nil
+            appliedInQueue[messageID] = nil
         }
         pendingWrites -= 1
         showConfirmedAndChoices()
@@ -134,7 +143,11 @@ public final class ChannelSavedMessages {
         if case .failure(let error) = outcome { throw error }
     }
 
+    /// Whether the message's running queue has already taken the mark off on the server.
+    func queueRemoved(_ messageID: String) -> Bool { appliedInQueue[messageID] == false }
+
     private func confirm(_ saved: Bool, messageID: String) {
+        guard !retired else { return }
         if let current = confirmed {
             confirmed = Self.with(current, messageID: messageID, saved: saved)
         } else {
@@ -142,7 +155,8 @@ public final class ChannelSavedMessages {
         }
     }
 
-    /// Ends the store with its session or workspace: writes not sent yet are never sent.
+    /// Ends the store with its session or workspace: writes not sent yet are never sent, and
+    /// answers still on their way change nothing here.
     public func retire() {
         retired = true
     }
@@ -151,6 +165,7 @@ public final class ChannelSavedMessages {
     /// the message was deleted): the mark goes at once, the refetch confirms it.
     @discardableResult
     public func applyRemoved(messageID: String) -> Task<Void, Never> {
+        guard !retired else { return Task {} }
         if let current = confirmed {
             confirmed = Self.with(current, messageID: messageID, saved: false)
         } else {
@@ -163,6 +178,7 @@ public final class ChannelSavedMessages {
     /// Without a loaded list only the messages written here are known; the others count as not
     /// saved until a list loads, and the set stays nil when nothing is known at all.
     private func showConfirmedAndChoices() {
+        guard !retired else { return }
         let base: Set<String>?
         if let confirmed {
             base = confirmed
@@ -263,6 +279,9 @@ public final class SavedMessagesList {
     /// Removals still out, counted by message: a message saved again can be removed a second time.
     @ObservationIgnored private var pendingRemovals: [String: Int] = [:]
     @ObservationIgnored private var removedAt: [String: Int] = [:]
+    /// The rows that removals still out took off the screen, with their places. A second removal of
+    /// the same message finds no row, so the one that settles last puts back this one.
+    @ObservationIgnored private var hiddenRows: [String: HiddenRow] = [:]
     /// `channel:removed` events by lowercased channel id. A read that started before the event may
     /// still carry the channel's entries; one that starts after it is the server's truth again,
     /// so access regained can bring the entries back.
@@ -274,6 +293,12 @@ public final class SavedMessagesList {
     /// so older entries already on screen neither vanish nor lose their place.
     @ObservationIgnored private var loadedPages = 0
     private static let pageLimit = 50
+
+    private struct HiddenRow {
+        var item: SavedMessage
+        let index: Int
+        let removalStartedAt: Int
+    }
 
     public init(
         client: Client, workspaceSlug: String,
@@ -412,13 +437,15 @@ public final class SavedMessagesList {
     public func remove(_ item: SavedMessage) async throws {
         guard !retired else { throw CancellationError() }
         clock += 1
-        let removalStartedAt = clock
-        let index = items?.firstIndex { $0.id == item.id }
-        items?.removeAll { $0.id == item.id }
+        if let shown = items, let index = shown.firstIndex(where: { $0.id == item.id }) {
+            hiddenRows[item.id] = HiddenRow(item: shown[index], index: index, removalStartedAt: clock)
+            items?.remove(at: index)
+        }
         pendingRemovals[item.id, default: 0] += 1
+        let saves = channelSaves(item.channelID)
         // Handled when the request settles, not when the ids refetch after it ends: by then the
         // message may have been saved or removed again, or read from the server.
-        try await channelSaves(item.channelID).setSaved(false, messageID: item.message.id) { [weak self] applied in
+        try await saves.setSaved(false, messageID: item.message.id) { [weak self] applied in
             guard let self else { return }
             let others = pendingRemovals[item.id, default: 1] - 1
             pendingRemovals[item.id] = others > 0 ? others : nil
@@ -426,23 +453,25 @@ public final class SavedMessagesList {
             if applied {
                 clock += 1
                 removedAt[item.id] = clock
-            } else if others == 0, let index {
-                restore(item, at: index, removalStartedAt: removalStartedAt)
             }
+            guard others == 0, let hidden = hiddenRows.removeValue(forKey: item.id) else { return }
+            // An earlier write of the queue, from here or from the feed, may have removed the mark.
+            if !applied, !saves.queueRemoved(item.message.id) { restore(hidden) }
         }
     }
 
-    private func restore(_ item: SavedMessage, at index: Int, removalStartedAt: Int) {
+    private func restore(_ hidden: HiddenRow) {
+        let item = hidden.item
         // Only a channel lost while this removal is out keeps a failed removal away: access,
         // not the personal mark, decides whether the row may be shown. A settled write
         // refetches the list, so regained access still brings the server's row back.
-        let channelLost = channelRemovedAt[item.channelID.lowercased()].map { $0 > removalStartedAt } ?? false
+        let channelLost = channelRemovedAt[item.channelID.lowercased()].map { $0 > hidden.removalStartedAt } ?? false
         guard !channelLost, var current = items, !current.contains(where: { $0.id == item.id }) else { return }
         var restored = item
         if let change = pendingChanges[item.id], change.version > restored.message.version {
             restored = restored.replacingMessage(change)
         }
-        current.insert(restored, at: min(index, current.count))
+        current.insert(restored, at: min(hidden.index, current.count))
         items = current
     }
 
@@ -496,7 +525,16 @@ public final class SavedMessagesList {
         readAt: Int, current: [SavedMessage]
     ) -> [SavedMessage] {
         let shown = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return payloads.compactMap(Self.item).filter { admits($0, readAt: readAt) }.map { item in
+        let read = payloads.compactMap(Self.item)
+        for item in read {
+            // Not shown while its removal is out, but a failed removal must not bring back an older
+            // copy. A read that started after the removal also has the newer `savedAt` and channel.
+            guard let hidden = hiddenRows[item.id] else { continue }
+            let kept = hidden.item.message
+            guard readAt > hidden.removalStartedAt || item.message.version > kept.version else { continue }
+            hiddenRows[item.id]?.item = kept.version > item.message.version ? item.replacingMessage(kept) : item
+        }
+        return read.filter { admits($0, readAt: readAt) }.map { item in
             var item = item
             if let change = pendingChanges[item.id], change.version > item.message.version {
                 item = item.replacingMessage(change)
@@ -539,6 +577,7 @@ public final class SavedMessagesList {
         guard
             let members = try? await client.workspaceListMembers(path: .init(slug: workspaceSlug)).ok.body.json
         else { return }
+        guard !retired else { return }
         names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
