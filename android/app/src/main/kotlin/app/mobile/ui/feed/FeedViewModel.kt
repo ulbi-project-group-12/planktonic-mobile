@@ -156,6 +156,9 @@ class FeedViewModel @Inject constructor(
                         rows.map { row -> changed[row.authorId to row.clientMsgId]?.takeIf { it.version >= row.version } ?: row }
                     } else {
                         rows.filter { it.seq == null }.mapTo(unsentInWindow) { it.authorId to it.clientMsgId }
+                        // In its place by now: another window must not show it again at its end.
+                        presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
+                        takeNewerCopies(rows, presented)
                         shownRows(rows, presented, unsentInWindow)
                     }
                     shown.map { it.toItem(authors, me) }
@@ -531,6 +534,8 @@ class FeedViewModel @Inject constructor(
             }
             if (!isCurrent(id, generation)) return false
 
+            // Nothing at or after it: the last message is the place, or the list would wait for a row that never comes.
+            val place = page.messages.mapNotNull { it.seq }.maxOrNull()?.coerceAtMost(seq) ?: seq
             val initial = HistoryWindow(
                 targetSeq = seq,
                 messages = emptyList(),
@@ -551,9 +556,9 @@ class FeedViewModel @Inject constructor(
                 windowState.value = PresentedWindow(adjusted, removals)
                 retryJumpSeq = null
                 noteSync(failed = false)
-                jumpSeqState.value = seq
+                jumpSeqState.value = place
                 jumpTokenState.value += 1
-                moveReaderTo(seq)
+                moveReaderTo(place)
                 joinShown(id)
             }
             return true
@@ -991,15 +996,27 @@ class FeedViewModel @Inject constructor(
                 if (windowReads > 0 && id != null && changesDuringReads[id]?.let { MessageRepository.isStaleCopy(it, entity) } != true) {
                     changesDuringReads[id] = entity
                 }
-                // A refused change of the user's own goes back to this copy, not to the one before it.
-                windowChanges[entity.authorId to entity.clientMsgId]?.let { change ->
-                    if (!MessageRepository.isStaleCopy(change.confirmed, entity)) change.confirmed = entity
-                }
-                windowState.value?.takeUnless { it.joined }?.let { presented ->
-                    windowState.value = presented.copy(window = presented.window.replaceChanged(entity))
-                }
+                takeChanged(entity)
             }
         }
+    }
+
+    /** A confirmed later copy of a message the window may show. */
+    private fun takeChanged(entity: MessageEntity) {
+        // A refused change of the user's own goes back to this copy, not to the one before it.
+        windowChanges[entity.authorId to entity.clientMsgId]?.let { change ->
+            if (!MessageRepository.isStaleCopy(change.confirmed, entity)) change.confirmed = entity
+        }
+        windowState.value?.takeUnless { it.joined }?.let { presented ->
+            windowState.value = presented.copy(window = presented.window.replaceChanged(entity))
+        }
+    }
+
+    /** A refresh may bring Room an edit or a deletion whose live event the window missed. */
+    private fun takeNewerCopies(rows: List<MessageEntity>, presented: PresentedWindow) {
+        if (presented.joined || windowState.value !== presented) return
+        val versions = presented.window.messages.associate { it.id to it.version }
+        rows.filter { row -> row.id != null && versions[row.id]?.let { row.version > it } == true }.forEach(::takeChanged)
     }
 
     /** False when [text] cannot be sent (blank or too long), so the composer keeps it. */

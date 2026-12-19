@@ -387,6 +387,8 @@ private fun MessageList(
     var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     var newerReached by remember { mutableStateOf(false) }
+    /** At the list's end a tall unsent message covers messages still to be seen. */
+    var newestCovered by remember { mutableStateOf(false) }
     var pillHeight by remember { mutableIntStateOf(0) }
     val showNewerRow = state.hasMoreAfter && (!state.loadingNewer || state.newerFailed)
     val newerRows = if (showNewerRow) 1 else 0
@@ -486,6 +488,7 @@ private fun MessageList(
             ) {
                 if (onLoadNewer()) newerReached = true
             }
+            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty()
             // Before the opening jump is placed the screen shows stored rows the reader never asked for.
             if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
@@ -537,7 +540,7 @@ private fun MessageList(
             }
         }
         val pillCount = state.newBelowCount
-        if (!atBottom || state.hasMoreAfter || state.windowActive) {
+        if (!atBottom || newestCovered || state.hasMoreAfter || state.windowActive) {
             NewMessagesPill(
                 count = pillCount,
                 backOnly = pillCount == 0,
@@ -548,7 +551,8 @@ private fun MessageList(
                         onJumpToLatest()
                     } else {
                         // Reaching the end reports the rows and clears the count through the visibility pass.
-                        scope.launch { listState.scrollToItem(0) }
+                        val newest = if (newestCovered) newestFirst.indexOfFirst { it.seq != null } else 0
+                        scope.launch { listState.scrollToItem(newest.coerceAtLeast(0)) }
                     }
                 },
             )

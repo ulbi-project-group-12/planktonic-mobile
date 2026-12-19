@@ -1115,8 +1115,8 @@ class UnreadWindowReviewTest {
     fun anOpeningOvertakenByAJumpDoesNotClearItsCount() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(205)
-        // Reads: the newest page's, the known end's, then the one that puts the reader there.
-        val end = holdSeqsRead(3)
+        // Reads: two for the newest page, the known end's, then the one that puts the reader there.
+        val end = holdSeqsRead(4)
         val viewModel = opened("200", 0)
         collectItems(viewModel)
         advanceUntilIdle()
@@ -1137,8 +1137,8 @@ class UnreadWindowReviewTest {
         val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        // Reads: the newest page's, then the one that puts the reader at the end.
-        val end = holdSeqsRead(2)
+        // Reads: two for the newest page, then the one that puts the reader at the end.
+        val end = holdSeqsRead(3)
         viewModel.jumpToLatest()
         advanceUntilIdle()
         viewModel.jumpTo(60)
@@ -1216,6 +1216,67 @@ class UnreadWindowReviewTest {
         viewModel.jumpToLatest()
         advanceUntilIdle()
         assertEquals(listOf(301L), viewModel.items.value?.filter { it.body == "mine" }?.map { it.seq })
+    }
+
+    @Test
+    fun aDeliveredMessageThatAWindowReachedIsNotRepeatedBelowAnotherOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(150)
+        val viewModel = opened("40", 110)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.send("mine")
+        advanceUntilIdle()
+        api.listFailure = null
+        messages.drain(channel)
+        api.server += (152L..400L).map { serverMessage(it) }
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(400))
+        advanceUntilIdle()
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertEquals(listOf(151L), viewModel.items.value?.filter { it.body == "mine" }?.map { it.seq })
+        assertTrue(viewModel.hasMoreAfter.value)
+
+        viewModel.jumpTo(350)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals(emptyList<FeedItem>(), viewModel.items.value?.filter { it.body == "mine" })
+    }
+
+    @Test
+    fun aWindowTakesTheNewerCopyThatRoomRead() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        messages.refreshLatest(channel)
+        while (dao.minSeq(channel)!! > 80) messages.loadOlder(channel)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue("the run was not read in this visit", viewModel.windowActive.value)
+
+        val deletedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z")
+        val deleted = serverMessage(85).copy(body = "", deletedAt = deletedAt, version = 2)
+        dao.upsert(listOf(messages.entityFromWire(deleted)))
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals(true, viewModel.items.value?.first { it.seq == 85L }?.deleted)
+    }
+
+    @Test
+    fun aJumpPastTheEndGoesToTheLastMessage() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(500)
+        advanceUntilIdle()
+
+        assertEquals(200L, viewModel.jumpSeq.value)
+        assertFalse(viewModel.navigationLoading.value)
     }
 
     @Test

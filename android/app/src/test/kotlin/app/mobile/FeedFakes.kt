@@ -115,6 +115,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** Runs before an edit or a delete; a returned error is thrown instead. */
     var changeFailure: (suspend () -> Throwable?)? = null
     val updates = mutableListOf<MessagesUpdateRequest>()
+    val deletes = mutableListOf<UUID>()
 
     private suspend fun change(messageId: UUID, apply: (MessagesList200ResponseMessagesInner) -> MessagesList200ResponseMessagesInner): MessagesList200ResponseMessagesInner {
         changeFailure?.invoke()?.let { throw it }
@@ -130,8 +131,10 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         messagesForwardRequest: MessagesForwardRequest,
     ): MessagesList200ResponseMessagesInner = unused()
 
-    override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner =
-        change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1) }
+    override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner {
+        deletes += messageId
+        return change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1) }
+    }
 
     override suspend fun messagesUpdate(
         channelId: UUID,
@@ -239,6 +242,12 @@ class FakeMessageDao : MessageDao() {
     override suspend fun clearSentUpTo(channelId: String, top: Long) {
         messages.value = messages.value.filterNot {
             it.channelId == channelId && it.status == MessageStatus.SENT && (it.seq ?: Long.MAX_VALUE) <= top
+        }
+    }
+
+    override suspend fun clearSentAfter(channelId: String, end: Long) {
+        messages.value = messages.value.filterNot {
+            it.channelId == channelId && it.status == MessageStatus.SENT && (it.seq ?: Long.MIN_VALUE) > end
         }
     }
 

@@ -171,16 +171,18 @@ class MessageRepository @Inject constructor(
         val removals = removals(channelId)
         val page = messagesApi.messagesList(UUID.fromString(channelId))
         val rows = page.messages.map { it.toEntity() }
-        runMutex.withLock {
-            if (removals == removals(channelId)) storeNewest(channelId, rows, page.hasMore)
+        val gap = runMutex.withLock {
+            removals == removals(channelId) && storeNewest(channelId, rows, page.hasMore)
         }
+        if (gap) catchUp(channelId)
     }
 
     /**
      * Under [runMutex]: a page that reached the live end. The run is read here, after the request,
-     * because a window may have joined it or a later page replaced it meanwhile.
+     * because a window may have joined it or a later page replaced it meanwhile. True when a live
+     * message that came after the page stood beyond a gap: it is dropped, to be read again in its place.
      */
-    private suspend fun storeNewest(channelId: String, rows: List<MessageEntity>, hasMoreBefore: Boolean) {
+    private suspend fun storeNewest(channelId: String, rows: List<MessageEntity>, hasMoreBefore: Boolean): Boolean {
         val stored = dao.seqs(channelId)
         val runFirst = stored.minOrNull()
         val runEnd = syncedSeq(stored)
@@ -203,6 +205,11 @@ class MessageRepository @Inject constructor(
                 store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null)
             }
         }
+        val seqs = dao.seqs(channelId)
+        val end = syncedSeq(seqs)
+        val gap = end != null && seqs.last() > end
+        if (gap) dao.clearSentAfter(channelId, end)
+        return gap
     }
 
     /** Reads the page before the oldest stored message; throws when the request fails. */

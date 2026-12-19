@@ -751,6 +751,10 @@ class FeedUnreadUiTest {
         show(rows, FeedUi(items = rows, newBelowCount = 1))
         assertTrue("only the unsent message shows: $seen", seen.isEmpty())
         assertEquals(0, clearCountCalls)
+
+        compose.onNodeWithText("1 new message").performClick()
+        compose.waitForIdle()
+        assertTrue("the pill leads to it: $seen", 201L in seen)
     }
 
     @Test
