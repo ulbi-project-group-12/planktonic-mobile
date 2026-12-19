@@ -5,13 +5,13 @@ import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
-import app.mobile.api.models.AuthCompleteGithubNative200Response
 import app.mobile.api.models.AuthCompleteGithubNativeRequest
-import app.mobile.api.models.AuthGithubComplete200Response
+import app.mobile.api.models.NativeTokenPair
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthStartGithubLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLinkRequest
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
@@ -54,7 +54,7 @@ class FakeGitHubNativeApi : GithubApi {
     val completes = mutableListOf<AuthCompleteGithubNativeRequest>()
     var startAnswer: () -> AuthStartGithubNativeLink200Response =
         { startResponse("https://github.com/login/oauth/authorize?state=$STATE", STATE, REDIRECT) }
-    var completeAnswer: () -> AuthCompleteGithubNative200Response = { AuthCompleteGithubNative200Response(accessToken = "a-gh", refreshToken = "r-gh") }
+    var completeAnswer: () -> NativeTokenPair = { NativeTokenPair(accessToken = "a-gh", refreshToken = "r-gh") }
 
     override suspend fun authStartGithubNative(
         authStartGithubNativeLinkRequest: AuthStartGithubNativeLinkRequest,
@@ -65,7 +65,7 @@ class FakeGitHubNativeApi : GithubApi {
 
     override suspend fun authCompleteGithubNative(
         authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest,
-    ): AuthCompleteGithubNative200Response {
+    ): NativeTokenPair {
         completes += authCompleteGithubNativeRequest
         return completeAnswer()
     }
@@ -75,7 +75,7 @@ class FakeGitHubNativeApi : GithubApi {
 
     override suspend fun authGithubCallback(): Unit = unused()
 
-    override suspend fun authGithubComplete(authGithubCompleteRequest: AuthGithubCompleteRequest): AuthGithubComplete200Response = unused()
+    override suspend fun authGithubComplete(authGithubCompleteRequest: AuthGithubCompleteRequest): TokenPair = unused()
 
     override suspend fun authStartGithub(): Unit = unused()
 

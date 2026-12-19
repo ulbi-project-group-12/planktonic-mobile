@@ -2,7 +2,7 @@ package app.mobile
 
 import app.mobile.auth.AccountLock
 import androidx.lifecycle.SavedStateHandle
-import app.mobile.api.models.AuthVerifyEmailLink200Response
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.AppDestination
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
@@ -165,7 +165,7 @@ class AuthViewModelTest {
 
     @Test
     fun theCodeFromTheLetterSignsInAndKeepsWhereToContinue() = runTest {
-        emailLinkSignIn.answer = { AuthVerifyEmailLink200Response(accessToken = "alink", next = "/invite/abc", refreshToken = "rlink") }
+        emailLinkSignIn.answer = { TokenPair(accessToken = "alink", next = "/invite/abc", refreshToken = "rlink") }
         val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle())
         viewModel.requestEmailLink(" ada@example.com ")
         advanceUntilIdle()

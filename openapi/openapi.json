@@ -296,27 +296,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -631,23 +611,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -1213,27 +1177,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path the sign-in was requested from, if any (`/invite/abc`).",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -3764,27 +3708,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -5803,27 +5727,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -6084,21 +5988,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "next": {
-                      "description": "The in-app path the sign-in was requested from, if any (`/invite/abc`).",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -6622,24 +6512,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    }
-                  },
-                  "required": [
-                    "accessToken",
-                    "refreshToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/NativeTokenPair"
                 }
               }
             }
@@ -8410,27 +8283,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -8942,27 +8795,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -9533,27 +9366,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "accessToken": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "refreshToken": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
-                    },
-                    "next": {
-                      "description": "The in-app path kept with the sign-in challenge, returned only after every required factor.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "accessToken"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/TokenPair"
                 }
               }
             }
@@ -44501,6 +44314,29 @@
         },
         "description": "Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`."
       },
+      "TokenPair": {
+        "type": "object",
+        "properties": {
+          "accessToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "refreshToken": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
+          },
+          "next": {
+            "description": "Sign-in only: the in-app path the sign-in was requested from, if any (`/invite/abc`), returned only after every required factor.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accessToken"
+        ],
+        "additionalProperties": false
+      },
       "ReauthMethod": {
         "type": "string",
         "enum": [
@@ -44783,6 +44619,26 @@
         },
         "required": [
           "challenge"
+        ],
+        "additionalProperties": false
+      },
+      "NativeTokenPair": {
+        "type": "object",
+        "properties": {
+          "accessToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "refreshToken": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it."
+          }
+        },
+        "required": [
+          "accessToken",
+          "refreshToken"
         ],
         "additionalProperties": false
       },

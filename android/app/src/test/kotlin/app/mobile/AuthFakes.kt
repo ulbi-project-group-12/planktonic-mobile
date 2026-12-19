@@ -10,11 +10,11 @@ import app.mobile.api.models.AuthConfirmEmailVerification200Response
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.AuthLogoutRequest
 import app.mobile.api.models.AuthMe200Response
-import app.mobile.api.models.AuthRefresh200Response
 import app.mobile.api.models.AuthRegister201Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthResendEmailVerification202Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.SecretCipher
 import app.mobile.auth.SecretFile
@@ -128,10 +128,10 @@ class FakeLogoutApi(var answer: suspend () -> Unit = {}) : LogoutApi {
     }
 }
 
-class FakeRefreshApi(var answer: suspend (String?) -> AuthRefresh200Response) : RefreshApi {
+class FakeRefreshApi(var answer: suspend (String?) -> TokenPair) : RefreshApi {
     val sent = mutableListOf<String?>()
 
-    override suspend fun authRefresh(authLogoutRequest: AuthLogoutRequest): AuthRefresh200Response {
+    override suspend fun authRefresh(authLogoutRequest: AuthLogoutRequest): TokenPair {
         sent += authLogoutRequest.refreshToken
         return answer(authLogoutRequest.refreshToken)
     }
@@ -205,24 +205,24 @@ class FakeEmailLinkApi(
 
     override suspend fun authVerifyEmailLink(
         authVerifyEmailLinkRequest: app.mobile.api.models.AuthVerifyEmailLinkRequest,
-    ): app.mobile.api.models.AuthVerifyEmailLink200Response = throw UnsupportedOperationException("the app uses EmailLinkSignInApi")
+    ): app.mobile.api.models.TokenPair = throw UnsupportedOperationException("the app uses EmailLinkSignInApi")
 }
 
 /** Records every verify body: a token, or the address with a code. */
 class FakeEmailLinkSignInApi(
-    var answer: () -> app.mobile.api.models.AuthVerifyEmailLink200Response = {
-        app.mobile.api.models.AuthVerifyEmailLink200Response("alink", refreshToken = "rlink")
+    var answer: () -> app.mobile.api.models.TokenPair = {
+        app.mobile.api.models.TokenPair("alink", refreshToken = "rlink")
     },
 ) : app.mobile.auth.EmailLinkSignInApi {
     val tokens = mutableListOf<String>()
     val codes = mutableListOf<Pair<String, String>>()
 
-    override suspend fun verifyToken(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf): app.mobile.api.models.AuthVerifyEmailLink200Response {
+    override suspend fun verifyToken(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf): app.mobile.api.models.TokenPair {
         tokens += body.token
         return answer()
     }
 
-    override suspend fun verifyCode(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1): app.mobile.api.models.AuthVerifyEmailLink200Response {
+    override suspend fun verifyCode(body: app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1): app.mobile.api.models.TokenPair {
         codes += body.email to body.code
         return answer()
     }

@@ -1019,6 +1019,31 @@ extension Components {
                 case storeUrl
             }
         }
+        /// - Remark: Generated from `#/components/schemas/NativeTokenPair`.
+        public struct NativeTokenPair: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/NativeTokenPair/accessToken`.
+            public var accessToken: Swift.String
+            /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+            ///
+            /// - Remark: Generated from `#/components/schemas/NativeTokenPair/refreshToken`.
+            public var refreshToken: Swift.String
+            /// Creates a new `NativeTokenPair`.
+            ///
+            /// - Parameters:
+            ///   - accessToken:
+            ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+            public init(
+                accessToken: Swift.String,
+                refreshToken: Swift.String
+            ) {
+                self.accessToken = accessToken
+                self.refreshToken = refreshToken
+            }
+            public enum CodingKeys: String, CodingKey {
+                case accessToken
+                case refreshToken
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/Passkey`.
         public struct Passkey: Codable, Hashable, Sendable {
             /// Synced by a passkey provider (iCloud Keychain, Google Password Manager…).
@@ -1890,6 +1915,39 @@ extension Components {
                 case available
                 case linked
                 case linkedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TokenPair`.
+        public struct TokenPair: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TokenPair/accessToken`.
+            public var accessToken: Swift.String
+            /// Sign-in only: the in-app path the sign-in was requested from, if any (`/invite/abc`), returned only after every required factor.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TokenPair/next`.
+            public var next: Swift.String?
+            /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TokenPair/refreshToken`.
+            public var refreshToken: Swift.String?
+            /// Creates a new `TokenPair`.
+            ///
+            /// - Parameters:
+            ///   - accessToken:
+            ///   - next: Sign-in only: the in-app path the sign-in was requested from, if any (`/invite/abc`), returned only after every required factor.
+            ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
+            public init(
+                accessToken: Swift.String,
+                next: Swift.String? = nil,
+                refreshToken: Swift.String? = nil
+            ) {
+                self.accessToken = accessToken
+                self.next = next
+                self.refreshToken = refreshToken
+            }
+            public enum CodingKeys: String, CodingKey {
+                case accessToken
+                case next
+                case refreshToken
             }
         }
         /// - Remark: Generated from `#/components/schemas/VoiceTokenResponse`.

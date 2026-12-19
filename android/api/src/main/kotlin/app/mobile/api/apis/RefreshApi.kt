@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AuthLogoutRequest
-import app.mobile.api.models.AuthRefresh200Response
+import app.mobile.api.models.TokenPair
 
 interface RefreshApi {
     /**
@@ -24,9 +24,9 @@ interface RefreshApi {
      *  - 503: Refresh is unavailable
      *
      * @param authLogoutRequest A native app (&#x60;X-Client: ios|android&#x60;) sends &#x60;{ refreshToken }&#x60;. The web may send no body or &#x60;{}&#x60;: its token is the httpOnly cookie, and a body token is ignored.
-     * @return [AuthRefresh200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/refresh")
-    suspend fun authRefresh(@Body authLogoutRequest: AuthLogoutRequest): AuthRefresh200Response
+    suspend fun authRefresh(@Body authLogoutRequest: AuthLogoutRequest): TokenPair
 
 }
