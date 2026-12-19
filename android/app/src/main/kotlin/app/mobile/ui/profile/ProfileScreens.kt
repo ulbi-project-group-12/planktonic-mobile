@@ -1,5 +1,6 @@
 package app.mobile.ui.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -88,6 +89,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
     when (current) {
         ProfileScreen.MAIN -> ProfileMainScreen(
             user,
+            language = user?.locale ?: profileViewModel.currentLanguage(),
             authViewModel,
             onSignOut,
             onEdit = {
@@ -106,6 +108,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
 @Composable
 private fun ProfileMainScreen(
     user: User?,
+    language: String,
     authViewModel: AuthViewModel,
     onSignOut: () -> Unit,
     onEdit: () -> Unit,
@@ -130,7 +133,7 @@ private fun ProfileMainScreen(
                         Text(user.email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(user.timeZone, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            profileLanguageLabel(user.locale),
+                            profileLanguageLabel(language),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -162,10 +165,10 @@ private fun NoticeText(text: String) {
     Text(text, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
 }
 
-/** A language by its code: en/ru in their own spelling, an unknown one by the system's name for it. */
+/** A language by its code: the app's text for en and ru, the system's name for an unknown one. */
 @Composable
-private fun profileLanguageLabel(code: String?): String = when (code) {
-    null, "en" -> stringResource(R.string.language_en)
+private fun profileLanguageLabel(code: String): String = when (code) {
+    "en" -> stringResource(R.string.language_en)
     "ru" -> stringResource(R.string.language_ru)
     else -> languageDisplayName(code)
 }
@@ -173,10 +176,13 @@ private fun profileLanguageLabel(code: String?): String = when (code) {
 /** Name, time zone and language. Client validation mirrors packages/contracts/src/user.ts. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(user.name) }
-    var timeZone by rememberSaveable { mutableStateOf(user.timeZone) }
-    val initialLanguage = user.locale ?: viewModel.currentLanguage()
+internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose: () -> Unit) {
+    // What the editor opened with: a reload behind it must not turn an untouched field into an edit.
+    val initialName = rememberSaveable { user.name }
+    val initialTimeZone = rememberSaveable { user.timeZone }
+    val initialLanguage = rememberSaveable { user.locale ?: viewModel.currentLanguage() }
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var timeZone by rememberSaveable { mutableStateOf(initialTimeZone) }
     var language by rememberSaveable { mutableStateOf(initialLanguage) }
     var pickingZone by rememberSaveable { mutableStateOf(false) }
     val save by viewModel.save.collectAsStateWithLifecycle()
@@ -195,8 +201,13 @@ private fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose: 
     // A server problem at a known field shows there; anything else gets the general line.
     val fieldless = save.result != null && save.result != AuthResult.Success &&
         issues.none { it.path in setOf("name", "tz", "locale") }
-    val changed = trimmedProfileName(name) != user.name || timeZone != user.timeZone || language != initialLanguage
+    val newName = trimmedProfileName(name).takeIf { it != initialName }
+    val newTimeZone = timeZone.takeIf { it != initialTimeZone }
+    val newLanguage = language.takeIf { it != initialLanguage }
+    val changed = newName != null || newTimeZone != null || newLanguage != null
     val retryIn = rememberRetryCountdown(save.result)
+    // As the arrow: a save that is out keeps the editor open.
+    BackHandler { if (!save.busy) onClose() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         TopAppBar(
             title = { Text(stringResource(R.string.profile_edit_title)) },
@@ -207,7 +218,7 @@ private fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose: 
             },
             actions = {
                 TextButton(
-                    onClick = { viewModel.saveProfile(trimmedProfileName(name), timeZone, language) },
+                    onClick = { viewModel.saveProfile(newName, newTimeZone, newLanguage) },
                     enabled = !save.busy && retryIn == 0 && changed && nameProblem == null,
                 ) { Text(stringResource(R.string.action_save)) }
             },
@@ -261,8 +272,8 @@ private fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose: 
                             viewModel.clearSave()
                         }
                         // Saved by a newer app or the web: shown and kept until the user picks another.
-                        if (user.locale != null && user.locale != "en" && user.locale != "ru") {
-                            LanguageRow(user.locale, languageDisplayName(user.locale), language, !save.busy) {
+                        if (initialLanguage != "en" && initialLanguage != "ru") {
+                            LanguageRow(initialLanguage, languageDisplayName(initialLanguage), language, !save.busy) {
                                 language = it
                                 viewModel.clearSave()
                             }
@@ -388,6 +399,7 @@ private fun TimeZoneDialog(current: String, onPick: (String) -> Unit, onDismiss:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
     val theme by viewModel.theme.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(

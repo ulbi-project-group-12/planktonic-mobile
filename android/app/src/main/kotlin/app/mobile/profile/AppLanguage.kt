@@ -9,7 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** The app's en/ru language and the per-account marker that tells a system change from a server one. */
+/** The app's en/ru language and the marker that tells a change in the system settings from a server one. */
 interface AppLanguage {
     /** Android 13+ has per-app languages; below it the app can only follow the device. */
     val perAppSupported: Boolean
@@ -23,10 +23,13 @@ interface AppLanguage {
     /** Applies a known profile language where the platform has per-app languages. */
     fun apply(language: String)
 
-    /** The profile language this device last reconciled for [userId]. */
-    fun lastSynced(userId: String): String?
+    /**
+     * The app language the last sync left here. One for the device, not per account: the app language
+     * is shared, so one set for an account must not look like the next account's own choice.
+     */
+    fun lastSynced(): String?
 
-    fun markSynced(userId: String, language: String)
+    fun markSynced(language: String)
 
     companion object {
         fun isKnown(language: String): Boolean = language == "en" || language == "ru"
@@ -40,7 +43,7 @@ interface AppLanguage {
     }
 }
 
-/** Android 13's LocaleManager for the app language; a private preferences file for the markers. */
+/** Android 13's LocaleManager for the app language; a private preferences file for the marker. */
 @Singleton
 class AndroidAppLanguage @Inject constructor(@ApplicationContext private val context: Context) : AppLanguage {
     private val preferences = context.getSharedPreferences("profile_language", Context.MODE_PRIVATE)
@@ -81,13 +84,13 @@ class AndroidAppLanguage @Inject constructor(@ApplicationContext private val con
         }
     }
 
-    override fun lastSynced(userId: String): String? = preferences.getString(key(userId), null)
+    override fun lastSynced(): String? = preferences.getString(SYNCED, null)
 
-    override fun markSynced(userId: String, language: String) {
-        preferences.edit().putString(key(userId), language).apply()
+    override fun markSynced(language: String) {
+        preferences.edit().putString(SYNCED, language).apply()
     }
 
     private companion object {
-        fun key(userId: String) = "synced_$userId"
+        const val SYNCED = "synced"
     }
 }

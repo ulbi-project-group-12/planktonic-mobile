@@ -9,6 +9,7 @@ import app.mobile.auth.Session
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.auth.User
+import app.mobile.di.apiJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -64,7 +65,7 @@ class ProfileUpdateTest {
         assertEquals(AuthResult.Success, repository.updateProfile(locale = "ru"))
 
         assertEquals(listOf("ru"), appLanguage.applied)
-        assertEquals("ru", appLanguage.lastSynced("00000000-0000-4000-8000-000000000001"))
+        assertEquals("ru", appLanguage.lastSynced())
     }
 
     @Test
@@ -207,5 +208,11 @@ class ProfileUpdateTest {
         assertEquals(AuthResult.Offline, repository.updateProfile(name = "Grace"))
         assertEquals("Ada", users.user.value?.name)
         assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    /** The api refuses null for a field that may be left out. */
+    @Test
+    fun aSaveSendsOnlyTheFieldsItChanges() {
+        assertEquals("""{"name":"Grace"}""", apiJson.encodeToString(UsersUpdateMeRequest.serializer(), UsersUpdateMeRequest(name = "Grace")))
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 /**
  * The profile language and the app language reconciled (UL-713): who wins in which state, the
@@ -42,7 +43,7 @@ class LanguageSyncTest {
         signIn()
 
         assertEquals(listOf("ru"), appLanguage.applied)
-        assertEquals("ru", appLanguage.lastSynced("00000000-0000-4000-8000-000000000001"))
+        assertEquals("ru", appLanguage.lastSynced())
     }
 
     @Test
@@ -231,5 +232,76 @@ class LanguageSyncTest {
         runCurrent()
 
         assertEquals("Grace", users.user.value?.name)
+    }
+
+    @Test
+    fun aLanguageAppliedForOneAccountIsNotWrittenToTheNextOne() = runTest {
+        val other = UUID.fromString("00000000-0000-4000-8000-000000000002")
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        assertTrue(repository.signOut())
+
+        meApi.answer = { me(verified = true, locale = "en").copy(id = other) }
+        signIn()
+        assertEquals("the next account's own language wins", listOf("ru", "en"), appLanguage.applied)
+        assertTrue(repository.signOut())
+
+        // Back to the first account: the language set for the second one is not its choice either.
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        assertEquals(listOf("ru", "en", "ru"), appLanguage.applied)
+        assertTrue("no profile is rewritten", usersApi.sent.isEmpty())
+    }
+
+    @Test
+    fun aLanguageSetInTheSettingsBeforeTheFirstSyncIsTheUsers() = runTest {
+        appLanguage.current = "ru"
+        appLanguage.explicitChoice = true
+        meApi.answer = { me(verified = true, locale = "en") }
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+
+        signIn()
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.RU), usersApi.sent.map { it.locale })
+        assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    @Test
+    fun aLoadAskedBeforeTheLanguageWasSavedDoesNotBringTheOldOneBack() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+        val gate = CompletableDeferred<Unit>()
+        meApi.answer = {
+            gate.await()
+            me(verified = true, locale = "ru")
+        }
+        val load = async { repository.refreshProfile() }
+        runCurrent()
+
+        appLanguage.current = "en"
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+        repository.syncSystemLanguage()
+        gate.complete(Unit)
+        load.await()
+
+        assertEquals("en", appLanguage.current())
+        assertEquals("en", users.user.value?.locale)
+        assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    @Test
+    fun savingTheNameDoesNotUndoALanguagePickedInTheSettings() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+        appLanguage.current = "en"
+        usersApi.answer = { me(verified = true, locale = it.locale?.value ?: "ru").copy(name = it.name ?: "Ada") }
+
+        repository.updateProfile(name = "Grace")
+        assertTrue("the old profile language is not applied over it", appLanguage.applied.isEmpty())
+
+        repository.syncSystemLanguage()
+        assertEquals("en", users.user.value?.locale)
     }
 }

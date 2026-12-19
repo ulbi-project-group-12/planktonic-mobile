@@ -6,7 +6,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
-import app.mobile.api.infrastructure.Serializer
 import app.mobile.push.MessageNotifications
 import app.mobile.profile.ProfileLanguageSync
 import app.mobile.push.PushRegistrar
@@ -38,10 +37,6 @@ class MobileApplication : Application(), Configuration.Provider {
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
 
     override fun onCreate() {
-        // Before anything can touch the generated client: zod's `.optional()` means absent, never
-        // null, so a PATCH must not serialize the fields it does not change (the Swift client drops
-        // them the same way). This object is shared app-wide, so this line precedes super.onCreate().
-        Serializer.kotlinxSerializationJsonConfiguration = { explicitNulls = false }
         super.onCreate()
         realtime.start()
         languageSync.start()

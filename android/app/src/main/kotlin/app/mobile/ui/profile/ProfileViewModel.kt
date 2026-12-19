@@ -42,7 +42,8 @@ class ProfileViewModel @Inject constructor(
 
     fun setTheme(appearance: Appearance) = themeStore.set(appearance)
 
-    fun saveProfile(name: String, timeZone: String, locale: String) {
+    /** Null fields are not sent, so a save does not undo a change made meanwhile on the web. */
+    fun saveProfile(name: String?, timeZone: String?, locale: String?) {
         if (saveState.value.busy) return
         saveState.value = ProfileSaveState(busy = true)
         viewModelScope.launch {

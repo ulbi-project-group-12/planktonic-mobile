@@ -55,6 +55,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -84,6 +85,12 @@ annotation class GoogleWebClientId
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class OAuthRedirectScheme
+
+/**
+ * The generated client's JSON, without null fields: the api's optional fields may be absent but not
+ * null, so a PATCH leaves out what it does not change (the Swift client does the same).
+ */
+val apiJson = Json(Serializer.kotlinxSerializationJson) { explicitNulls = false }
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -167,7 +174,7 @@ object AppModule {
             // error), but Retrofit still needs a well-formed base URL to be built.
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
             .client(client)
-            .addConverterFactory(Serializer.kotlinxSerializationJson.asConverterFactory("application/json".toMediaType()))
+            .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
             .build()
 
     @Provides

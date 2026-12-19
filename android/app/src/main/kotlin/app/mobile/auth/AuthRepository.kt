@@ -11,6 +11,7 @@ import app.mobile.api.apis.UsersApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.AuthLogoutRequest
+import app.mobile.api.models.AuthMe200Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
@@ -191,6 +192,9 @@ class AuthRepository @Inject constructor(
     private val explicitWritesInFlight = HashMap<Int, Int>()
     // Automatic locale writes never wait for one another or for a manual save: the later one wins locally.
     private val automaticLocaleWrite = AtomicBoolean(false)
+    // Counts the automatic writes stored: a load asked before one may still carry the old language.
+    private val automaticWriteGeneration = AtomicLong(0)
+
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())
@@ -290,6 +294,7 @@ class AuthRepository @Inject constructor(
     suspend fun refreshProfile() {
         val asked = store.session.value ?: return
         val write = profileWriteGeneration.get()
+        val automatic = automaticWriteGeneration.get()
         val overlappedManualSave = manualSaveOut(asked.signIn)
         try {
             val me = meApi.authMe()
@@ -298,13 +303,12 @@ class AuthRepository @Inject constructor(
                 if (store.session.value?.signIn != asked.signIn) return
                 // A save started before or during this load can be newer than the answer: never undo it.
                 if (overlappedManualSave || profileWriteGeneration.get() != write) return
-                val entity = CurrentUserEntity(me.id.toString(), me.email, me.name, me.emailVerified, me.locale, me.tz)
-                users.clear()
-                users.upsert(entity)
+                if (automaticWriteGeneration.get() != automatic) return
+                val entity = me.toEntity()
+                users.replace(entity)
                 loaded = entity
             }
-            val entity = loaded
-            if (entity != null) reconcileLanguage(entity)
+            loaded?.let { reconcileLanguage(asked.signIn, it.locale) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -313,13 +317,14 @@ class AuthRepository @Inject constructor(
 
     /** Reconciles the stored profile's language with the app language currently in use. */
     suspend fun syncSystemLanguage() {
-        if (store.session.value == null) return
-        val user = users.observe().first()
-        if (user != null) reconcileLanguage(user)
+        val asked = store.session.value ?: return
+        val user = users.observe().first() ?: return
+        reconcileLanguage(asked.signIn, user.locale)
     }
 
     /**
-     * Saves the editable profile fields (UL-713). An unknown [locale] is omitted, never rewritten.
+     * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
+     * [locale] is omitted, never rewritten. Only a save of the language changes the app's language.
      * The answer of a save an account change or a newer save overtook changes nothing locally.
      */
     suspend fun updateProfile(name: String? = null, timeZone: String? = null, locale: String? = null): AuthResult {
@@ -331,15 +336,10 @@ class AuthRepository @Inject constructor(
                 val answer = usersApi.usersUpdateMe(
                     UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone),
                 )
-                var accepted = false
                 accountLock.withLock {
                     if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
-                    users.clear()
-                    users.upsert(CurrentUserEntity(answer.id.toString(), answer.email, answer.name, answer.emailVerified, answer.locale, answer.tz))
-                    accepted = true
-                }
-                if (accepted) {
-                    answer.locale?.takeIf(AppLanguage::isKnown)?.let { applyProfileLanguage(answer.id.toString(), it) }
+                    users.replace(answer.toEntity())
+                    if (locale != null) applyProfileLanguage(answer.locale)
                 }
                 AuthResult.Success
             }
@@ -363,41 +363,34 @@ class AuthRepository @Inject constructor(
     }
 
     /**
-     * Profile and system app language can both change. The per-account marker is the last profile
-     * language this device reconciled: if the app language still matches it, the server's newer
-     * value wins and is applied; if it does not, the user changed the app language in the system
-     * settings and that value is written to the profile once. This makes one direction per state,
-     * so applying a language is never read back as the user's system change and cannot loop.
+     * Profile and system app language can both change. The marker is the app language the last sync
+     * left on this device: while the app language still matches it, the server's newer value wins and
+     * is applied; when it does not, the user changed the app language in the system settings and that
+     * value is written to the profile. One direction per state, so applying a language is never read
+     * back as the user's change and cannot loop.
      */
-    private suspend fun reconcileLanguage(user: CurrentUserEntity) {
-        val saved = user.locale
+    private suspend fun reconcileLanguage(signIn: Int, saved: String?) {
         if (saved == null) {
             // Accounts from before UL-451 have no language: save what the user is reading once.
-            writeAutomaticLocale(user.id, appLanguage.current())
+            writeAutomaticLocale(signIn, appLanguage.current())
             return
         }
         if (!AppLanguage.isKnown(saved) || !appLanguage.perAppSupported) return
         val current = appLanguage.current()
-        if (current == saved) {
-            appLanguage.markSynced(user.id, saved)
-            return
-        }
-        val synced = appLanguage.lastSynced(user.id)
-        when {
-            // A first sync with no explicit system choice is the profile's: the server wins.
-            synced == null && !appLanguage.explicitChoice -> applyProfileLanguage(user.id, saved)
-            // The app language moved away from the last reconciled one: the system's choice wins.
-            synced != null && current != synced -> writeAutomaticLocale(user.id, current)
-            // The app language is where the last sync left it, so this is a newer server value.
-            synced != null -> applyProfileLanguage(user.id, saved)
-            // An app-specific language existed before this feature: treat it as the user's choice.
-            else -> writeAutomaticLocale(user.id, current)
+        val synced = appLanguage.lastSynced()
+        // Without a marker yet, a language set for this app in the system settings is the user's.
+        val pickedInSettings = if (synced == null) appLanguage.explicitChoice else current != synced
+        if (current != saved && pickedInSettings) {
+            writeAutomaticLocale(signIn, current)
+        } else {
+            accountLock.withLock { if (store.session.value?.signIn == signIn) applyProfileLanguage(saved) }
         }
     }
 
-    private fun applyProfileLanguage(userId: String, language: String) {
-        if (!appLanguage.perAppSupported) return
-        appLanguage.markSynced(userId, language)
+    /** Called under [accountLock], so a language never arrives after its account is gone. */
+    private fun applyProfileLanguage(language: String?) {
+        if (language == null || !AppLanguage.isKnown(language) || !appLanguage.perAppSupported) return
+        appLanguage.markSynced(language)
         if (appLanguage.current() != language) appLanguage.apply(language)
     }
 
@@ -406,22 +399,18 @@ class AuthRepository @Inject constructor(
      * generation and are dropped when a manual save is out or starts meanwhile. They also never
      * wait for another automatic write, so a user's save is never queued behind them.
      */
-    private suspend fun writeAutomaticLocale(userId: String, language: String) {
-        val asked = store.session.value ?: return
-        if (!AppLanguage.isKnown(language) || manualSaveOut(asked.signIn)) return
+    private suspend fun writeAutomaticLocale(signIn: Int, language: String) {
+        if (store.session.value?.signIn != signIn) return
+        if (!AppLanguage.isKnown(language) || manualSaveOut(signIn)) return
         if (!automaticLocaleWrite.compareAndSet(false, true)) return
         val write = profileWriteGeneration.get()
         try {
             val answer = usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language)))
-            var accepted = false
             accountLock.withLock {
-                if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
-                users.clear()
-                users.upsert(CurrentUserEntity(answer.id.toString(), answer.email, answer.name, answer.emailVerified, answer.locale, answer.tz))
-                accepted = true
-            }
-            if (accepted) {
-                answer.locale?.takeIf(AppLanguage::isKnown)?.let { applyProfileLanguage(userId, it) }
+                if (store.session.value?.signIn != signIn || profileWriteGeneration.get() != write) return@withLock
+                automaticWriteGeneration.incrementAndGet()
+                users.replace(answer.toEntity())
+                applyProfileLanguage(answer.locale)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -541,3 +530,5 @@ class AuthRepository @Inject constructor(
 }
 
 private fun CurrentUserEntity.toUser() = User(id, email, name, emailVerified, locale, timeZone)
+
+private fun AuthMe200Response.toEntity() = CurrentUserEntity(id.toString(), email, name, emailVerified, locale, tz)

@@ -250,21 +250,22 @@ class FakeUsersApi(
 class FakeAppLanguage(
     var current: String = "en",
     override val perAppSupported: Boolean = true,
-    override val explicitChoice: Boolean = false,
+    override var explicitChoice: Boolean = false,
 ) : app.mobile.profile.AppLanguage {
     val applied = mutableListOf<String>()
-    private val synced = mutableMapOf<String, String>()
+    private var synced: String? = null
 
     override fun current(): String = current
 
     override fun apply(language: String) {
         applied += language
         current = language
+        explicitChoice = true
     }
 
-    override fun lastSynced(userId: String): String? = synced[userId]
+    override fun lastSynced(): String? = synced
 
-    override fun markSynced(userId: String, language: String) {
-        synced[userId] = language
+    override fun markSynced(language: String) {
+        synced = language
     }
 }
