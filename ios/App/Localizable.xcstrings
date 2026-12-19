@@ -2843,6 +2843,128 @@
           }
         }
       }
+    },
+    "%lld unread above": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unread above"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unread above"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld непрочитанное выше"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld непрочитанных выше"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld непрочитанных выше"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld непрочитанных выше"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Go to first unread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "К первому непрочитанному"
+          }
+        }
+      }
+    },
+    "Opens the first unread message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает первое непрочитанное сообщение"
+          }
+        }
+      }
+    },
+    "Mark all read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отметить всё прочитанным"
+          }
+        }
+      }
+    },
+    "Marks every message in this channel read": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отмечает все сообщения в этом канале прочитанными"
+          }
+        }
+      }
+    },
+    "Couldn't mark the channel read.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось отметить канал прочитанным."
+          }
+        }
+      }
+    },
+    "Jumped to the first unread message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыто первое непрочитанное сообщение."
+          }
+        }
+      }
+    },
+    "Channel marked as read.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал отмечен прочитанным."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
