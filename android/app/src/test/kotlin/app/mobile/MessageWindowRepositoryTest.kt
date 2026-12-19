@@ -59,6 +59,18 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aJoinInsideTheRunKeepsWhetherTheRunHasOlderMessages() = runTest {
+        api.seed(200)
+        messages.refreshLatest(channel)
+        assertTrue(dao.history(channel)?.hasMoreBefore == true)
+        val overlapping = (199L..200L).map { messages.entityFromWire(serverMessage(it)) }
+
+        assertTrue(messages.joinWindow(channel, overlapping, hasMoreBefore = false))
+
+        assertTrue(dao.history(channel)?.hasMoreBefore == true)
+    }
+
+    @Test
     fun aWindowWithAHoleInsideNeverJoinsRoom() = runTest {
         val rows = listOf(10L, 11L, 13L).map { messages.entityFromWire(serverMessage(it)) }
 

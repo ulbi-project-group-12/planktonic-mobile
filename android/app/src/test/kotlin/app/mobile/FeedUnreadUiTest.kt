@@ -3,21 +3,25 @@ package app.mobile
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
@@ -26,6 +30,7 @@ import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,12 +66,16 @@ class FeedUnreadUiTest {
         own = own,
     )
 
-    private fun show(messages: List<FeedItem>, state: FeedUi = FeedUi(messages)) {
+    private fun show(
+        messages: List<FeedItem>,
+        state: FeedUi = FeedUi(messages),
+        restoration: StateRestorationTester? = null,
+    ) {
         items = messages
         ui = state
         jumpLatestCalls = 0
         clearCountCalls = 0
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             AppTheme {
                 Box(Modifier.size(400.dp, 600.dp)) {
                     ChannelFeed(
@@ -86,6 +95,7 @@ class FeedUnreadUiTest {
                 }
             }
         }
+        if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         compose.waitForIdle()
     }
 
@@ -105,6 +115,120 @@ class FeedUnreadUiTest {
         compose.onNodeWithText("New").assertIsDisplayed()
         compose.onNode(isHeading()).assertIsDisplayed()
         compose.onNodeWithText("msg 35").assertIsDisplayed()
+    }
+
+    @Test
+    fun aJumpCentresItsTargetInTheVisibleList() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                firstUnreadSeq = 35,
+                jumpSeq = 35,
+                jumpToken = 1,
+                hasMoreBefore = true,
+            ),
+        )
+
+        val row = compose.onNodeWithText("msg 35").getBoundsInRoot()
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+        val rowCentre = (row.top.value + row.bottom.value) / 2f
+        val listCentre = (list.top.value + list.bottom.value) / 2f
+
+        assertEquals(listCentre, rowCentre, 24f)
+    }
+
+    @Test
+    fun aJumpToARowTallerThanTheListKeepsItsStartVisible() {
+        val tall = "tall start" + ("\n\n" + "x ".repeat(30)).repeat(80) + "\n\ntall end"
+        val rows = (1L..6L).map { seq -> if (seq == 3L) message(seq, tall) else message(seq) }
+        show(rows, FeedUi(items = rows, jumpSeq = 3, jumpToken = 1))
+
+        val body = compose.onNodeWithText("tall start", substring = true).getBoundsInRoot()
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+
+        assertTrue(body.top.value >= list.top.value)
+        assertTrue(body.top.value < listCentre(list))
+    }
+
+    private fun listCentre(bounds: androidx.compose.ui.unit.DpRect): Float =
+        (bounds.top.value + bounds.bottom.value) / 2f
+
+    @Test
+    fun recreationKeepsTheReadersPositionInsteadOfRepeatingAJump() {
+        val restoration = StateRestorationTester(compose)
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                jumpSeq = 35,
+                jumpToken = 1,
+                hasMoreBefore = true,
+            ),
+            restoration,
+        )
+        compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 120f) }
+        compose.waitForIdle()
+        val before = compose.onNodeWithText("msg 35").getBoundsInRoot()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        assertEquals(before, compose.onNodeWithText("msg 35").getBoundsInRoot())
+    }
+
+    @Test
+    fun aFirstJumpAfterProcessDeathIsNotSwallowedByTheRestoredTokens() {
+        val rows = (1L..40L).map(::message)
+        var current = FeedUi(
+            items = rows,
+            jumpSeq = 35,
+            jumpToken = 1,
+            hasMoreBefore = true,
+            restorationId = "before-death",
+        )
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            AppTheme {
+                Box(Modifier.size(400.dp, 600.dp)) {
+                    ChannelFeed(
+                        current,
+                        onLoadOlder = {},
+                        onRefresh = {},
+                        onSend = { true },
+                        onRetry = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // After process death the view model restarts its tokens; its first jump is 1 again.
+        current = current.copy(jumpSeq = 5, jumpToken = 1, restorationId = "after-death")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("msg 5").assertIsDisplayed()
+    }
+
+    @Test
+    fun aJumpToTheNewestRowKeepsItVisible() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(items = (1L..40L).map(::message), jumpSeq = 40, jumpToken = 1),
+        )
+
+        compose.onNodeWithText("msg 40").assertIsDisplayed()
+    }
+
+    @Test
+    fun aJumpToTheOldestRowKeepsItVisible() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(items = (1L..40L).map(::message), jumpSeq = 1, jumpToken = 1),
+        )
+
+        compose.onNodeWithText("msg 1").assertIsDisplayed()
     }
 
     @Test

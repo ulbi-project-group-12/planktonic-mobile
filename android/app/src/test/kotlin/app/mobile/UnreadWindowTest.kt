@@ -115,6 +115,71 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun pagingDoesNotSupersedeTheOpeningJump() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        messages.refreshLatest(channel)
+        val aroundStarted = CompletableDeferred<Unit>()
+        val releaseAround = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, around ->
+            if (around == "41") {
+                aroundStarted.complete(Unit)
+                releaseAround.await()
+            }
+        }
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        runCurrent()
+        assertTrue(aroundStarted.isCompleted)
+
+        viewModel.loadOlder()
+        runCurrent()
+        releaseAround.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals(41L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.items.value?.any { it.seq == 41L } == true)
+    }
+
+    @Test
+    fun pagingDoesNotEndTheReadSuppressionOfAJumpStillOut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        messages.refreshLatest(channel)
+        val aroundStarted = CompletableDeferred<Unit>()
+        val releaseAround = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, around ->
+            if (around == "41") {
+                aroundStarted.complete(Unit)
+                releaseAround.await()
+            }
+        }
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        runCurrent()
+        assertTrue(aroundStarted.isCompleted)
+        viewModel.setReadingActive(true)
+
+        viewModel.loadOlder()
+        runCurrent()
+        viewModel.noteVisibleSeqs(setOf(198L))
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(emptyList<Pair<java.util.UUID, String>>(), readStateApi.marks)
+
+        releaseAround.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<Pair<java.util.UUID, String>>(), readStateApi.marks)
+        viewModel.noteVisibleSeqs(setOf(198L))
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(CHANNEL to "198"), readStateApi.marks)
+    }
+
+    @Test
     fun aLiveMessageWaitsBelowAWindowAndIsCountedOnce() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
@@ -329,6 +394,122 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun olderAndNewerWindowPagesLoadAtTheSameTimeAndBothAreKept() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(350)
+        val viewModel = opened("350", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertEquals((50L..149L).toList(), viewModel.items.value?.map { it.seq })
+        val olderStarted = CompletableDeferred<Unit>()
+        val newerStarted = CompletableDeferred<Unit>()
+        val releaseOlder = CompletableDeferred<Unit>()
+        val releaseNewer = CompletableDeferred<Unit>()
+        api.beforeList = { afterSeq, beforeSeq, _ ->
+            if (beforeSeq == "50") {
+                olderStarted.complete(Unit)
+                releaseOlder.await()
+            }
+            if (afterSeq == "149") {
+                newerStarted.complete(Unit)
+                releaseNewer.await()
+            }
+        }
+
+        viewModel.loadOlder()
+        runCurrent()
+        assertTrue(olderStarted.isCompleted)
+        viewModel.loadNewer()
+        runCurrent()
+        assertTrue(newerStarted.isCompleted)
+        releaseNewer.complete(Unit)
+        runCurrent()
+        releaseOlder.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1L, viewModel.items.value?.first()?.seq)
+        assertEquals(249L, viewModel.items.value?.last()?.seq)
+        assertTrue(viewModel.windowActive.value)
+        assertFalse(viewModel.hasMoreBefore.value)
+        assertTrue(viewModel.hasMoreAfter.value)
+    }
+
+    @Test
+    fun anOlderPageIsKeptWhenTheNewerPageJoinsRoomFirst() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(400)
+        val viewModel = opened("400", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(250)
+        advanceUntilIdle()
+        assertEquals((200L..299L).toList(), viewModel.items.value?.map { it.seq })
+        val olderStarted = CompletableDeferred<Unit>()
+        val newerStarted = CompletableDeferred<Unit>()
+        val releaseOlder = CompletableDeferred<Unit>()
+        val releaseNewer = CompletableDeferred<Unit>()
+        api.beforeList = { afterSeq, beforeSeq, _ ->
+            if (beforeSeq == "200") {
+                olderStarted.complete(Unit)
+                releaseOlder.await()
+            }
+            if (afterSeq == "299") {
+                newerStarted.complete(Unit)
+                releaseNewer.await()
+            }
+        }
+
+        viewModel.loadOlder()
+        runCurrent()
+        assertTrue(olderStarted.isCompleted)
+        viewModel.loadNewer()
+        runCurrent()
+        assertTrue(newerStarted.isCompleted)
+        releaseNewer.complete(Unit)
+        runCurrent()
+        assertFalse(viewModel.windowActive.value)
+        releaseOlder.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(100L, viewModel.items.value?.first()?.seq)
+        assertEquals(400L, viewModel.items.value?.last()?.seq)
+        assertEquals((100L..400L).toList(), dao.seqs(channel))
+    }
+
+    @Test
+    fun aLateLocalJumpAnswerDoesNotReplaceANewerNavigation() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val localReadStarted = CompletableDeferred<Unit>()
+        val releaseLocalRead = CompletableDeferred<Unit>()
+        var localReads = 0
+        dao.beforeSeqs = {
+            if (localReads == 0) {
+                localReads++
+                localReadStarted.complete(Unit)
+                releaseLocalRead.await()
+            }
+        }
+
+        viewModel.jumpTo(198)
+        runCurrent()
+        assertTrue(localReadStarted.isCompleted)
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertEquals(50L, viewModel.jumpSeq.value)
+        releaseLocalRead.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(50L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.items.value?.any { it.seq == 50L } == true)
+    }
+
+    @Test
     fun aNewJumpLeavesTheOldWindowsForwardFailureBehind() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(300)
@@ -348,6 +529,97 @@ class UnreadWindowTest {
 
         assertTrue(viewModel.windowActive.value)
         assertFalse(viewModel.newerFailed.value)
+    }
+
+    @Test
+    fun aSupersededLatestReadStillReleasesRefreshing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val latestStarted = CompletableDeferred<Unit>()
+        val releaseLatest = CompletableDeferred<Unit>()
+        var heldLatestReads = 0
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            if (afterSeq == null && beforeSeq == null && aroundSeq == null && heldLatestReads == 0) {
+                heldLatestReads++
+                latestStarted.complete(Unit)
+                releaseLatest.await()
+            }
+        }
+        val viewModel = opened("40", 3)
+        collectItems(viewModel)
+        runCurrent()
+        assertTrue(latestStarted.isCompleted)
+
+        viewModel.jumpTo(100)
+        runCurrent()
+        assertTrue(viewModel.windowActive.value)
+        releaseLatest.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.refreshing.value)
+        api.listFailure = { IOException("offline") }
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+        assertFalse(viewModel.refreshing.value)
+    }
+
+    @Test
+    fun aSupersededHungReadNoLongerBlocksRefresh() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val never = CompletableDeferred<Unit>()
+        var hangLatest = true
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            if (hangLatest && afterSeq == null && beforeSeq == null && aroundSeq == null) never.await()
+        }
+        val viewModel = opened("40", 3)
+        collectItems(viewModel)
+        runCurrent()
+        assertTrue(viewModel.refreshing.value)
+
+        viewModel.jumpTo(100)
+        runCurrent()
+        assertFalse(viewModel.refreshing.value)
+
+        hangLatest = false
+        api.listFailure = { IOException("offline") }
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun aSupersededReadCannotHideANewerRefreshIndicator() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val releaseStale = CompletableDeferred<Unit>()
+        val releaseNewer = CompletableDeferred<Unit>()
+        var latestReads = 0
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            if (afterSeq == null && beforeSeq == null && aroundSeq == null) {
+                latestReads++
+                if (latestReads == 1) releaseStale.await() else releaseNewer.await()
+            }
+        }
+        val viewModel = opened("40", 3)
+        collectItems(viewModel)
+        runCurrent()
+        assertTrue(viewModel.refreshing.value)
+
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertFalse(viewModel.refreshing.value)
+        viewModel.refresh()
+        runCurrent()
+        assertTrue(viewModel.refreshing.value)
+
+        releaseStale.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.refreshing.value)
+        releaseNewer.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.refreshing.value)
     }
 
     @Test

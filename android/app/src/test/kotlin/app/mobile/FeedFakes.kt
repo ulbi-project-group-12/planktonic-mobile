@@ -160,6 +160,8 @@ class FakeSendScheduler : SendScheduler {
 
 /** The DAO in memory, with the same order as its query: by seq, then unsent ones by time. */
 class FakeMessageDao : MessageDao() {
+    /** Test hook before a channel's seqs are read. */
+    var beforeSeqs: suspend (String) -> Unit = {}
     val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
     val history = MutableStateFlow<Map<String, ChannelHistoryEntity>>(emptyMap())
     val members = MutableStateFlow<List<MemberEntity>>(emptyList())
@@ -209,7 +211,10 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun loadedChannels(): List<String> = history.value.keys.toList()
 
-    override suspend fun seqs(channelId: String): List<Long> = ordered(channelId).mapNotNull { it.seq }
+    override suspend fun seqs(channelId: String): List<Long> {
+        beforeSeqs(channelId)
+        return ordered(channelId).mapNotNull { it.seq }
+    }
 
     override suspend fun findById(id: String): MessageEntity? = messages.value.firstOrNull { it.id == id }
 

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
@@ -32,11 +33,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -94,6 +96,8 @@ data class FeedUi(
     val newBelowCount: Int = 0,
     val navigationLoading: Boolean = false,
     val windowActive: Boolean = false,
+    /** The view-model lifetime; process death starts a new one. */
+    val restorationId: String = "",
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -140,7 +144,7 @@ fun ChannelFeedRoute(channelId: String) {
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken, historyToken,
-            ownSendToken, newBelowCount, navigationLoading, windowActive,
+            ownSendToken, newBelowCount, navigationLoading, windowActive, viewModel.restorationId,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -259,6 +263,20 @@ private data class VisibleFeedState(
     val newBelowCount: Int,
 )
 
+/** Centre [index]; a row taller than the viewport starts at its top instead. */
+private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
+    listState.scrollToItem(index)
+    listState.scroll {
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return@scroll
+        val start = layout.viewportStartOffset + layout.beforeContentPadding
+        val visible = layout.viewportEndOffset - layout.afterContentPadding - start
+        val desired = if (item.size >= visible) start else start + (visible - item.size) / 2
+        val distance = item.offset - desired
+        if (distance != 0) scrollBy(distance.toFloat())
+    }
+}
+
 @Composable
 private fun MessageList(
     items: List<FeedItem>,
@@ -284,9 +302,9 @@ private fun MessageList(
     var atBottom by remember { mutableStateOf(true) }
     var unseenBelow by remember { mutableIntStateOf(0) }
     var newestSeenSeq by remember { mutableStateOf<Long?>(null) }
-    var handledJumpToken by remember { mutableIntStateOf(0) }
-    var handledHistoryToken by remember { mutableIntStateOf(0) }
-    var handledOwnSendToken by remember { mutableIntStateOf(0) }
+    var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
+    var handledHistoryToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
+    var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     val newerRows = if (state.hasMoreAfter || state.loadingNewer) 1 else 0
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
@@ -308,7 +326,7 @@ private fun MessageList(
         unseenBelow = 0
         newestSeenSeq = newestFirstState.value.firstOrNull()?.seq
         atBottom = target == null || target == newestFirstState.value.firstOrNull()?.seq
-        listState.scrollToItem(targetIndex)
+        if (target == null) listState.scrollToItem(targetIndex) else centreJumpTarget(listState, targetIndex)
     }
 
     // A window page or join moves the baseline: rows already loaded by it are not "new below".

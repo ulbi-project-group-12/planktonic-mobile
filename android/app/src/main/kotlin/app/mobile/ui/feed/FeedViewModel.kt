@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 /** One message as the feed shows it. [authorName] is null when the author is not a member any more. */
@@ -88,6 +89,9 @@ class FeedViewModel @Inject constructor(
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
+
+    /** Same across rotation, new after process death: saved feed tokens must not outlive it. */
+    val restorationId: String = UUID.randomUUID().toString()
 
     private val channel = MutableStateFlow<String?>(null)
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
@@ -204,6 +208,8 @@ class FeedViewModel @Inject constructor(
     private var navigationGeneration = 0
     private var loadingOlderGeneration = 0
     private var loadingNewerGeneration = 0
+    private var refreshingOperations = 0
+    private var refreshingGeneration = 0
     private var missedArrivalSeq: Long? = null
     private var retryJumpSeq: Long? = null
     private var conversationSeen = false
@@ -322,11 +328,14 @@ class FeedViewModel @Inject constructor(
         }
         val id = channel.value ?: return
         if (refreshingState.value) return
-        refreshingState.value = true
+        val refreshing = beginRefreshing()
         viewModelScope.launch {
-            val ok = fetchLatest(id)
-            if (ok) syncFailedState.value = false else syncFailedState.value = true
-            refreshingState.value = false
+            try {
+                val ok = fetchLatest(id)
+                if (ok) syncFailedState.value = false else syncFailedState.value = true
+            } finally {
+                endRefreshing(refreshing)
+            }
         }
     }
 
@@ -366,9 +375,12 @@ class FeedViewModel @Inject constructor(
                     newBelowCountState.value = 0
                     jumpSeqState.value = null
                     jumpTokenState.value += 1
-                    refreshingState.value = true
-                    fetchLatest(id)
-                    refreshingState.value = false
+                    val refreshing = beginRefreshing()
+                    try {
+                        fetchLatest(id)
+                    } finally {
+                        endRefreshing(refreshing)
+                    }
                 }
                 return false
             }
@@ -420,9 +432,12 @@ class FeedViewModel @Inject constructor(
 
     private suspend fun jumpToLatestInternal(id: String, generation: Int) {
         try {
-            refreshingState.value = true
-            val ok = fetchLatest(id)
-            refreshingState.value = false
+            val refreshing = beginRefreshing()
+            val ok = try {
+                fetchLatest(id)
+            } finally {
+                endRefreshing(refreshing)
+            }
             if (!isCurrent(id, generation)) return
             if (ok) {
                 syncFailedState.value = false
@@ -441,12 +456,13 @@ class FeedViewModel @Inject constructor(
 
     private suspend fun loadLatestForNavigation(id: String, generation: Int): Boolean {
         if (!isCurrent(id, generation)) return false
-        refreshingState.value = true
-        val ok = fetchLatest(id)
-        if (isCurrent(id, generation)) {
-            refreshingState.value = false
-            syncFailedState.value = !ok
+        val refreshing = beginRefreshing()
+        val ok = try {
+            fetchLatest(id)
+        } finally {
+            endRefreshing(refreshing)
         }
+        if (isCurrent(id, generation)) syncFailedState.value = !ok
         return ok && isCurrent(id, generation)
     }
 
@@ -461,8 +477,28 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    private fun beginRefreshing(): Int {
+        refreshingOperations += 1
+        refreshingState.value = true
+        return refreshingGeneration
+    }
+
+    private fun endRefreshing(generation: Int) {
+        if (generation != refreshingGeneration) return
+        refreshingOperations -= 1
+        if (refreshingOperations == 0) refreshingState.value = false
+    }
+
+    /** Reads superseded by a newer navigation no longer own the refresh indicator. */
+    private fun invalidateRefreshing() {
+        refreshingGeneration += 1
+        refreshingOperations = 0
+        refreshingState.value = false
+    }
+
     private fun beginNavigation(suppressReads: Boolean): Int {
         navigationGeneration += 1
+        invalidateRefreshing()
         retryJumpSeq = null
         missedArrivalSeq = null
         if (suppressReads) {
@@ -486,6 +522,7 @@ class FeedViewModel @Inject constructor(
 
     private fun clearNavigationState() {
         navigationGeneration += 1
+        invalidateRefreshing()
         navigationLoadingState.value = false
         windowState.value = null
         newBelowCountState.value = 0
@@ -599,34 +636,40 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return
         val window = windowState.value
         if (loadingOlderState.value || refreshingState.value || !hasMoreBefore.value) return
-        val generation = beginNavigation(suppressReads = false)
-        loadingOlderGeneration = generation
+        val generation = ++loadingOlderGeneration
+        val navigation = navigationGeneration
         loadingOlderState.value = true
         viewModelScope.launch {
             try {
                 if (window == null) {
                     messages.loadOlder(id)
                 } else {
-                    loadWindowOlder(id, window, generation)
+                    loadWindowOlder(id, window, generation, navigation)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (isCurrent(id, generation)) syncFailedState.value = true
+                if (isCurrent(id, navigation) && loadingOlderGeneration == generation) syncFailedState.value = true
             } finally {
                 if (loadingOlderGeneration == generation) loadingOlderState.value = false
-                finishNavigation(generation)
             }
         }
     }
 
-    private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int) {
+    private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int, navigation: Int) {
         val first = started.firstSeq ?: return
         val page = messages.readWindowBefore(id, first, WINDOW_PAGE_LIMIT)
-        if (!isCurrent(id, generation)) return
-        val current = windowState.value?.takeIf { it.targetSeq == started.targetSeq } ?: return
-        windowState.value = current.merged(page.messages).copy(hasMoreBefore = page.hasMoreBefore)
-        historyTokenState.value += 1
+        if (!isCurrent(id, navigation) || loadingOlderGeneration != generation) return
+        val current = windowState.value?.takeIf { it.targetSeq == started.targetSeq }
+        if (current != null) {
+            windowState.value = current.merged(page.messages).copy(hasMoreBefore = page.hasMoreBefore)
+            historyTokenState.value += 1
+            return
+        }
+        // A newer page may have joined the window to Room first; the older page belongs there then.
+        if (windowState.value == null && messages.joinWindow(id, page.messages, page.hasMoreBefore)) {
+            historyTokenState.value += 1
+        }
     }
 
     /** The next page toward the end of a detached window. */
@@ -635,14 +678,14 @@ class FeedViewModel @Inject constructor(
         val window = windowState.value ?: return
         if (loadingNewerState.value || refreshingState.value || !window.hasMoreAfter) return
         val end = window.endSeq ?: return
-        val generation = beginNavigation(suppressReads = false)
-        loadingNewerGeneration = generation
+        val generation = ++loadingNewerGeneration
+        val navigation = navigationGeneration
         loadingNewerState.value = true
         newerFailedState.value = false
         viewModelScope.launch {
             try {
                 val page = messages.readWindowAfter(id, end, WINDOW_PAGE_LIMIT)
-                if (!isCurrent(id, generation)) return@launch
+                if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                 val current = windowState.value?.takeIf { it.targetSeq == window.targetSeq } ?: return@launch
                 var updated = current.merged(page.messages)
                 val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
@@ -659,13 +702,12 @@ class FeedViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (isCurrent(id, generation)) {
+                if (isCurrent(id, navigation) && loadingNewerGeneration == generation) {
                     newerFailedState.value = true
                     syncFailedState.value = true
                 }
             } finally {
                 if (loadingNewerGeneration == generation) loadingNewerState.value = false
-                finishNavigation(generation)
             }
         }
     }

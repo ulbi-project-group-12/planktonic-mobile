@@ -220,8 +220,14 @@ class MessageRepository @Inject constructor(
         seqs.zipWithNext().forEach { (seq, next) -> if (next != seq + 1) return false }
         val run = seqRange(channelId)
         if (run != null && (seqs.first() > run.last + 1 || seqs.last() + 1 < run.first)) return false
+        // Only a window reaching past the run's first row moves the older end.
+        val joinedHasMoreBefore = if (run != null && seqs.first() > run.first) {
+            dao.history(channelId)?.hasMoreBefore ?: hasMoreBefore
+        } else {
+            hasMoreBefore
+        }
         store(rows)
-        dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore))
+        dao.upsertHistory(ChannelHistoryEntity(channelId, joinedHasMoreBefore))
         return true
     }
 
