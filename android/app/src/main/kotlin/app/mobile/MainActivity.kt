@@ -1,16 +1,20 @@
 package app.mobile
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.getValue
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.auth.AppLinks
 import app.mobile.ui.AppRoot
 import app.mobile.ui.AppViewModel
+import app.mobile.settings.ThemeStore
 import app.mobile.ui.theme.AppTheme
+import app.mobile.ui.theme.paintWindow
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushExtras
 import app.mobile.workspace.InviteLink
@@ -32,16 +36,24 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var pendingPushOpen: PendingPushOpen
 
+    @Inject
+    lateinit var themeStore: ThemeStore
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // A recreated activity (rotation, process restore) gets the same intent again: its link, its
         // invitation and its tapped notification were handled then, and a sign-in token may be spent.
         if (savedInstanceState == null) takeIntent(intent)
-        // targetSdk 36 always draws edge to edge; the default bar styles follow the system's dark
-        // mode, as AppTheme does, so the bar icons stay readable in both themes.
-        enableEdgeToEdge()
+        // The stored choice is synchronous, so even the activity window never first paints the
+        // other theme. Android 12's system splash is shown before app code and follows the device.
+        // targetSdk 36 always draws edge to edge; AppTheme repeats this when the theme changes.
+        paintWindow { resources ->
+            val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            themeStore.appearance.value.dark(systemDark)
+        }
         setContent {
-            AppTheme {
+            val appearance by themeStore.appearance.collectAsStateWithLifecycle()
+            AppTheme(darkTheme = appearance.dark(isSystemInDarkTheme())) {
                 val state = viewModel.state.collectAsStateWithLifecycle()
                 AppRoot(state.value)
             }

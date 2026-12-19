@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,7 +43,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,6 +63,7 @@ import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.main.MainScaffold
+import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.push.NotificationPrompt
 import app.mobile.ui.workspace.WorkspaceGate
 import kotlin.math.min
@@ -85,7 +84,7 @@ fun SessionRoot(
             val host = rememberChatsHost(chatsViewModel)
             MainScaffold(
                 chats = host.chats,
-                profile = { SignedInHome(user, viewModel, onSignOut) },
+                profile = { ProfileHome(user, viewModel, onSignOut) },
                 workspaceSwitcher = switcher,
                 onNewMessage = host.onNewMessage,
                 openedChannel = host.opened,
@@ -175,7 +174,7 @@ private fun GooglePromptHost(viewModel: AuthViewModel) {
  * the open sheet; the new composition shows the same prompt again.
  */
 @Composable
-private fun PasskeyPromptHost(viewModel: AuthViewModel, creating: Boolean) {
+fun PasskeyPromptHost(viewModel: AuthViewModel, creating: Boolean) {
     val activity = LocalActivity.current
     val prompt by viewModel.passkeyPrompt.collectAsStateWithLifecycle()
     LaunchedEffect(prompt) {
@@ -442,7 +441,7 @@ fun TwoFactorScreen(form: FormState, onSubmit: (String) -> Unit, onBack: () -> U
  * minute, as on the web: the server's figure is an upper bound.
  */
 @Composable
-private fun rememberRetryCountdown(result: AuthResult?): Int {
+fun rememberRetryCountdown(result: AuthResult?): Int {
     val start = (result as? AuthResult.RateLimited)?.let { min(MAX_RETRY_WAIT, it.retryAfterSeconds ?: MAX_RETRY_WAIT) } ?: 0
     var remaining by remember(result) { mutableIntStateOf(start) }
     LaunchedEffect(result) {
@@ -456,122 +455,10 @@ private fun rememberRetryCountdown(result: AuthResult?): Int {
 
 private const val MAX_RETRY_WAIT = 60
 
-/** The profile tab: who is signed in, the email confirmation and sign-out. Workspaces are UL-515. */
-@Composable
-fun SignedInHome(user: User?, viewModel: AuthViewModel, onSignOut: () -> Unit) {
-    val form by viewModel.form.collectAsStateWithLifecycle()
-    val notice by viewModel.notice.collectAsStateWithLifecycle()
-    FormColumn {
-        Text(
-            user?.name ?: stringResource(R.string.app_name),
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
-        user?.let {
-            Text(
-                it.email,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
-        }
-        Text(
-            stringResource(R.string.home_placeholder),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
-        when (notice) {
-            Notice.EMAIL_CONFIRMED -> Text(stringResource(R.string.verify_confirmed), color = MaterialTheme.colorScheme.primary)
-            Notice.CONFIRMATION_SENT -> Text(stringResource(R.string.verify_sent), color = MaterialTheme.colorScheme.primary)
-            Notice.ALREADY_SIGNED_IN -> Text(stringResource(R.string.email_link_already_signed_in), color = MaterialTheme.colorScheme.primary)
-            Notice.PASSKEY_ADDED -> Text(stringResource(R.string.passkey_added), color = MaterialTheme.colorScheme.primary)
-            null -> Unit
-        }
-        if (user != null && !user.emailVerified) {
-            ConfirmEmailCard(user.email, form, viewModel::confirmEmail, viewModel::resendConfirmation)
-        }
-        val addPasskeyForm by viewModel.addPasskeyForm.collectAsStateWithLifecycle()
-        PasskeyPromptHost(viewModel, creating = true)
-        AddPasskeyCard(addPasskeyForm, viewModel::addPasskey)
-        OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.sign_out_action)) }
-    }
-}
-
-@Composable
-private fun ConfirmEmailCard(email: String, form: FormState, onConfirm: (String) -> Unit, onResend: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.verify_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.verify_body, email), style = MaterialTheme.typography.bodyMedium)
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                label = { Text(stringResource(R.string.verify_field)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val retryIn = rememberRetryCountdown(form.result)
-            ResultText(form.result, retryIn)
-            Button(onClick = { onConfirm(link) }, enabled = !form.busy && retryIn == 0 && link.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.verify_action))
-            }
-            TextButton(onClick = onResend, enabled = !form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.verify_resend))
-            }
-        }
-    }
-}
-
 /** An invitation link was opened while signed out: it is accepted right after sign-in (UL-515). */
 @Composable
 private fun InviteNotice() {
     Text(stringResource(R.string.invite_sign_in_first), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-}
-
-/**
- * Adding a passkey (UL-533). The api asks for the password when the account has one and the
- * two-factor code when it is on; an account with neither leaves both empty.
- */
-@Composable
-private fun AddPasskeyCard(form: FormState, onAdd: (String, String) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    // Not saved with the instance state: a password stays in memory only.
-    var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.passkey_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.passkey_body), style = MaterialTheme.typography.bodyMedium)
-            if (open) {
-                PasswordField(password, R.string.field_password, ImeAction.Next, ContentType.Password) { password = it }
-                // Six digits, or a recovery code with letters (XXXX-XXXX).
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text(stringResource(R.string.passkey_code_label)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(stringResource(R.string.passkey_reauth_hint), style = MaterialTheme.typography.bodySmall)
-                // A 429 (too many re-authentication attempts) waits out its Retry-After like the other forms.
-                val retryIn = rememberRetryCountdown(form.result)
-                ResultText(form.result, retryIn)
-                Button(onClick = { onAdd(password, code) }, enabled = !form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.passkey_add))
-                }
-            } else {
-                OutlinedButton(onClick = { open = true }, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.passkey_add))
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -587,7 +474,7 @@ private fun EmailField(value: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun PasswordField(
+fun PasswordField(
     value: String,
     @StringRes label: Int,
     imeAction: ImeAction,
@@ -609,7 +496,7 @@ private fun PasswordField(
 
 /** The last failure in the user's language; nothing for success or before the first attempt. */
 @Composable
-private fun ResultText(result: AuthResult?, retryIn: Int) {
+fun ResultText(result: AuthResult?, retryIn: Int) {
     val text = when (result) {
         null, AuthResult.Success -> return
         AuthResult.InvalidCredentials -> stringResource(R.string.error_invalid_credentials)

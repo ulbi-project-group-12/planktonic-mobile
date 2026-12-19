@@ -6,7 +6,6 @@
     <string name="environment_staging">Staging</string>
     <string name="environment_prod">Production</string>
 
-    <string name="home_placeholder">Workspaces and channels arrive in the next versions.</string>
     <string name="home_server">Server %1$s · version %2$s</string>
 
     <string name="update_title">Update the app</string>
@@ -199,4 +198,34 @@
     <string name="error_github_unlinked">This GitHub account was unlinked. Sign in another way and link it again in the settings on the web.</string>
     <string name="error_github_account_taken">This GitHub account is already linked to another user.</string>
     <string name="error_github_email_ambiguous">This GitHub account’s email addresses match more than one account here. Sign in another way and link GitHub in the settings on the web.</string>
+
+    <string name="profile_edit">Edit</string>
+    <string name="settings_title">Settings</string>
+    <string name="profile_edit_title">Edit profile</string>
+    <string name="action_save">Save</string>
+    <string name="field_time_zone">Time zone</string>
+    <string name="field_language">Language</string>
+    <string name="language_en">English</string>
+    <string name="language_ru">Russian</string>
+    <string name="profile_name_hint">2–15 characters, as on the web.</string>
+    <string name="profile_time_zone_hint">Used for dates, reminders and meeting times.</string>
+    <string name="profile_language_hint">Letters, pushes and the interface use this language.</string>
+    <string name="profile_language_hint_device">Letters and pushes use this language. On this Android version the interface follows the language of the device.</string>
+    <string name="profile_time_zone_search">Search time zones</string>
+    <string name="profile_time_zone_empty">No matching time zone.</string>
+    <string name="error_name_too_short">Use at least 2 characters.</string>
+    <string name="error_name_too_long">Use at most 15 characters.</string>
+    <string name="error_name_null_character">The name cannot contain a null character.</string>
+    <string name="error_time_zone_invalid">Choose a valid IANA time zone.</string>
+    <string name="error_language_invalid">Choose one of the languages.</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_language_follows_profile">The app language follows your profile. Change it on the Profile screen.</string>
+    <string name="settings_language_device">On this Android version the app follows the language of your device. Letters and pushes still use the profile language.</string>
+    <string name="settings_about">About</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_environment">Environment</string>
+    <string name="settings_server">Server</string>
 </resources>

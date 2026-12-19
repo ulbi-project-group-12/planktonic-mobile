@@ -37,9 +37,11 @@ class AuthRepositoryTest {
         hookGate?.await()
     }
     private val emailLink = FakeEmailLinkApi()
+    private val usersApi = FakeUsersApi()
+    private val appLanguage = FakeAppLanguage()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository =
-        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, setOf(hook), AccountLock())
+        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, usersApi, appLanguage, setOf(hook), AccountLock())
 
     @Test
     fun signInStoresThePairAndTheProfile() = runTest {
@@ -49,7 +51,7 @@ class AuthRepositoryTest {
 
         assertEquals(Tokens("a1", "r1"), store.tokens.value)
         assertEquals(
-            Session.SignedIn(User("00000000-0000-4000-8000-000000000001", "ada@example.com", "Ada", false)),
+            Session.SignedIn(User("00000000-0000-4000-8000-000000000001", "ada@example.com", "Ada", false, "en", "UTC")),
             repository.session.first(),
         )
     }
@@ -100,7 +102,7 @@ class AuthRepositoryTest {
             throw httpError(400, """{"statusCode":400,"code":"validation.failed","issues":[{"path":"password","code":"auth.password_too_short"}]}""")
         }
         assertEquals(
-            AuthResult.Invalid("auth.password_too_short"),
+            AuthResult.Invalid("auth.password_too_short", listOf(app.mobile.auth.ApiIssue("password", "auth.password_too_short"))),
             repository.register("Ada", "ada@example.com", "short", "short"),
         )
         assertNull(store.tokens.value)

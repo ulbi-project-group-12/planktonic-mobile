@@ -212,8 +212,12 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   build (`app.<slug>:/oauth/apple` for release; an https App Link is not supported by the app yet).
   Without the server setup the button answers "not available". The relay's docs arrive with the
   api's UL-525 PR (`docs/apple-android.md`).
-- **Theme**: light and dark after the system setting, colors from the web tokens
-  (`ui/theme/Theme.kt`). **Strings**: English in `res/values`, Russian in `res/values-ru` (the
+- **Profile and settings** (UL-713, `ui/profile`): the name, time zone and language, and the theme. Only
+  the changed fields are sent. On Android 13+ the profile language is also the app's: a newer one from
+  the server is applied here, and one picked for the app in the system settings is saved to the profile
+  (`reconcileLanguage` in `auth/AuthRepository.kt`). Below 13 the app follows the device.
+- **Theme**: light and dark after the system setting or the choice in the settings
+  (`settings/ThemeStore.kt`), colors from the web tokens (`ui/theme/Theme.kt`). **Strings**: English in `res/values`, Russian in `res/values-ru` (the
   Russian strings live there and nowhere else in the code); the app's language follows the
   system or the per-app language setting.
 - **Icon and mark**: vector drawables drawn from the brand kit (the web's `BrandMark` outline and
