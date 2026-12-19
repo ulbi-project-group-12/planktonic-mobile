@@ -33,6 +33,10 @@ private struct UnreadModel {
     /// What the client was told of, by an event or inside an answer it applied.
     var told: Set<Int64> = []
     var toldMentions: Set<Int64> = []
+    /// Events sent now are lost; nothing can be marked or loaded.
+    var offline = false
+    /// The newest position an event or an applied answer reached.
+    var heard: Int64 = 0
 
     func positions(above seq: Int64, through last: Int64, _ match: (Kind) -> Bool) -> Set<Int64> {
         guard last > seq else { return [] }
@@ -54,17 +58,20 @@ private struct UnreadModel {
         let free = positions(above: pointer, through: seq - 1) { $0 != .own }.isEmpty
         log.append(kind)
         if kind == .own, free { pointer = seq }
-        if !eventLost { events.append(.message(seq, own: kind == .own)) }
-        if kind == .mention { events.append(.mention(seq)) }
+        if !eventLost, !offline { events.append(.message(seq, own: kind == .own)) }
+        if kind == .mention, !offline { events.append(.mention(seq)) }
     }
 
     mutating func mark(_ seq: Int64, legacy: Bool = false, using random: inout SeededGenerator) {
         pointer = max(pointer, seq)
+        // Another device read it.
+        guard !offline else { return }
         events.append(legacy ? .readWithout(answer(), unread: Bool.random(using: &random)) : .read(answer()))
         markAnswers.append(answer())
     }
 
     mutating func tell(_ answer: Answer) {
+        heard = max(heard, answer.newest)
         told.formUnion(positions(above: 0, through: answer.newest) { $0 != .own })
         toldMentions.formUnion(positions(above: 0, through: answer.newest) { $0 == .mention })
     }
@@ -78,16 +85,21 @@ private struct UnreadModel {
 
     mutating func handle(_ event: Event) {
         switch event {
-        case .message(let seq, own: true): _ = ledger.ownMessage(seq)
+        case .message(let seq, own: true):
+            clock += 1
+            _ = ledger.ownMessage(seq, at: clock)
+            heard = max(heard, seq)
         case .message(let seq, own: false):
             clock += 1
             _ = ledger.message(seq, at: clock)
             told.insert(seq)
+            heard = max(heard, seq)
         case .mention(let seq):
             clock += 1
             _ = ledger.message(seq, mentionsReader: true, at: clock)
             told.insert(seq)
             toldMentions.insert(seq)
+            heard = max(heard, seq)
         case .read(let answer): apply(mark: answer)
         case .readWithout(let answer, let unread):
             let change = ledger.read(
@@ -102,6 +114,29 @@ private struct UnreadModel {
         if ledger.loaded(answer.state, requestedAt: requestedAt) != .none { tell(answer) }
         listRequestedAt = nil
         listAnswer = nil
+    }
+
+    /// The load failed, whether or not the server had counted.
+    mutating func failList() {
+        listRequestedAt = nil
+        listAnswer = nil
+    }
+
+    /// The count or the mentions are below the server's for what was heard of so far.
+    var isTooLow: Bool {
+        guard let state = ledger.state else { return false }
+        // The second event of a mention can still be on its way: late, not lost.
+        let coming = Set(events.compactMap { if case .mention(let seq) = $0 { seq } else { nil } })
+        let mentions = positions(above: state.lastReadSeq, through: heard) { $0 == .mention }.subtracting(coming)
+        return state.unreadCount < positions(above: state.lastReadSeq, through: heard) { $0 != .own }.count
+            || state.mentionCount < mentions.count
+    }
+
+    /// Like `step`, but the phone goes offline now and then, and half the lists fail.
+    mutating func lossyStep(shuffled: Bool, using random: inout SeededGenerator) {
+        if Int.random(in: 0..<10, using: &random) == 0 { offline.toggle() }
+        if listRequestedAt != nil, Int.random(in: 0..<8, using: &random) == 0 { failList() }
+        step(shuffled: shuffled, ownEventsLost: false, using: &random)
     }
 
     mutating func step(shuffled: Bool, ownEventsLost: Bool, legacy: Bool = false, using random: inout SeededGenerator) {
@@ -224,6 +259,59 @@ struct UnreadLedgerTests {
     @Test(arguments: [false, true], [false, true])
     func randomOrdersNeverHideAMessageAndSettleOnTheServersCount(shuffled: Bool, ownEventsLost: Bool) {
         run(shuffled: shuffled, ownEventsLost: ownEventsLost, legacy: false)
+    }
+
+    /// Events are lost and lists fail, in any order: a count that is too low always says so, which
+    /// is what asks for the list. And one answer to a later request ends the doubt.
+    @Test(arguments: [false, true]) func lostEventsNeverLeaveACountSilentlyTooLow(shuffled: Bool) {
+        var low = 0
+        for seed in UInt64(1)...3000 {
+            var random = SeededGenerator(state: seed)
+            var model = UnreadModel()
+            for step in 0..<80 {
+                model.lossyStep(shuffled: shuffled, using: &random)
+                guard model.isTooLow else { continue }
+                low += 1
+                let said = model.ledger.mayBeTooLow
+                #expect(said, "silently too low: seed \(seed), step \(step), \(String(describing: model.ledger.state)), \(model.answer().state)")
+                if !said { return }
+            }
+            model.offline = false
+            while !model.events.isEmpty { model.handle(model.events.removeFirst()) }
+            model.failList()
+            model.listRequestedAt = model.clock
+            model.listAnswer = model.answer()
+            model.applyList()
+            let settled = !model.isTooLow && !model.ledger.mayBeTooLow
+            #expect(settled, "still in doubt: seed \(seed), \(String(describing: model.ledger.state)), \(model.answer().state)")
+            if !settled { return }
+        }
+        // The model does lose messages.
+        #expect(low > 1000)
+    }
+
+    @Test func aHoleAsksOnceAndOnlyForWhatNoAnswerCovers() {
+        // 10...14 came before the first list, which counts them: 15 leaves no hole.
+        var listed = ledger(9, 5)
+        _ = listed.message(15, at: 1)
+        #expect(!listed.mayBeTooLow)
+        // 16 and 17 were lost.
+        _ = listed.message(18, at: 2)
+        #expect(listed.state?.unreadCount == 7)
+        #expect(listed.mayBeTooLow)
+        // A list asked for before 18 says nothing about the hole; one asked for after it does,
+        // even when 16 and 17 turn out to be the reader's own.
+        _ = listed.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 6), requestedAt: 1)
+        #expect(listed.mayBeTooLow)
+        _ = listed.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 7), requestedAt: 2)
+        #expect(!listed.mayBeTooLow)
+        _ = listed.message(19, at: 3)
+        #expect(!listed.mayBeTooLow)
+        // The same below an own message.
+        _ = listed.ownMessage(21, at: 4)
+        #expect(listed.mayBeTooLow)
+        _ = listed.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 9), requestedAt: 4)
+        #expect(!listed.mayBeTooLow)
     }
 
     private func run(shuffled: Bool, ownEventsLost: Bool, legacy: Bool) {

@@ -102,7 +102,7 @@ public final class ChannelDirectory {
     @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
     /// Unread counters by channel id, lowercased: the server's answers and the live events.
     @ObservationIgnored private var ledgers: [String: UnreadLedger] = [:]
-    /// Counts handled foreign messages, so a list answer knows which came after its request.
+    /// Counts handled messages, so a list answer knows which came after its request.
     @ObservationIgnored private var eventClock = 0
     /// When the server last answered with counts, for `raceWindow`.
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
@@ -111,7 +111,10 @@ public final class ChannelDirectory {
     @ObservationIgnored private var loadsInFlight = 0
     /// The one reload somebody asked for (an uncertain count or own message), not started yet.
     /// `askedAt` is the load generation then: an answer to a later request settles it as well.
-    @ObservationIgnored private var wantedReload: (askedAt: Int, due: ContinuousClock.Instant)?
+    /// `afterFailure`: the last load failed, so nothing may hurry this one.
+    @ObservationIgnored private var wantedReload: (askedAt: Int, due: ContinuousClock.Instant, afterFailure: Bool)?
+    /// The newest load whose answer was applied.
+    @ObservationIgnored private var answeredGeneration = 0
     @ObservationIgnored private var reloadTimer: Task<Void, Never>?
     /// The pause before the next settling reload, and when the last one was asked for.
     @ObservationIgnored private var settlePause = ChannelDirectory.firstSettlePause
@@ -144,7 +147,11 @@ public final class ChannelDirectory {
         return conversations.first { $0.id == id }?.title
     }
 
-    public func load(workspace slug: String) async {
+    ///
+    /// True when the lists are at least as new as this request. A load that a newer one replaced
+    /// says false while that one is still under way.
+    @discardableResult
+    public func load(workspace slug: String) async -> Bool {
         generation += 1
         loadsInFlight += 1
         defer {
@@ -249,7 +256,7 @@ public final class ChannelDirectory {
                     MentionCandidate(userId: $0.userId, name: $0.name)
                 }
             }
-            guard started == generation else { return }
+            guard started == generation else { return answeredGeneration >= started }
             conversationNames = names
             conversationMembers = members
             archivedChannels = archived
@@ -264,8 +271,9 @@ public final class ChannelDirectory {
             var uncertain = false
             for (id, state) in unread {
                 let change = ledgers[id, default: UnreadLedger()].loaded(state, requestedAt: requestedAt)
-                uncertain = uncertain || change == .uncertain
+                uncertain = uncertain || change == .uncertain || ledgers[id]?.mayBeTooLow == true
             }
+            answeredGeneration = started
             answeredAt = clock.now
             if uncertain { settleCounts() }
             // A channel that was listed and no longer is was lost while its event was missed.
@@ -285,10 +293,14 @@ public final class ChannelDirectory {
             for id in unread.keys { publishUnread(id) }
             loadedSlug = slug
             loadFailure = nil
+            return true
         } catch {
+            guard started == generation else { return answeredGeneration >= started }
+            oweReload(slug)
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
-            guard started == generation, !Task.isCancelled, !Self.isCancellation(error) else { return }
+            guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
+            return false
         }
     }
 
@@ -398,9 +410,14 @@ public final class ChannelDirectory {
             applyForeign(id, seq: seq, mentionsReader: false)
             return nil
         }
-        let effect = ledgers[id, default: UnreadLedger()].ownMessage(seq)
+        eventClock += 1
+        let effect = ledgers[id, default: UnreadLedger()].ownMessage(seq, at: eventClock)
         if effect == .moved { publishUnread(id) }
-        if effect == .uncertain { requestReload() }
+        if effect == .uncertain {
+            requestReload()
+        } else if ledgers[id]?.mayBeTooLow == true {
+            settleCounts()
+        }
         return effect
     }
 
@@ -415,10 +432,11 @@ public final class ChannelDirectory {
         feeds[id]?.noteLiveForeign(seq: seq)
         let change = ledgers[id, default: UnreadLedger()]
             .message(seq, mentionsReader: mentionsReader, at: eventClock)
-        guard change != .none else { return }
-        publishUnread(id)
-        // Only a message that raced a server answer can be counted twice.
-        if change == .uncertain, let answeredAt, clock.now - answeredAt < Self.raceWindow { settleCounts() }
+        if change != .none { publishUnread(id) }
+        // Only a message that raced a server answer can be counted twice. One that was never heard of
+        // is missing whenever the last answer was.
+        let raced = answeredAt.map { clock.now - $0 < Self.raceWindow } == true
+        if ledgers[id]?.mayBeTooLow == true || (change == .uncertain && raced) { settleCounts() }
     }
 
     /// The counters of one channel, to its row and its open feed.
@@ -428,17 +446,28 @@ public final class ChannelDirectory {
         feeds[id]?.updateReadState(state)
     }
 
-    /// A count may be too high: one reload settles it, after a pause that collects what else comes.
+    /// A count may be wrong: one reload settles it, after a pause that collects what else comes.
     /// The pause doubles while the traffic keeps raising doubts, so a busy channel cannot turn this
     /// into a request loop.
     private func settleCounts() {
-        if wantedReload == nil {
-            let now = clock.now
-            let again = settleAskedAt.map { now - $0 < Self.settleBackoffWindow } == true
-            settlePause = again ? min(settlePause * 2, Self.longestSettlePause) : Self.firstSettlePause
-            settleAskedAt = now
-        }
+        if wantedReload == nil { growSettlePause() }
         requestReload(after: settlePause)
+    }
+
+    private func growSettlePause() {
+        let now = clock.now
+        let again = settleAskedAt.map { now - $0 < Self.settleBackoffWindow } == true
+        settlePause = again ? min(settlePause * 2, Self.longestSettlePause) : Self.firstSettlePause
+        settleAskedAt = now
+    }
+
+    /// The newest load failed, and what it was to bring is still missing: the events of an offline
+    /// stretch, a doubtful count, a new conversation. It is asked for again until an answer comes,
+    /// each time later. Lists that never loaded have their own retry on the screen.
+    private func oweReload(_ slug: String) {
+        guard loadedSlug == slug else { return }
+        growSettlePause()
+        wantedReload = (generation, clock.now + settlePause, true)
     }
 
     /// Asks for one list reload and returns at once. It belongs to this workspace and session, and
@@ -446,7 +475,11 @@ public final class ChannelDirectory {
     private func requestReload(after pause: Duration = .zero) {
         guard workspaceSlug != nil else { return }
         let due = clock.now + pause
-        wantedReload = (generation, min(wantedReload?.due ?? due, due))
+        if let wanted = wantedReload {
+            wantedReload = (generation, wanted.afterFailure ? wanted.due : min(wanted.due, due), wanted.afterFailure)
+        } else {
+            wantedReload = (generation, due, false)
+        }
         startWantedReload()
     }
 

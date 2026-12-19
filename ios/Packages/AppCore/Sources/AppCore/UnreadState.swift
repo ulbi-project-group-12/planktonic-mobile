@@ -24,6 +24,7 @@ public struct ChannelUnread: Equatable, Sendable {
 /// - the unread messages up to the newest known position are at most all positions above the
 ///   pointer except the reader's own known ones (`ceiling`).
 /// Where they do not decide, the count stays on the high side: too low would hide a message.
+/// Only an event that never came can leave it too low, and then `mayBeTooLow` says so.
 struct UnreadLedger: Equatable, Sendable {
     private(set) var state: ChannelUnread?
     /// The last pointer the server named. The local one may be ahead of it, over own messages only.
@@ -31,6 +32,9 @@ struct UnreadLedger: Equatable, Sendable {
     /// The count it named there. At one pointer it only grows (a deleted message keeps its
     /// position), so a smaller one is an older snapshot.
     private var serverUnread = 0
+
+    /// Every message up to here was there when a server answer in `state` was computed.
+    private var coveredThrough: Int64 = 0
 
     private struct Arrival: Equatable, Sendable {
         /// The directory's event clock when the event was handled.
@@ -40,7 +44,8 @@ struct UnreadLedger: Equatable, Sendable {
     }
 
     private var foreign: [Int64: Arrival] = [:]
-    private var own: Set<Int64> = []
+    /// The reader's own positions, with the event clock as above.
+    private var own: [Int64: Int] = [:]
     private var mentions: Set<Int64> = []
 
     enum Change: Equatable, Sendable {
@@ -53,21 +58,31 @@ struct UnreadLedger: Equatable, Sendable {
     /// Every position from the pointer to the newest known one is known.
     private var positionsAreComplete: Bool {
         guard let pointer = state?.lastReadSeq, let newest = newestKnown else { return true }
-        let known = foreign.keys.count { $0 > pointer } + own.count { $0 > pointer }
+        let known = foreign.keys.count { $0 > pointer } + own.keys.count { $0 > pointer }
         return Int64(known) >= newest - pointer
+    }
+
+    /// Positions no event and no answer told about lie below a known one: their events were lost (the
+    /// phone was offline), or are still to come. Only a list answer can tell, and one that is asked
+    /// for now closes the hole.
+    var mayBeTooLow: Bool {
+        guard let pointer = state?.lastReadSeq, let newest = newestKnown else { return false }
+        let covered = max(pointer, coveredThrough)
+        let known = foreign.keys.count { $0 > covered } + own.keys.count { $0 > covered }
+        return Int64(known) < newest - covered
     }
 
     /// The newest message from somebody else that came live and is above the pointer.
     var newestForeign: Int64? { foreign.keys.max() }
 
     private var newestKnown: Int64? {
-        [foreign.keys.max(), own.max()].compactMap { $0 }.max()
+        [foreign.keys.max(), own.keys.max()].compactMap { $0 }.max()
     }
 
     /// The most unread messages there can be between [pointer] and the newest known position.
     private func ceiling(above pointer: Int64) -> Int {
         guard let newest = newestKnown, newest > pointer else { return 0 }
-        return Int(newest - pointer) - own.count { $0 > pointer }
+        return Int(newest - pointer) - own.keys.count { $0 > pointer }
     }
 
     /// `message:new` from somebody else, or the message behind a `mention:new`. At most one is
@@ -90,8 +105,8 @@ struct UnreadLedger: Equatable, Sendable {
 
     /// The reader's own message: it moves the pointer only when known consecutive own positions
     /// prove that nothing foreign lies between.
-    mutating func ownMessage(_ seq: Int64) -> ChannelDirectory.OwnMessageEffect {
-        own.insert(seq)
+    mutating func ownMessage(_ seq: Int64, at clock: Int) -> ChannelDirectory.OwnMessageEffect {
+        if own[seq] == nil { own[seq] = clock }
         guard let state else { return .absent }
         let pointer = state.lastReadSeq
         guard seq > pointer else { return .blocked }
@@ -99,7 +114,7 @@ struct UnreadLedger: Equatable, Sendable {
             return pointer == 0 ? .uncertain : .blocked
         }
         var target = pointer
-        while own.contains(target + 1) { target += 1 }
+        while own[target + 1] != nil { target += 1 }
         guard target >= seq else { return .uncertain }
         self.state = ChannelUnread(
             lastReadSeq: target, unreadCount: state.unreadCount, mentionCount: state.mentionCount)
@@ -119,7 +134,7 @@ struct UnreadLedger: Equatable, Sendable {
             serverPointer = pointer
             serverUnread = 0
             let read = foreign.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
-            let readOwn = own.count { $0 > state.lastReadSeq && $0 <= pointer }
+            let readOwn = own.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
             // A position nobody told about may have been unread: the count stays high, and a list
             // answer has to settle it.
             let complete = Int64(read + readOwn) >= pointer - state.lastReadSeq
@@ -173,6 +188,14 @@ struct UnreadLedger: Equatable, Sendable {
         serverPointer = server.lastReadSeq
         serverUnread = server.unreadCount
         prune(through: server.lastReadSeq)
+        // So many unread messages need as many positions. And a message handled before the request
+        // was there with everything below it.
+        coveredThrough = max(coveredThrough, server.lastReadSeq + Int64(server.unreadCount))
+        if let requestedAt {
+            let seen = foreign.filter { $0.value.at <= requestedAt }.map(\.key)
+                + own.filter { $0.value <= requestedAt }.map(\.key)
+            coveredThrough = max(coveredThrough, seen.max() ?? 0)
+        }
         let late = foreign.filter { requestedAt == nil || $0.value.at > requestedAt! }.keys
         let possible = min(server.unreadCount + late.count, ceiling(above: server.lastReadSeq))
         let complete = possible <= server.unreadCount
@@ -190,7 +213,7 @@ struct UnreadLedger: Equatable, Sendable {
 
     private mutating func prune(through seq: Int64) {
         foreign = foreign.filter { $0.key > seq }
-        own = own.filter { $0 > seq }
+        own = own.filter { $0.key > seq }
         mentions = mentions.filter { $0 > seq }
     }
 }

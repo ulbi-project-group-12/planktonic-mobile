@@ -233,14 +233,15 @@ public final class RealtimeStore {
         await catchUp(attempt: 1)
     }
 
-    /// Lists and open feeds fetched again. Until every feed is complete the state stays
+    /// Lists and open feeds fetched again. Until the lists and every feed are complete the state stays
     /// `.syncing` and a retry is scheduled.
     private func catchUp(attempt: Int) async {
         // A retry whose socket dropped meanwhile: the reconnect's own catch-up takes over.
         guard attempt == 1 || socketUp else { return }
         catchUps += 1
         state = .syncing
-        if let slug = directory.workspaceSlug { await directory.load(workspace: slug) }
+        var listed = true
+        if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
             feed.pins.refetch()
@@ -261,7 +262,7 @@ public final class RealtimeStore {
         for feed in directory.openFeeds { feed.retryVisibleReads() }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
-        if complete {
+        if complete, listed {
             state = .connected
         } else {
             scheduleCatchUpRetry(attempt: attempt)
