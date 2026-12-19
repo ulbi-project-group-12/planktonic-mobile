@@ -115,6 +115,31 @@ private func testClient(_ transport: SavedTransport) -> Client {
     client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
 }
 
+/// The per-channel stores behind a list on its own, kept for its life as the directory keeps them.
+@MainActor
+private final class SavedListStores {
+    private let client: Client
+    private var stores: [String: ChannelSavedMessages] = [:]
+
+    init(client: Client) { self.client = client }
+
+    func store(for channelID: String) -> ChannelSavedMessages {
+        let id = channelID.lowercased()
+        if let store = stores[id] { return store }
+        let store = ChannelSavedMessages(client: client, channelID: id)
+        stores[id] = store
+        return store
+    }
+}
+
+@MainActor
+private func standAloneList(_ client: Client) -> SavedMessagesList {
+    let stores = SavedListStores(client: client)
+    return SavedMessagesList(
+        client: client, workspaceSlug: savedSlug,
+        channelSaves: { stores.store(for: $0) })
+}
+
 @MainActor
 struct ChannelSavedMessagesTests {
     @Test func saveAndRemoveFlipTheMarkAndRefetch() async throws {
@@ -264,7 +289,7 @@ struct SavedMessagesListTests {
             nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3, channel: otherChannel, type: "DM", name: nil))],"nextCursor":"\#(Self.cursor)"}"#,
             Self.cursor: #"{"items":[\#(itemJSON(3, channel: otherChannel, type: "DM", name: nil)),\#(itemJSON(1, type: "PRIVATE", name: "secret"))],"nextCursor":null}"#,
         ]
-        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(Self.listServer(pages: pages)))
         await list.load()
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
         #expect(list.items?.map(\.channelKind) == [.publicChannel, .direct])
@@ -285,7 +310,7 @@ struct SavedMessagesListTests {
         let pages: [String?: String] = [
             nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3, channel: otherChannel, type: "FORUM", name: "ideas"))],"nextCursor":null}"#
         ]
-        let list = SavedMessagesList(client: testClient(Self.listServer(pages: pages)), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(Self.listServer(pages: pages)))
         await list.load()
         #expect(list.items?.map(\.channelKind) == [.publicChannel, .other])
         #expect(list.items?.last?.channelName == "ideas")
@@ -293,7 +318,7 @@ struct SavedMessagesListTests {
 
     @Test func aFailedFirstLoadReportsIt() async {
         let transport = SavedTransport { _, _ in (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         #expect(list.items == nil)
         #expect(list.loadFailure != nil)
@@ -301,15 +326,14 @@ struct SavedMessagesListTests {
 
     @Test func removeDropsTheItemAndPutsItBackWhenTheRequestFails() async throws {
         let pages: [String?: String] = [nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3)),\#(itemJSON(2))],"nextCursor":null}"#]
-        let failing = SavedMessagesList(
-            client: testClient(Self.listServer(pages: pages, removeStatus: 503)), workspaceSlug: savedSlug)
+        let failing = standAloneList(testClient(Self.listServer(pages: pages, removeStatus: 503)))
         await failing.load()
         let middle = try #require(failing.items?[1])
         await #expect(throws: (any Error).self) { try await failing.remove(middle) }
         #expect(failing.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2)])
 
         let transport = Self.listServer(pages: pages)
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         try await list.remove(try #require(list.items?[1]))
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(2)])
@@ -329,7 +353,7 @@ struct SavedMessagesListTests {
             if method == "DELETE" { return (204, "") }
             return (200, "[]")
         }
-        let list = SavedMessagesList(client: testClient(transport), workspaceSlug: savedSlug)
+        let list = standAloneList(testClient(transport))
         await list.load()
         let removal = Task { try await list.remove(try #require(list.items?.first)) }
         while !(await gate.isHolding) { await Task.yield() }
@@ -367,7 +391,7 @@ struct SavedMessagesListTests {
         let listTransport = Self.listServer(pages: pages)
         let list = SavedMessagesList(
             client: testClient(listTransport), workspaceSlug: savedSlug,
-            channelSaves: { $0 == savedChannel ? channel : nil })
+            channelSaves: { _ in channel })
         await list.load()
 
         try await list.remove(try #require(list.items?.first))
