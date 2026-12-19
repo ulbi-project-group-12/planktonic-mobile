@@ -47,6 +47,8 @@ fun serverMessage(seq: Long, author: UUID = idOf("user:Ada"), body: String = "m$
 class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     val server = mutableListOf<MessagesList200ResponseMessagesInner>()
     var listFailure: (() -> Throwable)? = null
+    var listFailureFor: ((afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Throwable?)? = null
+    var beforeList: (suspend (afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Unit)? = null
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
     val createRequests = mutableListOf<MessagesCreateRequest>()
@@ -62,12 +64,27 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         aroundSeq: String?,
         limit: String?,
     ): MessagesList200Response {
+        beforeList?.invoke(afterSeq, beforeSeq, aroundSeq)
+        listFailureFor?.invoke(afterSeq, beforeSeq, aroundSeq)?.let { throw it }
         listFailure?.let { throw it() }
+        val size = limit?.toIntOrNull() ?: pageSize
         val all = server.filter { it.channelId == channelId }.sortedBy { it.seq.toLong() }
+        if (aroundSeq != null) {
+            val target = aroundSeq.toLong()
+            val older = all.filter { it.seq.toLong() < target }
+            val newer = all.filter { it.seq.toLong() >= target }
+            val olderCount = size / 2
+            val afterCount = size - olderCount
+            return MessagesList200Response(
+                hasMore = older.size > olderCount,
+                messages = older.takeLast(olderCount) + newer.take(afterCount),
+                hasMoreAfter = newer.size > afterCount,
+            )
+        }
         val (page, hasMore) = when {
-            beforeSeq != null -> all.filter { it.seq.toLong() < beforeSeq.toLong() }.let { it.takeLast(pageSize) to (it.size > pageSize) }
-            afterSeq != null -> all.filter { it.seq.toLong() > afterSeq.toLong() }.let { it.take(pageSize) to (it.size > pageSize) }
-            else -> all.takeLast(pageSize) to (all.size > pageSize)
+            beforeSeq != null -> all.filter { it.seq.toLong() < beforeSeq.toLong() }.let { it.takeLast(size) to (it.size > size) }
+            afterSeq != null -> all.filter { it.seq.toLong() > afterSeq.toLong() }.let { it.take(size) to (it.size > size) }
+            else -> all.takeLast(size) to (all.size > size)
         }
         return MessagesList200Response(hasMore = hasMore, messages = page)
     }

@@ -55,6 +55,32 @@ sealed interface ChangeResult {
     data object Unavailable : ChangeResult
 }
 
+
+/** One raw page read for an in-memory history window. */
+data class WindowPage(
+    val messages: List<MessageEntity>,
+    val hasMoreBefore: Boolean,
+    val hasMoreAfter: Boolean,
+)
+
+/** How an edit or a delete of a message shown only in a window ended. */
+sealed interface WindowChangeResult {
+    /** The server's copy, or null when nothing had to change. */
+    data class Done(val message: MessageEntity?) : WindowChangeResult
+
+    data object Invalid : WindowChangeResult
+
+    data object Conflict : WindowChangeResult
+
+    data object Forbidden : WindowChangeResult
+
+    data object Gone : WindowChangeResult
+
+    data object Offline : WindowChangeResult
+
+    data object Unavailable : WindowChangeResult
+}
+
 sealed interface SendResult {
     data object Queued : SendResult
 
@@ -125,6 +151,62 @@ class MessageRepository @Inject constructor(
         store(page.messages.map { it.toEntity() })
         dao.upsertHistory(ChannelHistoryEntity(channelId, page.hasMore))
     }
+
+
+    /** The first seq and the end of Room's gapless run, when the channel is loaded at all. */
+    suspend fun seqRange(channelId: String): SeqRange? {
+        val seqs = dao.seqs(channelId)
+        val first = seqs.minOrNull() ?: return null
+        val end = syncedSeq(seqs) ?: return null
+        return SeqRange(first, end)
+    }
+
+    /** The window's first page around [seq], without touching Room. */
+    suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
+        val page = messagesApi.messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString())
+        return WindowPage(
+            messages = page.messages.map { it.toEntity() },
+            hasMoreBefore = page.hasMore,
+            hasMoreAfter = page.hasMoreAfter ?: true,
+        )
+    }
+
+    /** The next window page upward, without touching Room. */
+    suspend fun readWindowBefore(channelId: String, beforeSeq: Long, limit: Int): WindowPage {
+        val page = messagesApi.messagesList(UUID.fromString(channelId), beforeSeq = beforeSeq.toString(), limit = limit.toString())
+        return WindowPage(
+            messages = page.messages.map { it.toEntity() },
+            hasMoreBefore = page.hasMore,
+            hasMoreAfter = false,
+        )
+    }
+
+    /** The next window page downward, without touching Room. */
+    suspend fun readWindowAfter(channelId: String, afterSeq: Long, limit: Int): WindowPage {
+        val page = messagesApi.messagesList(UUID.fromString(channelId), afterSeq = afterSeq.toString(), limit = limit.toString())
+        return WindowPage(
+            messages = page.messages.map { it.toEntity() },
+            hasMoreBefore = false,
+            hasMoreAfter = page.hasMore,
+        )
+    }
+
+    /**
+     * Joins a contiguous window to Room's run. False means there is still a hole: nothing is stored,
+     * because Room must never hold two pieces of a channel with unknown messages between them.
+     */
+    suspend fun joinWindow(channelId: String, rows: List<MessageEntity>): Boolean {
+        val seqs = rows.mapNotNull { it.seq }.distinct().sorted()
+        if (seqs.size != rows.size || seqs.isEmpty()) return false
+        seqs.zipWithNext().forEach { (seq, next) -> if (next != seq + 1) return false }
+        val run = seqRange(channelId) ?: return false
+        if (seqs.first() > run.last + 1 || seqs.last() + 1 < run.first) return false
+        store(rows)
+        return true
+    }
+
+    /** Converts a wire copy for a window or a live event. */
+    fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity = message.toEntity()
 
     suspend fun send(channelId: String, body: String): SendResult {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
@@ -255,6 +337,48 @@ class MessageRepository @Inject constructor(
             }
         }
         return DrainResult.Done
+    }
+
+
+    /** Edits a message that lives only in a window; the optimistic copy is the caller's. */
+    suspend fun editWindow(before: MessageEntity, body: String): WindowChangeResult {
+        if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return WindowChangeResult.Invalid
+        val id = before.id ?: return WindowChangeResult.Invalid
+        if (before.deleted) return WindowChangeResult.Gone
+        if (before.body == body) return WindowChangeResult.Done(null)
+        return windowChange {
+            messagesApi.messagesUpdate(
+                UUID.fromString(before.channelId),
+                UUID.fromString(id),
+                MessagesUpdateRequest(body = body, version = before.version),
+            )
+        }
+    }
+
+    /** Deletes a message that lives only in a window; the optimistic copy is the caller's. */
+    suspend fun deleteWindow(before: MessageEntity): WindowChangeResult {
+        if (before.deleted) return WindowChangeResult.Done(null)
+        val id = before.id ?: return WindowChangeResult.Invalid
+        return windowChange {
+            messagesApi.messagesDelete(UUID.fromString(before.channelId), UUID.fromString(id))
+        }
+    }
+
+    private suspend fun windowChange(request: suspend () -> MessagesList200ResponseMessagesInner): WindowChangeResult {
+        return try {
+            WindowChangeResult.Done(request().toEntity())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            when (error.code()) {
+                403 -> WindowChangeResult.Forbidden
+                404 -> WindowChangeResult.Gone
+                409 -> WindowChangeResult.Conflict
+                else -> WindowChangeResult.Unavailable
+            }
+        } catch (_: IOException) {
+            WindowChangeResult.Offline
+        }
     }
 
     /**
