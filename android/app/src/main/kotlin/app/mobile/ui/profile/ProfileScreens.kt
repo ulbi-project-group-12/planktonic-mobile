@@ -2,6 +2,7 @@ package app.mobile.ui.profile
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,18 +38,22 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -102,7 +109,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
             onSettings = { screen = ProfileScreen.SETTINGS },
         )
         // `current` is only EDIT with a loaded profile, so the user is never null here.
-        ProfileScreen.EDIT -> user?.let { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) }
+        ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
     }
 }
@@ -217,6 +224,8 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
     val newLanguage = language.takeIf { it != initialLanguage }
     val changed = newName != null || newTimeZone != null || newLanguage != null
     val retryIn = rememberRetryCountdown(save.result)
+    // An edit answers the last error; a rate limit stays until its countdown is over.
+    val onEdited = { if (retryIn == 0) viewModel.clearSave() }
     // As the arrow: a save that is out keeps the editor open.
     BackHandler { if (!save.busy) onClose() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -233,13 +242,12 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (fieldless) ResultText(save.result, retryIn)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = {
                             name = it
-                            viewModel.onEdited()
+                            onEdited()
                         },
                         label = { Text(stringResource(R.string.field_name)) },
                         singleLine = true,
@@ -252,6 +260,7 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                         nameErrorText(nameProblem, nameServerError) ?: stringResource(R.string.profile_name_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (nameProblem != null || nameServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.shownWith(save.takeIf { nameServerError != null }),
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -265,6 +274,7 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                         zoneServerError ?: stringResource(R.string.profile_time_zone_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (zoneServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.shownWith(save.takeIf { zoneServerError != null && nameServerError == null }),
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -272,17 +282,17 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                     Column(Modifier.selectableGroup()) {
                         LanguageRow("en", stringResource(R.string.language_en), language, !save.busy) {
                             language = it
-                            viewModel.onEdited()
+                            onEdited()
                         }
                         LanguageRow("ru", stringResource(R.string.language_ru), language, !save.busy) {
                             language = it
-                            viewModel.onEdited()
+                            onEdited()
                         }
                         // Saved by a newer app or the web: shown and kept until the user picks another.
                         if (initialLanguage != "en" && initialLanguage != "ru") {
                             LanguageRow(initialLanguage, languageDisplayName(initialLanguage), language, !save.busy) {
                                 language = it
-                                viewModel.onEdited()
+                                onEdited()
                             }
                         }
                     }
@@ -292,7 +302,12 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (languageServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.shownWith(save.takeIf { languageServerError != null && zoneServerError == null && nameServerError == null }),
                     )
+                }
+                if (fieldless) {
+                    // Beside the button. A countdown is not announced: it changes every second.
+                    Box(Modifier.shownWith(save, announced = save.result !is AuthResult.RateLimited)) { ResultText(save.result, retryIn) }
                 }
                 Button(
                     onClick = { viewModel.saveProfile(newName, newTimeZone, newLanguage) },
@@ -307,12 +322,27 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
             current = timeZone,
             onPick = {
                 timeZone = it
-                viewModel.onEdited()
+                onEdited()
                 pickingZone = false
             },
             onDismiss = { pickingZone = false },
         )
     }
+}
+
+/** Scrolls to a message when [cause] brings it and lets TalkBack read it: Save may be far below it. */
+@Composable
+private fun Modifier.shownWith(cause: ProfileSaveState?, announced: Boolean = cause != null): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(cause) {
+        if (cause != null) {
+            // Once it is laid out.
+            withFrameNanos {}
+            requester.bringIntoView()
+        }
+    }
+    val spoken = if (announced) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+    return bringIntoViewRequester(requester).then(spoken)
 }
 
 /** The name problem in the user's language; a server answer only when the client has nothing to say. */

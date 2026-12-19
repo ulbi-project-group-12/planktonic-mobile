@@ -52,11 +52,6 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    /** An edit answers the last error; a rate limit stays until its countdown is over. */
-    fun onEdited() {
-        if (saveState.value.result !is AuthResult.RateLimited) clearSave()
-    }
-
     fun clearSave() {
         if (!saveState.value.busy) saveState.value = ProfileSaveState()
     }

@@ -1,5 +1,15 @@
 package app.mobile
 
+import java.io.IOException
+import app.mobile.ui.profile.ProfileHome
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.runtime.CompositionLocalProvider
 import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.assertFalse
 import kotlinx.coroutines.CompletableDeferred
@@ -63,10 +73,11 @@ class EditProfileScreenTest {
         FakeRegisterApi(), FakeMeApi { me(verified = true) }, FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(),
         FakeEmailLinkApi(), FakeEmailLinkSignInApi(), usersApi, FakeAppLanguage(), emptySet(), AccountLock(),
     )
-    private val viewModel = ProfileViewModel(
+    private fun newViewModel() = ProfileViewModel(
         repository, StoredThemeStore({ null }, {}), FakeAppLanguage(),
         AppConfiguration.Ready(AppEnvironment.DEV, "https://app.example.com"), AppVersion(1, 0, 0),
     )
+    private val viewModel = newViewModel()
     private var user by mutableStateOf(User("ada", "ada@example.com", "Ada", emailVerified = true, locale = "en", timeZone = "UTC"))
     private var closed = false
     private val restoration = StateRestorationTester(compose)
@@ -167,9 +178,65 @@ class EditProfileScreenTest {
     @Config(qualifiers = "ru-w360dp-h740dp")
     fun theTitlesStayOnOneLineAtTheLargestFont() {
         RuntimeEnvironment.setFontScale(2f)
-        showProfile()
+        show()
 
-        assertTrue("a title line at 200% is under 80dp", compose.onNodeWithText("Профиль").getBoundsInRoot().height < 80.dp)
+        assertTrue("a title line at 200% is under 80dp", compose.onNodeWithText("Редактировать профиль").getBoundsInRoot().height < 80.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w740dp-h360dp-land")
+    fun aFailedSaveIsShownBesideTheButtonInLandscape() {
+        usersApi.answer = { throw IOException("offline") }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText(compose.activity.getString(R.string.error_offline)).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w740dp-h360dp-land")
+    fun aServerErrorAtAFieldIsScrolledTo() {
+        usersApi.answer = {
+            throw httpError(400, """{"statusCode":400,"code":"validation.failed","issues":[{"path":"name","code":"validation.too_long"}]}""")
+        }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText(compose.activity.getString(R.string.error_name_too_long)).assertIsDisplayed()
+    }
+
+    @Test
+    fun aSaveOfTheLastAccountDoesNotCloseTheNextOnesEditor() {
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true)
+        }
+        val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+            override val viewModelStore = ViewModelStore()
+            override val defaultViewModelProviderFactory = viewModelFactory { initializer { newViewModel() } }
+        }
+        val auth = authViewModel(repository, MemoryTokenStore(), appLinksFor(), SavedStateHandle())
+        runTest { repository.beginSession(Tokens("a1", "r1")) }
+        compose.setContent {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { AppTheme { ProfileHome(user, auth, onSignOut = {}) } }
+        }
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        user = user.copy(id = "bob", name = "Bob")
+        compose.waitForIdle()
+        gate.complete(Unit)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Edit profile").assertExists()
+        compose.onNodeWithText("Bob").assertExists()
     }
 
     private fun showProfile(onEdit: () -> Unit = {}, onSettings: () -> Unit = {}) {
