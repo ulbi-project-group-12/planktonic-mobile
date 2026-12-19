@@ -212,19 +212,21 @@ struct UnreadFeedTests {
 
     @Test func rowsThatAppearWhileInactiveCountOnlyActiveTimeTowardThePause() async {
         let transport = readEchoServer()
-        // A slow pause so the halves of it are far apart on any machine.
+        let pauses = SleepGate()
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1),
-            readPause: .milliseconds(100))
-        // The feed finishes loading while the app is inactive; its rows register now.
+            sleep: { _ in await pauses.wait() })
+        // The feed finishes loading while the app is inactive; its rows register now, but their
+        // pause must not even start: time away would count toward it.
         feed.setReadingActive(false)
         feed.noteVisible(seq: 11)
-        try? await Task.sleep(for: .milliseconds(50))
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await pauses.pending == 0)
+
         feed.setReadingActive(true)
-        // Half of the pause passed in the inactive app: it must not count, so at this moment
-        // a pause that started on the row's appearance would already have fired.
-        try? await Task.sleep(for: .milliseconds(60))
+        #expect(await eventually { await pauses.pending == 1 })
         #expect(await transport.count(readPath) == 0)
+        await pauses.open()
         #expect(await eventually { await transport.count(readPath) == 1 })
     }
 
@@ -321,8 +323,10 @@ struct UnreadFeedTests {
         #expect(feed.readThroughSeq == 15)
 
         // A delayed older event from another device never re-opens the stretch.
+        #expect(await eventually { await MainActor.run { feed.lastReadSeq == 15 } })
         feed.updateReadState(ChannelUnread(lastReadSeq: 12, unreadCount: 3, mentionCount: 0))
         #expect(feed.lastReadSeq == 15)
+        #expect(feed.unreadCount == 0)
         #expect(feed.readThroughSeq == 15)
     }
 
@@ -651,4 +655,157 @@ struct UnreadFeedTests {
         #expect(await feed.jump(to: 30) == .failed)
     }
 
+    // MARK: review of UL-769
+
+    private func arrival(_ seq: Int64) -> FeedMessage {
+        FeedMessage(
+            id: "id-\(seq)", clientMsgId: "key-\(seq)", seq: seq, authorId: unreadGrace, body: "live",
+            createdAt: .now, version: 1)
+    }
+
+    private func marks(_ transport: ScriptedTransport) async -> [String] {
+        await transport.sent.filter { $0.path == readPath }.map(\.body)
+    }
+
+    @Test func leavingTheAppSendsWhatTheCooldownStillHolds() async {
+        let transport = readEchoServer()
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2),
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        feed.noteVisible(seq: 11)
+        feed.noteVisible(seq: 12)
+        await feed.completeMarkWait(11)
+        #expect(await eventually { await transport.count(readPath) == 1 })
+        // 12 is read too, but the pause between two marks holds it back.
+        await feed.completeMarkWait(12)
+        feed.setReadingActive(false)
+        #expect(await eventually { await transport.count(readPath) == 2 })
+        #expect(await marks(transport).last?.contains(#""seq":"12""#) == true)
+    }
+
+    @Test func leavingTheChannelRetriesAFailedMarkOnce() async {
+        let failing = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == readPath else { return (200, #"{"messages":[],"hasMore":false}"#) }
+            await failing.raise()
+            return await failing.raised == 1
+                ? (503, #"{"statusCode":503,"message":"Unavailable"}"#) : (200, readAnswer(11))
+        }
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), readPause: .milliseconds(5))
+        feed.noteVisible(seq: 11)
+        #expect(await eventually { await transport.count(readPath) == 1 })
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await transport.count(readPath) == 1)
+
+        feed.endVisit()
+        #expect(await eventually { await MainActor.run { feed.lastReadSeq == 11 } })
+        #expect(await transport.count(readPath) == 2)
+    }
+
+    @Test func aMarkAnswerAtAKnownPointerDoesNotEraseAMessageCountedSince() async {
+        let gate = SleepGate()
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == readPath else { return (200, #"{"messages":[],"hasMore":false}"#) }
+            await gate.wait()
+            return (200, readAnswer(12))
+        }
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 11, unreadCount: 1),
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        feed.noteVisible(seq: 12)
+        await feed.completeMarkWait(12)
+        #expect(await eventually { await transport.count(readPath) == 1 })
+
+        // The mark's own `read:updated` wins the race, then message 13 arrives; the answer to the
+        // mark was computed before 13.
+        feed.updateReadState(ChannelUnread(lastReadSeq: 12, unreadCount: 0))
+        feed.updateReadState(ChannelUnread(lastReadSeq: 12, unreadCount: 1))
+        await gate.open()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(feed.unreadState == ChannelUnread(lastReadSeq: 12, unreadCount: 1))
+    }
+
+    @Test func markAllReadOnTheLiveFeedStopsAtWhatWasThereWhenAsked() async {
+        // 151 reached the server, but this device has not heard of it (the socket is behind).
+        let transport = ScriptedTransport { path, _, body in
+            if path == readPath {
+                let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
+                return (200, readAnswer(Int(seq) ?? 0))
+            }
+            if path.contains("limit=1") { return (200, unreadPage(151...151, hasMore: true)) }
+            if path == unreadMessagesPath { return (200, unreadPage(101...150, hasMore: true)) }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 100, unreadCount: 50))
+        #expect(await feed.loadLatest())
+        #expect(await feed.markAllRead())
+        #expect(feed.lastReadSeq == 150)
+    }
+
+    @Test func markAllReadFromAWindowLeavesAMessageThatArrivesDuringTheLookupUnread() async {
+        let gate = SleepGate()
+        let transport = ScriptedTransport { path, _, body in
+            if path == readPath {
+                let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
+                return (200, readAnswer(Int(seq) ?? 0))
+            }
+            if path.contains("aroundSeq=41") { return (200, unreadPage(17...66, hasMore: true, hasMoreAfter: true)) }
+            if path.contains("limit=1") {
+                await gate.wait()
+                return (200, unreadPage(201...201, hasMore: true))
+            }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 180))
+        #expect(await feed.jumpTo(seq: 41))
+        let marking = Task { await feed.markAllRead() }
+        #expect(await eventually { await transport.sent.contains { $0.path.hasSuffix("?limit=1") } })
+        _ = await feed.receive(arrival(201))
+        await gate.open()
+        #expect(await marking.value)
+        #expect(feed.lastReadSeq == 200)
+    }
+
+    @Test func goingToTheFirstUnreadNeverSettlesForALaterLoadedRow() async {
+        let transport = readEchoServer(messages: unreadPage(211...260, hasMore: true))
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 200, unreadCount: 60))
+        #expect(await feed.loadLatest())
+        // 201...210 are not loaded: the bar must open a window there, not scroll to 211.
+        #expect(feed.firstUnreadDestination?.seq == 201)
+        #expect(feed.firstUnreadDestination?.loaded == false)
+
+        feed.updateReadState(ChannelUnread(lastReadSeq: 220, unreadCount: 40))
+        #expect(feed.firstUnreadDestination?.seq == 221)
+        #expect(feed.firstUnreadDestination?.loaded == true)
+
+        feed.updateReadState(ChannelUnread(lastReadSeq: 260, unreadCount: 0))
+        #expect(feed.firstUnreadDestination == nil)
+    }
+
+    @Test func aVisitKeepsTheFeedsNewerCountOverTheScreensOlderCopy() async {
+        let transport = readEchoServer(messages: unreadPage(1...11, hasMore: false))
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+        await feed.beginVisit(unread: ChannelUnread(lastReadSeq: 10, unreadCount: 0))
+        #expect(feed.unreadState == ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+        #expect(feed.firstUnreadSeq == 11)
+    }
+
+    /// The channel opens before the lists said how far it is read: at the end, as before UL-769.
+    @Test func aColdOpenAtTheEndLeavesTheSkippedMessagesUnreadWithAWayToThem() async {
+        let transport = readEchoServer(messages: unreadPage(211...260, hasMore: true))
+        let feed = unreadFeed(transport, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        await feed.beginVisit(unread: nil)
+        for seq in 250...260 { feed.noteVisible(seq: Int64(seq)) }
+
+        feed.updateReadState(ChannelUnread(lastReadSeq: 200, unreadCount: 60))
+        for seq in 250...260 { await feed.completeMarkWait(Int64(seq)) }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await transport.count(readPath) == 0)
+        #expect(feed.lastReadSeq == 200)
+        #expect(feed.firstUnreadDestination?.seq == 201)
+        let above = UnreadAboveCounter(
+            unread: feed.unreadState, messages: feed.seqAuthorships, currentUserID: unreadAda, liveReachesEnd: true)
+        #expect(above.count(firstVisibleSeq: feed.firstVisibleSeq, readThroughSeq: feed.readThroughSeq) == 49)
+    }
 }

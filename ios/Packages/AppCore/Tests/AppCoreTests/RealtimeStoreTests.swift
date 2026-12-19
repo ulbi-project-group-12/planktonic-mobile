@@ -553,6 +553,37 @@ struct RealtimeStoreTests {
     }
 
 
+    @Test func anUncertainOwnMessageIsShownBeforeTheListsAnswer() async {
+        let base = serverWithUnreadChannel()
+        let armed = Flag()
+        let asked = Flag()
+        let release = Flag()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects", await armed.raised > 0 {
+                await asked.raise()
+                _ = await eventually { await release.raised > 0 }
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        await feed.loadLatest()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        await armed.raise()
+
+        // Foreign 10 came with the page, not as an event, so own 11 needs the server's word.
+        let own = event("message:new", #"{"message":\#(wireMessage(seq: 11, author: ada))}"#)
+        let handling = Task { await store.handle(own) }
+        #expect(await eventually { await asked.raised > 0 })
+        #expect(feed.messages.last?.seq == 11)
+        await release.raise()
+        await handling.value
+    }
+
     @Test func aBufferedUncertainOwnMessageReloadsTheServerState() async {
         final class UserBox: @unchecked Sendable {
             var value: String?

@@ -128,6 +128,12 @@ public final class MessageFeed {
     private var highestArrivalSeq: Int64?
     private var missedArrivalSeq: Int64?
     private var windowLoadInProgress = false
+    /// The oldest message that arrived while "mark all read" was looking up the channel's end:
+    /// nobody had agreed to mark it, so the mark stops below it. nil while no lookup runs.
+    private var markAllCeiling: Int64?
+    private var markAllLookups = 0
+    /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
+    private var retired = false
     private var openTarget: Int64?
     private let readPause: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -233,8 +239,10 @@ public final class MessageFeed {
         // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
         saved.refetch()
-        if let unread { updateReadState(unread) }
-        firstUnreadSeq = unread.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
+        // The caller's copy is from its last redraw; the feed itself hears every change, so at the
+        // same pointer its own counts are the newer ones.
+        if let unread, lastReadSeq.map({ unread.lastReadSeq > $0 }) ?? true { updateReadState(unread) }
+        firstUnreadSeq = unreadState.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let target {
             openTarget = target
             _ = await jumpTo(seq: target)
@@ -399,12 +407,12 @@ public final class MessageFeed {
     /// A stored message entered the viewport. It is read only after staying there for a second
     /// while the app is active (UL-231), and even then only once the contiguous stretch reaches it.
     public func noteVisible(seq: Int64) {
-        visibleSeqs.insert(seq)
+        if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
         readTracker?.update(seq: seq, onScreen: true)
     }
 
     public func noteHidden(seq: Int64) {
-        visibleSeqs.remove(seq)
+        if visibleSeqs.contains(seq) { visibleSeqs.remove(seq) }
         readTracker?.update(seq: seq, onScreen: false)
     }
 
@@ -413,6 +421,20 @@ public final class MessageFeed {
         guard readingActive != active else { return }
         readingActive = active
         readTracker?.setActive(active)
+    }
+
+    /// The reader left the channel: a mark that failed gets one more try, since nothing on screen
+    /// will ask for it again.
+    public func endVisit() {
+        readTracker?.retryFailed()
+    }
+
+    /// The directory dropped this feed (sign-out, another workspace, access lost). The shared
+    /// client would sign a late mark as whoever signs in next, and a late answer says nothing
+    /// about the next user's lists.
+    func retire() {
+        retired = true
+        readTracker?.dispose(sending: false)
     }
 
     /// A fresh tracker for a new visit. The old one flushes any frontier it still owes, but its
@@ -444,11 +466,15 @@ public final class MessageFeed {
     }
 
     /// Posts one contiguous read frontier. The server's answer carries the exact counters.
-    private func postReadMark(_ seq: Int64) async throws {
+    func postReadMark(_ seq: Int64) async throws {
+        guard !retired else { throw CancellationError() }
         let answer = try await client.channelMarkRead(
             path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
         ).ok.body.json
-        guard let pointer = Int64(answer.lastReadSeq) else { return }
+        guard !retired, let pointer = Int64(answer.lastReadSeq) else { return }
+        // `read:updated` can bring the same pointer first, and messages counted since then are not
+        // in this answer: only a newer pointer replaces the counts.
+        guard lastReadSeq.map({ pointer > $0 }) ?? true else { return }
         let state = ChannelUnread(
             lastReadSeq: pointer, unreadCount: answer.unreadCount, mentionCount: answer.mentionCount)
         updateReadState(state)
@@ -466,22 +492,45 @@ public final class MessageFeed {
         readTracker?.retryFailed()
     }
 
-    /// Marks the whole channel read: the explicit action of the unread-above bar. The newest seq is
-    /// fetched fresh so a message that arrived in the background is not left just above the mark.
+    /// Marks the whole channel read: the explicit action of the unread-above bar. It covers the
+    /// channel as it was when the person asked. The live feed already ends there; only a history
+    /// window has to look the end up, and a message arriving during that lookup stays unread.
     /// False means the bar stays and offers the retry.
     @discardableResult
     public func markAllRead() async -> Bool {
         do {
-            let page = try await client.messagesList(
-                path: .init(channelId: channelID), query: .init(limit: "1")
-            ).ok.body.json
-            let newest = page.messages.compactMap { Self.message($0)?.seq }.last ?? messages.last?.seq
-            guard let newest else { return true }
-            try await postReadMark(newest)
+            var end = messages.last?.seq
+            if hasNewer || !loadedOnce {
+                markAllLookups += 1
+                defer {
+                    markAllLookups -= 1
+                    if markAllLookups == 0 { markAllCeiling = nil }
+                }
+                let page = try await client.messagesList(
+                    path: .init(channelId: channelID), query: .init(limit: "1")
+                ).ok.body.json
+                end = page.messages.compactMap { Self.message($0)?.seq }.last ?? end
+                if let ceiling = markAllCeiling, let found = end { end = min(found, ceiling - 1) }
+            }
+            guard let end, end > (lastReadSeq ?? 0) else { return true }
+            try await postReadMark(end)
             return true
         } catch {
             return false
         }
+    }
+
+    /// Where "go to the first unread" leads, and whether that row is already loaded. Rows read in
+    /// this visit count before the server confirms them. Loaded rows that merely start later do
+    /// not stand in for the first unread one: going there would skip the messages in between.
+    public var firstUnreadDestination: (seq: Int64, loaded: Bool)? {
+        guard let state = unreadState else { return nil }
+        let basis = ChannelUnread(
+            lastReadSeq: max(readThroughSeq, state.lastReadSeq), unreadCount: state.unreadCount,
+            mentionCount: state.mentionCount)
+        guard let seq = firstUnreadPosition(unread: basis, messages: seqAuthorships, currentUserID: authorID)
+        else { return nil }
+        return (seq, messages.contains { $0.seq == seq })
     }
 
     /// Clears the pill's count when the reader returns to the newest end.
@@ -587,6 +636,7 @@ public final class MessageFeed {
     @discardableResult
     public func receive(_ message: FeedMessage) async -> Bool {
         guard let seq = message.seq else { return true }
+        if markAllLookups > 0 { markAllCeiling = min(markAllCeiling ?? seq, seq) }
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true

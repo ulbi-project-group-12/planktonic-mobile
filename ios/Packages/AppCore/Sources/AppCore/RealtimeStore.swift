@@ -344,12 +344,14 @@ public final class RealtimeStore {
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage,
                 let seq = feed.seq
             else { return }
+            var needsServerState = false
             if let userID = currentUserID() {
                 let own = message.authorId.caseInsensitiveCompare(userID) == .orderedSame
                 let effect = directory.applyMessage(channelID: message.channelId, seq: seq, own: own)
                 // When the rows before this own send are not all known, only the server can say
-                // whether its transaction moved the pointer; reload instead of guessing.
-                if effect == .uncertain { await reloadLists() }
+                // whether its transaction moved the pointer; reload instead of guessing, but show
+                // the message first: the next events wait for this one.
+                needsServerState = effect == .uncertain
             } else {
                 // The profile refresh has not named the user yet: whose message it is decides
                 // whether the counter moves, so the event waits rather than guessing.
@@ -361,6 +363,7 @@ public final class RealtimeStore {
             if let open = directory.openFeed(message.channelId), !(await open.receive(feed)) {
                 scheduleCatchUpRetry(attempt: 1)
             }
+            if needsServerState { await reloadLists() }
         case "read:updated":
             guard let read = try? event.argument(ReadUpdatedEvent.self), let seq = Int64(read.lastReadSeq) else { return }
             directory.applyRead(

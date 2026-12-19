@@ -381,4 +381,74 @@ struct ChannelDirectoryRaceTests {
         directory.reset()
         #expect(signedOut?.saved.retired == true)
     }
+
+    enum Ending: CaseIterable { case signOut, otherWorkspace, lostAccess }
+
+    /// UL-769: the shared client would sign a late mark as whoever signs in next.
+    @Test(arguments: Ending.allCases) func aDroppedFeedSendsNoMoreMarks(_ ending: Ending) async {
+        let id = "0190f5c4-0000-7000-8000-0000000000c1"
+        let transport = workspaceServer()
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: id, authorID: "u1")
+        feed?.noteVisible(seq: 1)
+        switch ending {
+        case .signOut: directory.reset()
+        case .otherWorkspace: await directory.load(workspace: "other")
+        case .lostAccess: directory.forget(channels: [id])
+        }
+        // A view still holds the feed: its pause ends, the reader leaves, a mark is asked for.
+        await feed?.completeMarkWait(1)
+        feed?.endVisit()
+        await #expect(throws: (any Error).self) { try await feed?.postReadMark(1) }
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await transport.count("/api/channels/\(id)/read") == 0)
+    }
+
+    @Test func aLateMarkAnswerDoesNotReachTheNextUsersLists() async {
+        let id = "0190f5c4-0000-7000-8000-0000000000c1"
+        let base = workspaceServer()
+        let asked = Flag()
+        let release = Flag()
+        let transport = ScriptedTransport { path, authorization, body in
+            guard path == "/api/channels/\(id)/read" else { return await base.answer(path, authorization, body) }
+            await asked.raise()
+            _ = await eventually { await release.raised > 0 }
+            return (200, #"{"channelId":"\#(id)","lastReadSeq":"7","unreadCount":0,"mentionCount":0}"#)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: id, authorID: "u1")
+        let mark = Task { try await feed?.postReadMark(7) }
+        #expect(await eventually { await asked.raised == 1 })
+
+        directory.reset()
+        await directory.load(workspace: "team")
+        await release.raise()
+        _ = await mark.result
+        #expect(directory.unread(for: id)?.lastReadSeq == 0)
+    }
+
+    @Test func aMessageThatArrivedBeforeTheFirstListAnswerStaysCounted() async {
+        let id = "0190f5c4-0000-7000-8000-0000000000c1"
+        let base = workspaceServer()
+        let asked = Flag()
+        let release = Flag()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects" {
+                await asked.raise()
+                _ = await eventually { await release.raised > 0 }
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let loading = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised > 0 })
+        // The answer was computed before the message: it still says nothing is unread.
+        directory.applyMessage(channelID: id, seq: 1, own: false)
+        await release.raise()
+        await loading.value
+        #expect(directory.unread(for: id)?.unreadCount == 1)
+        #expect(directory.projects.first?.channels.first?.unreadCount == 1)
+    }
 }

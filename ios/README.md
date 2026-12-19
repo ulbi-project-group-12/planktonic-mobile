@@ -147,6 +147,10 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Retry sends the same `clientMsgId` (a UUIDv7 made once per message), so the server never stores the message twice.
 - **Lifetime.** The outbox and the draft live in memory per channel, for as long as the workspace stays open. There is no local database yet.
 - **Live updates.** UL-506 will add live updates. Until then the feed reloads when the app returns to the foreground.
+- **Reading** (UL-769). A message is read after a second on screen in the active app, and the mark moves only along an unbroken stretch from the first unread one (`ChannelReadTracker`).
+  - A jump moves neither the mark nor the counter. What was seen past a gap counts once the stretch reaches it.
+  - While skipped messages lie above the screen, a bar shows how many, with "Go to first unread" and "Mark all read".
+  - `unreadCount` is the server's count without the reader's own messages, never a distance in `seq`.
 - **Markdown.** `MessageMarkdown` renders a message with the web's chat rules (`apps/web/src/shared/ui/markdown`):
   - GitHub-flavoured Markdown.
   - A newline is a line break.

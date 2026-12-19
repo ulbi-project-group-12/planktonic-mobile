@@ -107,3 +107,32 @@ struct NewDividerTests {
             messages: [row(20), row(21)], firstUnreadSeq: 15, hasOlder: false, currentUserID: aboveMe) == 20)
     }
 }
+
+struct FeedViewportTests {
+    @Test func aRowCountsAsShownOnceHalfOfItIsInsideTheViewport() {
+        let viewport = FeedViewport(top: 100, bottom: 500)
+        #expect(viewport.shows(rowTop: 100, rowBottom: 140))
+        #expect(viewport.shows(rowTop: 80, rowBottom: 120))
+        #expect(!viewport.shows(rowTop: 70, rowBottom: 110))
+        // Laid out by the lazy stack, but past either edge.
+        #expect(!viewport.shows(rowTop: 500, rowBottom: 540))
+        #expect(!viewport.shows(rowTop: 40, rowBottom: 100))
+    }
+
+    @Test func aRowTallerThanTheViewportCountsWhenItFillsHalfOfIt() {
+        let viewport = FeedViewport(top: 0, bottom: 400)
+        // Half of a 2000-point message never fits; it must still be readable.
+        #expect(viewport.shows(rowTop: -300, rowBottom: 1700))
+        #expect(!viewport.shows(rowTop: 250, rowBottom: 2250))
+    }
+
+    @Test func aRowUnderTheUnreadBarIsNotShown() {
+        #expect(FeedViewport(top: 100, bottom: 500).shows(rowTop: 105, rowBottom: 145))
+        #expect(!FeedViewport(top: 100, bottom: 500, coveredTop: 50).shows(rowTop: 105, rowBottom: 145))
+    }
+
+    @Test func nothingIsShownInAViewportWithoutRoom() {
+        #expect(!FeedViewport(top: 100, bottom: 100).shows(rowTop: 90, rowBottom: 110))
+        #expect(!FeedViewport(top: 100, bottom: 130, coveredTop: 50).shows(rowTop: 90, rowBottom: 200))
+    }
+}

@@ -11,6 +11,31 @@ public struct SeqAuthorship: Equatable, Sendable {
     }
 }
 
+/// The part of the feed a person can actually see: the scroll view without the strip a floating
+/// bar covers. A lazy stack lays rows out before they reach the screen, so a row's appearance
+/// says nothing about whether it was shown (UL-769).
+public struct FeedViewport: Equatable, Sendable {
+    /// At least this share of a row, or of the viewport for a row taller than it, must be visible
+    /// (the web's `VISIBLE_SHARE`).
+    public static let visibleShare = 0.5
+
+    public let top: Double
+    public let bottom: Double
+
+    public init(top: Double, bottom: Double, coveredTop: Double = 0) {
+        self.top = top + coveredTop
+        self.bottom = bottom
+    }
+
+    public func shows(rowTop: Double, rowBottom: Double) -> Bool {
+        let height = bottom - top
+        let rowHeight = rowBottom - rowTop
+        guard height > 0, rowHeight > 0 else { return false }
+        let shown = min(rowBottom, bottom) - max(rowTop, top)
+        return shown >= min(rowHeight, height) * Self.visibleShare
+    }
+}
+
 /// One row per position, in order. Live and paged copies can both contain a position; if they
 /// disagree, treating it as foreign is the safe direction.
 public func uniqueBySeq(_ messages: [SeqAuthorship], currentUserID: String) -> [SeqAuthorship] {

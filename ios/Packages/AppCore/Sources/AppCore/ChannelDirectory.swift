@@ -135,7 +135,7 @@ public final class ChannelDirectory {
             projects = []
             conversations = []
             retireSavedState()
-            feeds = [:]
+            retireFeeds()
             conversationNames = [:]
             conversationMembers = [:]
             unreadStates = [:]
@@ -434,8 +434,9 @@ public final class ChannelDirectory {
     /// is newer wins; at the same pointer the larger aggregate is conservative because a live
     /// event may postdate the server's snapshot, while positions are only a floor.
     private func mergedUnread(loaded: ChannelUnread, current: ChannelUnread?, channelID: String) -> ChannelUnread {
-        guard let current else { return loaded }
         var positions = livePositions[channelID] ?? LiveUnreadPositions()
+        // A message that arrived before the first list answer may not be in its count.
+        let current = current ?? ChannelUnread(lastReadSeq: -1, unreadCount: 0)
         if current.lastReadSeq > loaded.lastReadSeq { return current }
         if loaded.lastReadSeq > current.lastReadSeq {
             positions.pruneThrough(loaded.lastReadSeq)
@@ -493,6 +494,7 @@ public final class ChannelDirectory {
         search?.keepFilters(within: filterChannels)
         for channelID in channels {
             let id = channelID.lowercased()
+            feeds[id]?.retire()
             feeds[id] = nil
             unreadStates[id] = nil
             livePositions[id] = nil
@@ -504,7 +506,7 @@ public final class ChannelDirectory {
     public func reset() {
         generation += 1
         retireSavedState()
-        feeds = [:]
+        retireFeeds()
         conversationNames = [:]
         conversationMembers = [:]
         unreadStates = [:]
@@ -518,6 +520,12 @@ public final class ChannelDirectory {
         workspaceSlug = nil
         loadedSlug = nil
         loadFailure = nil
+    }
+
+    /// A view can still hold a dropped feed, and its marks can be under way.
+    private func retireFeeds() {
+        for feed in feeds.values { feed.retire() }
+        feeds = [:]
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: after a sign-out or a

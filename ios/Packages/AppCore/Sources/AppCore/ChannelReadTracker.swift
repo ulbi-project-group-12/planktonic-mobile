@@ -94,6 +94,9 @@ public final class ChannelReadTracker {
     /// The app's foreground state. Time in the background does not count toward the pause.
     public func setActive(_ next: Bool) {
         guard !disposed, active != next else { return }
+        // What was read before leaving goes out now: iOS may freeze or kill the app before the
+        // cooldown ends, and the messages would come back as unread.
+        if !next, readThrough > attempted, failedThrough != readThrough { sendFrontier() }
         active = next
         for seq in Array(rows.keys) {
             if next { startDwell(seq) } else {
@@ -155,15 +158,16 @@ public final class ChannelReadTracker {
         advance()
     }
 
-    /// Sends what was read and not sent yet now (leaving the channel) and stops the tracker.
-    public func dispose() {
+    /// Stops the tracker. What was read and not sent yet goes out now, unless [sending] is false:
+    /// after a sign-out the shared client would sign the mark as whoever signs in next.
+    public func dispose(sending: Bool = true) {
         guard !disposed else { return }
         for seq in rows.keys {
             rows[seq]?.dwell?.cancel()
             rows[seq]?.dwell = nil
         }
         disposed = true
-        if readThrough > attempted {
+        if sending, readThrough > attempted {
             let value = readThrough
             attempted = value
             Task { @MainActor [send] in try? await send(value) }
@@ -202,12 +206,23 @@ public final class ChannelReadTracker {
     }
 
     private func flush() {
-        guard ready, active, !coolingDown, readThrough > attempted else { return }
+        guard !disposed, ready, active, !coolingDown, readThrough > attempted else { return }
         if failedThrough == readThrough, !retryRequested { return }
         retryRequested = false
+        coolingDown = true
+        sendFrontier()
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.sleep(self.sendPause)
+            guard !Task.isCancelled else { return }
+            self.coolingDown = false
+            self.flush()
+        }
+    }
+
+    private func sendFrontier() {
         let value = readThrough
         attempted = value
-        coolingDown = true
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -220,13 +235,6 @@ public final class ChannelReadTracker {
                     self.failedThrough = value
                 }
             }
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            try? await self.sleep(self.sendPause)
-            guard !Task.isCancelled else { return }
-            self.coolingDown = false
-            self.flush()
         }
     }
 }
