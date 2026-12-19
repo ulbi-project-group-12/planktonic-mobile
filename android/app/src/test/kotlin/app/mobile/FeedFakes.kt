@@ -245,12 +245,6 @@ class FakeMessageDao : MessageDao() {
         }
     }
 
-    override suspend fun clearSentAfter(channelId: String, end: Long) {
-        messages.value = messages.value.filterNot {
-            it.channelId == channelId && it.status == MessageStatus.SENT && (it.seq ?: Long.MIN_VALUE) > end
-        }
-    }
-
     override suspend fun clearChannelMessages(channelId: String) {
         messages.value = messages.value.filterNot { it.channelId == channelId }
     }

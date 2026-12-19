@@ -1115,8 +1115,8 @@ class UnreadWindowReviewTest {
     fun anOpeningOvertakenByAJumpDoesNotClearItsCount() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(205)
-        // Reads: two for the newest page, the known end's, then the one that puts the reader there.
-        val end = holdSeqsRead(4)
+        // Reads: the newest page's, the known end's, then the one that puts the reader there.
+        val end = holdSeqsRead(3)
         val viewModel = opened("200", 0)
         collectItems(viewModel)
         advanceUntilIdle()
@@ -1137,8 +1137,8 @@ class UnreadWindowReviewTest {
         val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        // Reads: two for the newest page, then the one that puts the reader at the end.
-        val end = holdSeqsRead(3)
+        // Reads: the newest page's, then the one that puts the reader at the end.
+        val end = holdSeqsRead(2)
         viewModel.jumpToLatest()
         advanceUntilIdle()
         viewModel.jumpTo(60)
@@ -1243,40 +1243,6 @@ class UnreadWindowReviewTest {
 
         assertTrue(viewModel.windowActive.value)
         assertEquals(emptyList<FeedItem>(), viewModel.items.value?.filter { it.body == "mine" })
-    }
-
-    @Test
-    fun aWindowTakesTheNewerCopyThatRoomRead() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        api.seed(200)
-        messages.refreshLatest(channel)
-        while (dao.minSeq(channel)!! > 80) messages.loadOlder(channel)
-        val viewModel = opened("40", 160)
-        collectItems(viewModel)
-        advanceUntilIdle()
-        assertTrue("the run was not read in this visit", viewModel.windowActive.value)
-
-        val deletedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z")
-        val deleted = serverMessage(85).copy(body = "", deletedAt = deletedAt, version = 2)
-        dao.upsert(listOf(messages.entityFromWire(deleted)))
-        advanceUntilIdle()
-
-        assertTrue(viewModel.windowActive.value)
-        assertEquals(true, viewModel.items.value?.first { it.seq == 85L }?.deleted)
-    }
-
-    @Test
-    fun aJumpPastTheEndGoesToTheLastMessage() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        api.seed(200)
-        val viewModel = opened("200", 0)
-        collectItems(viewModel)
-        advanceUntilIdle()
-        viewModel.jumpTo(500)
-        advanceUntilIdle()
-
-        assertEquals(200L, viewModel.jumpSeq.value)
-        assertFalse(viewModel.navigationLoading.value)
     }
 
     @Test

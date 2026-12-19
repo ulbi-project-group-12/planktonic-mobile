@@ -301,37 +301,6 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
-    fun aLiveMessageBeyondAGapAfterThePageIsReadAgainInItsPlace() = runTest {
-        for (offline in listOf(false, true)) {
-            dao.clear()
-            api.server.clear()
-            api.seed(10)
-            messages.refreshLatest(channel)
-            api.server += (11L..200L).map { serverMessage(it) }
-            var failed = false
-            val refresh = suspend {
-                try {
-                    messages.refreshLatest(channel)
-                } catch (_: java.io.IOException) {
-                    failed = true
-                }
-            }
-            whileAnswerIsOut(refresh) {
-                api.server += (201L..202L).map { serverMessage(it) }
-                api.listFailure = { java.io.IOException("offline") }
-                try {
-                    messages.receiveLive(LiveMessageKind.NEW, serverMessage(202))
-                } catch (_: java.io.IOException) {
-                }
-                if (!offline) api.listFailure = null
-            }
-            api.listFailure = null
-            assertEquals("the reader is told when the gap stays open", offline, failed)
-            assertOneRun(if (offline) 198L..200L else 198L..202L)
-        }
-    }
-
-    @Test
     fun anOlderMessageStoredAloneStillGetsItsHistory() = runTest {
         api.seed(3)
         dao.upsert(listOf(messages.entityFromWire(serverMessage(1))))

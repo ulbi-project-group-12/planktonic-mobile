@@ -105,10 +105,6 @@ abstract class MessageDao {
     @Query("DELETE FROM messages WHERE channelId = :channelId AND status = 'SENT' AND seq <= :top")
     abstract suspend fun clearSentUpTo(channelId: String, top: Long)
 
-    /** The server's messages above [end] go: they stood beyond a gap. */
-    @Query("DELETE FROM messages WHERE channelId = :channelId AND status = 'SENT' AND seq > :end")
-    abstract suspend fun clearSentAfter(channelId: String, end: Long)
-
     /** A newest page that does not reach the stored run replaces it: no gap in the feed. */
     @Transaction
     open suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) {
