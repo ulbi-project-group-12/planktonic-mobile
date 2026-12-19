@@ -20,11 +20,13 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
@@ -762,22 +764,22 @@ class FeedUnreadUiTest {
     }
 
     @Test
-    fun aPageTheListPlacesByItselfDoesNotStopAFinger() {
+    fun aPageTheListPlacesByItselfDoesNotStopAFling() {
         showAboveWindowsEnd(10)
-        val list = compose.onNode(hasScrollToIndexAction())
-        list.performTouchInput {
-            down(center)
-            moveBy(Offset(0f, viewConfiguration.touchSlop + 2f))
-        }
+        compose.mainClock.autoAdvance = false
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(startY = top + 100f, endY = top + 300f, durationMillis = 100) }
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+        val oldest = oldestShown()
         items = (1L..190L).map(::message)
         ui = ui.copy(loadingNewer = false)
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
-        val before = top(78)
-        list.performTouchInput { moveBy(Offset(0f, 30f)) }
-        compose.waitForIdle()
-        assertTrue("the finger still moves the list", top(78) > before)
-        list.performTouchInput { up() }
+        assertTrue("the fling still moves the list: $oldest, ${oldestShown()}", oldestShown() < oldest - 2)
     }
+
+    private fun oldestShown(): Long =
+        (1L..90L).first { compose.onAllNodesWithText("msg $it").fetchSemanticsNodes().isNotEmpty() }
 
     @Test
     fun storedRowsThatFollowAJoinKeepThePlaceAboveAnUnsentMessage() {

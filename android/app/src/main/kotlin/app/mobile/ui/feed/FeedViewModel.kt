@@ -682,9 +682,7 @@ class FeedViewModel @Inject constructor(
     private fun beginNavigation(suppressReads: Boolean): Int {
         navigationGeneration += 1
         invalidateRefreshing()
-        // The pages still out belong to the window being left; they must not hold up the next one.
-        loadingOlderGeneration += 1
-        loadingNewerGeneration += 1
+        // The pages still out belong to the window being left: they no longer count, nor hold up the next one.
         loadingOlderState.value = false
         loadingNewerState.value = false
         removalsAtStart = channel.value?.let(messages::removals) ?: 0

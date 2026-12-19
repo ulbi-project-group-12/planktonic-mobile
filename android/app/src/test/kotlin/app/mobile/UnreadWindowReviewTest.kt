@@ -19,6 +19,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -661,6 +662,39 @@ class UnreadWindowReviewTest {
     }
 
     @Test
+    fun aLaterEditFromElsewhereShowsOverTheOneMadeInTheWindow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(null, { it.body == "edited" }) { model, item ->
+            model.startEdit(item)
+            model.saveEdit("edited")
+        }
+        val later = api.server[94].copy(body = "elsewhere", version = api.server[94].version + 1)
+        messages.receiveLive(LiveMessageKind.UPDATED, later)
+        advanceUntilIdle()
+        assertEquals("elsewhere", row95(viewModel).body)
+    }
+
+    @Test
+    fun aDeleteAfterTheJoinShowsInsteadOfTheEdit() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(null, { it.body == "edited" }) { model, item ->
+            model.startEdit(item)
+            model.saveEdit("edited")
+        }
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            null
+        }
+        viewModel.delete(row95(viewModel))
+        advanceUntilIdle()
+        assertTrue("before the server answers", row95(viewModel).deleted)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(row95(viewModel).deleted)
+    }
+
+    @Test
     fun aSecondEditAfterTheJoinShowsInsteadOfTheFirst() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = changeDuringAJoin(null, { it.body == "edited" }) { model, item ->
@@ -696,11 +730,18 @@ class UnreadWindowReviewTest {
 
     @Test
     fun savingTheSameTextInAWindowDoesNotMarkItEdited() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        // Unconfined: every state the row passes through is seen, not only the last one.
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val viewModel = windowWithOwn95()
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.items.collect { items -> items?.firstOrNull { it.seq == 95L }?.let { seen += it.edited } }
+        }
         viewModel.startEdit(row95(viewModel))
         assertTrue(viewModel.saveEdit("m95"))
         advanceUntilIdle()
+        assertTrue(seen.isNotEmpty())
+        assertFalse(seen.any { it })
         assertFalse(row95(viewModel).edited)
         assertNull(viewModel.editing.value)
         assertTrue(api.updates.isEmpty())
