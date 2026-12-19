@@ -136,7 +136,7 @@ public final class MessageFeed {
     private var retired = false
     private var openTarget: Int64?
     private let readPause: Duration
-    private let sleep: @Sendable (Duration) async throws -> Void
+    private let clock: any PauseClock
     private let onRead: @MainActor (ChannelUnread) -> Void
 
     public init(
@@ -145,7 +145,7 @@ public final class MessageFeed {
         conversationIsGroup: Bool = false, unread: ChannelUnread? = nil,
         saved: ChannelSavedMessages? = nil,
         readPause: Duration = .seconds(1),
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        clock: any PauseClock = SystemPauseClock(),
         onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
     ) {
         self.client = client
@@ -165,7 +165,7 @@ public final class MessageFeed {
         mentionCount = unread?.mentionCount ?? 0
         readThroughSeq = unread?.lastReadSeq ?? 0
         self.readPause = readPause
-        self.sleep = sleep
+        self.clock = clock
         self.onRead = onRead
         readTracker = makeReadTracker()
     }
@@ -455,7 +455,7 @@ public final class MessageFeed {
     private func makeReadTracker() -> ChannelReadTracker {
         ChannelReadTracker(
             active: readingActive, readThroughSeq: lastReadSeq, dwellPause: readPause, sendPause: readPause,
-            sleep: sleep,
+            clock: clock,
             send: { [weak self] seq in
                 guard let self else { throw CancellationError() }
                 try await self.postReadMark(seq)

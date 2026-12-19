@@ -27,13 +27,13 @@ private func unreadFeed(
     _ transport: ScriptedTransport,
     unread: ChannelUnread? = nil,
     readPause: Duration = .milliseconds(20),
-    sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    clock: any PauseClock = SystemPauseClock(),
     onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
 ) -> MessageFeed {
     MessageFeed(
         client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
         workspaceSlug: "team", channelID: unreadChannel, authorID: unreadAda,
-        unread: unread, readPause: readPause, sleep: sleep, onRead: onRead)
+        unread: unread, readPause: readPause, clock: clock, onRead: onRead)
 }
 
 /// Pauses the feed's marking timers until the test releases them, so their order of completion
@@ -103,7 +103,7 @@ struct UnreadFeedTests {
         let marked = Flag()
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            clock: ManualClock(),
             onRead: { state in if state.lastReadSeq == 12 { Task { await marked.raise() } } })
 
         feed.noteVisible(seq: 11)
@@ -212,22 +212,74 @@ struct UnreadFeedTests {
 
     @Test func rowsThatAppearWhileInactiveCountOnlyActiveTimeTowardThePause() async {
         let transport = readEchoServer()
-        let pauses = SleepGate()
+        let pauses = ManualClock()
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1),
-            sleep: { _ in await pauses.wait() })
+            clock: pauses)
         // The feed finishes loading while the app is inactive; its rows register now, but their
         // pause must not even start: time away would count toward it.
         feed.setReadingActive(false)
         feed.noteVisible(seq: 11)
         try? await Task.sleep(for: .milliseconds(40))
-        #expect(await pauses.pending == 0)
+        #expect(pauses.waiting == 0)
 
         feed.setReadingActive(true)
-        #expect(await eventually { await pauses.pending == 1 })
+        #expect(await eventually { pauses.waiting == 1 })
         #expect(await transport.count(readPath) == 0)
-        await pauses.open()
+        pauses.advance(by: .milliseconds(20))
         #expect(await eventually { await transport.count(readPath) == 1 })
+    }
+
+    /// One timer serves every row, but each row still needs its own full pause.
+    @Test func eachRowNeedsItsOwnFullPauseOnScreen() async {
+        let clock = ManualClock()
+        let feed = unreadFeed(
+            readEchoServer(), unread: ChannelUnread(lastReadSeq: 10, unreadCount: 3),
+            readPause: .seconds(1), clock: clock)
+        feed.noteVisible(seq: 11)
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(600))
+        feed.noteVisible(seq: 12)
+        feed.noteVisible(seq: 13)
+        clock.advance(by: .milliseconds(399))
+        // 13 leaves and returns: its second starts again.
+        feed.noteHidden(seq: 13)
+        feed.noteVisible(seq: 13)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(feed.readThroughSeq == 10)
+
+        clock.advance(by: .milliseconds(1))
+        #expect(await eventually { await MainActor.run { feed.readThroughSeq == 11 } })
+        clock.advance(by: .milliseconds(599))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(feed.readThroughSeq == 11)
+        clock.advance(by: .milliseconds(1))
+        #expect(await eventually { await MainActor.run { feed.readThroughSeq == 12 } })
+        clock.advance(by: .milliseconds(398))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(feed.readThroughSeq == 12)
+        clock.advance(by: .milliseconds(1))
+        #expect(await eventually { await MainActor.run { feed.readThroughSeq == 13 } })
+    }
+
+    @Test func timeAwayFromTheAppStartsThePauseAgain() async {
+        let clock = ManualClock()
+        let feed = unreadFeed(
+            readEchoServer(), unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1),
+            readPause: .seconds(1), clock: clock)
+        feed.noteVisible(seq: 11)
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(900))
+        feed.setReadingActive(false)
+        #expect(await eventually { clock.waiting == 0 })
+        clock.advance(by: .seconds(5))
+        feed.setReadingActive(true)
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(999))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(feed.readThroughSeq == 10)
+        clock.advance(by: .milliseconds(1))
+        #expect(await eventually { await MainActor.run { feed.readThroughSeq == 11 } })
     }
 
     @Test func aPauseThatWinsAnInactiveRaceStillDoesNotCount() async {
@@ -291,7 +343,7 @@ struct UnreadFeedTests {
         let transport = readEchoServer(messages: latest)
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 200, unreadCount: 60), readPause: .milliseconds(5),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         #expect(await feed.loadLatest())
 
         // The feed may follow the live end after a long absence. Even if the newest rows finish
@@ -310,7 +362,7 @@ struct UnreadFeedTests {
         let transport = readEchoServer()
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 6), readPause: .milliseconds(5),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         feed.noteVisible(seq: 15)
         await feed.completeMarkWait(15)
         #expect(await transport.count(readPath) == 0)
@@ -340,7 +392,7 @@ struct UnreadFeedTests {
         }
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 199, unreadCount: 1),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         #expect(await feed.loadLatest())
         feed.noteVisible(seq: 200)
 
@@ -672,7 +724,7 @@ struct UnreadFeedTests {
         let transport = readEchoServer()
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 2),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         feed.noteVisible(seq: 11)
         feed.noteVisible(seq: 12)
         await feed.completeMarkWait(11)
@@ -713,7 +765,7 @@ struct UnreadFeedTests {
         }
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 11, unreadCount: 1),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         feed.noteVisible(seq: 12)
         await feed.completeMarkWait(12)
         #expect(await eventually { await transport.count(readPath) == 1 })
@@ -788,7 +840,7 @@ struct UnreadFeedTests {
         let transport = readEchoServer(messages: unreadPage(1...15, hasMore: false))
         let feed = unreadFeed(
             transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5),
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+            clock: ManualClock())
         feed.noteVisible(seq: 15)
         await feed.completeMarkWait(15)
         feed.noteHidden(seq: 15)
@@ -812,7 +864,7 @@ struct UnreadFeedTests {
     /// The channel opens before the lists said how far it is read: at the end, as before UL-769.
     @Test func aColdOpenAtTheEndLeavesTheSkippedMessagesUnreadWithAWayToThem() async {
         let transport = readEchoServer(messages: unreadPage(211...260, hasMore: true))
-        let feed = unreadFeed(transport, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        let feed = unreadFeed(transport, clock: ManualClock())
         await feed.beginVisit(unread: nil)
         for seq in 250...260 { feed.noteVisible(seq: Int64(seq)) }
 

@@ -13,11 +13,15 @@ public final class ChannelReadTracker {
     public private(set) var ready: Bool
 
     private struct Row {
-        var dwell: Task<Void, Never>?
+        /// When the pause on screen is over. Nil while it is not running.
+        var due: ContinuousClock.Instant?
         var read = false
     }
 
     private var rows: [Int64: Row] = [:]
+    /// One timer for all rows: it wakes for the next due one. A row that left does not stop it; the
+    /// wake-up then finds nothing due and waits for the next.
+    private var timer: Task<Void, Never>?
     /// Foreign rows whose full pause is done, including ones beyond a gap.
     private var seenForeign: Set<Int64> = []
     /// Positions the feed has proven to be the reader's own messages.
@@ -36,7 +40,7 @@ public final class ChannelReadTracker {
 
     private let dwellPause: Duration
     private let sendPause: Duration
-    private let sleep: @Sendable (Duration) async throws -> Void
+    private let clock: any PauseClock
     private let send: @MainActor (Int64) async throws -> Void
     private let onReadThrough: @MainActor (Int64) -> Void
 
@@ -45,7 +49,7 @@ public final class ChannelReadTracker {
         readThroughSeq: Int64?,
         dwellPause: Duration,
         sendPause: Duration,
-        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        clock: any PauseClock,
         send: @escaping @MainActor (Int64) async throws -> Void,
         onReadThrough: @escaping @MainActor (Int64) -> Void = { _ in }
     ) {
@@ -56,7 +60,7 @@ public final class ChannelReadTracker {
         attempted = readThroughSeq ?? 0
         self.dwellPause = dwellPause
         self.sendPause = sendPause
-        self.sleep = sleep
+        self.clock = clock
         self.send = send
         self.onReadThrough = onReadThrough
     }
@@ -67,8 +71,7 @@ public final class ChannelReadTracker {
         guard !disposed else { return }
         if !onScreen {
             if var row = rows[seq] {
-                row.dwell?.cancel()
-                row.dwell = nil
+                row.due = nil
                 rows[seq] = row.read ? row : nil
             }
             return
@@ -81,10 +84,7 @@ public final class ChannelReadTracker {
     /// A loaded message is the reader's own, whether or not its row is ever visible.
     public func noteOwn(seq: Int64) {
         guard !disposed, seq > readThrough else { return }
-        if let row = rows[seq] {
-            row.dwell?.cancel()
-            rows[seq] = nil
-        }
+        rows[seq] = nil
         knownOwn.insert(seq)
         // Without the stored pointer there is no contiguous start yet. Keep the authorship fact:
         // when the pointer arrives it may use this row, but until then nothing moves on a guess.
@@ -98,11 +98,10 @@ public final class ChannelReadTracker {
         // cooldown ends, and the messages would come back as unread.
         if !next, readThrough > attempted, failedThrough != readThrough { sendFrontier() }
         active = next
-        for seq in Array(rows.keys) {
-            if next { startDwell(seq) } else {
-                rows[seq]?.dwell?.cancel()
-                rows[seq]?.dwell = nil
-            }
+        if next {
+            for seq in Array(rows.keys) { startDwell(seq) }
+        } else {
+            stopPauses()
         }
         if next { retryFailed() }
     }
@@ -130,7 +129,6 @@ public final class ChannelReadTracker {
         seenForeign = seenForeign.filter { $0 > seq }
         knownOwn = knownOwn.filter { $0 > seq }
         for (rowSeq, row) in Array(rows) where rowSeq <= seq {
-            row.dwell?.cancel()
             rows[rowSeq] = row.read ? row : nil
         }
         // Rows read ahead in this visit count as soon as the stored stretch reaches them; an
@@ -150,8 +148,7 @@ public final class ChannelReadTracker {
     /// order of simultaneous pauses.
     func completeDwell(_ seq: Int64) {
         guard active, var row = rows[seq], !row.read else { return }
-        row.dwell?.cancel()
-        row.dwell = nil
+        row.due = nil
         row.read = true
         rows[seq] = row
         seenForeign.insert(seq)
@@ -162,10 +159,7 @@ public final class ChannelReadTracker {
     /// after a sign-out the shared client would sign the mark as whoever signs in next.
     public func dispose(sending: Bool = true) {
         guard !disposed else { return }
-        for seq in rows.keys {
-            rows[seq]?.dwell?.cancel()
-            rows[seq]?.dwell = nil
-        }
+        stopPauses()
         disposed = true
         if sending, readThrough > attempted {
             let value = readThrough
@@ -176,15 +170,34 @@ public final class ChannelReadTracker {
 
     private func startDwell(_ seq: Int64) {
         guard active, ready, !disposed, seq > readThrough, rows[seq]?.read == false,
-            rows[seq]?.dwell == nil
+            rows[seq]?.due == nil
         else { return }
-        let pause = dwellPause
-        let sleep = sleep
-        rows[seq]?.dwell = Task { [weak self] in
-            try? await sleep(pause)
-            guard let self, !Task.isCancelled else { return }
-            self.completeDwell(seq)
+        rows[seq]?.due = clock.now + dwellPause
+        waitForNextRow()
+    }
+
+    /// Every pause has the same length, so a running timer already waits for the earliest row.
+    private func waitForNextRow() {
+        guard timer == nil, let next = rows.values.compactMap(\.due).min() else { return }
+        timer = Task { [weak self, clock] in
+            await clock.pause(until: next)
+            guard !Task.isCancelled else { return }
+            self?.completeDueRows()
         }
+    }
+
+    private func completeDueRows() {
+        timer = nil
+        let now = clock.now
+        let due = rows.filter { $0.value.due.map { $0 <= now } == true }.keys.sorted()
+        for seq in due { completeDwell(seq) }
+        waitForNextRow()
+    }
+
+    private func stopPauses() {
+        timer?.cancel()
+        timer = nil
+        for seq in Array(rows.keys) { rows[seq]?.due = nil }
     }
 
     /// Moves the contiguous frontier over positions proven foreign-read or own.
@@ -211,10 +224,10 @@ public final class ChannelReadTracker {
         retryRequested = false
         coolingDown = true
         sendFrontier()
-        Task { [weak self] in
+        let next = clock.now + sendPause
+        Task { [weak self, clock] in
+            await clock.pause(until: next)
             guard let self else { return }
-            try? await self.sleep(self.sendPause)
-            guard !Task.isCancelled else { return }
             self.coolingDown = false
             self.flush()
         }
