@@ -1,0 +1,235 @@
+package app.mobile
+
+import app.mobile.api.models.UsersUpdateMeRequest
+import app.mobile.auth.AccountLock
+import app.mobile.auth.AuthRepository
+import app.mobile.auth.AuthResult
+import app.mobile.auth.TokenResponse
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The profile language and the app language reconciled (UL-713): who wins in which state, the
+ * one-time backfill, and the proof that neither direction can loop.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class LanguageSyncTest {
+    private val store = MemoryTokenStore()
+    private val users = FakeCurrentUserDao()
+    private val meApi = FakeMeApi { me(verified = true) }
+    private val usersApi = FakeUsersApi()
+    private val appLanguage = FakeAppLanguage()
+    private val repository = AuthRepository(
+        store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+        usersApi, appLanguage, emptySet(), AccountLock(),
+    )
+
+    private suspend fun signIn() {
+        assertEquals(AuthResult.Success, repository.signIn("ada@example.com", "pw"))
+    }
+
+    @Test
+    fun aFirstSyncWithoutASystemChoiceAppliesTheProfileLanguage() = runTest {
+        meApi.answer = { me(verified = true).copy(locale = "ru") }
+
+        signIn()
+
+        assertEquals(listOf("ru"), appLanguage.applied)
+        assertEquals("ru", appLanguage.lastSynced("00000000-0000-4000-8000-000000000001"))
+    }
+
+    @Test
+    fun applyingIsNeverReadBackAsAUserChangeSoThereIsNoLoop() = runTest {
+        meApi.answer = { me(verified = true).copy(locale = "ru") }
+        signIn()
+
+        // The applied language is now the app language; the next foreground sync must do nothing.
+        repository.syncSystemLanguage()
+        repository.syncSystemLanguage()
+
+        assertTrue("no automatic write", usersApi.sent.isEmpty())
+        assertEquals(listOf("ru"), appLanguage.applied)
+    }
+
+    @Test
+    fun aSystemSettingsChoiceIsUploadedOnceAndDoesNotLoop() = runTest {
+        meApi.answer = { me(verified = true).copy(locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+        // The user picks English for this app in the system settings.
+        appLanguage.current = "en"
+        usersApi.answer = { me(verified = true).copy(locale = it.locale?.value) }
+
+        repository.syncSystemLanguage()
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertEquals("en", users.user.value?.locale)
+
+        // The answer's language is already the app language: nothing to apply, nothing to send again.
+        repository.syncSystemLanguage()
+        repository.syncSystemLanguage()
+        assertEquals(1, usersApi.sent.size)
+        assertEquals("applying never undoes the user's own choice", emptyList<String>(), appLanguage.applied)
+    }
+
+    @Test
+    fun aNewerServerLanguageWinsWhileTheAppLanguageDidNotMove() = runTest {
+        meApi.answer = { me(verified = true).copy(locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+
+        // Changed on the web or another device; this device's app language is where the sync left it.
+        meApi.answer = { me(verified = true).copy(locale = "en") }
+        repository.refreshProfile()
+
+        assertEquals(listOf("en"), appLanguage.applied)
+        assertTrue(usersApi.sent.isEmpty())
+    }
+
+    @Test
+    fun anUnknownLanguageIsNeverAppliedOrOverwritten() = runTest {
+        meApi.answer = { me(verified = true).copy(locale = "de") }
+        signIn()
+        repository.syncSystemLanguage()
+
+        assertTrue(appLanguage.applied.isEmpty())
+        assertTrue("an unknown language is the user's, never overwritten", usersApi.sent.isEmpty())
+    }
+
+    @Test
+    fun anAccountWithoutALanguageGetsTheAppLanguageOnce() = runTest {
+        appLanguage.current = "ru"
+        meApi.answer = { me(verified = true, locale = null) }
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+
+        signIn()
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.RU), usersApi.sent.map { it.locale })
+        assertEquals("ru", users.user.value?.locale)
+
+        // The backfilled profile has a language now (the server saved it): no load writes it again.
+        meApi.answer = { me(verified = true, locale = "ru") }
+        repository.refreshProfile()
+        repository.syncSystemLanguage()
+        assertEquals(1, usersApi.sent.size)
+    }
+
+    @Test
+    fun aBackfillIsDroppedWhileAUsersSaveIsOutAndRetriedLater() = runTest {
+        signIn()
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true).copy(name = it.name ?: "Ada")
+        }
+        val save = async { repository.updateProfile(name = "Grace") }
+        runCurrent()
+        usersApi.sent.clear()
+        meApi.answer = { me(verified = true, locale = null) }
+
+        repository.refreshProfile()
+        assertTrue("the automatic write never goes out over a user's save", usersApi.sent.isEmpty())
+
+        usersApi.answer = { me(verified = true).copy(name = it.name ?: "Ada", locale = it.locale?.value) }
+        gate.complete(Unit)
+        assertEquals(AuthResult.Success, save.await())
+        assertEquals("Grace", users.user.value?.name)
+
+        // Once the save is done the next load may backfill: deferred, never blocking, never lost.
+        repository.refreshProfile()
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+    }
+
+    @Test
+    fun anAutomaticWriteInFlightIsDroppedWhenAUsersSaveStarts() = runTest {
+        appLanguage.current = "ru"
+        meApi.answer = { me(verified = true, locale = null) }
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true).copy(locale = it.locale?.value, name = it.name ?: "Automatic")
+        }
+        // The sign-in itself waits for the gated backfill, so it runs beside the test.
+        val signingIn = async { repository.signIn("ada@example.com", "pw") }
+        runCurrent()
+        assertEquals("the backfill is out", 1, usersApi.sent.size)
+
+        // A manual save starting meanwhile wins: the automatic answer must not overwrite it.
+        val save = async { repository.updateProfile(name = "Grace") }
+        runCurrent()
+        gate.complete(Unit)
+        assertEquals(AuthResult.Success, signingIn.await())
+        assertEquals(AuthResult.Success, save.await())
+
+        assertEquals("Grace", users.user.value?.name)
+    }
+
+    @Test
+    fun belowAndroid13NothingIsAppliedOrUploadedButTheBackfillStillRuns() = runTest {
+        val unsupported = FakeAppLanguage(current = "ru", perAppSupported = false)
+        val below = AuthRepository(
+            store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
+            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            usersApi, unsupported, emptySet(), AccountLock(),
+        )
+        meApi.answer = { me(verified = true).copy(locale = "en") }
+
+        assertEquals(AuthResult.Success, below.signIn("ada@example.com", "pw"))
+
+        assertTrue("the interface follows the device; the profile language cannot be applied", unsupported.applied.isEmpty())
+        assertTrue(usersApi.sent.isEmpty())
+    }
+
+    @Test
+    fun automaticWritesNeverQueueBehindOneAnother() = runTest {
+        appLanguage.current = "ru"
+        meApi.answer = { me(verified = true, locale = null) }
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true).copy(locale = it.locale?.value)
+        }
+        // The sign-in itself waits for the gated backfill, so it runs beside the test.
+        val signingIn = async { repository.signIn("ada@example.com", "pw") }
+        runCurrent()
+        assertEquals("the backfill is out", 1, usersApi.sent.size)
+
+        // A foreground sync and a reload while it is out add nothing; a user's save never queues.
+        repository.syncSystemLanguage()
+        repository.refreshProfile()
+        assertEquals(1, usersApi.sent.size)
+
+        gate.complete(Unit)
+        signingIn.await()
+    }
+
+    @Test
+    fun anAutomaticWriteAfterAnAccountChangeIsDropped() = runTest {
+        appLanguage.current = "ru"
+        meApi.answer = { me(verified = true, locale = null) }
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true).copy(locale = it.locale?.value, name = "Wrong")
+        }
+        // The sign-in itself waits for the gated backfill, so it runs beside the test.
+        val signingIn = async { repository.signIn("ada@example.com", "pw") }
+        runCurrent()
+        assertEquals("the backfill is out", 1, usersApi.sent.size)
+
+        meApi.answer = { me(verified = true).copy(name = "Grace") }
+        repository.beginSession(app.mobile.auth.Tokens("b1", "s1"))
+        gate.complete(Unit)
+        signingIn.await()
+        runCurrent()
+
+        assertEquals("Grace", users.user.value?.name)
+    }
+}
