@@ -90,6 +90,12 @@
     <string name="new_message_forbidden">You cannot write to this person.</string>
     <string name="feed_empty">No messages yet. Write the first one.</string>
     <string name="feed_sync_failed">Could not load new messages.</string>
+    <string name="feed_new_divider">New</string>
+    <string name="feed_back_to_latest">Back to latest</string>
+    <plurals name="feed_new_below">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
     <string name="feed_unknown_author">Former member</string>
     <string name="feed_edited">edited</string>
     <string name="feed_deleted">Message deleted</string>

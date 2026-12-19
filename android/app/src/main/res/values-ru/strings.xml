@@ -92,6 +92,14 @@
     <string name="new_message_forbidden">Этому человеку нельзя написать.</string>
     <string name="feed_empty">Сообщений пока нет. Напишите первое.</string>
     <string name="feed_sync_failed">Не удалось загрузить новые сообщения.</string>
+    <string name="feed_new_divider">Новые</string>
+    <string name="feed_back_to_latest">К последним</string>
+    <plurals name="feed_new_below">
+        <item quantity="one">%1$d новое сообщение</item>
+        <item quantity="few">%1$d новых сообщения</item>
+        <item quantity="many">%1$d новых сообщений</item>
+        <item quantity="other">%1$d новых сообщений</item>
+    </plurals>
     <string name="feed_unknown_author">Бывший участник</string>
     <string name="feed_edited">изменено</string>
     <string name="feed_deleted">Сообщение удалено</string>

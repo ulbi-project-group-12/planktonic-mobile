@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.AccountLock
+import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
@@ -36,7 +37,8 @@ class UnreadWindowTest {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val currentWorkspace = MemoryCurrentWorkspaceStore()
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), workspaceApi, FakeInviteApi())
     private val api = FakeMessagesApi(pageSize = 3)
     private val dao = FakeMessageDao()
     private val scheduler = FakeSendScheduler()
@@ -145,6 +147,28 @@ class UnreadWindowTest {
         assertFalse(viewModel.windowActive.value)
         assertEquals((1L..200L).toList(), viewModel.items.value?.map { it.seq })
         assertEquals((1L..200L).toList(), dao.seqs(channel))
+    }
+
+
+    @Test
+    fun loadingDownJoinsAnExistingRunAsSoonAsTheyTouchEvenBeforeTheLiveEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(400)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        // Room's newest run is seqs 398-400. The first downward page ends at 399: it touches
+        // that run although seq 400 is still beyond the page answer.
+        viewModel.jumpTo(250)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+
+        viewModel.loadNewer()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.windowActive.value)
+        assertEquals(dao.seqs(channel), dao.seqs(channel).distinct().sorted())
+        assertTrue(dao.seqs(channel).zipWithNext().all { (seq, next) -> next == seq + 1 })
     }
 
     @Test
@@ -297,6 +321,52 @@ class UnreadWindowTest {
         assertFalse(viewModel.windowActive.value)
         assertNull(viewModel.jumpSeq.value)
         assertTrue(viewModel.items.value?.last()?.own == true)
+    }
+
+
+    @Test
+    fun aRemovedChannelLeavesNoStaleWindowCountOrDivider() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        runCurrent()
+        assertTrue(viewModel.newBelowCount.value > 0)
+
+        conversationDao.deleteIds(listOf(channel))
+        runCurrent()
+
+        assertFalse(viewModel.windowActive.value)
+        assertEquals(0, viewModel.newBelowCount.value)
+        assertNull(viewModel.firstUnreadSeq.value)
+        assertNull(viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun aWorkspaceOrAccountChangeLeavesNoStaleWindowState() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        workspaces.refresh()
+        workspaces.switchTo("other")
+        runCurrent()
+        assertFalse(viewModel.windowActive.value)
+        assertNull(viewModel.firstUnreadSeq.value)
+
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        tokens.save(Tokens("other-access", "other-refresh"))
+        runCurrent()
+        assertFalse(viewModel.windowActive.value)
+        assertNull(viewModel.jumpSeq.value)
     }
 
     @Test

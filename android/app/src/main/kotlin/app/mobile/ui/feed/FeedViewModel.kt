@@ -647,7 +647,7 @@ class FeedViewModel @Inject constructor(
                 val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
                 updated = updated.copy(hasMoreAfter = hasMore)
                 val run = messages.seqRange(id)
-                if (!hasMore && canJoin(updated, run) && messages.joinWindow(id, updated.messages, updated.hasMoreBefore)) {
+                if (canJoin(updated, run) && messages.joinWindow(id, updated.messages, updated.hasMoreBefore)) {
                     // The window ends here; its counted live messages transfer to the ordinary pill.
                     windowState.value = null
                 } else {
