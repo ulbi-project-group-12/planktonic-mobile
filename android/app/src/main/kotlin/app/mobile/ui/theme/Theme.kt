@@ -1,7 +1,10 @@
 package app.mobile.ui.theme
 
 import android.graphics.drawable.ColorDrawable
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -10,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.core.view.WindowCompat
 
 // The web's color tokens (apps/web/src/_app/styles/tokens/colors.css), so both clients look alike.
 private val LightBackground = Color(0xFFF7F8FA)
@@ -59,15 +61,25 @@ fun AppTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable ()
     }
 }
 
-/** The window behind Compose and the system bar icons follow the same effective theme. */
+/** The window behind Compose and the system bars follow the same effective theme. */
 @Composable
 private fun SystemBars(darkTheme: Boolean) {
-    val activity = LocalActivity.current ?: return
-    val background = MaterialTheme.colorScheme.background
-    SideEffect {
-        activity.window.setBackgroundDrawable(ColorDrawable(background.toArgb()))
-        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        controller.isAppearanceLightStatusBars = !darkTheme
-        controller.isAppearanceLightNavigationBars = !darkTheme
-    }
+    val activity = LocalActivity.current as? ComponentActivity ?: return
+    SideEffect { activity.paintWindow(darkTheme) }
 }
+
+/**
+ * Edge to edge with bars for [dark]: the icons and, on Android 8 and 9, the navigation bar's own
+ * background. The defaults of `enableEdgeToEdge` would follow the device instead of the choice.
+ */
+fun ComponentActivity.paintWindow(dark: Boolean) {
+    window.setBackgroundDrawable(ColorDrawable(windowBackgroundArgb(dark)))
+    enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()) { dark },
+        navigationBarStyle = SystemBarStyle.auto(LightScrim.toArgb(), DarkScrim.toArgb()) { dark },
+    )
+}
+
+// The scrims `enableEdgeToEdge` uses by default.
+private val LightScrim = Color(0xE6FFFFFF)
+private val DarkScrim = Color(0x801B1B1B)

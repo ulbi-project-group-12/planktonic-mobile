@@ -194,6 +194,9 @@ class AuthRepository @Inject constructor(
     private val automaticLocaleWrite = AtomicBoolean(false)
     // Counts the automatic writes stored: a load asked before one may still carry the old language.
     private val automaticWriteGeneration = AtomicLong(0)
+    // Loads in the order they were asked: one that answers after a later one was stored is dropped.
+    private val loadsAsked = AtomicLong(0)
+    private var lastLoadStored = 0L
 
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
@@ -295,6 +298,7 @@ class AuthRepository @Inject constructor(
         val asked = store.session.value ?: return
         val write = profileWriteGeneration.get()
         val automatic = automaticWriteGeneration.get()
+        val load = loadsAsked.incrementAndGet()
         val overlappedManualSave = manualSaveOut(asked.signIn)
         try {
             val me = meApi.authMe()
@@ -304,6 +308,8 @@ class AuthRepository @Inject constructor(
                 // A save started before or during this load can be newer than the answer: never undo it.
                 if (overlappedManualSave || profileWriteGeneration.get() != write) return
                 if (automaticWriteGeneration.get() != automatic) return
+                if (load < lastLoadStored) return
+                lastLoadStored = load
                 val entity = me.toEntity()
                 users.replace(entity)
                 loaded = entity
@@ -401,9 +407,10 @@ class AuthRepository @Inject constructor(
      */
     private suspend fun writeAutomaticLocale(signIn: Int, language: String) {
         if (store.session.value?.signIn != signIn) return
+        // Before the check below: a save that starts right after the check still drops this answer.
+        val write = profileWriteGeneration.get()
         if (!AppLanguage.isKnown(language) || manualSaveOut(signIn)) return
         if (!automaticLocaleWrite.compareAndSet(false, true)) return
-        val write = profileWriteGeneration.get()
         try {
             val answer = usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language)))
             accountLock.withLock {

@@ -1,15 +1,15 @@
 package app.mobile.profile
 
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.mobile.auth.AuthRepository
 import app.mobile.di.ApplicationScope
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 /**
@@ -23,15 +23,18 @@ class ProfileLanguageSync @Inject constructor(
 ) {
     private var started = false
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun start() {
+    /** Called on the main thread. A return to the foreground while a sync is out leaves one more to do. */
+    fun start(lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle) {
         if (started) return
         started = true
-        scope.launch {
-            ProcessLifecycleOwner.get().lifecycle.currentStateFlow
-                .map { it.isAtLeast(Lifecycle.State.STARTED) }
-                .distinctUntilChanged()
-                .collect { foreground -> if (foreground) repository.syncSystemLanguage() }
-        }
+        val foregrounds = Channel<Unit>(Channel.CONFLATED)
+        scope.launch { for (foreground in foregrounds) repository.syncSystemLanguage() }
+        lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    foregrounds.trySend(Unit)
+                }
+            },
+        )
     }
 }

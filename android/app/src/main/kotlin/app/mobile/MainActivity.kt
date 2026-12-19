@@ -2,11 +2,9 @@ package app.mobile
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.activity.viewModels
@@ -16,7 +14,7 @@ import app.mobile.ui.AppRoot
 import app.mobile.ui.AppViewModel
 import app.mobile.settings.ThemeStore
 import app.mobile.ui.theme.AppTheme
-import app.mobile.ui.theme.windowBackgroundArgb
+import app.mobile.ui.theme.paintWindow
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushExtras
 import app.mobile.workspace.InviteLink
@@ -49,10 +47,8 @@ class MainActivity : ComponentActivity() {
         // The stored choice is synchronous, so even the activity window never first paints the
         // other theme. Android 12's system splash is shown before app code and follows the device.
         val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val initialDark = themeStore.appearance.value.dark(systemDark)
-        window.setBackgroundDrawable(ColorDrawable(windowBackgroundArgb(initialDark)))
-        // targetSdk 36 always draws edge to edge; SystemBars in AppTheme keeps the bar icons readable.
-        enableEdgeToEdge()
+        // targetSdk 36 always draws edge to edge; AppTheme repeats this when the theme changes.
+        paintWindow(themeStore.appearance.value.dark(systemDark))
         setContent {
             val appearance by themeStore.appearance.collectAsStateWithLifecycle()
             AppTheme(darkTheme = appearance.dark(isSystemInDarkTheme())) {

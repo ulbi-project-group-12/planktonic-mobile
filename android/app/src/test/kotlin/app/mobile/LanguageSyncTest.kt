@@ -1,5 +1,10 @@
 package app.mobile
 
+import java.io.IOException
+import app.mobile.profile.ProfileLanguageSync
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.flow.flow
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.CurrentUserDao
@@ -357,5 +362,55 @@ class LanguageSyncTest {
 
         assertEquals("en", appLanguage.current())
         assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    @Test
+    fun anOlderLoadThatAnswersLastDoesNotBringItsLanguageBack() = runTest {
+        meApi.answer = { me(verified = true, locale = "en") }
+        signIn()
+        val gate = CompletableDeferred<Unit>()
+        meApi.answer = {
+            gate.await()
+            me(verified = true, locale = "en")
+        }
+        val older = async { repository.refreshProfile() }
+        runCurrent()
+        // Changed on the web between the two loads.
+        meApi.answer = { me(verified = true, locale = "ru") }
+        repository.refreshProfile()
+        gate.complete(Unit)
+        older.await()
+
+        assertEquals("ru", users.user.value?.locale)
+        assertEquals("ru", appLanguage.current())
+    }
+
+    @Test
+    fun aReturnToTheAppWhileASyncIsOutIsNotLost() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        appLanguage.current = "en"
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            if (usersApi.sent.size == 1) {
+                gate.await()
+                throw IOException("offline")
+            }
+            me(verified = true, locale = it.locale?.value)
+        }
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        ProfileLanguageSync(repository, backgroundScope).start(owner.lifecycle)
+        owner.registry.currentState = Lifecycle.State.STARTED
+        runCurrent()
+        owner.registry.currentState = Lifecycle.State.CREATED
+        owner.registry.currentState = Lifecycle.State.STARTED
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals("the second return tries again", 2, usersApi.sent.size)
+        assertEquals("en", users.user.value?.locale)
     }
 }
