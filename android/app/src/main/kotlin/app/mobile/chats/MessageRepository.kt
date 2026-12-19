@@ -390,6 +390,11 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** A change made in a window was accepted: Room takes the answer too, if the message is there by now. */
+    suspend fun storeWindowAnswer(answer: MessageEntity) {
+        if (dao.find(answer.authorId, answer.clientMsgId) != null) store(listOf(answer))
+    }
+
     private suspend fun windowChange(request: suspend () -> MessagesList200ResponseMessagesInner): WindowChangeResult {
         return try {
             WindowChangeResult.Done(request().toEntity())

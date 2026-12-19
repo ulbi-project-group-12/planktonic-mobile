@@ -10,12 +10,16 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import app.mobile.ui.feed.FeedItem
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -127,6 +131,106 @@ class UnreadWindowReviewTest {
         }
 
         assertEquals(500L, viewModel.items.value?.last()?.seq)
+    }
+
+    /** Changes own message 95 in a window, lets the window join Room, and only then answers. */
+    private suspend fun TestScope.changeDuringAJoin(
+        failure: Throwable?,
+        change: (FeedViewModel, FeedItem) -> Unit,
+    ): FeedViewModel {
+        api.seed(200)
+        api.server[94] = serverMessage(95, author = ME)
+        val viewModel = opened("100", 100)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(95)
+        advanceUntilIdle()
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            failure
+        }
+        change(viewModel, row95(viewModel))
+        runCurrent()
+        repeat(2) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        assertFalse("the window must join while the request is out", viewModel.windowActive.value)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        return viewModel
+    }
+
+    private fun row95(viewModel: FeedViewModel): FeedItem =
+        viewModel.items.value?.firstOrNull { it.seq == 95L } ?: error("message 95 is not shown")
+
+    @Test
+    fun aRefusedDeleteIsUndoneWhenItsWindowJoinedMeanwhile() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(IOException("offline")) { model, item -> model.delete(item) }
+        assertFalse(row95(viewModel).deleted)
+        assertEquals("m95", row95(viewModel).body)
+    }
+
+    @Test
+    fun aRefusedEditIsUndoneWhenItsWindowJoinedMeanwhile() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(IOException("offline")) { model, item ->
+            model.startEdit(item)
+            model.saveEdit("edited")
+        }
+        assertEquals("m95", row95(viewModel).body)
+    }
+
+    @Test
+    fun anAcceptedEditReachesRoomWhenItsWindowJoinedMeanwhile() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(null) { model, item ->
+            model.startEdit(item)
+            model.saveEdit("edited")
+        }
+        assertEquals("edited", row95(viewModel).body)
+        assertEquals(api.server[94].version, dao.find(ME.toString(), row95(viewModel).clientMsgId)?.version)
+    }
+
+    @Test
+    fun aRefreshRecoversAFeedWhoseJoinedRunWasReplacedUnseen() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        advanceUntilIdle()
+        repeat(2) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        api.server += (201L..400L).map { serverMessage(it) }
+        messages.refreshLatest(channel)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals(400L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun aFailedBackToLatestOffersTheNextPageAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        val viewModel = opened("40", 260)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertTrue(viewModel.newerFailed.value)
+
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.newerFailed.value)
     }
 
     @Test

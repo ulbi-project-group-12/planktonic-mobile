@@ -507,6 +507,23 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun aNewerPageDroppedByANavigationIsRequestedAgain() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(items = (1L..40L).map(::message), hasMoreAfter = true, windowActive = true),
+        )
+        assertEquals(1, loadNewerCalls)
+
+        // The navigation drops that page; it ends without moving the list away from the window's end.
+        ui = ui.copy(navigationLoading = true)
+        compose.waitForIdle()
+        ui = ui.copy(navigationLoading = false)
+        compose.waitForIdle()
+
+        assertEquals(2, loadNewerCalls)
+    }
+
+    @Test
     fun anOlderPageDeferredDuringRefreshIsRequestedWhenItEnds() {
         show(
             (1L..40L).map(::message),

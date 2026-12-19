@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import javax.inject.Inject
 
@@ -232,6 +234,16 @@ class FeedViewModel @Inject constructor(
     /** Room's run was read up to the live end in this visit; live events keep it there. */
     private var runIsCurrent = false
 
+    /** A message changed from a window: its last confirmed copy and how many answers are still out. */
+    private class WindowChange(var confirmed: MessageEntity) {
+        var out = 0
+    }
+
+    private val windowChanges = mutableMapOf<Pair<String, String>, WindowChange>()
+
+    /** A join and the answer to a window change take turns, so neither misses the other's copy. */
+    private val joinMutex = Mutex()
+
     /** The newest navigation owns the feed; a late answer of an older one changes nothing. */
     private var navigationGeneration = 0
     private var loadingOlderGeneration = 0
@@ -261,6 +273,8 @@ class FeedViewModel @Inject constructor(
         var previous: ConnectionState? = null
         viewModelScope.launch {
             connection.collect { state ->
+                // Messages are missed from here on, until a read reaches the end again.
+                if (state != ConnectionState.CONNECTED) runIsCurrent = false
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) retryVisibleReads()
                 previous = state
             }
@@ -478,9 +492,7 @@ class FeedViewModel @Inject constructor(
                 withArrivals
             }
             if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
-            val run = messages.seqRange(id)
-            val joined = canJoin(adjusted, run) && messages.joinWindow(id, adjusted.messages, adjusted.hasMoreBefore)
-            windowState.value = PresentedWindow(adjusted, joined)
+            joinMutex.withLock { windowState.value = PresentedWindow(adjusted, join(id, adjusted)) }
             retryJumpSeq = null
             syncFailedState.value = false
             jumpSeqState.value = seq
@@ -502,6 +514,15 @@ class FeedViewModel @Inject constructor(
         if (run == null) return windowReachesEnd
         if (!window.touches(run)) return false
         return windowReachesEnd || (runIsCurrent && run.last >= end && run.last >= knownEndSeq)
+    }
+
+    /** Called under [joinMutex]. Room takes what the server confirmed, never a choice it may still refuse. */
+    private suspend fun join(id: String, window: HistoryWindow): Boolean {
+        if (!canJoin(window, messages.seqRange(id))) return false
+        val confirmed = window.messages.map { row ->
+            windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version == row.version } ?: row
+        }
+        return messages.joinWindow(id, confirmed, window.hasMoreBefore)
     }
 
     private fun commitLocalJump(id: String, generation: Int, seq: Long) {
@@ -534,6 +555,8 @@ class FeedViewModel @Inject constructor(
                 }
             } else {
                 syncFailedState.value = true
+                // This jump also ended any page toward the end: the window offers it again.
+                if (hasMoreAfter.value) newerFailedState.value = true
             }
         } finally {
             finishNavigation(generation)
@@ -555,13 +578,25 @@ class FeedViewModel @Inject constructor(
     private suspend fun fetchLatest(id: String): Boolean {
         return try {
             messages.refreshLatest(id)
-            if (channel.value == id) runIsCurrent = true
+            if (channel.value == id) {
+                runIsCurrent = true
+                dropOutrunJoin(id)
+            }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** The newest page replaced the run a window had joined: that window can never be covered again. */
+    private suspend fun dropOutrunJoin(id: String) {
+        val run = messages.seqRange(id)
+        val presented = windowState.value?.takeIf { it.joined } ?: return
+        val first = presented.window.firstSeq ?: return
+        val end = presented.window.endSeq ?: return
+        if (run == null || run.first > first || run.last < end) windowState.value = null
     }
 
     private fun beginRefreshing(): Int {
@@ -785,9 +820,7 @@ class FeedViewModel @Inject constructor(
                 val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
                 updated = updated.copy(hasMoreAfter = hasMore)
                 if (!hasMore) noteKnownEnd(updated.endSeq)
-                val run = messages.seqRange(id)
-                val joined = canJoin(updated, run) && messages.joinWindow(id, updated.messages, updated.hasMoreBefore)
-                windowState.value = current.copy(window = updated, joined = joined)
+                joinMutex.withLock { windowState.value = current.copy(window = updated, joined = join(id, updated)) }
                 newerFailedState.value = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -875,6 +908,7 @@ class FeedViewModel @Inject constructor(
             windowState.value = windowState.value?.let { presented ->
                 presented.copy(window = presented.window.replaceLocal(windowBefore.copy(body = text, editedAt = clock.now())))
             }
+            noteWindowChange(windowBefore)
             viewModelScope.launch {
                 completeWindowChange(windowBefore, messages.editWindow(windowBefore, text))
             }
@@ -892,6 +926,7 @@ class FeedViewModel @Inject constructor(
             windowState.value = windowState.value?.let { presented ->
                 presented.copy(window = presented.window.replaceLocal(windowBefore.copy(body = "", deleted = true)))
             }
+            noteWindowChange(windowBefore)
             viewModelScope.launch {
                 completeWindowChange(windowBefore, messages.deleteWindow(windowBefore))
             }
@@ -905,16 +940,27 @@ class FeedViewModel @Inject constructor(
             it.authorId == item.authorId && it.clientMsgId == item.clientMsgId
         }
 
-    private fun completeWindowChange(before: MessageEntity, result: WindowChangeResult) {
-        when (result) {
-            is WindowChangeResult.Done -> result.message?.let { answer ->
-                windowState.value = windowState.value?.let { presented ->
-                    presented.copy(window = presented.window.replaceChanged(answer))
+    private fun noteWindowChange(before: MessageEntity) {
+        windowChanges.getOrPut(before.authorId to before.clientMsgId) { WindowChange(before) }.out += 1
+    }
+
+    private suspend fun completeWindowChange(before: MessageEntity, result: WindowChangeResult) {
+        joinMutex.withLock {
+            val key = before.authorId to before.clientMsgId
+            val change = windowChanges[key]
+            when (result) {
+                is WindowChangeResult.Done -> result.message?.let { answer ->
+                    change?.confirmed = answer
+                    windowState.value = windowState.value?.let { presented ->
+                        presented.copy(window = presented.window.replaceChanged(answer))
+                    }
+                    messages.storeWindowAnswer(answer)
+                }
+                else -> windowState.value = windowState.value?.let { presented ->
+                    presented.copy(window = presented.window.rolledBack(change?.confirmed ?: before))
                 }
             }
-            else -> windowState.value = windowState.value?.let { presented ->
-                presented.copy(window = presented.window.rolledBack(before))
-            }
+            if (change != null && --change.out == 0) windowChanges.remove(key)
         }
         reportWindow(result)
     }

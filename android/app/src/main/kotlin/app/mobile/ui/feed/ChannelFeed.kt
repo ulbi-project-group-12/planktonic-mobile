@@ -382,7 +382,8 @@ private fun MessageList(
                 atBottom = visible.endVisible
             }
             wasDetached = detached
-            if (!visible.newerVisible && !visible.loadingNewer) newerReached = false
+            // A navigation drops the page that was out, so its end is a reason to ask again.
+            if ((!visible.newerVisible && !visible.loadingNewer) || visible.navigationLoading) newerReached = false
             if (visible.newerVisible && !newerReached && visible.jumpSettled && !visible.refreshing &&
                 !visible.loadingNewer && !visible.newerFailed
             ) {
