@@ -10,9 +10,6 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.SearchMessages200Response
-import app.mobile.api.models.SearchMessagesChannelIdsParameter
-
-import app.mobile.api.models.*
 
 interface SearchApi {
     /**
@@ -37,6 +34,6 @@ interface SearchApi {
      * @return [SearchMessages200Response]
      */
     @GET("api/workspaces/{slug}/search/messages")
-    suspend fun searchMessages(@Path("slug") slug: kotlin.String, @Query("q") q: kotlin.String, @Query("cursor") cursor: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null, @Query("projectId") projectId: java.util.UUID? = null, @Query("channelIds") channelIds: SearchMessagesChannelIdsParameter? = null, @Query("authorId") authorId: java.util.UUID? = null, @Query("from") from: java.time.OffsetDateTime? = null, @Query("to") to: java.time.OffsetDateTime? = null): SearchMessages200Response
+    suspend fun searchMessages(@Path("slug") slug: kotlin.String, @Query("q") q: kotlin.String, @Query("cursor") cursor: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null, @Query("projectId") projectId: java.util.UUID? = null, @Query("channelIds") channelIds: @JvmSuppressWildcards kotlin.collections.List<java.util.UUID>? = null, @Query("authorId") authorId: java.util.UUID? = null, @Query("from") from: java.time.OffsetDateTime? = null, @Query("to") to: java.time.OffsetDateTime? = null): SearchMessages200Response
 
 }

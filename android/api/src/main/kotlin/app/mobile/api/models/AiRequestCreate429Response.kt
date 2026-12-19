@@ -30,49 +30,76 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param code
- * @param error
- * @param message
- * @param retryAfterMs
- * @param statusCode
- * @param resetAt
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AiRequestCreate429ResponseSerializer::class)
 
-data class AiRequestCreate429Response (
+sealed interface AiRequestCreate429Response {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AiRequestCreate429Response
 
-    @SerialName(value = "code")
-    val code: AiRequestCreate429Response.Code,
+    @JvmInline
+    value class RateLimitedResponseValue(val value: RateLimitedResponse) : AiRequestCreate429Response
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    @JvmInline
+    value class AiQuotaExhaustedResponseValue(val value: AiQuotaExhaustedResponse) : AiRequestCreate429Response
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+}
 
-    @SerialName(value = "retryAfterMs")
-    val retryAfterMs: kotlin.Int,
+object AiRequestCreate429ResponseSerializer : KSerializer<AiRequestCreate429Response> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AiRequestCreate429Response")
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+    override fun serialize(encoder: Encoder, value: AiRequestCreate429Response) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AiRequestCreate429Response can only be serialized with Json")
 
-    @Contextual @SerialName(value = "resetAt")
-    val resetAt: java.time.OffsetDateTime
-
-) {
-
-    /**
-     * Values: AI_PERIOD_QUOTA_EXHAUSTED
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "ai.quota_exhausted") AI_PERIOD_QUOTA_EXHAUSTED("ai.quota_exhausted");
+        when (value) {
+            is AiRequestCreate429Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AiRequestCreate429Response.RateLimitedResponseValue -> jsonEncoder.encodeSerializableValue(RateLimitedResponse.serializer(), value.value)
+            is AiRequestCreate429Response.AiQuotaExhaustedResponseValue -> jsonEncoder.encodeSerializableValue(AiQuotaExhaustedResponse.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): AiRequestCreate429Response {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AiRequestCreate429Response can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<RateLimitedResponse>(jsonElement)
+                return AiRequestCreate429Response.RateLimitedResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as RateLimitedResponse: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiQuotaExhaustedResponse>(jsonElement)
+                return AiRequestCreate429Response.AiQuotaExhaustedResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiQuotaExhaustedResponse: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AiRequestCreate429Response.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AiRequestCreate429Response. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

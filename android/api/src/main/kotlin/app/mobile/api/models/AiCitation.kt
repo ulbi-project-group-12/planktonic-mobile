@@ -31,49 +31,87 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param n
- * @param sourceId
- * @param sourceType
- * @param state
- * @param text
- * @param url
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AiCitationSerializer::class)
+sealed interface AiCitation {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AiCitation
 
-data class AiCitation (
+    @JvmInline
+    value class AiCitationOneOfValue(val value: AiCitationOneOf) : AiCitation
 
-    @SerialName(value = "n")
-    val n: kotlin.Int,
+    @JvmInline
+    value class AiCitationOneOf1Value(val value: AiCitationOneOf1) : AiCitation
 
-    @Contextual @SerialName(value = "sourceId")
-    val sourceId: java.util.UUID,
+    @JvmInline
+    value class AiCitationOneOf2Value(val value: AiCitationOneOf2) : AiCitation
 
-    @SerialName(value = "sourceType")
-    val sourceType: kotlin.String,
+}
 
-    @SerialName(value = "state")
-    val state: AiCitation.State,
+object AiCitationSerializer : KSerializer<AiCitation> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AiCitation")
 
-    @SerialName(value = "text")
-    val text: kotlin.String,
+    override fun serialize(encoder: Encoder, value: AiCitation) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AiCitation can only be serialized with Json")
 
-    @SerialName(value = "url")
-    val url: kotlin.String
-
-) {
-
-    /**
-     * Values: NO_ACCESS
-     */
-    @Serializable
-    enum class State(val value: kotlin.String) {
-        @SerialName(value = "NO_ACCESS") NO_ACCESS("NO_ACCESS");
+        when (value) {
+            is AiCitation.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AiCitation.AiCitationOneOfValue -> jsonEncoder.encodeSerializableValue(AiCitationOneOf.serializer(), value.value)
+            is AiCitation.AiCitationOneOf1Value -> jsonEncoder.encodeSerializableValue(AiCitationOneOf1.serializer(), value.value)
+            is AiCitation.AiCitationOneOf2Value -> jsonEncoder.encodeSerializableValue(AiCitationOneOf2.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): AiCitation {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AiCitation can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiCitationOneOf>(jsonElement)
+                return AiCitation.AiCitationOneOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiCitationOneOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiCitationOneOf1>(jsonElement)
+                return AiCitation.AiCitationOneOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiCitationOneOf1: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiCitationOneOf2>(jsonElement)
+                return AiCitation.AiCitationOneOf2Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiCitationOneOf2: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AiCitation.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AiCitation. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

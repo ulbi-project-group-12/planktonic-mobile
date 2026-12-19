@@ -290,7 +290,6 @@ src/main/kotlin/app/mobile/api/models/ScheduledMessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerFragmentsInner.kt
-src/main/kotlin/app/mobile/api/models/SearchMessagesChannelIdsParameter.kt
 src/main/kotlin/app/mobile/api/models/StandupChannel.kt
 src/main/kotlin/app/mobile/api/models/StandupConfig.kt
 src/main/kotlin/app/mobile/api/models/StandupConfigQuestionsInner.kt
