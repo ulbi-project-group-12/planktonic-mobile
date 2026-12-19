@@ -64,8 +64,11 @@ private actor SavedPages {
 private func workspaceServer(backend: SavedBackend, pages: SavedPages, listGate: AnswerGate? = nil) -> SavedTransport {
     SavedTransport { method, path in
         if method == "GET", path.hasPrefix(savedListPath) {
+            // The document is the answer as read; only its delivery waits, so a test can place
+            // an event after the server read but before the client applies the answer.
+            let document = await pages.answer(path: path)
             if let listGate { await listGate.wait() }
-            return (200, await pages.answer(path: path))
+            return (200, document)
         }
         if method == "GET", path == savedMembersPath {
             return (200, #"[{"userId":"\#(savedAuthor)","name":"Ada","role":"MEMBER"}]"#)
@@ -244,6 +247,50 @@ struct SavedMessagesLiveListTests {
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
     }
 
+    @Test func aStalePendingEventNeverOverwritesANewerOne() async {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+
+        await gate.holdNextAnswer()
+        let loading = Task { await list.loadMore() }
+        while !(await gate.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(2, body: "fixed", version: 2))
+        list.applyMessage(feedMessage(2, body: "stale", version: 1))
+        await gate.release()
+        await loading.value
+
+        #expect(list.items?.last?.message.body == "fixed")
+        #expect(list.items?.last?.message.version == 2)
+    }
+
+    @Test func aReadAlreadyNewerThanAPendingEditKeepsTheNewerCopy() async {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2, body: "server newer", edited: true, version: 3))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+
+        await gate.holdNextAnswer()
+        let loading = Task { await list.loadMore() }
+        while !(await gate.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(2, body: "event copy", version: 2))
+        await gate.release()
+        await loading.value
+
+        // The page was read after another edit, whose own event is not here yet: version 2 must not undo it.
+        #expect(list.items?.last?.message.body == "server newer")
+        #expect(list.items?.last?.message.version == 3)
+    }
+
     @Test func aNewerDuplicateInALaterPageUpdatesTheShownCopy() async {
         let backend = SavedBackend()
         let pages = SavedPages([
@@ -289,6 +336,75 @@ struct SavedMessagesLiveListTests {
         _ = await backend.write("PUT", 4)
         await list.load()
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
+    }
+
+    @Test func aReadAnsweredWhileARemovalIsOutCannotBringItBack() async throws {
+        let backend = SavedBackend([4])
+        let page = #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":null}"#
+        let pages = SavedPages([nil: page])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let removal = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        await gate.holdNextAnswer()
+        let reread = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+
+        // The answer was read before the removal, but the removal is still out: the row stays away.
+        await gate.release()
+        #expect(await reread.value)
+        #expect(list.items?.map(\.id) == [savedMessageID(3)])
+
+        await backend.release()
+        try await removal.value
+        #expect(list.items?.map(\.id) == [savedMessageID(3)])
+    }
+
+    @Test func aNewerLoadWinsOverAnOlderFirstLoad() async {
+        let backend = SavedBackend()
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+
+        await gate.holdNextAnswer()
+        let older = Task { await list.load() }
+        while !(await gate.isHolding) { await Task.yield() }
+        await pages.set(#"{"items":[\#(itemJSON(4, body: "newer read", edited: true, version: 2))],"nextCursor":null}"#)
+        let newer = Task { await list.load() }
+        await newer.value
+        #expect(list.items?.first?.message.body == "newer read")
+
+        await gate.release()
+        await older.value
+        #expect(list.items?.first?.message.body == "newer read")
+        #expect(list.items?.first?.message.version == 2)
+    }
+
+    @Test func pagingWaitsWhileACatchUpReplacesItsSpan() async throws {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        await list.loadMore()
+
+        await gate.holdNextAnswer()
+        let refresh = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+        await list.loadMore()
+        await gate.release()
+        #expect(await refresh.value)
+
+        // Initial page, initial older page, then the two catch-up pages: no fourth cursor read.
+        #expect(await pages.reads == [nil, liveCursor, nil, liveCursor])
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2), savedMessageID(1)])
     }
 
     @Test func aFailedRemovalDoesNotReturnAfterItsChannelIsLost() async throws {
