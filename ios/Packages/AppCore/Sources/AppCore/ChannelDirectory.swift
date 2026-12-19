@@ -415,6 +415,12 @@ public final class ChannelDirectory {
         guard !settleAfterLoad else { return }
         settling = Task { [weak self] in
             guard let self, self.workspaceSlug == slug, !Task.isCancelled else { return }
+            // Another load may have started before this task ran: wait for it, as above.
+            guard self.loadsInFlight == 0 else {
+                self.settling = nil
+                self.settleAfterLoad = true
+                return
+            }
             await self.load(workspace: slug)
             guard !Task.isCancelled else { return }
             self.answeredAt = nil

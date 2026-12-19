@@ -156,20 +156,63 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 2, mentionCount: 2))
     }
 
+    /// One project channel whose counts the test decides per request (1, 2, ...).
+    private func countingServer(
+        _ id: String, _ unread: @escaping @Sendable (_ request: Int) async -> Int
+    ) -> ScriptedTransport {
+        let base = workspaceServer()
+        let requests = Flag()
+        return ScriptedTransport { path, authorization, body in
+            guard path == "/api/workspaces/team/projects/BE/channels" else {
+                return await base.answer(path, authorization, body)
+            }
+            await requests.raise()
+            let count = await unread(await requests.raised)
+            return (200, #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":\#(count),"mentionCount":0}]"#)
+        }
+    }
+
     @Test func aReloadPublishesTheMergedCountsNotTheStaleSnapshot() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
-        let directory = ChannelDirectory(client: client(workspaceServer(), signedIn()))
+        let asked = Flag()
+        let release = Flag()
+        // The second answer was read before message 5 and arrives after it; later ones count it.
+        let transport = countingServer(channelID) { request in
+            if request == 2 {
+                await asked.raise()
+                _ = await eventually { await release.raised > 0 }
+            }
+            return request > 2 ? 1 : 0
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
         await directory.load(workspace: "team")
-        // Live traffic after the list was read: one foreign message behind the pointer of the snapshot.
+        let loading = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised > 0 })
         directory.applyMessage(channelID: channelID, seq: 5, own: false)
         #expect(directory.projects[0].channels[0].unreadCount == 1)
 
-        // The reload's snapshot is the stale one the server captured earlier (lastReadSeq 0,
-        // unread 0): the rows must keep the merged count, not fall back to it.
-        await directory.load(workspace: "team")
+        // The rows must keep the merged count, not fall back to the snapshot's.
+        await release.raise()
+        await loading.value
         #expect(directory.loadFailure == nil)
         #expect(directory.projects[0].channels[0].unreadCount == 1)
         #expect(directory.totalUnreadCount == 1)
+    }
+
+    /// The settling reload is already scheduled when somebody refreshes: their answer still counts.
+    @Test func aSettlingReloadDoesNotOvertakeARefresh() async {
+        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let release = Flag()
+        let transport = countingServer(channelID) { request in
+            if request > 2 { _ = await eventually { await release.raised > 0 } }
+            return request == 1 ? 0 : 3
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: channelID, seq: 5, own: false)
+        await directory.load(workspace: "team")
+        #expect(directory.unread(for: channelID)?.unreadCount == 3)
+        await release.raise()
     }
 
     @Test func aReloadAheadOfThePointerKeepsTheLiveUnreadTail() async {
@@ -183,8 +226,10 @@ struct ChannelDirectoryTests {
         let transport = ScriptedTransport { path, authorization, body in
             if path == "/api/workspaces/team/projects/BE/channels", await read11.raised > 0 {
                 await asked.raise()
+                // Read before message 12; an answer asked for after it counts it.
+                let count = await release.raised > 0 ? 1 : 0
                 _ = await eventually { await release.raised > 0 }
-                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+                return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":\#(count),"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
             }
             return await base.answer(path, authorization, body)
         }
