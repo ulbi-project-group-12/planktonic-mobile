@@ -91,11 +91,18 @@ private fun covers(rows: List<MessageEntity>, window: HistoryWindow): Boolean {
 }
 
 /** What the feed shows while a window is detached or while its completed join reaches Room. */
-private fun shownRows(rows: List<MessageEntity>, presented: PresentedWindow?): List<MessageEntity> {
-    if (presented == null) return rows
-    if (presented.joined && covers(rows, presented.window)) return rows
+private fun shownRows(
+    rows: List<MessageEntity>,
+    presented: PresentedWindow,
+    unsentInWindow: Set<Pair<String, String>>,
+): List<MessageEntity> {
     val inWindow = presented.window.messages.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
-    return presented.window.messages + rows.filter { it.seq == null && (it.authorId to it.clientMsgId) !in inWindow }
+    val own = rows.filter {
+        val key = it.authorId to it.clientMsgId
+        key !in inWindow && (it.seq == null || key in unsentInWindow)
+    }
+    // Delivered beyond the window: without its seq it neither counts as read nor as the window's end.
+    return presented.window.messages + own.map { if (it.seq == null) it else it.copy(seq = null) }
 }
 
 /**
@@ -130,6 +137,9 @@ class FeedViewModel @Inject constructor(
     /** What the user's own changes made in a window look like once Room's rows show instead of it. */
     private val changedRows = MutableStateFlow<Map<Pair<String, String>, MessageEntity>>(emptyMap())
 
+    /** Messages shown below a window while unsent: they stay there once delivered, until the feed has their place. */
+    private val unsentInWindow = mutableSetOf<Pair<String, String>>()
+
     /** Oldest first; null until the feed answers. A window covers Room until Room contains its join. */
     val items: StateFlow<List<FeedItem>?> = channel
         .flatMapLatest { id ->
@@ -141,10 +151,12 @@ class FeedViewModel @Inject constructor(
                     if (covered && windowState.value === presented) windowState.value = null
                     if (!covered && presented?.joined == true) dropOutrunJoin(id)
                     val shown = if (covered || presented == null) {
+                        unsentInWindow.clear()
                         // Room holds only what the server confirmed; a newer copy of its own wins.
                         rows.map { row -> changed[row.authorId to row.clientMsgId]?.takeIf { it.version >= row.version } ?: row }
                     } else {
-                        shownRows(rows, presented)
+                        rows.filter { it.seq == null }.mapTo(unsentInWindow) { it.authorId to it.clientMsgId }
+                        shownRows(rows, presented, unsentInWindow)
                     }
                     shown.map { it.toItem(authors, me) }
                 }
@@ -252,6 +264,9 @@ class FeedViewModel @Inject constructor(
     /** Room's run was read up to the live end in this visit; live events keep it there. */
     private var runIsCurrent = false
 
+    /** A page that was out while the connection dropped says nothing about the messages after it. */
+    private var connectionDrops = 0
+
     /** A message changed from a window: its last confirmed copy and how many answers are still out. */
     private class WindowChange(var confirmed: MessageEntity) {
         var out = 0
@@ -297,7 +312,10 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             connection.collect { state ->
                 // Messages are missed from here on, until a read reaches the end again.
-                if (state != ConnectionState.CONNECTED) runIsCurrent = false
+                if (state != ConnectionState.CONNECTED) {
+                    runIsCurrent = false
+                    connectionDrops += 1
+                }
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) retryVisibleReads()
                 previous = state
             }
@@ -362,6 +380,7 @@ class FeedViewModel @Inject constructor(
         if (switching) lastReadSeq = null
         firstUnreadSeqState.value = null
         jumpSeqState.value = null
+        unsentInWindow.clear()
         windowState.value = null
         newBelowCountState.value = 0
         knownEndSeq = 0
@@ -564,7 +583,7 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun confirmedRows(window: HistoryWindow): List<MessageEntity> = window.messages.map { row ->
-        windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version == row.version } ?: row
+        windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version >= row.version } ?: row
     }
 
     /**
@@ -643,10 +662,11 @@ class FeedViewModel @Inject constructor(
     }
 
     private suspend fun fetchLatest(id: String): Boolean {
+        val drops = connectionDrops
         return try {
             messages.refreshLatest(id)
             if (channel.value == id) {
-                runIsCurrent = true
+                if (drops == connectionDrops && connection.value == ConnectionState.CONNECTED) runIsCurrent = true
                 dropOutrunJoin(id)
             }
             true
@@ -986,8 +1006,10 @@ class FeedViewModel @Inject constructor(
     fun send(text: String): Boolean {
         val id = channel.value ?: return false
         if (!canSend(text)) return false
+        val navigation = navigationGeneration
         viewModelScope.launch {
-            if (messages.send(id, text) == SendResult.Queued && channel.value == id) returnToEnd()
+            // A jump or another channel opened meanwhile keeps the feed.
+            if (messages.send(id, text) == SendResult.Queued && isCurrent(id, navigation)) returnToEnd()
         }
         return true
     }

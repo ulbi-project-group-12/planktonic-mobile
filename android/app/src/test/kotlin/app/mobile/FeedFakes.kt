@@ -17,6 +17,8 @@ import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -190,10 +192,21 @@ class FakeMessageDao : MessageDao() {
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
         messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
 
+    /** Test hook after rows were written. */
+    var afterUpsert: suspend () -> Unit = {}
+
+    /** A transaction commits as a whole even when its caller is cancelled meanwhile. */
+    override suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        withContext(NonCancellable) { super.replaceSentUpTo(top, messages, history) }
+
+    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        withContext(NonCancellable) { super.upsertWithHistory(messages, history) }
+
     override suspend fun upsert(messages: List<MessageEntity>) {
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()
         messages.forEach { byKey[it.authorId to it.clientMsgId] = it }
         this.messages.value = byKey.values.toList()
+        afterUpsert()
     }
 
     override suspend fun delete(authorId: String, clientMsgId: String) {

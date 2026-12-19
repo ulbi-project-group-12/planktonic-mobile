@@ -746,6 +746,14 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun aTallUnsentMessageDoesNotClearTheCountOfRowsBehindIt() {
+        val rows = (198L..201L).map(::message) + unsent((1..80).joinToString("\n") { "line $it" })
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        assertTrue("only the unsent message shows: $seen", seen.isEmpty())
+        assertEquals(0, clearCountCalls)
+    }
+
+    @Test
     fun theDividerDoesNotCountAsPartOfItsMessage() {
         val rows = (1L..40L).map(::message)
         show(rows, FeedUi(items = rows, firstUnreadSeq = 20, jumpSeq = 20, jumpToken = 1))

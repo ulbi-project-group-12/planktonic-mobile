@@ -183,6 +183,37 @@ class UnreadWindowReviewTest {
     }
 
     @Test
+    fun aRefusedDeleteGoesBackToTheLiveEditThatItsWindowJoinedWith() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.server[94] = serverMessage(95, author = ME)
+        val viewModel = opened("100", 100)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(95)
+        advanceUntilIdle()
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            IOException("offline")
+        }
+        viewModel.delete(row95(viewModel))
+        runCurrent()
+        api.server[94] = serverMessage(95, author = ME, body = "later").copy(version = 2)
+        messages.receiveLive(LiveMessageKind.UPDATED, api.server[94])
+        advanceUntilIdle()
+        repeat(2) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        assertFalse("the window must join while the request is out", viewModel.windowActive.value)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(row95(viewModel).deleted)
+        assertEquals("later", row95(viewModel).body)
+    }
+
+    @Test
     fun aRefusedEditIsUndoneWhenItsWindowJoinedMeanwhile() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = changeDuringAJoin(IOException("offline"), { it.body == "edited" }) { model, item ->
@@ -1139,6 +1170,81 @@ class UnreadWindowReviewTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.newerFailed.value)
+    }
+
+    @Test
+    fun aJumpDuringASendKeepsTheFeed() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val stored = CompletableDeferred<Unit>()
+        dao.afterUpsert = { stored.await() }
+        assertTrue(viewModel.send("hello"))
+        runCurrent()
+        dao.afterUpsert = {}
+        viewModel.jumpTo(60)
+        advanceUntilIdle()
+        stored.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(dao.messages.value.any { it.body == "hello" })
+        assertEquals(60L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun aMessageDeliveredBelowAWindowStaysShownUntilTheFeedReachesIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        val viewModel = opened("40", 260)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.send("mine")
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        api.listFailure = null
+        messages.drain(channel)
+        advanceUntilIdle()
+
+        val own = viewModel.items.value?.last()
+        assertEquals("mine", own?.body)
+        assertEquals(MessageStatus.SENT, own?.status)
+        assertNull("not a row that can be read", own?.seq)
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        assertEquals(listOf(301L), viewModel.items.value?.filter { it.body == "mine" }?.map { it.seq })
+    }
+
+    @Test
+    fun aRunReadWhileTheConnectionDroppedIsNotCurrent() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        while (dao.minSeq(channel)!! > 105) messages.loadOlder(channel)
+        val answer = CompletableDeferred<Unit>()
+        api.afterList = {
+            api.afterList = null
+            answer.await()
+        }
+        viewModel.refresh()
+        runCurrent()
+        realtime.state.value = ConnectionState.RECONNECTING
+        runCurrent()
+        api.server += (201L..400L).map { serverMessage(it) }
+        realtime.state.value = ConnectionState.CONNECTED
+        runCurrent()
+        answer.complete(Unit)
+        advanceUntilIdle()
+        viewModel.jumpTo(60)
+        advanceUntilIdle()
+
+        assertTrue("the run is not known to reach the live end", viewModel.hasMoreAfter.value)
+        assertTrue(viewModel.windowActive.value)
     }
 
     @Test

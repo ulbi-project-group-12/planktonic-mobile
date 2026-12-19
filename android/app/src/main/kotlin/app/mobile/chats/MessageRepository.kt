@@ -193,29 +193,27 @@ class MessageRepository @Inject constructor(
             runFirst == null || runEnd == null || first > runEnd + 1 -> {
                 // First load, or a page that does not reach the run: start from it. Live messages newer
                 // than the page stay, and so do newer copies of its own messages.
-                dao.replaceSentUpTo(channelId, top, rows.map { newerStored(it) ?: it })
-                dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore))
+                val newest = rows.map { newerStored(it) ?: it }
+                dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
             // An answer older than the run that replaced what it was asked for.
             top + 1 < runFirst -> Unit
             else -> {
-                store(rows)
-                if (first < runFirst || dao.history(channelId) == null) {
-                    dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore))
-                }
+                val movesStart = first < runFirst || dao.history(channelId) == null
+                store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null)
             }
         }
     }
 
     /** Reads the page before the oldest stored message; throws when the request fails. */
     suspend fun loadOlder(channelId: String) {
+        val removals = removals(channelId)
         val oldest = dao.minSeq(channelId) ?: return refreshLatest(channelId)
         val page = messagesApi.messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString())
         runMutex.withLock {
             // The run was replaced, extended or removed meanwhile: the page is not the one before it.
-            if (dao.minSeq(channelId) != oldest) return
-            store(page.messages.map { it.toEntity() })
-            dao.upsertHistory(ChannelHistoryEntity(channelId, page.hasMore))
+            if (removals != removals(channelId) || dao.minSeq(channelId) != oldest) return
+            store(page.messages.map { it.toEntity() }, ChannelHistoryEntity(channelId, page.hasMore))
         }
     }
 
@@ -280,8 +278,7 @@ class MessageRepository @Inject constructor(
         } else {
             hasMoreBefore
         }
-        store(rows)
-        dao.upsertHistory(ChannelHistoryEntity(channelId, joinedHasMoreBefore))
+        store(rows, ChannelHistoryEntity(channelId, joinedHasMoreBefore))
         true
     }
 
@@ -551,10 +548,10 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** Under [runMutex]: server copies into Room, except those older than the stored ones. */
-    private suspend fun store(rows: List<MessageEntity>) {
+    /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
+    private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
         val fresh = rows.filter { newerStored(it) == null }
-        if (fresh.isNotEmpty()) dao.upsert(fresh)
+        if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
     }
 
     /**

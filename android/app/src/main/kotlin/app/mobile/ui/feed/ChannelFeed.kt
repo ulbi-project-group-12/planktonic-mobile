@@ -270,8 +270,6 @@ private data class VisibleFeedState(
     val seen: Set<Long>,
     val endVisible: Boolean,
     val newestSeq: Long?,
-    /** The same without unsent messages. */
-    val newestConfirmedSeq: Long?,
     val newestOwn: Boolean,
     val newerVisible: Boolean,
     val navigationLoading: Boolean,
@@ -447,7 +445,6 @@ private fun MessageList(
                 seen,
                 endVisible,
                 newest?.seq,
-                newestFirstState.value.firstNotNullOfOrNull { it.seq },
                 newest?.own == true,
                 newerVisible,
                 currentState.value.navigationLoading,
@@ -492,7 +489,8 @@ private fun MessageList(
             // Before the opening jump is placed the screen shows stored rows the reader never asked for.
             if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
-                if (visible.newBelowCount > 0) visible.newestConfirmedSeq?.let(onClearNewBelow)
+                // A tall unsent message may fill the list, so only confirmed rows on screen count.
+                if (visible.newBelowCount > 0) visible.seen.maxOrNull()?.let(onClearNewBelow)
             }
             // Nor did they ask for rows that a finger holds on screen until the jump can be placed.
             onVisibleSeqs(if (visible.jumpSettled) visible.seen else emptySet())

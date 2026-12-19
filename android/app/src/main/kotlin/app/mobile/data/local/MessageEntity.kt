@@ -107,9 +107,17 @@ abstract class MessageDao {
 
     /** A newest page that does not reach the stored run replaces it: no gap in the feed. */
     @Transaction
-    open suspend fun replaceSentUpTo(channelId: String, top: Long, messages: List<MessageEntity>) {
-        clearSentUpTo(channelId, top)
+    open suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) {
+        clearSentUpTo(history.channelId, top)
         upsert(messages)
+        upsertHistory(history)
+    }
+
+    /** Rows without their history would be a channel that takes no live events and never catches up. */
+    @Transaction
+    open suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) {
+        upsert(messages)
+        upsertHistory(history)
     }
 
     @Query("DELETE FROM messages WHERE channelId = :channelId")

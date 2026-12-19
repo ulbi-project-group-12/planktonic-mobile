@@ -331,6 +331,39 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun anOlderPageFromBeforeARemovalStoresNothingInTheChannelOpenedAgain() = runTest {
+        api.seed(200)
+        messages.refreshLatest(channel)
+        whileAnswerIsOut({ messages.loadOlder(channel) }) {
+            messages.removeChannels(listOf(channel))
+            messages.refreshLatest(channel)
+        }
+        assertOneRun(198L..200L)
+    }
+
+    @Test
+    fun rowsAreNeverStoredWithoutTheirHistory() = runTest {
+        api.seed(200)
+        val rows = (190L..200L).map { messages.entityFromWire(serverMessage(it)) }
+        val writes = listOf<suspend () -> Unit>(
+            { messages.joinWindow(channel, rows, hasMoreBefore = true) },
+            { messages.refreshLatest(channel) },
+        )
+        for (write in writes) {
+            dao.clear()
+            val stored = CompletableDeferred<Unit>()
+            dao.afterUpsert = { stored.await() }
+            val writing = launch { write() }
+            runCurrent()
+            assertTrue(dao.messages.value.isNotEmpty())
+            writing.cancel()
+            stored.complete(Unit)
+            writing.join()
+            assertEquals(true, dao.history(channel)?.hasMoreBefore)
+        }
+    }
+
+    @Test
     fun aLiveMessageDuringARemovalLeavesNothingBehind() = runTest {
         api.seed(5)
         messages.refreshLatest(channel)
