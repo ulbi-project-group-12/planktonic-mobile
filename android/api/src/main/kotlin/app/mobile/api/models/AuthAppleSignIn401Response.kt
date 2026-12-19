@@ -30,40 +30,89 @@ import app.mobile.api.models.AuthAppleSignIn401ResponseAnyOf1
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param code
- * @param error
- * @param message
- * @param statusCode
- * @param twoFactorTicket
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AuthAppleSignIn401ResponseSerializer::class)
 
-data class AuthAppleSignIn401Response (
+sealed interface AuthAppleSignIn401Response {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AuthAppleSignIn401Response
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @JvmInline
+    value class AuthAppleSignIn401ResponseAnyOfValue(val value: AuthAppleSignIn401ResponseAnyOf) : AuthAppleSignIn401Response
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    @JvmInline
+    value class AuthAppleSignIn401ResponseAnyOf1Value(val value: AuthAppleSignIn401ResponseAnyOf1) : AuthAppleSignIn401Response
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+    @JvmInline
+    value class AdminAudit403ResponseValue(val value: AdminAudit403Response) : AuthAppleSignIn401Response
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+}
 
-    @SerialName(value = "twoFactorTicket")
-    val twoFactorTicket: kotlin.String,
+object AuthAppleSignIn401ResponseSerializer : KSerializer<AuthAppleSignIn401Response> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AuthAppleSignIn401Response")
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+    override fun serialize(encoder: Encoder, value: AuthAppleSignIn401Response) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AuthAppleSignIn401Response can only be serialized with Json")
 
-) {
+        when (value) {
+            is AuthAppleSignIn401Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthAppleSignIn401ResponseAnyOf.serializer(), value.value)
+            is AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthAppleSignIn401ResponseAnyOf1.serializer(), value.value)
+            is AuthAppleSignIn401Response.AdminAudit403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminAudit403Response.serializer(), value.value)
+        }
+    }
 
+    override fun deserialize(decoder: Decoder): AuthAppleSignIn401Response {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AuthAppleSignIn401Response can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
 
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthAppleSignIn401ResponseAnyOf>(jsonElement)
+                return AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthAppleSignIn401ResponseAnyOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthAppleSignIn401ResponseAnyOf1>(jsonElement)
+                return AuthAppleSignIn401Response.AuthAppleSignIn401ResponseAnyOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthAppleSignIn401ResponseAnyOf1: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AdminAudit403Response>(jsonElement)
+                return AuthAppleSignIn401Response.AdminAudit403ResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AdminAudit403Response: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AuthAppleSignIn401Response.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AuthAppleSignIn401Response. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

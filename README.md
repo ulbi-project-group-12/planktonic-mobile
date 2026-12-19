@@ -42,6 +42,10 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   the API would break every installed app. Compare with the values you know and always decide what
   an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are
   in `normalizeSpec` (`scripts/gen-mobile.mjs`).
+- **Unions in Kotlin** (`oneOf`, `anyOf`, UL-782): a sealed interface with one wrapper class per
+  variant, read in the document's order, plus `Unknown`, which keeps the JSON of an object no variant
+  reads. A `when` over a union always decides what `Unknown` looks like, as for an unknown enum value.
+  A known variant with a missing or wrong field is `Unknown` too.
 
 Regenerating needs macOS with Xcode for Swift and Docker for Kotlin (`scripts/gen-mobile.mjs`).
 Nobody has to regenerate by hand: the workflow does both on GitHub's runners.

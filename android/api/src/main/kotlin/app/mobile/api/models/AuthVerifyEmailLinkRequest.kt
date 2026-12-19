@@ -29,30 +29,77 @@ import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param token The token from the link in the letter (the part after `#`).
- * @param code The 6-digit code from the letter.
- * @param email Email address. Leading and trailing whitespace is trimmed.
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AuthVerifyEmailLinkRequestSerializer::class)
 
-data class AuthVerifyEmailLinkRequest (
+sealed interface AuthVerifyEmailLinkRequest {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AuthVerifyEmailLinkRequest
 
-    /* The token from the link in the letter (the part after `#`). */
-    @SerialName(value = "token")
-    val token: kotlin.String,
+    @JvmInline
+    value class AuthVerifyEmailLinkRequestAnyOfValue(val value: AuthVerifyEmailLinkRequestAnyOf) : AuthVerifyEmailLinkRequest
 
-    /* The 6-digit code from the letter. */
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @JvmInline
+    value class AuthVerifyEmailLinkRequestAnyOf1Value(val value: AuthVerifyEmailLinkRequestAnyOf1) : AuthVerifyEmailLinkRequest
 
-    /* Email address. Leading and trailing whitespace is trimmed. */
-    @SerialName(value = "email")
-    val email: kotlin.String
+}
 
-) {
+object AuthVerifyEmailLinkRequestSerializer : KSerializer<AuthVerifyEmailLinkRequest> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AuthVerifyEmailLinkRequest")
 
+    override fun serialize(encoder: Encoder, value: AuthVerifyEmailLinkRequest) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AuthVerifyEmailLinkRequest can only be serialized with Json")
 
+        when (value) {
+            is AuthVerifyEmailLinkRequest.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AuthVerifyEmailLinkRequest.AuthVerifyEmailLinkRequestAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthVerifyEmailLinkRequestAnyOf.serializer(), value.value)
+            is AuthVerifyEmailLinkRequest.AuthVerifyEmailLinkRequestAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthVerifyEmailLinkRequestAnyOf1.serializer(), value.value)
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): AuthVerifyEmailLinkRequest {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AuthVerifyEmailLinkRequest can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthVerifyEmailLinkRequestAnyOf>(jsonElement)
+                return AuthVerifyEmailLinkRequest.AuthVerifyEmailLinkRequestAnyOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthVerifyEmailLinkRequestAnyOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthVerifyEmailLinkRequestAnyOf1>(jsonElement)
+                return AuthVerifyEmailLinkRequest.AuthVerifyEmailLinkRequestAnyOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthVerifyEmailLinkRequestAnyOf1: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AuthVerifyEmailLinkRequest.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AuthVerifyEmailLinkRequest. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

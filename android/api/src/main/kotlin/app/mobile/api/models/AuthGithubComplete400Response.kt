@@ -31,50 +31,76 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param code
- * @param error
- * @param message
- * @param statusCode
- * @param issues
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AuthGithubComplete400ResponseSerializer::class)
 
-data class AuthGithubComplete400Response (
+sealed interface AuthGithubComplete400Response {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AuthGithubComplete400Response
 
-    @SerialName(value = "code")
-    val code: AuthGithubComplete400Response.Code,
+    @JvmInline
+    value class AuthGithubComplete400ResponseAnyOfValue(val value: AuthGithubComplete400ResponseAnyOf) : AuthGithubComplete400Response
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    @JvmInline
+    value class AuthGithubComplete400ResponseAnyOf1Value(val value: AuthGithubComplete400ResponseAnyOf1) : AuthGithubComplete400Response
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+}
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+object AuthGithubComplete400ResponseSerializer : KSerializer<AuthGithubComplete400Response> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AuthGithubComplete400Response")
 
-    @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
+    override fun serialize(encoder: Encoder, value: AuthGithubComplete400Response) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AuthGithubComplete400Response can only be serialized with Json")
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
-
-) {
-
-    /**
-     * Values: VALIDATION_PERIOD_FAILED
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "validation.failed") VALIDATION_PERIOD_FAILED("validation.failed");
+        when (value) {
+            is AuthGithubComplete400Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AuthGithubComplete400Response.AuthGithubComplete400ResponseAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthGithubComplete400ResponseAnyOf.serializer(), value.value)
+            is AuthGithubComplete400Response.AuthGithubComplete400ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthGithubComplete400ResponseAnyOf1.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): AuthGithubComplete400Response {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AuthGithubComplete400Response can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthGithubComplete400ResponseAnyOf>(jsonElement)
+                return AuthGithubComplete400Response.AuthGithubComplete400ResponseAnyOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthGithubComplete400ResponseAnyOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthGithubComplete400ResponseAnyOf1>(jsonElement)
+                return AuthGithubComplete400Response.AuthGithubComplete400ResponseAnyOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthGithubComplete400ResponseAnyOf1: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AuthGithubComplete400Response.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AuthGithubComplete400Response. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

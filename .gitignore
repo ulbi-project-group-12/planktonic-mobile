@@ -1,4 +1,5 @@
-# The generator input scripts/gen-mobile.mjs derives from openapi/openapi.json.
+# The generator inputs scripts/gen-mobile.mjs derives from openapi/openapi.json.
 openapi/openapi.mobile.json
+openapi/openapi.mobile.android.json
 node_modules/
 .DS_Store

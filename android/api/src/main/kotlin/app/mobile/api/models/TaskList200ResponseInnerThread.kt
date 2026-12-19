@@ -29,27 +29,76 @@ import app.mobile.api.models.TaskList200ResponseInnerThreadOneOf1
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param channelId
- * @param readable
- * @param rootId
+ * 
+ *
  */
-@Serializable
+@Serializable(with = TaskList200ResponseInnerThreadSerializer::class)
+sealed interface TaskList200ResponseInnerThread {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : TaskList200ResponseInnerThread
 
-data class TaskList200ResponseInnerThread (
+    @JvmInline
+    value class TaskList200ResponseInnerThreadOneOfValue(val value: TaskList200ResponseInnerThreadOneOf) : TaskList200ResponseInnerThread
 
-    @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+    @JvmInline
+    value class TaskList200ResponseInnerThreadOneOf1Value(val value: TaskList200ResponseInnerThreadOneOf1) : TaskList200ResponseInnerThread
 
-    @SerialName(value = "readable")
-    val readable: kotlin.Boolean,
+}
 
-    @Contextual @SerialName(value = "rootId")
-    val rootId: java.util.UUID
+object TaskList200ResponseInnerThreadSerializer : KSerializer<TaskList200ResponseInnerThread> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("TaskList200ResponseInnerThread")
 
-) {
+    override fun serialize(encoder: Encoder, value: TaskList200ResponseInnerThread) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("TaskList200ResponseInnerThread can only be serialized with Json")
 
+        when (value) {
+            is TaskList200ResponseInnerThread.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOfValue -> jsonEncoder.encodeSerializableValue(TaskList200ResponseInnerThreadOneOf.serializer(), value.value)
+            is TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOf1Value -> jsonEncoder.encodeSerializableValue(TaskList200ResponseInnerThreadOneOf1.serializer(), value.value)
+        }
+    }
 
+    override fun deserialize(decoder: Decoder): TaskList200ResponseInnerThread {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("TaskList200ResponseInnerThread can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<TaskList200ResponseInnerThreadOneOf>(jsonElement)
+                return TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as TaskList200ResponseInnerThreadOneOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<TaskList200ResponseInnerThreadOneOf1>(jsonElement)
+                return TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as TaskList200ResponseInnerThreadOneOf1: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return TaskList200ResponseInnerThread.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize TaskList200ResponseInnerThread. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

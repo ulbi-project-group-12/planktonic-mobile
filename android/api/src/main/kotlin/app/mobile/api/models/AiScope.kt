@@ -32,48 +32,99 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param type
- * @param workspaceSlug
- * @param projectKey
- * @param channelId
- * @param rootMessageId
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AiScopeSerializer::class)
+sealed interface AiScope {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AiScope
 
-data class AiScope (
+    @JvmInline
+    value class AiScopeOneOfValue(val value: AiScopeOneOf) : AiScope
 
-    @SerialName(value = "type")
-    val type: AiScope.Type,
+    @JvmInline
+    value class AiScopeOneOf1Value(val value: AiScopeOneOf1) : AiScope
 
-    @SerialName(value = "workspaceSlug")
-    val workspaceSlug: kotlin.String,
+    @JvmInline
+    value class AiScopeOneOf2Value(val value: AiScopeOneOf2) : AiScope
 
-    @SerialName(value = "projectKey")
-    val projectKey: kotlin.String,
+    @JvmInline
+    value class AiScopeOneOf3Value(val value: AiScopeOneOf3) : AiScope
 
-    @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+}
 
-    @Contextual @SerialName(value = "rootMessageId")
-    val rootMessageId: java.util.UUID
+object AiScopeSerializer : KSerializer<AiScope> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AiScope")
 
-) {
+    override fun serialize(encoder: Encoder, value: AiScope) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AiScope can only be serialized with Json")
 
-    /**
-     * Values: WORKSPACE,PROJECT,CHANNEL,THREAD
-     */
-    @Serializable
-    enum class Type(val value: kotlin.String) {
-        @SerialName(value = "WORKSPACE") WORKSPACE("WORKSPACE"),
-        @SerialName(value = "PROJECT") PROJECT("PROJECT"),
-        @SerialName(value = "CHANNEL") CHANNEL("CHANNEL"),
-        @SerialName(value = "THREAD") THREAD("THREAD");
+        when (value) {
+            is AiScope.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AiScope.AiScopeOneOfValue -> jsonEncoder.encodeSerializableValue(AiScopeOneOf.serializer(), value.value)
+            is AiScope.AiScopeOneOf1Value -> jsonEncoder.encodeSerializableValue(AiScopeOneOf1.serializer(), value.value)
+            is AiScope.AiScopeOneOf2Value -> jsonEncoder.encodeSerializableValue(AiScopeOneOf2.serializer(), value.value)
+            is AiScope.AiScopeOneOf3Value -> jsonEncoder.encodeSerializableValue(AiScopeOneOf3.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): AiScope {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AiScope can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiScopeOneOf>(jsonElement)
+                return AiScope.AiScopeOneOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiScopeOneOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiScopeOneOf1>(jsonElement)
+                return AiScope.AiScopeOneOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiScopeOneOf1: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiScopeOneOf2>(jsonElement)
+                return AiScope.AiScopeOneOf2Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiScopeOneOf2: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AiScopeOneOf3>(jsonElement)
+                return AiScope.AiScopeOneOf3Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AiScopeOneOf3: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AiScope.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AiScope. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 
