@@ -76,6 +76,8 @@ enum class FeedNotice { EDIT_CONFLICT, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE }
 /** A history window on screen; once joined it still covers Room's rows until they contain it. */
 private data class PresentedWindow(
     val window: HistoryWindow,
+    /** [MessageRepository.removals] before its first page was read. */
+    val removals: Int,
     val joined: Boolean = false,
 )
 
@@ -137,6 +139,7 @@ class FeedViewModel @Inject constructor(
                 combine(messages.observe(id), names, messages.observeCurrentUserId(), windowState, changedRows) { rows, authors, me, presented, changed ->
                     val covered = presented?.joined == true && covers(rows, presented.window)
                     if (covered && windowState.value === presented) windowState.value = null
+                    if (!covered && presented?.joined == true) dropOutrunJoin(id)
                     val shown = if (covered || presented == null) {
                         // Room holds only what the server confirmed; a newer copy of its own wins.
                         rows.map { row -> changed[row.authorId to row.clientMsgId]?.takeIf { it.version >= row.version } ?: row }
@@ -185,8 +188,11 @@ class FeedViewModel @Inject constructor(
     /** The last read failed: what shows is what was stored. */
     val syncFailed: StateFlow<Boolean> = syncFailedState.asStateFlow()
 
-    /** The error on screen is only the failed newer page's, so that page clears it. */
-    private var syncErrorOfNewerPage = false
+    /** Reads that clear the sync error themselves once they succeed, but only their own. */
+    private enum class SyncErrorOf { NEWER_PAGE, JUMP }
+
+    /** Whose the error on screen is; null when only a refresh clears it. */
+    private var syncErrorOf: SyncErrorOf? = null
 
     private val editingState = MutableStateFlow<FeedItem?>(null)
 
@@ -268,8 +274,6 @@ class FeedViewModel @Inject constructor(
     private val changesDuringReads = mutableMapOf<String, MessageEntity>()
     private var windowReads = 0
 
-    /** [MessageRepository.removals] when the newest navigation began. */
-    private var removalsAtStart = 0
     private var retryJumpSeq: Long? = null
     private var conversationSeen = false
     private var activeVisitId: String? = null
@@ -390,8 +394,8 @@ class FeedViewModel @Inject constructor(
                 }
             }
             if (target == null) {
-                if (loadLatestForNavigation(id, generation) && isCurrent(id, generation)) {
-                    messages.seqRange(id)?.last?.let { end ->
+                if (loadLatestForNavigation(id, generation)) {
+                    messages.seqRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
                         countableAfterSeq = maxOf(countableAfterSeq, end)
                         noteKnownEnd(end)
                         moveReaderTo(end)
@@ -419,6 +423,7 @@ class FeedViewModel @Inject constructor(
                     if (fresh?.contains(target) == true) commitLocalJump(id, generation, target) else jumpToInternal(id, target, generation)
                 } else if (isCurrent(id, generation)) {
                     retryJumpSeq = target
+                    noteSync(failed = true, of = SyncErrorOf.JUMP)
                 }
             } else {
                 jumpToInternal(id, target, generation)
@@ -475,12 +480,13 @@ class FeedViewModel @Inject constructor(
             if (range?.contains(seq) == true) {
                 if (isCurrent(id, generation)) {
                     commitLocalJump(id, generation, seq)
-                    // The error was this jump's own; any other one stays.
-                    if (retried) noteSync(failed = false)
+                    // Only this jump's own error goes; any other one stays.
+                    if (retried && syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = false)
                 }
                 return isCurrent(id, generation)
             }
 
+            val removals = messages.removals(id)
             windowReads += 1
             reading = true
             val page = try {
@@ -491,7 +497,7 @@ class FeedViewModel @Inject constructor(
                 if (isCurrent(id, generation)) {
                     // The fallback is the end, with the ordinary sync error left visible.
                     retryJumpSeq = seq
-                    noteSync(failed = true)
+                    noteSync(failed = true, of = SyncErrorOf.JUMP)
                     windowState.value = null
                     jumpSeqState.value = null
                     jumpTokenState.value += 1
@@ -523,7 +529,7 @@ class FeedViewModel @Inject constructor(
                     withArrivals
                 }
                 if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
-                windowState.value = PresentedWindow(adjusted)
+                windowState.value = PresentedWindow(adjusted, removals)
                 retryJumpSeq = null
                 noteSync(failed = false)
                 jumpSeqState.value = seq
@@ -551,12 +557,14 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Called under [joinMutex]. Room takes what the server confirmed, never a choice it may still refuse. */
-    private suspend fun join(id: String, window: HistoryWindow): Boolean {
+    private suspend fun join(id: String, presented: PresentedWindow): Boolean {
+        val window = presented.window
         if (!canJoin(window, messages.seqRange(id))) return false
-        val confirmed = window.messages.map { row ->
-            windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version == row.version } ?: row
-        }
-        return messages.joinWindow(id, confirmed, window.hasMoreBefore, removalsAtStart)
+        return messages.joinWindow(id, confirmedRows(window), window.hasMoreBefore, presented.removals)
+    }
+
+    private fun confirmedRows(window: HistoryWindow): List<MessageEntity> = window.messages.map { row ->
+        windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version == row.version } ?: row
     }
 
     /**
@@ -566,12 +574,16 @@ class FeedViewModel @Inject constructor(
      */
     private suspend fun joinShown(id: String) {
         var shown = windowState.value ?: return
-        while (join(id, shown.window)) {
+        while (join(id, shown)) {
             val latest = windowState.value ?: return
             if (latest == shown) {
                 windowState.value = latest.copy(joined = true)
                 return
             }
+            // Room ignores live changes to a channel it has not loaded, and the changed window may not
+            // be allowed to join any more: what was stored takes the changes now.
+            val stored = confirmedRows(shown.window).toSet()
+            confirmedRows(latest.window).filter { it !in stored }.forEach { messages.storeWindowAnswer(it) }
             shown = latest
         }
     }
@@ -600,7 +612,7 @@ class FeedViewModel @Inject constructor(
                 windowState.value = null
                 jumpSeqState.value = null
                 jumpTokenState.value += 1
-                messages.seqRange(id)?.last?.let { end ->
+                messages.seqRange(id)?.last?.takeIf { isCurrent(id, generation) }?.let { end ->
                     noteKnownEnd(end)
                     moveReaderTo(end)
                 }
@@ -622,7 +634,11 @@ class FeedViewModel @Inject constructor(
         } finally {
             endRefreshing(refreshing)
         }
-        if (isCurrent(id, generation)) noteSync(failed = !ok)
+        if (isCurrent(id, generation)) {
+            noteSync(failed = !ok)
+            // The unread count leaves the reader's own messages out, so the end it gave may be short.
+            if (ok) messages.seqRange(id)?.last?.let { end -> if (isCurrent(id, generation)) noteKnownEnd(end) }
+        }
         return ok && isCurrent(id, generation)
     }
 
@@ -643,15 +659,16 @@ class FeedViewModel @Inject constructor(
 
     /** The newest page replaced the run a window had joined: that window can never be covered again. */
     private suspend fun dropOutrunJoin(id: String) {
-        val run = messages.seqRange(id)
         val presented = windowState.value?.takeIf { it.joined } ?: return
+        val run = messages.seqRange(id)
+        if (windowState.value !== presented) return
         val first = presented.window.firstSeq ?: return
         val end = presented.window.endSeq ?: return
         if (run == null || run.first > first || run.last < end) windowState.value = null
     }
 
-    private fun noteSync(failed: Boolean) {
-        syncErrorOfNewerPage = false
+    private fun noteSync(failed: Boolean, of: SyncErrorOf? = null) {
+        syncErrorOf = of
         syncFailedState.value = failed
     }
 
@@ -690,7 +707,6 @@ class FeedViewModel @Inject constructor(
         // The pages still out belong to the window being left: they no longer count, nor hold up the next one.
         loadingOlderState.value = false
         loadingNewerState.value = false
-        removalsAtStart = channel.value?.let(messages::removals) ?: 0
         retryJumpSeq = null
         missedArrivalSeq = null
         if (suppressReads) {
@@ -857,6 +873,7 @@ class FeedViewModel @Inject constructor(
 
     private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int, navigation: Int) {
         val first = started.firstSeq ?: return
+        val removals = messages.removals(id)
         windowReads += 1
         try {
             val page = messages.readWindowBefore(id, first, WINDOW_PAGE_LIMIT)
@@ -872,7 +889,7 @@ class FeedViewModel @Inject constructor(
                     joinShown(id)
                 } else if (windowState.value == null || windowState.value?.joined == true) {
                     // A newer page joined the window to Room first; the older page belongs there then.
-                    messages.joinWindow(id, rows, page.hasMoreBefore, removalsAtStart)
+                    messages.joinWindow(id, rows, page.hasMoreBefore, removals)
                 }
             }
         } finally {
@@ -906,17 +923,16 @@ class FeedViewModel @Inject constructor(
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore))
                     joinShown(id)
                 }
+                // The join took a while: an error since then belongs to a newer navigation or page.
+                if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                 newerFailedState.value = false
-                if (syncErrorOfNewerPage) noteSync(failed = false)
+                if (syncErrorOf == SyncErrorOf.NEWER_PAGE) noteSync(failed = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (isCurrent(id, navigation) && loadingNewerGeneration == generation) {
                     newerFailedState.value = true
-                    if (!syncFailedState.value) {
-                        noteSync(failed = true)
-                        syncErrorOfNewerPage = true
-                    }
+                    if (!syncFailedState.value) noteSync(failed = true, of = SyncErrorOf.NEWER_PAGE)
                 }
             } finally {
                 endWindowRead()
@@ -926,9 +942,9 @@ class FeedViewModel @Inject constructor(
         return true
     }
 
-    /** The reader reached the live end; the next arrival counts from there. */
-    fun clearNewBelow() {
-        moveReaderTo(knownEndSeq)
+    /** The list's end, [shownSeq], is on screen. A live message known but not shown yet still counts. */
+    fun clearNewBelow(shownSeq: Long) {
+        moveReaderTo(shownSeq)
     }
 
     private fun onLiveMessage(event: LiveMessage) {
@@ -955,6 +971,10 @@ class FeedViewModel @Inject constructor(
                 if (windowReads > 0 && id != null && changesDuringReads[id]?.let { MessageRepository.isStaleCopy(it, entity) } != true) {
                     changesDuringReads[id] = entity
                 }
+                // A refused change of the user's own goes back to this copy, not to the one before it.
+                windowChanges[entity.authorId to entity.clientMsgId]?.let { change ->
+                    if (!MessageRepository.isStaleCopy(change.confirmed, entity)) change.confirmed = entity
+                }
                 windowState.value?.takeUnless { it.joined }?.let { presented ->
                     windowState.value = presented.copy(window = presented.window.replaceChanged(entity))
                 }
@@ -967,7 +987,7 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return false
         if (!canSend(text)) return false
         viewModelScope.launch {
-            if (messages.send(id, text) == SendResult.Queued) returnToEnd()
+            if (messages.send(id, text) == SendResult.Queued && channel.value == id) returnToEnd()
         }
         return true
     }

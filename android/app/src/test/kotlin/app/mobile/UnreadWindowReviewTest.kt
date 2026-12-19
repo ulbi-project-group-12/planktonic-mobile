@@ -350,6 +350,170 @@ class UnreadWindowReviewTest {
     }
 
     @Test
+    fun aRetriedJumpLeavesALaterPagesError() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("500", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailureFor = { _, _, around -> if (around != null) IOException("offline") else null }
+        viewModel.jumpTo(300)
+        advanceUntilIdle()
+        val stored = (300L..500L).map { messages.entityFromWire(serverMessage(it)) }
+        assertTrue(messages.joinWindow(channel, stored, hasMoreBefore = true))
+        api.listFailureFor = { _, before, _ -> if (before != null) IOException("offline") else null }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(300L, viewModel.jumpSeq.value)
+        assertTrue("the older page still failed", viewModel.syncFailed.value)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun retryOfAFailedOpeningClearsItsErrorWhenTheMessagesAreStoredByNow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.listFailure = { IOException("offline") }
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+        val stored = (190L..200L).map { messages.entityFromWire(serverMessage(it)) }
+        assertTrue(messages.joinWindow(channel, stored, hasMoreBefore = true))
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(198L, viewModel.jumpSeq.value)
+        assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun openingInRoomsRunCountsPastTheReadersOwnMessages() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(103)
+        // Unread are 102 and 103 only: the server leaves the reader's own message out.
+        api.server[100] = serverMessage(101, author = ME)
+        val viewModel = opened("100", 2)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(101L, viewModel.jumpSeq.value)
+        assertEquals(2, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun theListsEndDoesNotClearAMessageThatIsNotShownYet() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        runCurrent()
+        viewModel.clearNewBelow(200)
+        assertEquals(1, viewModel.newBelowCount.value)
+        viewModel.clearNewBelow(201)
+        assertEquals(0, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun aJoinThatWaitedOutARemovalAndAJumpStoresNothing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        // The first read only asks whether the window may join.
+        val room = holdSeqsRead(1)
+        viewModel.loadNewer()
+        runCurrent()
+        messages.removeChannels(listOf(channel))
+        api.listFailure = { IOException("removed") }
+        viewModel.jumpToLatest()
+        room.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(emptyList<Long>(), dao.messages.value.map { it.seq })
+        assertNull(dao.history(channel))
+    }
+
+    @Test
+    fun aLiveEditDuringAJoinReachesRoomEvenWhenTheWindowMayNotJoinAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertNull("Room has not loaded the channel, so it ignores live changes", dao.history(channel))
+        // The join has chosen its rows before the first read; the second one is inside its write.
+        val check = holdSeqsRead(1)
+        viewModel.loadNewer()
+        runCurrent()
+        messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(195, body = "edited").copy(version = 2))
+        val write = holdSeqsRead(1)
+        check.complete(Unit)
+        runCurrent()
+        // The window does not reach the end any more.
+        val live = launch { messages.receiveLive(LiveMessageKind.NEW, serverMessage(201)) }
+        runCurrent()
+        write.complete(Unit)
+        live.join()
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        assertEquals("edited", dao.messages.value.first { it.seq == 195L }.body)
+    }
+
+    @Test
+    fun aJoinedWindowWhoseRunWasReplacedUnseenGivesWayToRoom() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        advanceUntilIdle()
+        repeat(2) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        assertFalse("joined, but nobody has seen Room's rows yet", viewModel.hasMoreAfter.value)
+        // Long offline: the catch-up starts the run over from the newest page.
+        api.server += (201L..500L).map { serverMessage(it) }
+        messages.catchUp(channel)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(dao.seqs(channel), viewModel.items.value?.map { it.seq })
+        assertEquals(500L, viewModel.items.value?.last()?.seq)
+        assertFalse(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun twoRefusedEditsGoBackToTheLiveOneBetweenThem() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = windowWithOwn95()
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            IOException("offline")
+        }
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("first")
+        runCurrent()
+        messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(95, author = ME, body = "live").copy(version = 2))
+        runCurrent()
+        assertEquals("live", row95(viewModel).body)
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("second")
+        runCurrent()
+        assertEquals("second", row95(viewModel).body)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("live", row95(viewModel).body)
+    }
+
+    @Test
     fun theCountIsTheUnreadAndLiveTailBelowTheReader() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(500)
@@ -522,9 +686,11 @@ class UnreadWindowReviewTest {
             editedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z"),
             version = 2,
         )
-        messages.receiveLive(LiveMessageKind.UPDATED, edited)
+        // Room takes it once the join is done.
+        val live = launch { messages.receiveLive(LiveMessageKind.UPDATED, edited) }
         runCurrent()
         room.complete(Unit)
+        live.join()
         advanceUntilIdle()
 
         assertFalse("the window joined", viewModel.windowActive.value)
@@ -912,6 +1078,83 @@ class UnreadWindowReviewTest {
         assertFalse(viewModel.windowActive.value)
         assertEquals((1L..200L).toList(), dao.seqs(channel))
         assertEquals((1L..200L).toList(), viewModel.items.value?.map { it.seq })
+    }
+
+    @Test
+    fun anOpeningOvertakenByAJumpDoesNotClearItsCount() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(205)
+        // Reads: the newest page's, the known end's, then the one that puts the reader there.
+        val end = holdSeqsRead(3)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(60)
+        advanceUntilIdle()
+        assertEquals(5, viewModel.newBelowCount.value)
+
+        end.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(5, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun aWayToTheEndOvertakenByAJumpDoesNotClearItsCount() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        // Reads: the newest page's, then the one that puts the reader at the end.
+        val end = holdSeqsRead(2)
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        viewModel.jumpTo(60)
+        advanceUntilIdle()
+        assertEquals(140, viewModel.newBelowCount.value)
+
+        end.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(140, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun aPageWhoseJoinEndsLateKeepsANewerFailure() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("40", 460)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val join = holdSeqsRead(1)
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        assertTrue(viewModel.newerFailed.value)
+
+        join.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.newerFailed.value)
+    }
+
+    @Test
+    fun aMessageSentBeforeLeavingItsChannelDoesNotMoveTheNextOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.send("hello"))
+        viewModel.open(idOf("channel:other").toString())
+        advanceUntilIdle()
+
+        assertTrue(dao.messages.value.any { it.body == "hello" && it.channelId == channel })
+        assertEquals(0, viewModel.ownSendToken.value)
     }
 
     @Test

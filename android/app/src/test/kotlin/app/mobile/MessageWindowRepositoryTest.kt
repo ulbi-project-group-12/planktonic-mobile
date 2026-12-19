@@ -176,6 +176,239 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aLaterLiveEditDuringAStoredAnswerWins() = runTest {
+        api.seed(5)
+        messages.refreshLatest(channel)
+        val row = messages.entityFromWire(serverMessage(5))
+        var lookups = 0
+        dao.afterFind = {
+            if (++lookups == 2) {
+                launch { messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(5, body = "later").copy(version = 3)) }
+                runCurrent()
+            }
+        }
+        messages.storeWindowAnswer(row.copy(body = "answer", version = 2))
+        runCurrent()
+        assertTrue(lookups >= 2)
+        assertEquals("later", dao.messages.value.first { it.seq == 5L }.body)
+    }
+
+    /** Refreshes a channel, and runs [meanwhile] while the newest page is out. */
+    private suspend fun TestScope.refreshWhile(meanwhile: suspend () -> Unit) {
+        val page = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, _ ->
+            api.beforeList = null
+            page.await()
+        }
+        val refresh = launch { messages.refreshLatest(channel) }
+        runCurrent()
+        meanwhile()
+        page.complete(Unit)
+        refresh.join()
+    }
+
+    @Test
+    fun aRefreshThatStartedEmptyKeepsTheRunThatJoinedMeanwhile() = runTest {
+        api.seed(200)
+        val rows = (130L..200L).map { messages.entityFromWire(serverMessage(it)) }
+        refreshWhile { assertTrue(messages.joinWindow(channel, rows, hasMoreBefore = true)) }
+        assertOneRun(130L..200L)
+    }
+
+    @Test
+    fun aLiveMessageBeyondAGapDoesNotKeepTheOldRun() = runTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.server += (11L..200L).map { serverMessage(it) }
+        refreshWhile { dao.upsert(listOf(messages.entityFromWire(serverMessage(200)))) }
+        assertOneRun(198L..200L)
+    }
+
+    /** Runs [read], and [meanwhile] once the server has answered its first page but before it arrives. */
+    private suspend fun TestScope.whileAnswerIsOut(read: suspend () -> Unit, meanwhile: suspend () -> Unit) {
+        val answer = CompletableDeferred<Unit>()
+        api.afterList = {
+            api.afterList = null
+            answer.await()
+        }
+        val reading = launch { read() }
+        runCurrent()
+        meanwhile()
+        answer.complete(Unit)
+        reading.join()
+    }
+
+    private suspend fun growTo(seq: Long) {
+        api.server += (api.server.size + 1L..seq).map { serverMessage(it) }
+        messages.refreshLatest(channel)
+    }
+
+    @Test
+    fun anOlderPageOfAReplacedRunLeavesNoHole() = runTest {
+        api.seed(200)
+        messages.refreshLatest(channel)
+        whileAnswerIsOut({ messages.loadOlder(channel) }) { growTo(400) }
+        assertOneRun(398L..400L)
+    }
+
+    @Test
+    fun aNewestPageOlderThanTheRunLeavesNoHole() = runTest {
+        api.seed(200)
+        whileAnswerIsOut({ messages.refreshLatest(channel) }) { growTo(400) }
+        assertOneRun(398L..400L)
+    }
+
+    @Test
+    fun aCatchUpPageOlderThanTheRunLeavesNoHole() = runTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.server += serverMessage(11)
+        whileAnswerIsOut({ messages.catchUp(channel) }) { growTo(400) }
+        assertOneRun(398L..400L)
+    }
+
+    @Test
+    fun aCatchUpKeepsTheHistoryThatJoinedMeanwhile() = runTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.server += (11L..200L).map { serverMessage(it) }
+        val rows = (5L..200L).map { messages.entityFromWire(serverMessage(it)) }
+        whileAnswerIsOut({ messages.catchUp(channel) }) { assertTrue(messages.joinWindow(channel, rows, hasMoreBefore = true)) }
+        assertOneRun(5L..200L)
+    }
+
+    @Test
+    fun aPageStartingAtALiveMessageBeyondAGapLeavesNoHole() = runTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.server += (11L..200L).map { serverMessage(it) }
+        dao.upsert(listOf(messages.entityFromWire(serverMessage(198))))
+        messages.refreshLatest(channel)
+        assertOneRun(198L..200L)
+    }
+
+    @Test
+    fun aPageThatReplacesTheRunKeepsWhatCameAfterIt() = runTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.server += (11L..200L).map { serverMessage(it) }
+        whileAnswerIsOut({ messages.refreshLatest(channel) }) {
+            val edited = serverMessage(199, body = "edited").copy(version = 2)
+            dao.upsert(listOf(edited, serverMessage(201)).map { messages.entityFromWire(it) })
+        }
+        assertOneRun(198L..201L)
+        assertEquals("edited", dao.messages.value.first { it.seq == 199L }.body)
+    }
+
+    @Test
+    fun anOlderMessageStoredAloneStillGetsItsHistory() = runTest {
+        api.seed(3)
+        dao.upsert(listOf(messages.entityFromWire(serverMessage(1))))
+        messages.refreshLatest(channel)
+        assertOneRun(1L..3L)
+        assertEquals(false, dao.history(channel)?.hasMoreBefore)
+    }
+
+    @Test
+    fun anAnswerThatArrivesAfterARemovalOrASignOutStoresNothing() = runTest {
+        val removals = listOf<suspend () -> Unit>({ messages.removeChannels(listOf(channel)) }, { messages.onSignOut() })
+        val reads = listOf<suspend () -> Unit>(
+            { messages.refreshLatest(channel) },
+            { messages.loadOlder(channel) },
+            { messages.catchUp(channel) },
+        )
+        for (removal in removals) {
+            for (read in reads) {
+                api.server.clear()
+                api.seed(10)
+                messages.refreshLatest(channel)
+                api.server += serverMessage(11)
+                whileAnswerIsOut(read, removal)
+                assertTrue(dao.messages.value.isEmpty())
+                assertNull(dao.history(channel))
+            }
+        }
+    }
+
+    @Test
+    fun aLiveMessageDuringARemovalLeavesNothingBehind() = runTest {
+        api.seed(5)
+        messages.refreshLatest(channel)
+        dao.afterSeqs = {
+            dao.afterSeqs = {}
+            launch { messages.removeChannels(listOf(channel)) }
+            runCurrent()
+        }
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(6))
+        runCurrent()
+        assertTrue(dao.messages.value.isEmpty())
+    }
+
+    @Test
+    fun aChangeOrASendAnsweredAfterARemovalStoresNothing() = runTest {
+        val mine = serverMessage(5, author = ME)
+        val key = mine.clientMsgId.toString()
+        val changes = listOf<suspend () -> Unit>(
+            { messages.edit(ME.toString(), key, "edited") },
+            { messages.delete(ME.toString(), key) },
+        )
+        for (refused in listOf(false, true)) {
+            for (change in changes) {
+                api.server.clear()
+                api.server += mine
+                messages.refreshLatest(channel)
+                api.changeFailure = {
+                    messages.removeChannels(listOf(channel))
+                    if (refused) java.io.IOException("offline") else null
+                }
+                change()
+                assertTrue(dao.messages.value.isEmpty())
+            }
+        }
+        messages.send(channel, "hello")
+        api.createFailure = {
+            dao.messages.value = emptyList()
+            null
+        }
+        messages.drain(channel)
+        assertTrue(dao.messages.value.isEmpty())
+    }
+
+    @Test
+    fun aLiveEditWhileTheUsersOwnStartsIsNotOverwritten() = runTest {
+        val mine = serverMessage(5, author = ME)
+        api.server += mine
+        messages.refreshLatest(channel)
+        api.changeFailure = { java.io.IOException("offline") }
+        dao.afterFind = {
+            dao.afterFind = {}
+            launch { messages.receiveLive(LiveMessageKind.UPDATED, mine.copy(body = "later", version = 3)) }
+            runCurrent()
+        }
+        messages.edit(ME.toString(), mine.clientMsgId.toString(), "edited")
+        runCurrent()
+        assertEquals("later", dao.messages.value.single().body)
+    }
+
+    @Test
+    fun aLiveEditWhileARefusedOneGoesBackIsNotOverwritten() = runTest {
+        val mine = serverMessage(5, author = ME)
+        api.server += mine
+        messages.refreshLatest(channel)
+        api.changeFailure = {
+            dao.afterFind = {
+                dao.afterFind = {}
+                launch { messages.receiveLive(LiveMessageKind.UPDATED, mine.copy(body = "later", version = 3)) }
+                runCurrent()
+            }
+            java.io.IOException("offline")
+        }
+        messages.edit(ME.toString(), mine.clientMsgId.toString(), "edited")
+        runCurrent()
+        assertEquals("later", dao.messages.value.single().body)
+    }
+
+    @Test
     fun aWindowReadBeforeItsChannelWasRemovedNeverJoins() = runTest {
         val rows = (90L..92L).map { messages.entityFromWire(serverMessage(it)) }
         val beforeRemoval = messages.removals(channel)

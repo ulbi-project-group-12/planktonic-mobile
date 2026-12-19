@@ -49,6 +49,9 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     var listFailure: (() -> Throwable)? = null
     var listFailureFor: ((afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Throwable?)? = null
     var beforeList: (suspend (afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Unit)? = null
+
+    /** Holds an answer the server has already given, so it is older than what happens meanwhile. */
+    var afterList: (suspend () -> Unit)? = null
     var omitHasMoreAfter = false
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
@@ -80,14 +83,14 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
                 hasMore = older.size > olderCount,
                 messages = older.takeLast(olderCount) + newer.take(afterCount),
                 hasMoreAfter = if (omitHasMoreAfter) null else newer.size > afterCount,
-            )
+            ).also { afterList?.invoke() }
         }
         val (page, hasMore) = when {
             beforeSeq != null -> all.filter { it.seq.toLong() < beforeSeq.toLong() }.let { it.takeLast(size) to (it.size > size) }
             afterSeq != null -> all.filter { it.seq.toLong() > afterSeq.toLong() }.let { it.take(size) to (it.size > size) }
             else -> all.takeLast(size) to (all.size > size)
         }
-        return MessagesList200Response(hasMore = hasMore, messages = page)
+        return MessagesList200Response(hasMore = hasMore, messages = page).also { afterList?.invoke() }
     }
 
     override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner {
@@ -207,10 +210,6 @@ class FakeMessageDao : MessageDao() {
         }
     }
 
-    override suspend fun clearSent(channelId: String) {
-        messages.value = messages.value.filterNot { it.channelId == channelId && it.status == MessageStatus.SENT }
-    }
-
     override fun observeHistory(channelId: String): Flow<ChannelHistoryEntity?> = history.map { it[channelId] }
 
     override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId]
@@ -222,7 +221,7 @@ class FakeMessageDao : MessageDao() {
         return ordered(channelId).mapNotNull { it.seq }.also { afterSeqs(channelId) }
     }
 
-    override suspend fun findById(id: String): MessageEntity? = messages.value.firstOrNull { it.id == id }
+    override suspend fun findById(id: String): MessageEntity? = messages.value.firstOrNull { it.id == id }.also { afterFind() }
 
     override suspend fun clearSentUpTo(channelId: String, top: Long) {
         messages.value = messages.value.filterNot {

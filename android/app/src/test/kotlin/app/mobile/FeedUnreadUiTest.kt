@@ -3,9 +3,13 @@ package app.mobile
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -33,9 +37,13 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
+import app.mobile.ui.feed.scrollAfterFinger
 import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +51,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /** The first-unread divider, the new-messages pill and following the end (UL-780). */
 @RunWith(RobolectricTestRunner::class)
@@ -57,6 +67,7 @@ class FeedUnreadUiTest {
     private var seen = emptySet<Long>()
     private var jumpLatestCalls = 0
     private var clearCountCalls = 0
+    private var clearedThrough = 0L
     private var loadNewerCalls = 0
     private var loadOlderCalls = 0
     private var acceptNewer = true
@@ -100,6 +111,7 @@ class FeedUnreadUiTest {
                         onJumpToLatest = { jumpLatestCalls++ },
                         onClearNewBelow = {
                             clearCountCalls++
+                            clearedThrough = it
                             ui = ui.copy(newBelowCount = 0)
                         },
                         onSend = { true },
@@ -727,6 +739,13 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun theEndClearsTheCountThroughItsLastConfirmedMessage() {
+        val rows = (198L..200L).map(::message) + unsent("mine")
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        assertEquals(200L, clearedThrough)
+    }
+
+    @Test
     fun theDividerDoesNotCountAsPartOfItsMessage() {
         val rows = (1L..40L).map(::message)
         show(rows, FeedUi(items = rows, firstUnreadSeq = 20, jumpSeq = 20, jumpToken = 1))
@@ -792,6 +811,49 @@ class FeedUnreadUiTest {
         list.performScrollToIndex(0)
         compose.waitForIdle()
         assertTrue("paging goes on", loadNewerCalls > 0)
+    }
+
+    @Test
+    fun aFingerThatTouchesAgainAtOnceDoesNotFreezeTheJump() {
+        lateinit var listState: LazyListState
+        lateinit var scope: CoroutineScope
+        compose.setContent {
+            listState = rememberLazyListState()
+            scope = rememberCoroutineScope()
+            LazyColumn(Modifier.size(400.dp, 600.dp), listState) {
+                items(90) { Box(Modifier.size(400.dp, 50.dp)) }
+            }
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        compose.mainClock.autoAdvance = false
+        fun drag() = list.performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(0f, -viewConfiguration.touchSlop)) }
+        }
+        drag()
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue(listState.isScrollInProgress)
+        val jump = scope.launch { scrollAfterFinger(listState) { listState.scrollToItem(60) } }
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue("the finger holds the list", jump.isActive && listState.firstVisibleItemIndex < 60)
+        // A jump that spins never gives the main thread back: only another thread can end it.
+        val frozen = AtomicBoolean()
+        val watchdog = thread(isDaemon = true) {
+            try {
+                Thread.sleep(20_000)
+                frozen.set(true)
+                jump.cancel()
+            } catch (_: InterruptedException) {
+            }
+        }
+        list.performTouchInput { up() }
+        drag()
+        repeat(5) { compose.mainClock.advanceTimeByFrame() }
+        list.performTouchInput { up() }
+        repeat(60) { compose.mainClock.advanceTimeByFrame() }
+        watchdog.interrupt()
+        assertFalse("the jump froze the main thread", frozen.get())
+        assertTrue("placed once the finger let go", jump.isCompleted && listState.firstVisibleItemIndex >= 60)
     }
 
     @Test

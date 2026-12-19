@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -182,7 +183,7 @@ fun ChannelFeed(
     modifier: Modifier = Modifier,
     onLoadNewer: () -> Boolean = { false },
     onJumpToLatest: () -> Unit = {},
-    onClearNewBelow: () -> Unit = {},
+    onClearNewBelow: (Long) -> Unit = {},
     onVisibleSeqs: (Set<Long>) -> Unit = {},
     actions: MessageActions = MessageActions(),
 ) {
@@ -269,6 +270,8 @@ private data class VisibleFeedState(
     val seen: Set<Long>,
     val endVisible: Boolean,
     val newestSeq: Long?,
+    /** The same without unsent messages. */
+    val newestConfirmedSeq: Long?,
     val newestOwn: Boolean,
     val newerVisible: Boolean,
     val navigationLoading: Boolean,
@@ -285,12 +288,15 @@ private data class VisibleFeedState(
 private val PILL_MARGIN = 12.dp
 
 /** Runs [scroll], which a finger on the list cancels: then again once the finger lets go. */
-private suspend fun scrollAfterFinger(listState: LazyListState, scroll: suspend () -> Unit) {
+internal suspend fun scrollAfterFinger(listState: LazyListState, scroll: suspend () -> Unit) {
     while (true) {
         try {
             return scroll()
         } catch (stopped: CancellationException) {
             currentCoroutineContext().ensureActive()
+            // A touch that has just taken the list does not show as a scroll yet: without a frame in
+            // between, this would go round without ever suspending and freeze the app.
+            withFrameNanos { }
             snapshotFlow { listState.isScrollInProgress }.first { !it }
         }
     }
@@ -362,7 +368,7 @@ private fun MessageList(
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Boolean,
     onJumpToLatest: () -> Unit,
-    onClearNewBelow: () -> Unit,
+    onClearNewBelow: (Long) -> Unit,
     onRetry: (FeedItem) -> Unit,
     onVisibleSeqs: (Set<Long>) -> Unit,
     onEdit: (FeedItem) -> Unit,
@@ -441,6 +447,7 @@ private fun MessageList(
                 seen,
                 endVisible,
                 newest?.seq,
+                newestFirstState.value.firstNotNullOfOrNull { it.seq },
                 newest?.own == true,
                 newerVisible,
                 currentState.value.navigationLoading,
@@ -485,7 +492,7 @@ private fun MessageList(
             // Before the opening jump is placed the screen shows stored rows the reader never asked for.
             if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
-                if (visible.newBelowCount > 0) onClearNewBelow()
+                if (visible.newBelowCount > 0) visible.newestConfirmedSeq?.let(onClearNewBelow)
             }
             // Nor did they ask for rows that a finger holds on screen until the jump can be placed.
             onVisibleSeqs(if (visible.jumpSettled) visible.seen else emptySet())
