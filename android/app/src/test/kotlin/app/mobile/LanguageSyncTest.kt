@@ -1,5 +1,8 @@
 package app.mobile
 
+import kotlinx.coroutines.flow.flow
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.CurrentUserDao
 import app.mobile.api.models.UsersUpdateMeRequest
 import app.mobile.auth.AccountLock
 import app.mobile.auth.AuthRepository
@@ -303,5 +306,56 @@ class LanguageSyncTest {
 
         repository.syncSystemLanguage()
         assertEquals("en", users.user.value?.locale)
+    }
+
+    @Test
+    fun aLanguagePickedAgainWhileTheFirstPickIsSentIsNotLost() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            if (usersApi.sent.size == 1) gate.await()
+            me(verified = true, locale = it.locale?.value)
+        }
+        appLanguage.current = "en"
+        val first = async { repository.syncSystemLanguage() }
+        runCurrent()
+
+        appLanguage.current = "ru"
+        gate.complete(Unit)
+        first.await()
+        assertEquals("the newer pick stays", "ru", appLanguage.current())
+
+        repository.syncSystemLanguage()
+        assertEquals("ru", appLanguage.current())
+        assertEquals("ru", users.user.value?.locale)
+    }
+
+    @Test
+    fun aStoredProfileReadBeforeAnAccountChangeDoesNotSetTheLanguage() = runTest {
+        val read = CompletableDeferred<Unit>()
+        val slowUsers = object : CurrentUserDao by users {
+            override fun observe() = flow {
+                read.await()
+                emit(CurrentUserEntity("old", "old@example.com", "Old", true, "ru", "UTC"))
+            }
+
+            override suspend fun replace(user: CurrentUserEntity) = users.replace(user)
+        }
+        val slow = AuthRepository(
+            store, slowUsers, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
+            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            usersApi, appLanguage, emptySet(), AccountLock(),
+        )
+        slow.beginSession(app.mobile.auth.Tokens("a1", "r1"))
+        val sync = async { slow.syncSystemLanguage() }
+        runCurrent()
+
+        slow.beginSession(app.mobile.auth.Tokens("b1", "s1"))
+        read.complete(Unit)
+        sync.await()
+
+        assertEquals("en", appLanguage.current())
+        assertTrue(appLanguage.applied.isEmpty())
     }
 }

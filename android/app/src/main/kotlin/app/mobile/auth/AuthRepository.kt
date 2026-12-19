@@ -410,7 +410,8 @@ class AuthRepository @Inject constructor(
                 if (store.session.value?.signIn != signIn || profileWriteGeneration.get() != write) return@withLock
                 automaticWriteGeneration.incrementAndGet()
                 users.replace(answer.toEntity())
-                applyProfileLanguage(answer.locale)
+                // Picked again in the settings while this was out: the next sync sends the newer choice.
+                if (appLanguage.current() == language) applyProfileLanguage(answer.locale) else appLanguage.markSynced(language)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

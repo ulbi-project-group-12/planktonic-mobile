@@ -1,5 +1,19 @@
 package app.mobile
 
+import org.robolectric.RuntimeEnvironment
+import org.junit.Assert.assertFalse
+import kotlinx.coroutines.CompletableDeferred
+import app.mobile.ui.profile.ProfileMainScreen
+import app.mobile.ui.EnvironmentBadge
+import androidx.lifecycle.SavedStateHandle
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -73,7 +87,7 @@ class EditProfileScreenTest {
         compose.onNodeWithText("Save").assertIsNotEnabled()
 
         compose.onNodeWithText("Ada").performTextReplacement(" Grace ")
-        compose.onNodeWithText("Save").assertIsEnabled().performClick()
+        compose.onNodeWithText("Save").assertIsEnabled().performScrollTo().performClick()
         compose.waitForIdle()
 
         assertEquals(listOf(UsersUpdateMeRequest(name = "Grace")), usersApi.sent)
@@ -99,5 +113,76 @@ class EditProfileScreenTest {
         compose.waitForIdle()
 
         assertTrue(closed)
+    }
+
+    @Test
+    fun theSystemBackWaitsForASaveThatIsOut() {
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true)
+        }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertFalse(closed)
+
+        gate.complete(Unit)
+        compose.waitForIdle()
+        assertTrue(closed)
+    }
+
+    @Test
+    fun anEditDoesNotCutARateLimitShort() {
+        usersApi.answer = { throw httpError(429, """{"statusCode":429,"code":"rate_limited"}""") }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Grace").performTextReplacement("Hopper")
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    /** The badge of dev and staging builds lies over the top of every screen (AppRoot). */
+    @Test
+    @Config(qualifiers = "ru-w360dp-h740dp")
+    fun theProfileActionsWorkUnderTheEnvironmentBadge() {
+        val opened = mutableListOf<String>()
+        showProfile(onEdit = { opened += "edit" }, onSettings = { opened += "settings" })
+
+        compose.onNodeWithText("Изменить").performClick()
+        compose.onNodeWithText("Настройки").performClick()
+
+        assertEquals(listOf("edit", "settings"), opened)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-h740dp")
+    fun theTitlesStayOnOneLineAtTheLargestFont() {
+        RuntimeEnvironment.setFontScale(2f)
+        showProfile()
+
+        assertTrue("a title line at 200% is under 80dp", compose.onNodeWithText("Профиль").getBoundsInRoot().height < 80.dp)
+    }
+
+    private fun showProfile(onEdit: () -> Unit = {}, onSettings: () -> Unit = {}) {
+        val store = MemoryTokenStore()
+        val auth = authViewModel(repository, store, appLinksFor(), SavedStateHandle())
+        val staging = AppConfiguration.Ready(AppEnvironment.STAGING, "https://staging.example.com")
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ProfileMainScreen(user, "en", auth, onSignOut = {}, onEdit = onEdit, onSettings = onSettings)
+                    EnvironmentBadge(staging, AppVersion(1, 0, 0), Modifier.align(Alignment.TopEnd))
+                }
+            }
+        }
     }
 }

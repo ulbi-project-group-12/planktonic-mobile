@@ -47,9 +47,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -82,7 +84,8 @@ private enum class ProfileScreen { MAIN, EDIT, SETTINGS }
  */
 @Composable
 fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit) {
-    val profileViewModel: ProfileViewModel = viewModel()
+    // One per account: a save still out for the last one must not show in the next one's editor.
+    val profileViewModel: ProfileViewModel = viewModel(key = "profile-${user?.id}")
     var screen by rememberSaveable { mutableStateOf(ProfileScreen.MAIN) }
     // The editor needs a loaded profile; without one (offline right after sign-in) it cannot open.
     val current = if (screen == ProfileScreen.EDIT && user == null) ProfileScreen.MAIN else screen
@@ -106,7 +109,7 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProfileMainScreen(
+internal fun ProfileMainScreen(
     user: User?,
     language: String,
     authViewModel: AuthViewModel,
@@ -116,14 +119,11 @@ private fun ProfileMainScreen(
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
-            title = { Text(stringResource(R.string.nav_profile)) },
-            actions = {
-                if (user != null) TextButton(onClick = onEdit) { Text(stringResource(R.string.profile_edit)) }
-                TextButton(onClick = onSettings) { Text(stringResource(R.string.settings_title)) }
-            },
+            // No actions: they would squeeze the title at large fonts and lie under the environment badge.
+            title = { BarTitle(R.string.nav_profile) },
         )
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).padding(bottom = BelowContent),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -139,6 +139,8 @@ private fun ProfileMainScreen(
                         )
                     }
                 }
+                if (user != null) OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.profile_edit)) }
+                OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_title)) }
                 val notice by authViewModel.notice.collectAsStateWithLifecycle()
                 when (notice) {
                     Notice.EMAIL_CONFIRMED -> NoticeText(stringResource(R.string.verify_confirmed))
@@ -159,6 +161,15 @@ private fun ProfileMainScreen(
         }
     }
 }
+
+/** One line at any font size: a narrow bar would break a word letter by letter. */
+@Composable
+private fun BarTitle(text: Int) {
+    Text(stringResource(text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** Under the last control, so the "New message" button of the main screen never covers it. */
+private val BelowContent = 96.dp
 
 @Composable
 private fun NoticeText(text: String) {
@@ -210,21 +221,15 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
     BackHandler { if (!save.busy) onClose() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         TopAppBar(
-            title = { Text(stringResource(R.string.profile_edit_title)) },
+            title = { BarTitle(R.string.profile_edit_title) },
             navigationIcon = {
                 IconButton(onClick = onClose, enabled = !save.busy) {
                     Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
                 }
             },
-            actions = {
-                TextButton(
-                    onClick = { viewModel.saveProfile(newName, newTimeZone, newLanguage) },
-                    enabled = !save.busy && retryIn == 0 && changed && nameProblem == null,
-                ) { Text(stringResource(R.string.action_save)) }
-            },
         )
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).padding(bottom = BelowContent),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -234,7 +239,7 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                         value = name,
                         onValueChange = {
                             name = it
-                            viewModel.clearSave()
+                            viewModel.onEdited()
                         },
                         label = { Text(stringResource(R.string.field_name)) },
                         singleLine = true,
@@ -250,9 +255,11 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                     )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.field_time_zone), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedCard(onClick = { pickingZone = true }, enabled = !save.busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(timeZone, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(16.dp))
+                    OutlinedCard(onClick = { pickingZone = true }, enabled = !save.busy, modifier = Modifier.fillMaxWidth().semantics { role = Role.Button }) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text(stringResource(R.string.field_time_zone), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(timeZone, style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
                     Text(
                         zoneServerError ?: stringResource(R.string.profile_time_zone_hint),
@@ -265,17 +272,17 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                     Column(Modifier.selectableGroup()) {
                         LanguageRow("en", stringResource(R.string.language_en), language, !save.busy) {
                             language = it
-                            viewModel.clearSave()
+                            viewModel.onEdited()
                         }
                         LanguageRow("ru", stringResource(R.string.language_ru), language, !save.busy) {
                             language = it
-                            viewModel.clearSave()
+                            viewModel.onEdited()
                         }
                         // Saved by a newer app or the web: shown and kept until the user picks another.
                         if (initialLanguage != "en" && initialLanguage != "ru") {
                             LanguageRow(initialLanguage, languageDisplayName(initialLanguage), language, !save.busy) {
                                 language = it
-                                viewModel.clearSave()
+                                viewModel.onEdited()
                             }
                         }
                     }
@@ -287,6 +294,11 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
                         color = if (languageServerError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Button(
+                    onClick = { viewModel.saveProfile(newName, newTimeZone, newLanguage) },
+                    enabled = !save.busy && retryIn == 0 && changed && nameProblem == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.action_save)) }
             }
         }
     }
@@ -295,7 +307,7 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
             current = timeZone,
             onPick = {
                 timeZone = it
-                viewModel.clearSave()
+                viewModel.onEdited()
                 pickingZone = false
             },
             onDismiss = { pickingZone = false },
@@ -403,7 +415,7 @@ private fun SettingsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
     val theme by viewModel.theme.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
-            title = { Text(stringResource(R.string.settings_title)) },
+            title = { BarTitle(R.string.settings_title) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
@@ -411,7 +423,7 @@ private fun SettingsScreen(viewModel: ProfileViewModel, onBack: () -> Unit) {
             },
         )
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).padding(bottom = BelowContent),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
