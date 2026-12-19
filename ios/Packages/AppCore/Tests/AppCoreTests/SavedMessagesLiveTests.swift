@@ -366,22 +366,22 @@ struct SavedMessagesLiveListTests {
 
     @Test func aNewerLoadWinsOverAnOlderFirstLoad() async {
         let backend = SavedBackend()
-        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":null}"#])
         let gate = AnswerGate()
         let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
 
         await gate.holdNextAnswer()
         let older = Task { await list.load() }
         while !(await gate.isHolding) { await Task.yield() }
-        await pages.set(#"{"items":[\#(itemJSON(4, body: "newer read", edited: true, version: 2))],"nextCursor":null}"#)
+        await pages.set(#"{"items":[\#(itemJSON(4))],"nextCursor":null}"#)
         let newer = Task { await list.load() }
         await newer.value
-        #expect(list.items?.first?.message.body == "newer read")
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
 
         await gate.release()
         await older.value
-        #expect(list.items?.first?.message.body == "newer read")
-        #expect(list.items?.first?.message.version == 2)
+        // The older answer still carries a row the newer server answer no longer has.
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
     }
 
     @Test func pagingWaitsWhileACatchUpReplacesItsSpan() async throws {
