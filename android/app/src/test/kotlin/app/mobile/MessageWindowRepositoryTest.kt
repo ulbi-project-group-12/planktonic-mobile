@@ -1,5 +1,13 @@
 package app.mobile
 
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.LiveMessage
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.WindowChangeResult
 import app.mobile.data.Clock
@@ -11,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MessageWindowRepositoryTest {
     private val workspaceApi = FakeWorkspaceApi()
     private val api = FakeMessagesApi(pageSize = 3)
@@ -91,5 +100,86 @@ class MessageWindowRepositoryTest {
         val deleted = messages.deleteWindow(edited.message ?: before)
         assertTrue(deleted is WindowChangeResult.Done)
         assertTrue((deleted as WindowChangeResult.Done).message?.deleted == true)
+    }
+
+    /** Runs [meanwhile] while a join of 90..200 has read Room's run, 198..200, and not written yet. */
+    private suspend fun TestScope.joinMeanwhile(meanwhile: suspend () -> Unit): Boolean {
+        api.seed(200)
+        messages.refreshLatest(channel)
+        val rows = (90L..200L).map { messages.entityFromWire(serverMessage(it)) }
+        val gate = CompletableDeferred<Unit>()
+        var held = false
+        dao.afterSeqs = {
+            if (!held) {
+                held = true
+                gate.await()
+            }
+        }
+        val join = async { messages.joinWindow(channel, rows, hasMoreBefore = true) }
+        runCurrent()
+        val other = launch { meanwhile() }
+        runCurrent()
+        gate.complete(Unit)
+        other.join()
+        return join.await()
+    }
+
+    private suspend fun assertOneRun(expected: LongRange) = assertEquals(expected.toList(), dao.seqs(channel))
+
+    @Test
+    fun aRefreshThatReplacesTheRunDuringAJoinLeavesNoHole() = runTest {
+        joinMeanwhile {
+            api.server += (201L..400L).map { serverMessage(it) }
+            messages.refreshLatest(channel)
+        }
+        assertOneRun(398L..400L)
+    }
+
+    @Test
+    fun aCatchUpThatResetsTheRunDuringAJoinLeavesNoHole() = runTest {
+        joinMeanwhile {
+            api.server += (201L..400L).map { serverMessage(it) }
+            messages.catchUp(channel)
+        }
+        assertOneRun(398L..400L)
+    }
+
+    @Test
+    fun aChannelRemovedDuringAJoinLeavesNothingBehind() = runTest {
+        joinMeanwhile { messages.removeChannels(listOf(channel)) }
+        assertTrue(dao.messages.value.isEmpty())
+        assertNull(dao.history(channel))
+    }
+
+    @Test
+    fun aSignOutDuringAJoinLeavesNothingBehind() = runTest {
+        joinMeanwhile { messages.onSignOut() }
+        assertTrue(dao.messages.value.isEmpty())
+        assertNull(dao.history(channel))
+    }
+
+    @Test
+    fun aWindowReadBeforeItsChannelWasRemovedNeverJoins() = runTest {
+        val rows = (90L..92L).map { messages.entityFromWire(serverMessage(it)) }
+        val beforeRemoval = messages.removals(channel)
+        messages.removeChannels(listOf(channel.uppercase()))
+        assertFalse(messages.joinWindow(channel, rows, hasMoreBefore = true, removals = beforeRemoval))
+        val beforeSignOut = messages.removals(channel)
+        messages.onSignOut()
+        assertFalse(messages.joinWindow(channel, rows, hasMoreBefore = true, removals = beforeSignOut))
+        assertTrue(dao.messages.value.isEmpty())
+        // Back in the channel, a window read since then joins again.
+        assertTrue(messages.joinWindow(channel, rows, hasMoreBefore = true, removals = messages.removals(channel)))
+    }
+
+    @Test
+    fun aLiveCopyWithAMalformedSeqReachesNobody() = runTest {
+        val received = mutableListOf<LiveMessage>()
+        backgroundScope.launch { messages.liveMessages.collect { received += it } }
+        runCurrent()
+        for (kind in LiveMessageKind.entries) messages.receiveLive(kind, serverMessage(5).copy(seq = "five"))
+        messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(6))
+        runCurrent()
+        assertEquals(listOf("6"), received.map { it.message.seq })
     }
 }

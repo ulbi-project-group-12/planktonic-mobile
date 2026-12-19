@@ -70,6 +70,9 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -250,12 +253,14 @@ fun ChannelFeed(
  * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
  * content padding, such as a message that arrived below the edge.
  */
-private fun LazyListLayoutInfo.seenItems(): List<LazyListItemInfo> {
+private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int): List<LazyListItemInfo> {
     // Offsets start after the padding before the content; the padding after it does not count either.
     val end = viewportEndOffset - afterContentPadding
     return visibleItemsInfo.filter { item ->
-        val shown = minOf(item.offset + item.size, end) - maxOf(item.offset, 0)
-        shown > 0 && shown * 2 >= minOf(item.size, end)
+        // The divider stands above its message in the same row, at the far end of the reversed list.
+        val size = if (item.key == dividerKey) item.size - dividerHeight else item.size
+        val shown = minOf(item.offset + size, end) - maxOf(item.offset, 0)
+        shown > 0 && shown * 2 >= minOf(size, end)
     }
 }
 
@@ -372,6 +377,9 @@ private fun MessageList(
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
     }
 
+    val currentDividerKey = rememberUpdatedState(dividerKey)
+    var dividerHeight by remember { mutableIntStateOf(0) }
+
     val composed = remember { ComposedRows() }
     SideEffect {
         // A jump in the same composition is placed after this and decides the position itself.
@@ -410,7 +418,7 @@ private fun MessageList(
             val newest = newestFirstState.value.firstOrNull()
             val endVisible = newest?.key == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newest?.key }
             val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
-            val seen = listState.layoutInfo.seenItems().mapNotNull { info ->
+            val seen = listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight).mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
             VisibleFeedState(
@@ -436,7 +444,16 @@ private fun MessageList(
                 val liveGrowth = seq != null && previousNewestSeq != null && seq > previousNewestSeq!! &&
                     !detached && !wasDetached && !visible.navigationLoading
                 val follows = liveGrowth && (atBottom || visible.newestOwn)
-                if (follows) listState.scrollToItem(0) else atBottom = visible.endVisible
+                if (follows) {
+                    try {
+                        listState.scrollToItem(0)
+                    } catch (stopped: CancellationException) {
+                        // The reader's finger holds the list: it wins, and the rows are still watched.
+                        currentCoroutineContext().ensureActive()
+                    }
+                } else {
+                    atBottom = visible.endVisible
+                }
                 previousNewestSeq = seq
             } else {
                 atBottom = visible.endVisible
@@ -449,7 +466,8 @@ private fun MessageList(
             ) {
                 if (onLoadNewer()) newerReached = true
             }
-            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive) {
+            // Before the opening jump is placed the screen shows stored rows the reader never asked for.
+            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
                 if (visible.newBelowCount > 0) onClearNewBelow()
             }
@@ -482,7 +500,7 @@ private fun MessageList(
             }
             items(newestFirst, key = { it.key }) { item ->
                 Column {
-                    if (item.key == dividerKey) NewMessagesDivider()
+                    if (item.key == dividerKey) NewMessagesDivider(Modifier.onSizeChanged { dividerHeight = it.height })
                     MessageView(item, onRetry, onEdit, onDelete)
                 }
             }
@@ -534,11 +552,11 @@ internal fun unreadDividerKey(items: List<FeedItem>, boundary: Long?, hasMoreBef
 
 /** The frozen boundary above the messages that were unread when the channel opened. */
 @Composable
-private fun NewMessagesDivider() {
+private fun NewMessagesDivider(modifier: Modifier = Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .semantics(mergeDescendants = true) { heading() },

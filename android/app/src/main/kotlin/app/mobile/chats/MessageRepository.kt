@@ -21,10 +21,13 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -78,7 +81,8 @@ sealed interface WindowChangeResult {
 
     data object Invalid : WindowChangeResult
 
-    data object Conflict : WindowChangeResult
+    /** Changed elsewhere first: the server's copy now, or null when it could not be read. */
+    data class Conflict(val current: MessageEntity?) : WindowChangeResult
 
     data object Forbidden : WindowChangeResult
 
@@ -124,11 +128,23 @@ class MessageRepository @Inject constructor(
 ) : SignOutHook {
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
+    /** Whoever replaces Room's run, joins a window to it or removes it does so alone. */
+    private val runMutex = Mutex()
+    private val channelRemovals = ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var signOuts = 0
+
+    /** Grows when the channel's messages must leave the device; a window read before that never joins. */
+    fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
+
     /** Live wire copies, before Room decides whether they belong to its newest run. */
     val liveMessages: SharedFlow<LiveMessage> = liveMessagesFlow
 
     /** Publishes a realtime copy for open windows, then applies it to Room's run when it belongs there. */
     suspend fun receiveLive(kind: LiveMessageKind, message: MessagesList200ResponseMessagesInner) {
+        // Open feeds convert the copy in their own coroutines, where a malformed one would be a crash.
+        if (message.seq.toLongOrNull() == null) return
         liveMessagesFlow.emit(LiveMessage(kind, message))
         applyLive(message)
     }
@@ -154,12 +170,14 @@ class MessageRepository @Inject constructor(
         val rows = page.messages.map { it.toEntity() }
         val oldestOnPage = rows.firstOrNull()?.seq
         val reaches = newestStored == null || oldestOnPage == null || oldestOnPage <= newestStored + 1
-        if (reaches && newestStored != null) {
-            store(rows)
-        } else {
-            // First load, or a page that does not reach the stored messages: start from it.
-            dao.replaceSent(channelId, rows)
-            dao.upsertHistory(ChannelHistoryEntity(channelId, page.hasMore))
+        runMutex.withLock {
+            if (reaches && newestStored != null) {
+                store(rows)
+            } else {
+                // First load, or a page that does not reach the stored messages: start from it.
+                dao.replaceSent(channelId, rows)
+                dao.upsertHistory(ChannelHistoryEntity(channelId, page.hasMore))
+            }
         }
     }
 
@@ -212,9 +230,16 @@ class MessageRepository @Inject constructor(
 
     /**
      * Joins a contiguous window to Room's run. False means there is still a hole: nothing is stored,
-     * because Room must never hold two pieces of a channel with unknown messages between them.
+     * because Room must never hold two pieces of a channel with unknown messages between them. Nor is
+     * anything stored when the channel was removed since [removals] was read.
      */
-    suspend fun joinWindow(channelId: String, rows: List<MessageEntity>, hasMoreBefore: Boolean): Boolean {
+    suspend fun joinWindow(
+        channelId: String,
+        rows: List<MessageEntity>,
+        hasMoreBefore: Boolean,
+        removals: Int = removals(channelId),
+    ): Boolean = runMutex.withLock {
+        if (removals != removals(channelId)) return false
         val seqs = rows.mapNotNull { it.seq }.distinct().sorted()
         if (seqs.size != rows.size || seqs.isEmpty()) return false
         seqs.zipWithNext().forEach { (seq, next) -> if (next != seq + 1) return false }
@@ -228,7 +253,7 @@ class MessageRepository @Inject constructor(
         }
         store(rows)
         dao.upsertHistory(ChannelHistoryEntity(channelId, joinedHasMoreBefore))
-        return true
+        true
     }
 
     /** Converts a wire copy for a window or a live event. */
@@ -372,12 +397,26 @@ class MessageRepository @Inject constructor(
         val id = before.id ?: return WindowChangeResult.Invalid
         if (before.deleted) return WindowChangeResult.Gone
         if (before.body == body) return WindowChangeResult.Done(null)
-        return windowChange {
+        val result = windowChange {
             messagesApi.messagesUpdate(
                 UUID.fromString(before.channelId),
                 UUID.fromString(id),
                 MessagesUpdateRequest(body = body, version = before.version),
             )
+        }
+        // The newer copy, so the next attempt starts from it.
+        return if (result is WindowChangeResult.Conflict) WindowChangeResult.Conflict(readMessage(before)) else result
+    }
+
+    /** The server's copy of one message now, or null when it cannot be read. */
+    private suspend fun readMessage(known: MessageEntity): MessageEntity? {
+        val seq = known.seq ?: return null
+        return try {
+            readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -404,7 +443,7 @@ class MessageRepository @Inject constructor(
             when (error.code()) {
                 403 -> WindowChangeResult.Forbidden
                 404 -> WindowChangeResult.Gone
-                409 -> WindowChangeResult.Conflict
+                409 -> WindowChangeResult.Conflict(null)
                 else -> WindowChangeResult.Unavailable
             }
         } catch (_: IOException) {
@@ -442,9 +481,11 @@ class MessageRepository @Inject constructor(
         val latest = messagesApi.messagesList(id)
         val rows = latest.messages.map { it.toEntity() }
         // Live messages newer than the page stay: they arrived while the request ran.
-        rows.mapNotNull { it.seq }.maxOrNull()?.let { top -> dao.clearSentUpTo(channelId, top) }
-        store(rows)
-        dao.upsertHistory(ChannelHistoryEntity(channelId, latest.hasMore))
+        runMutex.withLock {
+            rows.mapNotNull { it.seq }.maxOrNull()?.let { top -> dao.clearSentUpTo(channelId, top) }
+            store(rows)
+            dao.upsertHistory(ChannelHistoryEntity(channelId, latest.hasMore))
+        }
     }
 
     /** Every feed loaded here catches up; one that fails does not stop the others. */
@@ -464,7 +505,12 @@ class MessageRepository @Inject constructor(
 
     /** `channel:removed`: the user can no longer read these channels; their messages go. */
     suspend fun removeChannels(ids: List<String>) {
-        ids.forEach { dao.deleteChannel(it) }
+        runMutex.withLock {
+            ids.forEach { id ->
+                channelRemovals.merge(id.lowercase(), 1, Int::plus)
+                dao.deleteChannel(id)
+            }
+        }
     }
 
     /**
@@ -486,7 +532,10 @@ class MessageRepository @Inject constructor(
     /** Unsent messages go with the account: they were written as the user who signed out. */
     override suspend fun onSignOut() {
         scheduler.cancelAll()
-        dao.clear()
+        runMutex.withLock {
+            signOuts += 1
+            dao.clear()
+        }
     }
 
     companion object {

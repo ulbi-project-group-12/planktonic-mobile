@@ -128,7 +128,8 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   The list shows the exact unread number (iOS does not cap it) and a `@count` mention pill, both
   hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),
-  centred on the first unread message under a "New" divider frozen where the channel opened. When that
+  centred on the first unread message under a "New" divider frozen where the channel opened (none when
+  everything is read, or while the page starts at that message and what is before it is unknown). When that
   message is not in the stored run, a window around its `seq` is kept in memory only
   (`chats/HistoryWindow.kt`): Room holds nothing but the newest gapless run. The window joins Room only
   when their contiguous union is known to reach the live end, and its rows stay on screen until Room's

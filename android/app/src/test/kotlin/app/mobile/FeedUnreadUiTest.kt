@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
@@ -710,5 +712,83 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(firstIndex)
         compose.waitForIdle()
+    }
+
+    @Test
+    fun storedRowsShownBeforeTheOpeningJumpDoNotClearTheCount() {
+        val rows = (198L..200L).map(::message)
+        show(rows, FeedUi(items = rows, navigationLoading = true, newBelowCount = 160))
+        assertEquals(0, clearCountCalls)
+        ui = ui.copy(navigationLoading = false)
+        compose.waitForIdle()
+        assertEquals("the end reached by the reader clears it", 1, clearCountCalls)
+    }
+
+    @Test
+    fun theDividerDoesNotCountAsPartOfItsMessage() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(items = rows, firstUnreadSeq = 20, jumpSeq = 20, jumpToken = 1))
+        val height = top(22) - top(21)
+        val list = compose.onNode(hasScrollToIndexAction())
+        // The content padding below the last row is not a part of the list a row can be seen in.
+        val end = list.getBoundsInRoot().bottom - 8.dp
+        var halves = 0
+        repeat(200) {
+            if (20L !in seen) return@repeat
+            val message = end - compose.onNodeWithText("New").getBoundsInRoot().bottom - 6.dp
+            if (message < height) halves++
+            assertTrue("seen with $message of $height", message >= height / 2 - 2.dp)
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 2f) }
+            compose.waitForIdle()
+        }
+        assertTrue("message 20 left the screen step by step", 20L !in seen && halves > 2)
+    }
+
+    @Test
+    fun aMessageArrivingUnderAFingerDoesNotStopWatchingTheRows() {
+        show((1L..40L).map(::message))
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, viewConfiguration.touchSlop + 2f))
+        }
+        items = (1L..41L).map(::message)
+        compose.waitForIdle()
+        list.performTouchInput { up() }
+        compose.waitForIdle()
+        list.performScrollToIndex(30)
+        compose.waitForIdle()
+        assertTrue("seen $seen", seen.isNotEmpty() && seen.max() < 20)
+    }
+
+    @Test
+    fun aPageTheListPlacesByItselfDoesNotStopAFinger() {
+        showAboveWindowsEnd(10)
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, viewConfiguration.touchSlop + 2f))
+        }
+        items = (1L..190L).map(::message)
+        ui = ui.copy(loadingNewer = false)
+        compose.waitForIdle()
+        val before = top(78)
+        list.performTouchInput { moveBy(Offset(0f, 30f)) }
+        compose.waitForIdle()
+        assertTrue("the finger still moves the list", top(78) > before)
+        list.performTouchInput { up() }
+    }
+
+    @Test
+    fun storedRowsThatFollowAJoinKeepThePlaceAboveAnUnsentMessage() {
+        val mine = unsent("mine")
+        val rows = (1L..40L).map(::message) + mine
+        // Joined: nothing more to load, but the window still covers Room's rows.
+        show(rows, FeedUi(items = rows, windowActive = true))
+        val before = top(40)
+        items = (1L..140L).map(::message) + mine
+        ui = ui.copy(windowActive = false)
+        compose.waitForIdle()
+        assertEquals(before, top(40))
     }
 }

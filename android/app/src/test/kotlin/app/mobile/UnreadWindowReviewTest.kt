@@ -12,6 +12,7 @@ import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import app.mobile.ui.feed.FeedItem
+import app.mobile.ui.feed.FeedNotice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -139,6 +140,7 @@ class UnreadWindowReviewTest {
     /** Changes own message 95 in a window, lets the window join Room, and only then answers. */
     private suspend fun TestScope.changeDuringAJoin(
         failure: Throwable?,
+        shown: (FeedItem) -> Boolean,
         change: (FeedViewModel, FeedItem) -> Unit,
     ): FeedViewModel {
         api.seed(200)
@@ -155,11 +157,14 @@ class UnreadWindowReviewTest {
         }
         change(viewModel, row95(viewModel))
         runCurrent()
+        assertTrue("the change shows at once", shown(row95(viewModel)))
         repeat(2) {
             viewModel.loadNewer()
             advanceUntilIdle()
         }
         assertFalse("the window must join while the request is out", viewModel.windowActive.value)
+        assertTrue("the change still shows after the join", shown(row95(viewModel)))
+        assertEquals("but Room has only what the server confirmed", "m95", dao.find(ME.toString(), row95(viewModel).clientMsgId)?.body)
         answer.complete(Unit)
         advanceUntilIdle()
         return viewModel
@@ -171,7 +176,7 @@ class UnreadWindowReviewTest {
     @Test
     fun aRefusedDeleteIsUndoneWhenItsWindowJoinedMeanwhile() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val viewModel = changeDuringAJoin(IOException("offline")) { model, item -> model.delete(item) }
+        val viewModel = changeDuringAJoin(IOException("offline"), { it.deleted }) { model, item -> model.delete(item) }
         assertFalse(row95(viewModel).deleted)
         assertEquals("m95", row95(viewModel).body)
     }
@@ -179,7 +184,7 @@ class UnreadWindowReviewTest {
     @Test
     fun aRefusedEditIsUndoneWhenItsWindowJoinedMeanwhile() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val viewModel = changeDuringAJoin(IOException("offline")) { model, item ->
+        val viewModel = changeDuringAJoin(IOException("offline"), { it.body == "edited" }) { model, item ->
             model.startEdit(item)
             model.saveEdit("edited")
         }
@@ -189,7 +194,7 @@ class UnreadWindowReviewTest {
     @Test
     fun anAcceptedEditReachesRoomWhenItsWindowJoinedMeanwhile() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val viewModel = changeDuringAJoin(null) { model, item ->
+        val viewModel = changeDuringAJoin(null, { it.body == "edited" }) { model, item ->
             model.startEdit(item)
             model.saveEdit("edited")
         }
@@ -590,7 +595,8 @@ class UnreadWindowReviewTest {
         val room = holdSeqsRead(2)
         viewModel.loadNewer()
         runCurrent()
-        viewModel.jumpToLatest()
+        // A message Room already has: this jump needs neither the network nor the join to end.
+        viewModel.jumpTo(199)
         runCurrent()
         assertFalse("the reader left the window", viewModel.windowActive.value)
         answer.complete(Unit)
@@ -652,5 +658,225 @@ class UnreadWindowReviewTest {
         assertFalse("the older jump must not bring its window back", viewModel.windowActive.value)
         assertNull(viewModel.jumpSeq.value)
         assertEquals(500L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun aSecondEditAfterTheJoinShowsInsteadOfTheFirst() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = changeDuringAJoin(null, { it.body == "edited" }) { model, item ->
+            model.startEdit(item)
+            model.saveEdit("edited")
+        }
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            null
+        }
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("edited twice")
+        advanceUntilIdle()
+        assertEquals("edited twice", row95(viewModel).body)
+        viewModel.delete(row95(viewModel))
+        advanceUntilIdle()
+        assertTrue(row95(viewModel).deleted)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(row95(viewModel).deleted)
+    }
+
+    private suspend fun TestScope.windowWithOwn95(): FeedViewModel {
+        api.seed(500)
+        api.server[94] = serverMessage(95, author = ME)
+        val viewModel = opened("94", 406)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        return viewModel
+    }
+
+    @Test
+    fun savingTheSameTextInAWindowDoesNotMarkItEdited() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = windowWithOwn95()
+        viewModel.startEdit(row95(viewModel))
+        assertTrue(viewModel.saveEdit("m95"))
+        advanceUntilIdle()
+        assertFalse(row95(viewModel).edited)
+        assertNull(viewModel.editing.value)
+        assertTrue(api.updates.isEmpty())
+    }
+
+    @Test
+    fun anEditConflictInAWindowShowsTheLatestTextAndTheNextSaveWorks() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = windowWithOwn95()
+        // Changed on another device; the live event was missed.
+        api.server[94] = api.server[94].copy(body = "elsewhere", version = 2)
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("edited")
+        advanceUntilIdle()
+        assertEquals("elsewhere", row95(viewModel).body)
+        assertEquals(FeedNotice.EDIT_CONFLICT, viewModel.notice.value)
+
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("edited")
+        advanceUntilIdle()
+        assertEquals("edited", row95(viewModel).body)
+        assertEquals("edited", api.server[94].body)
+        assertNull(viewModel.notice.value)
+    }
+
+    @Test
+    fun anEditConflictWhoseLatestTextCannotBeReadDoesNotClaimToShowIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = windowWithOwn95()
+        api.server[94] = api.server[94].copy(body = "elsewhere", version = 2)
+        api.listFailure = { IOException("offline") }
+        viewModel.startEdit(row95(viewModel))
+        viewModel.saveEdit("edited")
+        advanceUntilIdle()
+        assertEquals("m95", row95(viewModel).body)
+        assertEquals(FeedNotice.UNAVAILABLE, viewModel.notice.value)
+    }
+
+    @Test
+    fun aRefreshOvertakenByAJumpDoesNotAnswerForIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("40", 460)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val latest = CompletableDeferred<Unit>()
+        api.beforeList = { after, before, around ->
+            if (after == null && before == null && around == null) {
+                latest.await()
+                throw IOException("offline")
+            }
+        }
+        viewModel.refresh()
+        runCurrent()
+        viewModel.jumpTo(300)
+        advanceUntilIdle()
+        latest.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(300L, viewModel.jumpSeq.value)
+        assertFalse("the jump succeeded", viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun aJumpDoesNotWaitForThePagesOfTheWindowItLeaves() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(900)
+        val viewModel = opened("400", 500)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val old = CompletableDeferred<Unit>()
+        api.beforeList = { after, before, _ -> if (after != null || before != null) old.await() }
+        viewModel.loadNewer()
+        viewModel.loadOlder()
+        runCurrent()
+        viewModel.jumpTo(700)
+        runCurrent()
+        assertFalse(viewModel.loadingNewer.value)
+        assertFalse(viewModel.loadingOlder.value)
+        api.beforeList = null
+        assertTrue(viewModel.loadNewer())
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        assertEquals((550L..849L).toList(), viewModel.items.value?.map { it.seq })
+        old.complete(Unit)
+        advanceUntilIdle()
+        assertEquals((550L..849L).toList(), viewModel.items.value?.map { it.seq })
+    }
+
+    @Test
+    fun anOlderPageThatClosesTheGapJoinsTheWindow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(70)
+        messages.refreshLatest(channel)
+        while (dao.minSeq(channel)!! > 1) messages.loadOlder(channel)
+        api.server += (71L..200L).map { serverMessage(it) }
+        val viewModel = opened("70", 130)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(160)
+        advanceUntilIdle()
+        assertTrue("a gap is left", viewModel.windowActive.value)
+
+        viewModel.loadOlder()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.windowActive.value)
+        assertEquals((1L..200L).toList(), dao.seqs(channel))
+        assertEquals((1L..200L).toList(), viewModel.items.value?.map { it.seq })
+    }
+
+    @Test
+    fun aRetriedNewerPageClearsItsOwnErrorOnly() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("40", 460)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+        api.listFailure = null
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertFalse("the page's own error goes with it", viewModel.syncFailed.value)
+
+        api.listFailure = { IOException("offline") }
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        viewModel.refresh()
+        advanceUntilIdle()
+        api.listFailure = null
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertTrue("the refresh still failed", viewModel.syncFailed.value)
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.refresh()
+        advanceUntilIdle()
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        api.listFailure = null
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertTrue("an error from before the page stays too", viewModel.syncFailed.value)
+    }
+
+    /** [read] asks for a page with message [seq], which changes live before the older answer comes. */
+    private suspend fun TestScope.changeWhileAPageIsOut(seq: Long, read: (FeedViewModel) -> Unit): FeedItem? {
+        api.server.clear()
+        dao.clear()
+        api.beforeList = null
+        api.seed(900)
+        val viewModel = opened("400", 500)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        val page = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, _ -> page.await() }
+        read(viewModel)
+        runCurrent()
+        val deletedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z")
+        messages.receiveLive(LiveMessageKind.DELETED, serverMessage(seq).copy(body = "", deletedAt = deletedAt, version = 3))
+        messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(seq).copy(body = "late copy", version = 2))
+        runCurrent()
+        page.complete(Unit)
+        advanceUntilIdle()
+        return viewModel.items.value?.firstOrNull { it.seq == seq }
+    }
+
+    @Test
+    fun aLiveChangeWinsOverThePageThatWasOut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        assertEquals("newer", true, changeWhileAPageIsOut(500) { it.loadNewer() }?.deleted)
+        assertEquals("older", true, changeWhileAPageIsOut(300) { it.loadOlder() }?.deleted)
+        assertEquals("around", true, changeWhileAPageIsOut(700) { it.jumpTo(700) }?.deleted)
     }
 }
