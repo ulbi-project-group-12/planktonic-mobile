@@ -6,31 +6,35 @@ import Testing
 
 @testable import AppCore
 
-private let savedChannel = "0190f5c4-0000-7000-8000-0000000000d1"
-private let otherChannel = "0190f5c4-0000-7000-8000-0000000000d2"
-private let savedAuthor = "00000000-0000-4000-8000-000000000002"
-private let savedSlug = "acme"
+let savedChannel = "0190f5c4-0000-7000-8000-0000000000d1"
+let otherChannel = "0190f5c4-0000-7000-8000-0000000000d2"
+let savedAuthor = "00000000-0000-4000-8000-000000000002"
+let savedSlug = "acme"
 private let idsPath = "/api/channels/\(savedChannel)/saved-messages"
 private let listPath = "/api/workspaces/\(savedSlug)/saved-messages"
 private let membersPath = "/api/workspaces/\(savedSlug)/members"
 
-private func savedMessageID(_ n: Int) -> String {
+func savedMessageID(_ n: Int) -> String {
     String(format: "0190f5c4-0000-7000-9000-%012d", n)
 }
 
-private func savePath(_ n: Int, channel: String = savedChannel) -> String {
+func savePath(_ n: Int, channel: String = savedChannel) -> String {
     "/api/channels/\(channel)/messages/\(savedMessageID(n))/saved"
 }
 
-private func itemJSON(_ n: Int, channel: String = savedChannel, type: String = "PUBLIC", name: String? = "general")
-    -> String
-{
+func itemJSON(
+    _ n: Int, channel: String = savedChannel, type: String = "PUBLIC", name: String? = "general",
+    body: String? = nil, edited: Bool = false, deleted: Bool = false, version: Int = 1
+) -> String {
     let channelName = name.map { #""\#($0)""# } ?? "null"
-    return #"{"savedAt":"2026-12-10T10:10:00.000Z","channel":{"id":"\#(channel)","type":"\#(type)","name":\#(channelName),"projectKey":null},"message":{"id":"\#(savedMessageID(n))","seq":"\#(n)","channelId":"\#(channel)","authorId":"\#(savedAuthor)","clientMsgId":"0190f5c4-0000-7000-8000-\#(String(format: "%012d", n))","body":"note \#(n)","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}"#
+    let text = body ?? (deleted ? "" : "note \(n)")
+    let editedAt = edited ? #""2026-12-10T10:04:00.000Z""# : "null"
+    let deletedAt = deleted ? #""2026-12-10T10:05:00.000Z""# : "null"
+    return #"{"savedAt":"2026-12-10T10:10:00.000Z","channel":{"id":"\#(channel)","type":"\#(type)","name":\#(channelName),"projectKey":null},"message":{"id":"\#(savedMessageID(n))","seq":"\#(n)","channelId":"\#(channel)","authorId":"\#(savedAuthor)","clientMsgId":"0190f5c4-0000-7000-8000-\#(String(format: "%012d", n))","body":"\#(text)","createdAt":"2026-12-10T10:00:00.000Z","version":\#(version),"editedAt":\#(editedAt),"deletedAt":\#(deletedAt),"deletedByModerator":false}}"#
 }
 
 /// The save endpoints share one path, so this stand-in hands the method to its handler.
-private actor SavedTransport: ClientTransport {
+actor SavedTransport: ClientTransport {
     typealias Handler = @Sendable (_ method: String, _ path: String) async -> (Int, String)
     private(set) var sent: [String] = []
     private let handler: Handler
@@ -55,12 +59,13 @@ private actor SavedTransport: ClientTransport {
 }
 
 /// The server's saved set for one channel; writes can be told to fail or to wait for a release.
-private actor SavedBackend {
+actor SavedBackend {
     private(set) var ids: [Int]
     var failWrites = false
     var failReads = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdNextPut = false
+    private var holdNextWrite = false
     private(set) var order: [String] = []
 
     init(_ ids: [Int] = []) { self.ids = ids }
@@ -72,6 +77,7 @@ private actor SavedBackend {
     func setFailing() { failWrites = true }
     func setFailingReads() { failReads = true }
     func holdPut() { holdNextPut = true }
+    func holdWrite() { holdNextWrite = true }
 
     func release() {
         held?.resume()
@@ -81,7 +87,8 @@ private actor SavedBackend {
     var isHolding: Bool { held != nil }
 
     func write(_ method: String, _ n: Int) async -> Int {
-        if method == "PUT", holdNextPut {
+        if holdNextWrite || (method == "PUT" && holdNextPut) {
+            holdNextWrite = false
             holdNextPut = false
             await withCheckedContinuation { held = $0 }
         }
@@ -96,7 +103,7 @@ private actor SavedBackend {
     }
 }
 
-private func savedServer(_ backend: SavedBackend) -> SavedTransport {
+func savedServer(_ backend: SavedBackend) -> SavedTransport {
     SavedTransport { method, path in
         if method == "GET", path == idsPath {
             if await backend.failReads { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
@@ -111,7 +118,7 @@ private func savedServer(_ backend: SavedBackend) -> SavedTransport {
     }
 }
 
-private func testClient(_ transport: SavedTransport) -> Client {
+func testClient(_ transport: SavedTransport) -> Client {
     client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
 }
 
@@ -133,7 +140,7 @@ private final class SavedListStores {
 }
 
 @MainActor
-private func standAloneList(_ client: Client) -> SavedMessagesList {
+func standAloneList(_ client: Client) -> SavedMessagesList {
     let stores = SavedListStores(client: client)
     return SavedMessagesList(
         client: client, workspaceSlug: savedSlug,
