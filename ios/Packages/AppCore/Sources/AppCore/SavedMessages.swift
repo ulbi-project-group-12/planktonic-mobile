@@ -415,6 +415,8 @@ public final class SavedMessagesList {
         do {
             let writeApplied: @MainActor () -> Void = { [weak self] in
                 guard let self, !retired else { return }
+                // Settled here, not when the ids refetch ends: a save made again meanwhile shows.
+                pendingRemovals.remove(item.id)
                 clock += 1
                 removedAt[item.id] = clock
             }

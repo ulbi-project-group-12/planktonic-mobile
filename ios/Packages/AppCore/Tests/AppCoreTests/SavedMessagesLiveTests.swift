@@ -657,6 +657,32 @@ struct SavedMessagesLiveListTests {
 
         #expect(list.items?.map(\.id) == [savedMessageID(4)])
     }
+
+    @Test func aSaveAgainShowsWhileTheRemovalStillRefetchesTheIds() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let idsGate = AnswerGate()
+        let (_, directory) = await makeWorld(workspaceServer(backend: backend, pages: pages, idsGate: idsGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+        let feed = try #require(directory.feed(for: savedChannel, authorID: "u1"))
+        let item = try #require(list.items?.first)
+
+        await idsGate.holdNextAnswer()
+        let removal = Task { try await list.remove(item) }
+        while !(await idsGate.isHolding) { await Task.yield() }
+        while await pages.reads.count < 2 { await Task.yield() }
+        while list.loading { await Task.yield() }
+        let save = Task { try await feed.saved.setSaved(true, messageID: item.id) }
+        while await pages.reads.count < 3 { await Task.yield() }
+        while list.loading { await Task.yield() }
+
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+        await idsGate.release()
+        try await removal.value
+        try await save.value
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+    }
 }
 
 @MainActor
