@@ -336,7 +336,7 @@ class MessageRepository @Inject constructor(
             if (stored.id == null) return ChangeResult.Invalid
             if (stored.deleted) return ChangeResult.Gone
             if (stored.body == body) return ChangeResult.Done
-            dao.upsert(listOf(stored.copy(body = body, editedAt = clock.now())))
+            showChange(stored, stored.copy(body = body, editedAt = clock.now()))
             stored
         }
         return change(before) {
@@ -354,10 +354,20 @@ class MessageRepository @Inject constructor(
                 dao.delete(authorId, clientMsgId)
                 return ChangeResult.Done
             }
-            dao.upsert(listOf(stored.copy(body = "", deleted = true)))
+            showChange(stored, stored.copy(body = "", deleted = true))
             stored
         }
         return change(before) { messagesApi.messagesDelete(UUID.fromString(before.channelId), UUID.fromString(before.id)) }
+    }
+
+    /** Under [runMutex]: the optimistic copy; a caller cancelled here sends nothing, so it goes back at once. */
+    private suspend fun showChange(before: MessageEntity, after: MessageEntity) {
+        try {
+            dao.upsert(listOf(after))
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) { dao.upsert(listOf(before)) }
+            throw cancelled
+        }
     }
 
     private suspend fun change(before: MessageEntity, request: suspend () -> MessagesList200ResponseMessagesInner): ChangeResult {

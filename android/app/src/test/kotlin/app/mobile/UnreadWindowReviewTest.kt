@@ -186,21 +186,21 @@ class UnreadWindowReviewTest {
     fun aRefusedDeleteGoesBackToTheLiveEditThatItsWindowJoinedWith() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
-        api.server[94] = serverMessage(95, author = ME)
-        val viewModel = opened("100", 100)
+        api.server[59] = serverMessage(60, author = ME)
+        // Room has not loaded the channel: only the window knows of the live edit.
+        val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        viewModel.jumpTo(95)
-        advanceUntilIdle()
+        fun mine() = viewModel.items.value?.firstOrNull { it.seq == 60L } ?: error("message 60 is not shown")
         val answer = CompletableDeferred<Unit>()
         api.changeFailure = {
             answer.await()
             IOException("offline")
         }
-        viewModel.delete(row95(viewModel))
+        viewModel.delete(mine())
         runCurrent()
-        api.server[94] = serverMessage(95, author = ME, body = "later").copy(version = 2)
-        messages.receiveLive(LiveMessageKind.UPDATED, api.server[94])
+        api.server[59] = serverMessage(60, author = ME, body = "later").copy(version = 2)
+        messages.receiveLive(LiveMessageKind.UPDATED, api.server[59])
         advanceUntilIdle()
         repeat(2) {
             viewModel.loadNewer()
@@ -209,8 +209,8 @@ class UnreadWindowReviewTest {
         assertFalse("the window must join while the request is out", viewModel.windowActive.value)
         answer.complete(Unit)
         advanceUntilIdle()
-        assertFalse(row95(viewModel).deleted)
-        assertEquals("later", row95(viewModel).body)
+        assertFalse(mine().deleted)
+        assertEquals("later", mine().body)
     }
 
     @Test

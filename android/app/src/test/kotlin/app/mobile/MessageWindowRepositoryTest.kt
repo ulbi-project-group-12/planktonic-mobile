@@ -332,13 +332,48 @@ class MessageWindowRepositoryTest {
 
     @Test
     fun anOlderPageFromBeforeARemovalStoresNothingInTheChannelOpenedAgain() = runTest {
-        api.seed(200)
-        messages.refreshLatest(channel)
-        whileAnswerIsOut({ messages.loadOlder(channel) }) {
-            messages.removeChannels(listOf(channel))
+        val removals = listOf<suspend () -> Unit>({ messages.removeChannels(listOf(channel)) }, { messages.onSignOut() })
+        for (removal in removals) {
+            dao.clear()
+            api.server.clear()
+            api.seed(200)
             messages.refreshLatest(channel)
+            whileAnswerIsOut({ messages.loadOlder(channel) }) {
+                removal()
+                api.server[196] = serverMessage(197, body = "edited").copy(version = 2)
+                messages.refreshLatest(channel)
+            }
+            // The same oldest message as before, so only the removal tells the old page apart.
+            assertOneRun(198L..200L)
+            messages.loadOlder(channel)
+            assertOneRun(195L..200L)
+            assertEquals("edited", dao.messages.value.first { it.seq == 197L }.body)
         }
-        assertOneRun(198L..200L)
+    }
+
+    @Test
+    fun aChangeCancelledBeforeItsRequestLeavesTheMessageAsItWas() = runTest {
+        val mine = serverMessage(5, author = ME)
+        val key = mine.clientMsgId.toString()
+        val changes = listOf<suspend () -> Unit>(
+            { messages.edit(ME.toString(), key, "edited") },
+            { messages.delete(ME.toString(), key) },
+        )
+        api.server += mine
+        messages.refreshLatest(channel)
+        for (change in changes) {
+            val written = CompletableDeferred<Unit>()
+            dao.afterUpsert = { written.await() }
+            val changing = launch { change() }
+            runCurrent()
+            assertTrue(dao.messages.value.single().body != "m5")
+            changing.cancel()
+            written.complete(Unit)
+            changing.join()
+            assertEquals("m5", dao.messages.value.single().body)
+            assertFalse(dao.messages.value.single().deleted)
+        }
+        assertTrue("nothing was sent", api.updates.isEmpty())
     }
 
     @Test
