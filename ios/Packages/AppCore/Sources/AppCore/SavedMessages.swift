@@ -80,7 +80,10 @@ public final class ChannelSavedMessages {
     /// Saves (`PUT`) or removes (`DELETE`) the message; both are idempotent on the server. A loaded
     /// set flips at once; once the message's writes settle it shows what the server confirmed.
     /// Requests for one message go out in the order they were made; others do not wait.
-    public func setSaved(_ saved: Bool, messageID: String) async throws {
+    /// [writeApplied] runs in that order right after a successful request, before the ids refetch.
+    public func setSaved(
+        _ saved: Bool, messageID: String, writeApplied: (@MainActor () -> Void)? = nil
+    ) async throws {
         choices[messageID] = saved
         showConfirmedAndChoices()
         pendingWrites += 1
@@ -106,6 +109,7 @@ public final class ChannelSavedMessages {
             // Confirmed inside the queue, in the order the server applied the writes: the callers
             // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
             self.confirm(saved, messageID: messageID)
+            writeApplied?()
         }
         lastWrite[messageID] = write
         let outcome = await write.result
@@ -361,7 +365,7 @@ public final class SavedMessagesList {
         // stays disabled for this short read instead of spending a request that must be dropped.
         loading = true
         defer { if started == generation { loading = false } }
-        var refreshed: [SavedMessage] = []
+        var rawPages: [[Operations.SavedMessageList.Output.Ok.Body.JsonPayload.ItemsPayloadPayload]] = []
         var cursor: String?
         var endCursor: String?
         var fetchedPages = 0
@@ -372,12 +376,17 @@ public final class SavedMessagesList {
                     query: .init(cursor: cursor, limit: String(Self.pageLimit))
                 ).ok.body.json
                 guard started == generation, !retired else { return true }
-                let batch = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
-                refreshed = Self.appending(batch, to: refreshed)
+                rawPages.append(page.items)
                 cursor = page.nextCursor
                 endCursor = page.nextCursor
                 fetchedPages += 1
                 if page.nextCursor == nil { break }
+            }
+            // Everything since the first page is part of the list now; adjust the whole span at once.
+            var refreshed: [SavedMessage] = []
+            for payloads in rawPages {
+                let batch = liveAdjusted(payloads, readAt: readAt, current: items ?? [])
+                refreshed = Self.appending(batch, to: refreshed)
             }
             items = refreshed
             nextCursor = endCursor
@@ -397,23 +406,31 @@ public final class SavedMessagesList {
     /// it was if the request fails.
     public func remove(_ item: SavedMessage) async throws {
         guard !retired else { throw CancellationError() }
+        clock += 1
+        let removalStartedAt = clock
         let index = items?.firstIndex { $0.id == item.id }
         items?.removeAll { $0.id == item.id }
         pendingRemovals.insert(item.id)
         defer { pendingRemovals.remove(item.id) }
         do {
-            try await channelSaves(item.channelID).setSaved(false, messageID: item.message.id)
-            if !retired {
+            let writeApplied: @MainActor () -> Void = { [weak self] in
+                guard let self, !retired else { return }
                 clock += 1
                 removedAt[item.id] = clock
             }
+            try await channelSaves(item.channelID).setSaved(
+                false, messageID: item.message.id, writeApplied: writeApplied)
         } catch {
-            // A channel lost meanwhile keeps its entries away even when the removal itself failed:
-            // access, not the personal mark, decides whether the row may be shown. A settled write
+            // Only a channel lost while this removal is out keeps a failed removal away: access,
+            // not the personal mark, decides whether the row may be shown. A settled write
             // refetches the list, so regained access still brings the server's row back.
-            let channelLost = channelRemovedAt[item.channelID.lowercased()] != nil
+            let channelLost = channelRemovedAt[item.channelID.lowercased()].map { $0 > removalStartedAt } ?? false
             if !retired, !channelLost, let index, var current = items, !current.contains(where: { $0.id == item.id }) {
-                current.insert(item, at: min(index, current.count))
+                var restored = item
+                if let change = pendingChanges[item.id], change.version > restored.message.version {
+                    restored = restored.replacingMessage(change)
+                }
+                current.insert(restored, at: min(index, current.count))
                 items = current
             }
             throw error

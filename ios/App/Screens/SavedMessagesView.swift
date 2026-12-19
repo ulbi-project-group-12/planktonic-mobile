@@ -60,6 +60,17 @@ struct SavedMessagesSheet: View {
                             Text("Messages you saved for yourself. Only you see this list.")
                         }
                     }
+                    if list.loadFailure != nil {
+                        Section {
+                            VStack(spacing: 8) {
+                                Text("Couldn\u{2019}t load saved messages.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Button("Try again") { Task { await list.load() } }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
                     if list.hasMore {
                         Button {
                             Task { await list.loadMore() }

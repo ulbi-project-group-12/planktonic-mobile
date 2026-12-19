@@ -24,14 +24,22 @@ private func listCursor(_ path: String) -> String? {
 /// Holds one chosen list answer until the test has placed the event it is racing with.
 private actor AnswerGate {
     private var holdNext = false
+    private var skipped = 0
     private var held: CheckedContinuation<Void, Never>?
 
     var isHolding: Bool { held != nil }
 
-    func holdNextAnswer() { holdNext = true }
+    func holdNextAnswer(afterSkipping answers: Int = 0) {
+        holdNext = true
+        skipped = answers
+    }
 
     func wait() async {
         guard holdNext else { return }
+        if skipped > 0 {
+            skipped -= 1
+            return
+        }
         holdNext = false
         await withCheckedContinuation { held = $0 }
     }
@@ -62,7 +70,9 @@ private actor SavedPages {
 
 /// A workspace with [savedChannel], its saved ids and writes in [backend], and its workspace
 /// "Saved" pages in [pages]. Endpoints a test does not care about answer empty but validly.
-private func workspaceServer(backend: SavedBackend, pages: SavedPages, listGate: AnswerGate? = nil) -> SavedTransport {
+private func workspaceServer(
+    backend: SavedBackend, pages: SavedPages, listGate: AnswerGate? = nil, idsGate: AnswerGate? = nil
+) -> SavedTransport {
     SavedTransport { method, path in
         if method == "GET", path.hasPrefix(savedListPath) {
             // The document is the answer as read; only its delivery waits, so a test can place
@@ -75,6 +85,7 @@ private func workspaceServer(backend: SavedBackend, pages: SavedPages, listGate:
             return (200, #"[{"userId":"\#(savedAuthor)","name":"Ada","role":"MEMBER"}]"#)
         }
         if method == "GET", path == savedIdsPath {
+            if let idsGate { await idsGate.wait() }
             if await backend.failReads { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
             return (200, await backend.list())
         }
@@ -486,6 +497,165 @@ struct SavedMessagesLiveListTests {
         #expect(list.items?.first?.message.version == 2)
         #expect(list.items?[1].message.deletedAt != nil)
         #expect(store.state == .connected)
+    }
+
+    @Test func anEditBetweenCatchUpPagesSurvivesTheRefetch() async throws {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        await list.loadMore()
+
+        await gate.holdNextAnswer(afterSkipping: 1)
+        let refresh = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(4, body: "fixed", version: 2))
+        await gate.release()
+
+        #expect(await refresh.value)
+        #expect(list.items?.first?.message.body == "fixed")
+        #expect(list.items?.first?.message.version == 2)
+    }
+
+    @Test func aDeletionBetweenCatchUpPagesSurvivesTheRefetch() async throws {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        await list.loadMore()
+
+        await gate.holdNextAnswer(afterSkipping: 1)
+        let refresh = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(3, deleted: true, version: 2))
+        await gate.release()
+
+        #expect(await refresh.value)
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2), savedMessageID(1)])
+        #expect(list.items?[1].message.deletedAt != nil)
+        #expect(list.items?[1].message.version == 2)
+    }
+
+    @Test func aChannelLostBetweenCatchUpPagesDoesNotReturn() async throws {
+        let backend = SavedBackend()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        await list.loadMore()
+
+        await gate.holdNextAnswer(afterSkipping: 1)
+        let refresh = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+        list.forget(channels: [savedChannel])
+        await gate.release()
+
+        #expect(await refresh.value)
+        #expect(list.items == [])
+    }
+
+    @Test func aFailedRemovalBetweenCatchUpPagesStaysPutBack() async throws {
+        let backend = SavedBackend([4])
+        await backend.setFailing()
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+        ])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        await list.loadMore()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let removal = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        await gate.holdNextAnswer(afterSkipping: 1)
+        let refresh = Task { await list.catchUp() }
+        while !(await gate.isHolding) { await Task.yield() }
+        await backend.release()
+        await #expect(throws: (any Error).self) { try await removal.value }
+        #expect(list.items?.first?.id == item.id)
+        await gate.release()
+
+        #expect(await refresh.value)
+        #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3), savedMessageID(2), savedMessageID(1)])
+    }
+
+    @Test func aFailedRemovalPutsBackTheNewestCopy() async throws {
+        let backend = SavedBackend([4])
+        await backend.setFailing()
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let removal = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        list.applyMessage(feedMessage(4, body: "fixed", version: 2))
+        await backend.release()
+
+        await #expect(throws: (any Error).self) { try await removal.value }
+        #expect(list.items?.first?.message.body == "fixed")
+        #expect(list.items?.first?.message.version == 2)
+    }
+
+    @Test func aFailedRemovalAfterAccessReturnsIsPutBack() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+
+        list.forget(channels: [savedChannel])
+        #expect(list.items == [])
+        await list.load()
+        let item = try #require(list.items?.first)
+        await backend.setFailing()
+
+        await #expect(throws: (any Error).self) { try await list.remove(item) }
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+    }
+
+    @Test func aSaveAgainDuringTheRemovalRefetchIsNotHidden() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let listGate = AnswerGate()
+        let idsGate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(backend: backend, pages: pages, listGate: listGate, idsGate: idsGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+        let feed = try #require(directory.feed(for: savedChannel, authorID: "u1"))
+        let item = try #require(list.items?.first)
+
+        await idsGate.holdNextAnswer()
+        let removal = Task { try await list.remove(item) }
+        while !(await idsGate.isHolding) { await Task.yield() }
+        // The removal's own catch-up finishes first; the next held page is the save's refetch.
+        while await pages.reads.count < 2 { await Task.yield() }
+
+        await listGate.holdNextAnswer()
+        let save = Task { try await feed.saved.setSaved(true, messageID: item.id) }
+        while !(await listGate.isHolding) { await Task.yield() }
+        await idsGate.release()
+        try await removal.value
+        await listGate.release()
+        try await save.value
+        while list.loading { await Task.yield() }
+
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
     }
 }
 
