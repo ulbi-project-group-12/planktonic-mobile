@@ -9,6 +9,7 @@ private let savedIdsPath = "/api/channels/\(savedChannel)/saved-messages"
 private let savedMessagesPath = "/api/channels/\(savedChannel)/messages"
 private let savedPinsPath = "/api/channels/\(savedChannel)/pins"
 private let liveCursor = "2026-12-10T10:10:00.000Z_0190f5c4-0000-7000-9000-000000000003"
+private let liveCursor2 = "2026-12-10T10:10:00.000Z_0190f5c4-0000-7000-9000-000000000001"
 
 private func listCursor(_ path: String) -> String? {
     guard let question = path.firstIndex(of: "?") else { return nil }
@@ -201,6 +202,21 @@ struct SavedMessagesLiveListTests {
         #expect(list.items?.first?.message.version == 2)
     }
 
+    @Test func aNewerReadReplacesAnOlderShownCopy() async {
+        let backend = SavedBackend()
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+        #expect(list.items?.first?.message.version == 1)
+
+        await pages.set(#"{"items":[\#(itemJSON(4, body: "server newer", edited: true, version: 3))],"nextCursor":null}"#)
+        await list.load()
+
+        // A copy already on screen is only protected while it is the newer one, never over the server's newer read.
+        #expect(list.items?.first?.message.body == "server newer")
+        #expect(list.items?.first?.message.version == 3)
+    }
+
     @Test func anEditDuringAnOlderPageLoadSurvivesThatStalePage() async {
         let backend = SavedBackend()
         let pages = SavedPages([
@@ -388,7 +404,8 @@ struct SavedMessagesLiveListTests {
         let backend = SavedBackend()
         let pages = SavedPages([
             nil: #"{"items":[\#(itemJSON(4)),\#(itemJSON(3))],"nextCursor":"\#(liveCursor)"}"#,
-            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":null}"#,
+            liveCursor: #"{"items":[\#(itemJSON(2)),\#(itemJSON(1))],"nextCursor":"\#(liveCursor2)"}"#,
+            liveCursor2: #"{"items":[],"nextCursor":null}"#,
         ])
         let gate = AnswerGate()
         let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
