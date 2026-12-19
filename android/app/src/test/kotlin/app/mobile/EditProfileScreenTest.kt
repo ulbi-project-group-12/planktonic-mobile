@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.ui.theme.paintWindow
+import androidx.core.view.WindowCompat
 import java.io.IOException
 import app.mobile.ui.profile.ProfileHome
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -159,6 +161,39 @@ class EditProfileScreenTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun anEditClearsTheLastError() {
+        usersApi.answer = { throw IOException("offline") }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+        val error = compose.activity.getString(R.string.error_offline)
+        compose.onNodeWithText(error).assertExists()
+
+        compose.onNodeWithText("Grace").performTextReplacement("Hopper")
+        compose.waitForIdle()
+
+        compose.onNodeWithText(error).assertDoesNotExist()
+    }
+
+    /** `enableEdgeToEdge` styles the bars again when the window is resized without a new activity. */
+    @Test
+    fun aResizeKeepsTheBarsOfTheChosenTheme() {
+        var dark = false
+        compose.runOnUiThread {
+            val activity = compose.activity
+            activity.paintWindow { dark }
+            dark = true
+            activity.paintWindow { true }
+            activity.window.decorView.dispatchConfigurationChanged(activity.resources.configuration)
+
+            val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            assertFalse(bars.isAppearanceLightNavigationBars)
+            assertFalse(bars.isAppearanceLightStatusBars)
+        }
     }
 
     /** The badge of dev and staging builds lies over the top of every screen (AppRoot). */

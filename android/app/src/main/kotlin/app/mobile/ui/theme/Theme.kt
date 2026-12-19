@@ -1,5 +1,6 @@
 package app.mobile.ui.theme
 
+import android.content.res.Resources
 import android.graphics.drawable.ColorDrawable
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -65,18 +66,19 @@ fun AppTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable ()
 @Composable
 private fun SystemBars(darkTheme: Boolean) {
     val activity = LocalActivity.current as? ComponentActivity ?: return
-    SideEffect { activity.paintWindow(darkTheme) }
+    SideEffect { activity.paintWindow { darkTheme } }
 }
 
 /**
- * Edge to edge with bars for [dark]: the icons and, on Android 8 and 9, the navigation bar's own
- * background. The defaults of `enableEdgeToEdge` would follow the device instead of the choice.
+ * Edge to edge with bars for the theme [dark] answers: the icons and, on Android 8 and 9, the
+ * navigation bar's own background. The defaults of `enableEdgeToEdge` would follow the device.
+ * The first call's [dark] is kept and asked again on a resize, so it must read the current choice.
  */
-fun ComponentActivity.paintWindow(dark: Boolean) {
-    window.setBackgroundDrawable(ColorDrawable(windowBackgroundArgb(dark)))
+fun ComponentActivity.paintWindow(dark: (Resources) -> Boolean) {
+    window.setBackgroundDrawable(ColorDrawable(windowBackgroundArgb(dark(resources))))
     enableEdgeToEdge(
-        statusBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()) { dark },
-        navigationBarStyle = SystemBarStyle.auto(LightScrim.toArgb(), DarkScrim.toArgb()) { dark },
+        statusBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb(), dark),
+        navigationBarStyle = SystemBarStyle.auto(LightScrim.toArgb(), DarkScrim.toArgb(), dark),
     )
 }
 

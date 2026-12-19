@@ -46,9 +46,11 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) takeIntent(intent)
         // The stored choice is synchronous, so even the activity window never first paints the
         // other theme. Android 12's system splash is shown before app code and follows the device.
-        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         // targetSdk 36 always draws edge to edge; AppTheme repeats this when the theme changes.
-        paintWindow(themeStore.appearance.value.dark(systemDark))
+        paintWindow { resources ->
+            val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            themeStore.appearance.value.dark(systemDark)
+        }
         setContent {
             val appearance by themeStore.appearance.collectAsStateWithLifecycle()
             AppTheme(darkTheme = appearance.dark(isSystemInDarkTheme())) {

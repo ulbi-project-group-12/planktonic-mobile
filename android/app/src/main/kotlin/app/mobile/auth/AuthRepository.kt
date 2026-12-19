@@ -335,8 +335,9 @@ class AuthRepository @Inject constructor(
      */
     suspend fun updateProfile(name: String? = null, timeZone: String? = null, locale: String? = null): AuthResult {
         val asked = store.session.value ?: return AuthResult.Unavailable
-        val write = profileWriteGeneration.incrementAndGet()
+        // Out before it is counted: an automatic write sees one or the other, whenever it looks.
         manualSaveStarted(asked.signIn)
+        val write = profileWriteGeneration.incrementAndGet()
         try {
             return call {
                 val answer = usersApi.usersUpdateMe(
