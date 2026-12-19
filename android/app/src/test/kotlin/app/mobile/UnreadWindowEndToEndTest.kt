@@ -1,0 +1,226 @@
+package app.mobile
+
+import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
+import app.mobile.auth.AccountLock
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.ui.feed.ChannelFeed
+import app.mobile.ui.feed.FeedUi
+import app.mobile.ui.feed.FeedViewModel
+import app.mobile.ui.feed.MessageActions
+import app.mobile.ui.theme.AppTheme
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
+
+/** The real view model and screen reading down through a 500-row unread window (UL-780). */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = Application::class)
+class UnreadWindowEndToEndTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { listOf(workspace("team")) }
+        members = { listOf(member("Ada"), member("Me")) }
+    }
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val api = FakeMessagesApi(pageSize = 50)
+    private val dao = FakeMessageDao()
+    private val users = FakeCurrentUserDao().apply {
+        user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+    }
+    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1L })
+    private val channelsApi = FakeChannelsApi()
+    private val marks = FakeReadStateApi()
+    private val conversations = ConversationRepository(
+        FakeConversationDao(), channelsApi, workspaceApi, users, marks, signedInStore(), AccountLock(),
+    )
+    private val channel = CHANNEL.toString()
+
+    @Composable
+    private fun RealFeed(viewModel: FeedViewModel, onVisibleSeqs: (Set<Long>) -> Unit) {
+        val items by viewModel.items.collectAsState()
+        val hasMoreBefore by viewModel.hasMoreBefore.collectAsState()
+        val loadingOlder by viewModel.loadingOlder.collectAsState()
+        val refreshing by viewModel.refreshing.collectAsState()
+        val syncFailed by viewModel.syncFailed.collectAsState()
+        val connection by viewModel.connection.collectAsState()
+        val editing by viewModel.editing.collectAsState()
+        val notice by viewModel.notice.collectAsState()
+        val hasMoreAfter by viewModel.hasMoreAfter.collectAsState()
+        val loadingNewer by viewModel.loadingNewer.collectAsState()
+        val newerFailed by viewModel.newerFailed.collectAsState()
+        val firstUnreadSeq by viewModel.firstUnreadSeq.collectAsState()
+        val jumpSeq by viewModel.jumpSeq.collectAsState()
+        val jumpToken by viewModel.jumpToken.collectAsState()
+        val ownSendToken by viewModel.ownSendToken.collectAsState()
+        val newBelowCount by viewModel.newBelowCount.collectAsState()
+        val navigationLoading by viewModel.navigationLoading.collectAsState()
+        val windowActive by viewModel.windowActive.collectAsState()
+        ChannelFeed(
+            FeedUi(
+                items = items,
+                hasMoreBefore = hasMoreBefore,
+                loadingOlder = loadingOlder,
+                refreshing = refreshing,
+                syncFailed = syncFailed,
+                connection = connection,
+                editing = editing,
+                notice = notice,
+                hasMoreAfter = hasMoreAfter,
+                loadingNewer = loadingNewer,
+                newerFailed = newerFailed,
+                firstUnreadSeq = firstUnreadSeq,
+                jumpSeq = jumpSeq,
+                jumpToken = jumpToken,
+                ownSendToken = ownSendToken,
+                newBelowCount = newBelowCount,
+                navigationLoading = navigationLoading,
+                windowActive = windowActive,
+                restorationId = viewModel.restorationId,
+            ),
+            onLoadOlder = viewModel::loadOlder,
+            onLoadNewer = viewModel::loadNewer,
+            onJumpToLatest = viewModel::jumpToLatest,
+            onClearNewBelow = viewModel::clearNewBelow,
+            onRefresh = viewModel::refresh,
+            onSend = viewModel::send,
+            onRetry = viewModel::retry,
+            onVisibleSeqs = onVisibleSeqs,
+            actions = MessageActions(
+                onEdit = viewModel::startEdit,
+                onDelete = viewModel::delete,
+                onSaveEdit = viewModel::saveEdit,
+                onCancelEdit = viewModel::cancelEdit,
+                onDismissNotice = viewModel::consumeNotice,
+            ),
+        )
+    }
+
+    private fun pump() {
+        ShadowLooper.idleMainLooper()
+        compose.waitForIdle()
+    }
+
+    private fun pumpUntil(description: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (!condition() && System.nanoTime() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(0, 200_000)
+        }
+        compose.waitForIdle()
+        assertTrue(description, condition())
+    }
+
+    private fun dwellForReadMark() {
+        ShadowLooper.idleMainLooper(1_100, TimeUnit.MILLISECONDS)
+        compose.waitForIdle()
+    }
+
+    private fun shown(): List<Int> = (1..500).filter { seq ->
+        compose.onAllNodesWithText("m$seq").fetchSemanticsNodes().any { it.boundsInRoot.height > 0 }
+    }
+
+    @Test
+    fun scrollingDownPageByPageMarksOnlyRowsReallyShown() {
+        api.seed(500)
+        val newerRequests = mutableListOf<String>()
+        api.beforeList = { afterSeq, _, _ ->
+            if (afterSeq != null) {
+                newerRequests += afterSeq
+                yield()
+            }
+        }
+        runBlocking {
+            workspaces.refresh()
+            workspaceApi.projects = { listOf(project("CORE")) }
+            channelsApi.channels = {
+                listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = 460))
+            }
+            conversations.refresh("team")
+        }
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, signedInStore(), Clock { 1L })
+        viewModel.setReadingActive(true)
+        var seenOnScreen = emptySet<Long>()
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.size(400.dp, 600.dp)) {
+                    RealFeed(viewModel) { seqs ->
+                        seenOnScreen = seqs
+                        viewModel.noteVisibleSeqs(seqs)
+                    }
+                }
+            }
+        }
+        viewModel.open(channel)
+        pumpUntil("the opening window") { viewModel.items.value?.lastOrNull()?.seq == 90L }
+
+        val stages = mutableListOf<List<Int>>()
+        fun settle(expectedEnd: Long) {
+            pumpUntil("rows through $expectedEnd") { (viewModel.items.value?.lastOrNull()?.seq ?: 0) >= expectedEnd }
+            dwellForReadMark()
+            pump()
+            val rows = shown()
+            stages += rows
+            val highestSeen = seenOnScreen.maxOrNull() ?: 0
+            assertTrue(
+                "marks ${marks.marks.map { it.second }} exceed the highest row $highestSeen really shown in $rows",
+                marks.marks.all { it.second.toLong() <= highestSeen },
+            )
+        }
+
+        settle(90)
+        listOf(190L, 290L, 390L, 490L, 500L).forEach { end ->
+            val requestsBefore = newerRequests.size
+            repeat(12) {
+                if (newerRequests.size == requestsBefore) {
+                    compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -500f) }
+                    compose.waitForIdle()
+                    pump()
+                }
+            }
+            assertTrue("one newer page for this reach, requests=$newerRequests", newerRequests.size == requestsBefore + 1)
+            settle(end)
+        }
+
+        assertEquals(
+            listOf(
+                (38..44).toList(),
+                (83..91).toList(),
+                (183..191).toList(),
+                (283..291).toList(),
+                (383..391).toList(),
+                (483..491).toList(),
+            ),
+            stages,
+        )
+        assertEquals(listOf("44", "90", "190", "290", "390", "490"), marks.marks.map { it.second })
+    }
+}

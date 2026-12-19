@@ -51,6 +51,9 @@ class FeedUnreadUiTest {
     private var seen = emptySet<Long>()
     private var jumpLatestCalls = 0
     private var clearCountCalls = 0
+    private var loadNewerCalls = 0
+    private var loadOlderCalls = 0
+    private var acceptNewer = true
 
     private fun message(seq: Long, body: String = "msg $seq", own: Boolean = false) = FeedItem(
         authorId = if (own) "me" else "ada",
@@ -70,19 +73,23 @@ class FeedUnreadUiTest {
         messages: List<FeedItem>,
         state: FeedUi = FeedUi(messages),
         restoration: StateRestorationTester? = null,
+        acceptNewerRequests: Boolean = true,
     ) {
         items = messages
         ui = state
         jumpLatestCalls = 0
         clearCountCalls = 0
+        loadNewerCalls = 0
+        loadOlderCalls = 0
+        acceptNewer = acceptNewerRequests
         val content: @Composable () -> Unit = {
             AppTheme {
                 Box(Modifier.size(400.dp, 600.dp)) {
                     ChannelFeed(
                         ui.copy(items = items),
-                        onLoadOlder = {},
+                        onLoadOlder = { loadOlderCalls++ },
                         onRefresh = {},
-                        onLoadNewer = {},
+                        onLoadNewer = { loadNewerCalls++; acceptNewer },
                         onJumpToLatest = { jumpLatestCalls++ },
                         onClearNewBelow = {
                             clearCountCalls++
@@ -305,6 +312,7 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         items = items + message(41)
+        ui = ui.copy(newBelowCount = 1)
         compose.waitForIdle()
 
         compose.onNodeWithText("msg 41").assertDoesNotExist()
@@ -330,6 +338,7 @@ class FeedUnreadUiTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.waitForIdle()
         items = items + message(41)
+        ui = ui.copy(newBelowCount = 1)
         compose.waitForIdle()
         compose.onNodeWithText("1 new message").assertIsDisplayed()
 
@@ -365,6 +374,7 @@ class FeedUnreadUiTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.waitForIdle()
         items = items + message(41)
+        ui = ui.copy(newBelowCount = 1)
         compose.waitForIdle()
 
         compose.onNodeWithText("1 new message").performClick()
@@ -374,5 +384,157 @@ class FeedUnreadUiTest {
         compose.onNodeWithText("1 new message").assertDoesNotExist()
         assertEquals(1, clearCountCalls)
         assertEquals(41L, seen.max())
+    }
+
+    @Test
+    fun scrolledAwayFromTheLiveEndWithoutAnythingNewShowsBackToLatest() {
+        show((1L..40L).map(::message))
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Back to latest").assertIsDisplayed()
+    }
+
+    @Test
+    fun aForwardPageKeepsTheRowsOnScreenAndDoesNotAskAgainWithoutANewReach() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                hasMoreAfter = true,
+                windowActive = true,
+                jumpSeq = 20,
+                jumpToken = 1,
+            ),
+        )
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(1, loadNewerCalls)
+
+        ui = ui.copy(loadingNewer = true)
+        compose.waitForIdle()
+        val before = compose.onNodeWithText("msg 40").getBoundsInRoot()
+        items = (1L..90L).map(::message)
+        ui = ui.copy(loadingNewer = false)
+        compose.waitForIdle()
+
+        assertEquals(before, compose.onNodeWithText("msg 40").getBoundsInRoot())
+        assertEquals(1, loadNewerCalls)
+    }
+
+    @Test
+    fun aJoinKeepsTheRowsOnScreen() {
+        show(
+            (1L..90L).map(::message),
+            FeedUi(
+                items = (1L..90L).map(::message),
+                hasMoreAfter = true,
+                windowActive = true,
+                jumpSeq = 41,
+                jumpToken = 1,
+            ),
+        )
+        compose.waitForIdle()
+        val before = compose.onNodeWithText("msg 41").getBoundsInRoot()
+
+        items = (1L..200L).map(::message)
+        ui = ui.copy(hasMoreAfter = false, windowActive = false)
+        compose.waitForIdle()
+
+        assertEquals(before, compose.onNodeWithText("msg 41").getBoundsInRoot())
+    }
+
+    @Test
+    fun theNewerPageIsNotRequestedBeforeTheJumpIsPlaced() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                hasMoreAfter = true,
+                windowActive = true,
+                navigationLoading = true,
+            ),
+        )
+        compose.waitForIdle()
+        assertEquals(0, loadNewerCalls)
+
+        ui = ui.copy(navigationLoading = false, jumpSeq = 40, jumpToken = 1)
+        compose.waitForIdle()
+
+        assertEquals(1, loadNewerCalls)
+    }
+
+    @Test
+    fun aNewerPageDeferredDuringRefreshIsRequestedWhenItEnds() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(
+                items = (1L..40L).map(::message),
+                hasMoreAfter = true,
+                windowActive = true,
+                refreshing = true,
+            ),
+        )
+        compose.waitForIdle()
+        assertEquals(0, loadNewerCalls)
+
+        ui = ui.copy(refreshing = false)
+        compose.waitForIdle()
+
+        assertEquals(1, loadNewerCalls)
+    }
+
+    @Test
+    fun aNewerRequestRefusedDuringARefreshIsMadeWhenItEnds() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(items = (1L..40L).map(::message), hasMoreAfter = true, windowActive = true, refreshing = true),
+            acceptNewerRequests = false,
+        )
+        ui = ui.copy(refreshing = false)
+        compose.waitForIdle()
+        assertEquals(1, loadNewerCalls)
+
+        acceptNewer = true
+        ui = ui.copy(refreshing = true)
+        compose.waitForIdle()
+        ui = ui.copy(refreshing = false)
+        compose.waitForIdle()
+
+        assertEquals(2, loadNewerCalls)
+    }
+
+    @Test
+    fun anOlderPageDeferredDuringRefreshIsRequestedWhenItEnds() {
+        show(
+            (1L..40L).map(::message),
+            FeedUi(items = (1L..40L).map(::message), hasMoreBefore = true, refreshing = true),
+        )
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.waitForIdle()
+        assertEquals(0, loadOlderCalls)
+
+        ui = ui.copy(refreshing = false)
+        compose.waitForIdle()
+
+        assertEquals(1, loadOlderCalls)
+    }
+
+    @Test
+    fun afterAWindowJoinsAtTheLiveEndANewArrivalIsFollowed() {
+        show(
+            (1L..200L).map(::message),
+            FeedUi(items = (1L..200L).map(::message), windowActive = true),
+        )
+        ui = ui.copy(windowActive = false)
+        compose.waitForIdle()
+
+        items = items + (201L..205L).map(::message)
+        ui = ui.copy(newBelowCount = 5)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("msg 205").assertIsDisplayed()
     }
 }

@@ -10,14 +10,13 @@ data class SeqRange(val first: Long, val last: Long) {
 /**
  * A page in the middle of a channel's history. It is contiguous inside itself, but does not touch
  * Room's newest run, so it lives only in memory. Live rows are never appended across the gap below
- * it: [noteArrival] counts their seqs until the reader pages down and the runs join.
+ * it: [noteArrival] remembers the furthest one until the reader pages down and the runs join.
  */
 data class HistoryWindow(
     val targetSeq: Long,
     val messages: List<MessageEntity>,
     val hasMoreBefore: Boolean,
     val hasMoreAfter: Boolean,
-    val newBelowCount: Int = 0,
     val highestArrivalSeq: Long? = null,
 ) {
     val firstSeq: Long? get() = messages.firstOrNull()?.seq
@@ -61,15 +60,11 @@ data class HistoryWindow(
         return copy(messages = messages.map { if (sameMessage(it, before)) before else it })
     }
 
-    /** A live seq below the window. Repeats and out-of-order events do not count twice. */
+    /** The furthest live seq below the window. Repeats and out-of-order events do not move it. */
     fun noteArrival(seq: Long): HistoryWindow {
         val countedThrough = highestArrivalSeq ?: endSeq ?: (targetSeq - 1)
         if (seq <= countedThrough) return this
-        val added = newBelowCount.toLong() + (seq - countedThrough)
-        return copy(
-            newBelowCount = added.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            highestArrivalSeq = seq,
-        )
+        return copy(highestArrivalSeq = seq)
     }
 
     /** Whether this contiguous window touches or overlaps Room's contiguous newest run. */

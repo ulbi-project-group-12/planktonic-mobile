@@ -46,11 +46,11 @@ class HistoryWindowTest {
     }
 
     @Test
-    fun liveArrivalsWaitBelowWithoutCountingRepeatsTwice() {
+    fun liveArrivalsWaitBelowWithoutMovingBackwards() {
         val window = window(10L..12L)
 
         val counted = window.noteArrival(15)
-        assertEquals(3, counted.newBelowCount)
+        assertEquals(15L, counted.highestArrivalSeq)
         assertEquals(12L, counted.endSeq)
 
         assertEquals(counted, counted.noteArrival(14))

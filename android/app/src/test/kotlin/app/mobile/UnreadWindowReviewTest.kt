@@ -1,0 +1,296 @@
+package app.mobile
+
+import app.mobile.auth.AccountLock
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageStatus
+import app.mobile.ui.feed.FeedViewModel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+/** The second review round of the unread window: visits, joins, retries, outbox and the count. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class UnreadWindowReviewTest {
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { listOf(workspace("team")) }
+        members = { listOf(member("Ada"), member("Me")) }
+    }
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val api = FakeMessagesApi(pageSize = 3)
+    private val dao = FakeMessageDao()
+    private val users = FakeCurrentUserDao().apply {
+        user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+    }
+    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val channelsApi = FakeChannelsApi()
+    private val readStateApi = FakeReadStateApi()
+    private val tokens = signedInStore()
+    private val conversationDao = FakeConversationDao()
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
+    private val channel = CHANNEL.toString()
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    private suspend fun opened(lastReadSeq: String, unreadCount: Int, visitId: String? = null): FeedViewModel {
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount))
+        }
+        conversations.refresh("team")
+        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
+            .also { if (visitId == null) it.open(channel) else it.open(channel, visitId) }
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.collectItems(viewModel: FeedViewModel) {
+        backgroundScope.launch { viewModel.items.collect {} }
+    }
+
+    @Test
+    fun openingTheSameChannelAgainStartsAFreshVisit() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        api.server += (201L..203L).map { serverMessage(it) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 3))
+        }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        viewModel.open(channel)
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.firstUnreadSeq.value)
+        assertEquals(201L, viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun aWindowDoesNotJoinARunUntilTheirJoinReachesTheLiveEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(70)
+        messages.refreshLatest(channel)
+        while (dao.minSeq(channel)!! > 1) messages.loadOlder(channel)
+        api.server += (71L..200L).map { serverMessage(it) }
+
+        val viewModel = opened("70", 130)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertTrue("the window must not disappear into a stale run", viewModel.windowActive.value)
+        var guard = 0
+        while ((viewModel.items.value?.last()?.seq ?: 0) < 200L && guard++ < 4) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+        assertFalse(viewModel.hasMoreAfter.value)
+    }
+
+    @Test
+    fun retryAfterAFailedFirstLoadReturnsToTheSameFirstUnread() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.listFailure = { IOException("offline") }
+        val viewModel = opened("170", 30)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+
+        api.listFailure = null
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals(171L, viewModel.firstUnreadSeq.value)
+        assertEquals(171L, viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun aPendingSendFromAWindowIsShownAndKeepsItsRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+
+        assertTrue(viewModel.send("mine"))
+        advanceUntilIdle()
+
+        val own = viewModel.items.value?.firstOrNull { it.body == "mine" }
+        assertEquals(MessageStatus.PENDING, own?.status)
+        assertTrue(own?.own == true)
+
+        messages.failPending(channel)
+        advanceUntilIdle()
+        val failed = viewModel.items.value?.firstOrNull { it.body == "mine" }
+        assertEquals(MessageStatus.FAILED, failed?.status)
+        viewModel.retry(failed ?: error("the failed send is not shown"))
+        advanceUntilIdle()
+        assertEquals(MessageStatus.PENDING, viewModel.items.value?.firstOrNull { it.body == "mine" }?.status)
+    }
+
+    @Test
+    fun retryAfterAFailedWindowLoadReturnsToTheSameFirstUnread() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.listFailureFor = { _, _, aroundSeq ->
+            if (aroundSeq != null) IOException("offline") else null
+        }
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+
+        api.listFailureFor = null
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals(41L, viewModel.firstUnreadSeq.value)
+        assertEquals(41L, viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun theCountIsTheUnreadAndLiveTailBelowTheReader() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(500)
+        val viewModel = opened("340", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(341L, viewModel.jumpSeq.value)
+        assertEquals(159, viewModel.newBelowCount.value)
+        viewModel.noteVisibleSeqs((341L..350L).toSet())
+        assertEquals(150, viewModel.newBelowCount.value)
+
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(501))
+        advanceUntilIdle()
+        assertEquals(151, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun openingInRoomsRunCountsTheUnreadRowsBelowTheFirstOne() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(198L, viewModel.jumpSeq.value)
+        assertEquals(2, viewModel.newBelowCount.value)
+        viewModel.noteVisibleSeqs(setOf(198L, 199L))
+        assertEquals(1, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun pagingHistoryDownNeverRaisesTheNewBelowCount() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs((80L..90L).toSet())
+        assertEquals(110, viewModel.newBelowCount.value)
+
+        viewModel.loadNewer()
+        advanceUntilIdle()
+
+        assertEquals(110, viewModel.newBelowCount.value)
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        advanceUntilIdle()
+        assertEquals(111, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun theSameVisitIdDoesNotOpenAgainButANewOneDoes() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0, visitId = "rotation")
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.server += (201L..203L).map { serverMessage(it) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 3))
+        }
+        conversations.refresh("team")
+        advanceUntilIdle()
+
+        viewModel.open(channel, "rotation")
+        advanceUntilIdle()
+        assertNull(viewModel.firstUnreadSeq.value)
+
+        viewModel.open(channel, "next-entry")
+        advanceUntilIdle()
+        assertEquals(201L, viewModel.firstUnreadSeq.value)
+        assertEquals(201L, viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun jumpingBackWhenEverythingWasReadDoesNotCountHistoryAsNewBelow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+
+        assertEquals(0, viewModel.newBelowCount.value)
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        advanceUntilIdle()
+        assertEquals(1, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun jumpingBackBeforeTheFirstUnreadDoesNotCountReadHistoryAsNewBelow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(159, viewModel.newBelowCount.value)
+
+        viewModel.jumpTo(20)
+        advanceUntilIdle()
+
+        assertEquals(160, viewModel.newBelowCount.value)
+    }
+
+    @Test
+    fun aReadMarkDoesNotRemoveTheVisitsUnreadTailFromTheCount() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        conversationDao.applyRead(channel, 90, serverUnread = 110, serverMentions = 0)
+        advanceUntilIdle()
+
+        viewModel.jumpTo(20)
+        advanceUntilIdle()
+
+        assertEquals(160, viewModel.newBelowCount.value)
+    }
+}

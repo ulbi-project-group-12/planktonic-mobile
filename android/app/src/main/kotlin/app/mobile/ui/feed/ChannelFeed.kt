@@ -73,6 +73,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.UUID
 
 /** What the feed shows; [items] is oldest first, null while loading for the first time. */
 data class FeedUi(
@@ -91,7 +92,6 @@ data class FeedUi(
     val firstUnreadSeq: Long? = null,
     val jumpSeq: Long? = null,
     val jumpToken: Int = 0,
-    val historyToken: Int = 0,
     val ownSendToken: Int = 0,
     val newBelowCount: Int = 0,
     val navigationLoading: Boolean = false,
@@ -113,7 +113,9 @@ data class MessageActions(
 @Composable
 fun ChannelFeedRoute(channelId: String) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
-    LaunchedEffect(channelId) { viewModel.open(channelId) }
+    // Restored across rotation, new when this destination is entered again.
+    val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
+    LaunchedEffect(channelId, visitId) { viewModel.open(channelId, visitId) }
     // Back in the foreground: read what arrived meanwhile. The first start is the open above.
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
@@ -135,7 +137,6 @@ fun ChannelFeedRoute(channelId: String) {
     val firstUnreadSeq by viewModel.firstUnreadSeq.collectAsStateWithLifecycle()
     val jumpSeq by viewModel.jumpSeq.collectAsStateWithLifecycle()
     val jumpToken by viewModel.jumpToken.collectAsStateWithLifecycle()
-    val historyToken by viewModel.historyToken.collectAsStateWithLifecycle()
     val ownSendToken by viewModel.ownSendToken.collectAsStateWithLifecycle()
     val newBelowCount by viewModel.newBelowCount.collectAsStateWithLifecycle()
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
@@ -143,7 +144,7 @@ fun ChannelFeedRoute(channelId: String) {
     ChannelFeed(
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
-            hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken, historyToken,
+            hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, navigationLoading, windowActive, viewModel.restorationId,
         ),
         onLoadOlder = viewModel::loadOlder,
@@ -172,7 +173,7 @@ fun ChannelFeed(
     onSend: (String) -> Boolean,
     onRetry: (FeedItem) -> Unit,
     modifier: Modifier = Modifier,
-    onLoadNewer: () -> Unit = {},
+    onLoadNewer: () -> Boolean = { false },
     onJumpToLatest: () -> Unit = {},
     onClearNewBelow: () -> Unit = {},
     onVisibleSeqs: (Set<Long>) -> Unit = {},
@@ -258,9 +259,17 @@ private fun LazyListLayoutInfo.seenItems(): List<LazyListItemInfo> {
 private data class VisibleFeedState(
     val seen: Set<Long>,
     val endVisible: Boolean,
+    val newestSeq: Long?,
+    val newestOwn: Boolean,
+    val newerVisible: Boolean,
     val navigationLoading: Boolean,
     val hasMoreAfter: Boolean,
+    val windowActive: Boolean,
     val newBelowCount: Int,
+    val jumpSettled: Boolean,
+    val refreshing: Boolean,
+    val loadingNewer: Boolean,
+    val newerFailed: Boolean,
 )
 
 /** Centre [index]; a row taller than the viewport starts at its top instead. */
@@ -282,7 +291,7 @@ private fun MessageList(
     items: List<FeedItem>,
     state: FeedUi,
     onLoadOlder: () -> Unit,
-    onLoadNewer: () -> Unit,
+    onLoadNewer: () -> Boolean,
     onJumpToLatest: () -> Unit,
     onClearNewBelow: () -> Unit,
     onRetry: (FeedItem) -> Unit,
@@ -300,12 +309,13 @@ private fun MessageList(
         newestFirst.mapNotNull { item -> item.seq?.let { seq -> item.key to seq } }.toMap(),
     )
     var atBottom by remember { mutableStateOf(true) }
-    var unseenBelow by remember { mutableIntStateOf(0) }
-    var newestSeenSeq by remember { mutableStateOf<Long?>(null) }
+    var previousNewestSeq by remember { mutableStateOf<Long?>(null) }
+    var wasDetached by remember { mutableStateOf(state.windowActive || state.hasMoreAfter) }
     var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
-    var handledHistoryToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
-    val newerRows = if (state.hasMoreAfter || state.loadingNewer) 1 else 0
+    var newerReached by remember { mutableStateOf(false) }
+    val showNewerRow = state.hasMoreAfter && (!state.loadingNewer || state.newerFailed)
+    val newerRows = if (showNewerRow) 1 else 0
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
     }
@@ -322,68 +332,64 @@ private fun MessageList(
                 ?.let { items.size - 1 - it + newerRows }
                 ?: return@LaunchedEffect
         }
-        handledJumpToken = state.jumpToken
-        unseenBelow = 0
-        newestSeenSeq = newestFirstState.value.firstOrNull()?.seq
+        previousNewestSeq = newestFirstState.value.firstOrNull()?.seq
         atBottom = target == null || target == newestFirstState.value.firstOrNull()?.seq
         if (target == null) listState.scrollToItem(targetIndex) else centreJumpTarget(listState, targetIndex)
-    }
-
-    // A window page or join moves the baseline: rows already loaded by it are not "new below".
-    LaunchedEffect(state.historyToken, items) {
-        if (state.historyToken != handledHistoryToken) {
-            handledHistoryToken = state.historyToken
-            newestSeenSeq = newestFirstState.value.firstOrNull()?.seq
-        }
+        handledJumpToken = state.jumpToken
     }
 
     LaunchedEffect(state.ownSendToken) {
         if (state.ownSendToken != handledOwnSendToken) {
             handledOwnSendToken = state.ownSendToken
-            unseenBelow = 0
             listState.scrollToItem(0)
         }
-    }
-
-    // At the end the feed follows an arrival. Scrolled up, it stays still and counts what is below.
-    LaunchedEffect(newestFirst.firstOrNull()?.seq) {
-        val newest = newestFirstState.value.firstOrNull() ?: return@LaunchedEffect
-        val seq = newest.seq ?: return@LaunchedEffect
-        val previous = newestSeenSeq
-        if (currentState.value.navigationLoading || previous == null || seq < previous) {
-            newestSeenSeq = seq
-            if (seq < previous ?: 0) unseenBelow = 0
-            return@LaunchedEffect
-        }
-        if (seq == previous) return@LaunchedEffect
-        if (atBottom || newest.own) {
-            unseenBelow = 0
-            listState.scrollToItem(0)
-        } else {
-            unseenBelow = (unseenBelow.toLong() + seq - previous).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        }
-        newestSeenSeq = seq
     }
 
     LaunchedEffect(listState) {
         snapshotFlow {
-            val newestKey = newestFirstState.value.firstOrNull()?.key
-            val endVisible = newestKey == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newestKey }
+            val newest = newestFirstState.value.firstOrNull()
+            val endVisible = newest?.key == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newest?.key }
+            val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
             val seen = listState.layoutInfo.seenItems().mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
             VisibleFeedState(
                 seen,
                 endVisible,
+                newest?.seq,
+                newest?.own == true,
+                newerVisible,
                 currentState.value.navigationLoading,
                 currentState.value.hasMoreAfter,
+                currentState.value.windowActive,
                 currentState.value.newBelowCount,
+                !currentState.value.navigationLoading && currentState.value.jumpToken == handledJumpToken,
+                currentState.value.refreshing,
+                currentState.value.loadingNewer,
+                currentState.value.newerFailed,
             )
         }.collect { visible ->
-            atBottom = visible.endVisible
-            if (visible.endVisible && !visible.hasMoreAfter) {
+            // Judge an arrival with the position from before it expanded the list; only then update it.
+            val detached = visible.windowActive || visible.hasMoreAfter
+            if (visible.newestSeq != previousNewestSeq) {
+                val seq = visible.newestSeq
+                val liveGrowth = seq != null && previousNewestSeq != null && seq > previousNewestSeq!! &&
+                    !detached && !wasDetached && !visible.navigationLoading
+                val follows = liveGrowth && (atBottom || visible.newestOwn)
+                if (follows) listState.scrollToItem(0) else atBottom = visible.endVisible
+                previousNewestSeq = seq
+            } else {
+                atBottom = visible.endVisible
+            }
+            wasDetached = detached
+            if (!visible.newerVisible && !visible.loadingNewer) newerReached = false
+            if (visible.newerVisible && !newerReached && visible.jumpSettled && !visible.refreshing &&
+                !visible.loadingNewer && !visible.newerFailed
+            ) {
+                if (onLoadNewer()) newerReached = true
+            }
+            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
-                unseenBelow = 0
                 if (visible.newBelowCount > 0) onClearNewBelow()
             }
             onVisibleSeqs(if (visible.navigationLoading) emptySet() else visible.seen)
@@ -397,15 +403,11 @@ private fun MessageList(
             contentPadding = PaddingValues(vertical = 8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (state.hasMoreAfter || state.loadingNewer) {
+            if (showNewerRow) {
                 item(key = "newer") {
-                    if (!state.newerFailed) {
-                        // Reaching the bottom of a window asks for the page toward the live end.
-                        LaunchedEffect(items.size) { onLoadNewer() }
-                    }
                     Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                         if (state.newerFailed) {
-                            TextButton(onClick = onLoadNewer) { Text(stringResource(R.string.action_retry)) }
+                            TextButton(onClick = { onLoadNewer() }) { Text(stringResource(R.string.action_retry)) }
                         } else {
                             CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
@@ -420,27 +422,26 @@ private fun MessageList(
             }
             if (state.hasMoreBefore || state.loadingOlder) {
                 item(key = "older") {
-                    // Reaching the top asks for the page above; again after each page while it shows.
-                    LaunchedEffect(items.size) { onLoadOlder() }
+                    // Reaching the top asks for the page above; a refresh only defers that ask.
+                    LaunchedEffect(items.size, state.refreshing) { if (!state.refreshing) onLoadOlder() }
                     Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
                 }
             }
         }
-        val pillCount = maxOf(unseenBelow, state.newBelowCount)
-        if (state.hasMoreAfter || pillCount > 0) {
+        val pillCount = state.newBelowCount
+        if (!atBottom || state.hasMoreAfter || state.windowActive) {
             NewMessagesPill(
                 count = pillCount,
                 backOnly = pillCount == 0,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
                 onClick = {
-                    unseenBelow = 0
                     if (state.windowActive) {
                         // The count is cleared only when this jump succeeds; until then the pill is its retry.
                         onJumpToLatest()
                     } else {
-                        onClearNewBelow()
+                        // Reaching the end reports the rows and clears the count through the visibility pass.
                         scope.launch { listState.scrollToItem(0) }
                     }
                 },

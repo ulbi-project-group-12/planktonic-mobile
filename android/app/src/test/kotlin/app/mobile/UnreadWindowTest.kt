@@ -191,7 +191,7 @@ class UnreadWindowTest {
         messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
         runCurrent()
 
-        assertEquals(111, viewModel.newBelowCount.value)
+        assertEquals(160, viewModel.newBelowCount.value)
         assertEquals(90L, viewModel.items.value?.last()?.seq)
     }
 
@@ -750,7 +750,7 @@ class UnreadWindowTest {
 
         assertEquals(101L, recreated.firstUnreadSeq.value)
         assertEquals(101L, recreated.jumpSeq.value)
-        assertEquals(0, recreated.newBelowCount.value)
+        assertEquals(99, recreated.newBelowCount.value)
     }
 
     @Test
