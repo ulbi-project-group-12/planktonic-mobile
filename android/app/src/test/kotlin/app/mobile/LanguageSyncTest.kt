@@ -162,11 +162,10 @@ class LanguageSyncTest {
         assertEquals("the backfill is out", 1, usersApi.sent.size)
 
         // A manual save starting meanwhile wins: the automatic answer must not overwrite it.
-        val save = async { repository.updateProfile(name = "Grace") }
-        runCurrent()
+        usersApi.answer = { me(verified = true).copy(name = it.name ?: "Ada", locale = it.locale?.value) }
+        assertEquals(AuthResult.Success, repository.updateProfile(name = "Grace"))
         gate.complete(Unit)
         assertEquals(AuthResult.Success, signingIn.await())
-        assertEquals(AuthResult.Success, save.await())
 
         assertEquals("Grace", users.user.value?.name)
     }

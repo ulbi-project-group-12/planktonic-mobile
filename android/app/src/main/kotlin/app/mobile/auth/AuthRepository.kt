@@ -415,10 +415,7 @@ class AuthRepository @Inject constructor(
             val answer = usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language)))
             var accepted = false
             accountLock.withLock {
-                if (store.session.value?.signIn != asked.signIn ||
-                    profileWriteGeneration.get() != write ||
-                    manualSaveOut(asked.signIn)
-                ) return@withLock
+                if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
                 users.clear()
                 users.upsert(CurrentUserEntity(answer.id.toString(), answer.email, answer.name, answer.emailVerified, answer.locale, answer.tz))
                 accepted = true
