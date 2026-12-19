@@ -49,6 +49,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     var listFailure: (() -> Throwable)? = null
     var listFailureFor: ((afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Throwable?)? = null
     var beforeList: (suspend (afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Unit)? = null
+    var omitHasMoreAfter = false
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
     val createRequests = mutableListOf<MessagesCreateRequest>()
@@ -78,7 +79,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
             return MessagesList200Response(
                 hasMore = older.size > olderCount,
                 messages = older.takeLast(olderCount) + newer.take(afterCount),
-                hasMoreAfter = newer.size > afterCount,
+                hasMoreAfter = if (omitHasMoreAfter) null else newer.size > afterCount,
             )
         }
         val (page, hasMore) = when {

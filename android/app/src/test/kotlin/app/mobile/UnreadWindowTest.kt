@@ -276,6 +276,40 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun aLateAnswerOfAnOlderPageLoadChangesNothing() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(350)
+        val viewModel = opened("350", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertEquals(149L, viewModel.items.value?.last()?.seq)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        api.beforeList = { afterSeq, _, _ ->
+            if (afterSeq == "149") {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+
+        viewModel.loadNewer()
+        runCurrent()
+        assertTrue(entered.isCompleted)
+        viewModel.jumpTo(250)
+        advanceUntilIdle()
+        assertEquals(200L, viewModel.items.value?.first()?.seq)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(250L, viewModel.jumpSeq.value)
+        assertEquals(200L, viewModel.items.value?.first()?.seq)
+        assertEquals((200L..299L).toList(), viewModel.items.value?.map { it.seq })
+    }
+
+    @Test
     fun aFailedWindowFallsBackToTheEndWithTheSyncErrorAndRetriesItsTarget() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)

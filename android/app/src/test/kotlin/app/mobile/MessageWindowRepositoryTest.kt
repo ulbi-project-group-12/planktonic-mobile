@@ -34,6 +34,16 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun anAbsentHasMoreAfterMeansUnknownNotTheLiveEnd() = runTest {
+        api.seed(20)
+        api.omitHasMoreAfter = true
+
+        val page = messages.readWindowAround(channel, 20, 20)
+
+        assertTrue(page.hasMoreAfter)
+    }
+
+    @Test
     fun onlyAWindowTouchingTheRunJoinsRoom() = runTest {
         api.seed(200)
         messages.refreshLatest(channel)
