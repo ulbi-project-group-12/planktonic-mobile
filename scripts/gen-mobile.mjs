@@ -16,7 +16,11 @@
 //   ios/Makefile.
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
-//   operation cannot leave a stale file behind. Needs Docker.
+//   operation cannot leave a stale file behind. Needs Docker. Its input goes through
+//   flattenListParameters first (openapi/openapi.mobile.android.json, git-ignored). A union
+//   (`oneOf`/`anyOf`) becomes a sealed interface with a wrapper class per variant
+//   (`generateOneOfAnyOfWrappers`), and addUnknownVariant gives it one more for the variants
+//   added to the API later (UL-782).
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
 //   It compares the working tree with the index, so commit or stage the generated code first.
@@ -57,8 +61,9 @@ const KOTLIN_GENERATOR_IMAGE =
  *      response would break every installed iOS app (UL-777). Without it both clients ignore
  *      unknown keys. In a `oneOf` the variants stay distinguishable by their required keys and
  *      one-value string enums. The exception is a task's `thread`, told apart by a boolean: Swift
- *      tries the variants in order, so the one with more required keys (`readable: true`) must
- *      stay first. In an `anyOf` the generic error variant now also decodes.
+ *      and Kotlin try the variants in order, so the one with more required keys
+ *      (`readable: true`) must stay first; gen-mobile.test.mjs checks the order of every union.
+ *      In an `anyOf` the generic error variant now also decodes.
  *    - anything else: openapi-generator turns such an object into a data class that also extends
  *      HashMap, which does not compile.
  * 5. A free-form map (no `properties`, `additionalProperties` of `{}` or `true`) gets the value
@@ -268,7 +273,68 @@ export function dropEnumValuesLine(source) {
   return source.replace(/(?:\n \*)?\n \* Values: [^\n]*/g, '');
 }
 
-/** Applies dropEnumValuesLine to every generated Kotlin model. */
+/**
+ * A query parameter that takes one value or a list of them (`anyOf: [T, T[]]`) becomes the list
+ * (UL-782). For Kotlin only: Retrofit writes a parameter with `toString()`, so a union class would
+ * send its own name; a list repeats the key, and a list of one is the single value.
+ * Pure and idempotent.
+ *
+ * @param {any} node @returns {any}
+ */
+export function flattenListParameters(node) {
+  if (Array.isArray(node)) return node.map(flattenListParameters);
+  if (node === null || typeof node !== 'object') return node;
+  const out = Object.fromEntries(
+    Object.entries(node).map(([key, value]) => [key, flattenListParameters(value)]),
+  );
+  const variants = out.in === 'query' ? (out.schema?.anyOf ?? out.schema?.oneOf) : undefined;
+  if (Array.isArray(variants) && variants.length === 2) {
+    const list = variants.find((variant) => variant.type === 'array');
+    const single = variants.find((variant) => variant !== list);
+    if (list && JSON.stringify(list.items) === JSON.stringify(single)) out.schema = list;
+  }
+  return out;
+}
+
+/**
+ * Gives a generated Kotlin union the variant `Unknown`, which keeps the JSON object no known variant
+ * reads (UL-782). Without it one variant added to the API would fail the whole response, such as a
+ * list of citations, in every installed app; enums have the same rule (rule 6 of normalizeSpec).
+ * Anything but an object still fails. Idempotent; other files are untouched. Throws when the
+ * generator's output no longer has the expected shape, so an upgrade cannot lose the variant.
+ *
+ * @param {string} source a generated Kotlin file
+ * @returns {string}
+ */
+export function addUnknownVariant(source) {
+  const name = /^sealed interface (\w+) \{$/m.exec(source)?.[1];
+  if (name === undefined || source.includes('value class Unknown(')) return source;
+  let out = source;
+  const insert = (/** @type {string} */ anchor, /** @type {string} */ text, before = false) => {
+    if (out.split(anchor).length !== 2) {
+      throw new Error(`the generated union ${name} has an unexpected shape: ${anchor.trim()}`);
+    }
+    out = out.replace(anchor, () => (before ? text + anchor : anchor + text));
+  };
+  insert(
+    `sealed interface ${name} {\n`,
+    '    /** An object none of the variants below reads: one added to the API after this build. */\n' +
+      '    @JvmInline\n' +
+      `    value class Unknown(val value: JsonElement) : ${name}\n\n`,
+  );
+  insert(
+    '        when (value) {\n',
+    `            is ${name}.Unknown -> jsonEncoder.encodeJsonElement(value.value)\n`,
+  );
+  insert(
+    `        throw SerializationException("Cannot deserialize ${name}.`,
+    `        if (jsonElement is kotlinx.serialization.json.JsonObject) return ${name}.Unknown(jsonElement)\n`,
+    true,
+  );
+  return out;
+}
+
+/** Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model. */
 function postProcessKotlin() {
   const packageDir = join(root, KOTLIN_MODULE, 'src/main/kotlin', ...KOTLIN_PACKAGE.split('.'));
   const models = join(packageDir, 'models');
@@ -276,7 +342,7 @@ function postProcessKotlin() {
     if (!name.endsWith('.kt')) continue;
     const path = join(models, name);
     const source = readFileSync(path, 'utf8');
-    const out = dropEnumValuesLine(source);
+    const out = addUnknownVariant(dropEnumValuesLine(source));
     if (out !== source) writeFileSync(path, out);
   }
 }
@@ -355,6 +421,7 @@ function generateKotlin(spec) {
       'enumPropertyNaming=UPPERCASE',
       'omitGradleWrapper=true',
       'useResponseAsReturnType=false',
+      'generateOneOfAnyOfWrappers=true',
     ].join(','),
     // `ErrorParams` values are `string | number`. Swift decodes the union; the Kotlin generator
     // makes it a class with fields and fails on every error that has `params` (UL-493 found it on
@@ -389,9 +456,10 @@ function main() {
     process.exit(2);
   }
   const normalized = 'openapi/openapi.mobile.json';
-  const spec = JSON.parse(readFileSync(join(root, values.spec), 'utf8'));
+  const normalizedAndroid = 'openapi/openapi.mobile.android.json';
+  const spec = normalizeSpec(JSON.parse(readFileSync(join(root, values.spec), 'utf8')));
   mkdirSync(dirname(join(root, normalized)), { recursive: true });
-  writeFileSync(join(root, normalized), `${JSON.stringify(normalizeSpec(spec), null, 2)}\n`);
+  writeFileSync(join(root, normalized), `${JSON.stringify(spec, null, 2)}\n`);
   console.log(`gen-mobile: ${relative(root, join(root, values.spec))} -> ${normalized}`);
 
   /** @type {string[]} */
@@ -401,7 +469,11 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    generateKotlin(normalized);
+    writeFileSync(
+      join(root, normalizedAndroid),
+      `${JSON.stringify(flattenListParameters(spec), null, 2)}\n`,
+    );
+    generateKotlin(normalizedAndroid);
     postProcessKotlin();
     outputs.push(KOTLIN_MODULE);
   }

@@ -1,8 +1,14 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { dropEnumValuesLine, normalizeSpec } from './gen-mobile.mjs';
+import {
+  addUnknownVariant,
+  dropEnumValuesLine,
+  flattenListParameters,
+  normalizeSpec,
+} from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
   it('drops servers and keeps only the title and version of info', () => {
@@ -219,5 +225,111 @@ describe('dropEnumValuesLine', () => {
     assert.equal(dropEnumValuesLine(once), once);
     const plain = '/**\n * A model.\n */\ndata class A(val b: Int)';
     assert.equal(dropEnumValuesLine(plain), plain);
+  });
+});
+
+describe('unions', () => {
+  /** @param {any} spec @returns {{ at: string, variants: any[] }[]} unions of objects */
+  const unions = (spec) => {
+    const resolve = (/** @type {any} */ schema) =>
+      schema.$ref ? spec.components.schemas[schema.$ref.split('/').at(-1)] : schema;
+    /** @type {{ at: string, variants: any[] }[]} */
+    const found = [];
+    const walk = (/** @type {any} */ node, /** @type {string} */ at) => {
+      if (node === null || typeof node !== 'object') return;
+      const variants = (node.oneOf ?? node.anyOf)?.map?.(resolve);
+      if (variants?.every((/** @type {any} */ v) => v.properties)) found.push({ at, variants });
+      for (const [key, value] of Object.entries(node)) walk(value, `${at}/${key}`);
+    };
+    walk(spec, '');
+    return found;
+  };
+
+  /** `earlier` reads every object of `later`, so a client that tries them in order loses it. */
+  const hides = (/** @type {any} */ earlier, /** @type {any} */ later) =>
+    (earlier.required ?? []).every((/** @type {string} */ key) => later.required?.includes(key)) &&
+    !Object.entries(earlier.properties).some(([key, property]) => {
+      const other = later.properties[key];
+      return property.enum && !other?.enum?.some((/** @type {any} */ v) => property.enum.includes(v));
+    });
+
+  it('in the pinned document list no variant that hides a later one (UL-782)', () => {
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    const found = unions(normalizeSpec(JSON.parse(readFileSync(path, 'utf8'))));
+    assert.ok(found.length > 0);
+    for (const { at, variants } of found) {
+      variants.forEach((later, j) => {
+        for (const earlier of variants.slice(0, j)) assert.ok(!hides(earlier, later), at);
+      });
+    }
+  });
+
+  it('a variant hides a later one that only adds keys', () => {
+    const closed = { properties: { readable: {} }, required: ['readable'] };
+    const open = { properties: { readable: {}, rootId: {} }, required: ['readable', 'rootId'] };
+    assert.equal(hides(closed, open), true);
+    assert.equal(hides(open, closed), false);
+  });
+});
+
+describe('flattenListParameters', () => {
+  const id = { type: 'string', format: 'uuid' };
+  const list = { type: 'array', items: id };
+
+  it('turns a query parameter of one value or a list into the list', () => {
+    const spec = { parameters: [{ in: 'query', name: 'ids', schema: { anyOf: [id, list] } }] };
+    const out = flattenListParameters(spec);
+    assert.deepEqual(out, { parameters: [{ in: 'query', name: 'ids', schema: list }] });
+    assert.deepEqual(flattenListParameters(out), out);
+  });
+
+  it('leaves other unions alone', () => {
+    const spec = {
+      parameters: [
+        { in: 'query', name: 'a', schema: { anyOf: [{ type: 'integer' }, list] } },
+        { in: 'query', name: 'b', schema: id },
+      ],
+      body: { schema: { anyOf: [id, list] } },
+    };
+    assert.deepEqual(flattenListParameters(spec), spec);
+  });
+});
+
+describe('addUnknownVariant', () => {
+  const generated = [
+    'sealed interface Scope {',
+    '    @JvmInline',
+    '    value class ScopeOneOfValue(val value: ScopeOneOf) : Scope',
+    '',
+    '}',
+    '',
+    'object ScopeSerializer : KSerializer<Scope> {',
+    '        when (value) {',
+    '            is Scope.ScopeOneOfValue -> jsonEncoder.encodeSerializableValue(ScopeOneOf.serializer(), value.value)',
+    '        }',
+    '        throw SerializationException("Cannot deserialize Scope. Tried: ${errorMessages.joinToString(", ")}")',
+    '}',
+  ].join('\n');
+
+  it('declares, writes and reads the unknown variant, after the known ones', () => {
+    const lines = addUnknownVariant(generated).split('\n');
+    const at = (/** @type {string} */ text) => lines.findIndex((line) => line.includes(text));
+    assert.ok(at('value class Unknown(val value: JsonElement) : Scope') > 0);
+    assert.equal(at('is Scope.Unknown -> jsonEncoder.encodeJsonElement'), at('when (value)') + 1);
+    assert.equal(at('return Scope.Unknown(jsonElement)'), at('throw Serialization') - 1);
+  });
+
+  it('is idempotent and leaves other files alone', () => {
+    const once = addUnknownVariant(generated);
+    assert.equal(addUnknownVariant(once), once);
+    const plain = 'data class A(val b: Int)';
+    assert.equal(addUnknownVariant(plain), plain);
+  });
+
+  it('fails when the generator changed the shape of a union', () => {
+    assert.throws(
+      () => addUnknownVariant(generated.replace('Cannot deserialize', 'No match for')),
+      /unexpected shape/,
+    );
   });
 });
