@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.models.AuthCompleteGithubLink200Response
@@ -98,7 +99,7 @@ class GitHubSignInTest {
     private val users = FakeCurrentUserDao()
     private val repository = AuthRepository(
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(),
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(), AccountLock()
     )
     private val api = FakeGitHubNativeApi()
     private val file = MemorySecretFile()

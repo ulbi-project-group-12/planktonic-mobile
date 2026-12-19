@@ -2,6 +2,7 @@ package app.mobile.di
 
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
+import app.mobile.api.apis.ReadStateApi
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -12,6 +13,7 @@ import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.MessageDao
 import app.mobile.realtime.Realtime
 import app.mobile.realtime.RealtimeService
+import app.mobile.realtime.RealtimeSync
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -34,6 +36,9 @@ object ChatsProvidersModule {
 
     @Provides
     fun messagesApi(retrofit: Retrofit): MessagesApi = retrofit.create(MessagesApi::class.java)
+
+    @Provides
+    fun readStateApi(retrofit: Retrofit): ReadStateApi = retrofit.create(ReadStateApi::class.java)
 }
 
 @Module
@@ -49,6 +54,10 @@ interface ChatsBindingsModule {
 
     @Binds
     fun sendScheduler(scheduler: WorkManagerSendScheduler): SendScheduler
+
+    @Binds
+    @IntoSet
+    fun realtimeSyncSignOut(sync: RealtimeSync): SignOutHook
 
     @Binds
     fun realtime(service: RealtimeService): Realtime

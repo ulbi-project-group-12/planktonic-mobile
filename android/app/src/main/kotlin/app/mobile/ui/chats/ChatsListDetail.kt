@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -32,6 +33,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -52,7 +54,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.ui.realtime.ConnectionBanner
 import kotlinx.serialization.Serializable
 
-/** One row of the conversation list (UL-516). [unread] is null while the server has no counts. */
+/** One row of the conversation list (UL-516). The counters are null until the first list with them. */
 data class ChannelRow(
     val id: String,
     val name: String,
@@ -61,6 +63,7 @@ data class ChannelRow(
     val isPrivate: Boolean = false,
     val active: Boolean = true,
     val unread: Int? = null,
+    val mentions: Int? = null,
 )
 
 sealed interface SectionTitle {
@@ -209,19 +212,37 @@ private fun SectionHeader(title: SectionTitle) {
 @Composable
 private fun ChannelListItem(channel: ChannelRow, selected: Boolean, onOpen: (String) -> Unit) {
     val unread = channel.unread?.takeIf { it > 0 }
-    val unreadLabel = unread?.let { stringResource(R.string.chats_unread, it) }
+    val mentions = channel.mentions?.takeIf { it > 0 }
+    val unreadLabel = unread?.let { pluralStringResource(R.plurals.chats_unread, it, it) }
+    val mentionLabel = mentions?.let { pluralStringResource(R.plurals.chats_unread_mentions, it, it) }
     val supporting = if (channel.active) channel.preview else stringResource(R.string.chats_deactivated)
+    val badges: (@Composable () -> Unit)? = if (unread == null && mentions == null) {
+        null
+    } else {
+        {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                mentions?.let { count ->
+                    Badge(
+                        Modifier.clearAndSetSemantics { contentDescription = mentionLabel.orEmpty() },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                        Text("@$count")
+                    }
+                }
+                unread?.let { count ->
+                    Badge(Modifier.clearAndSetSemantics { contentDescription = unreadLabel.orEmpty() }) {
+                        Text(count.toString())
+                    }
+                }
+            }
+        }
+    }
     ListItem(
         headlineContent = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = supporting?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         leadingContent = { ChannelIcon(channel) },
-        trailingContent = unread?.let { count ->
-            {
-                Badge(Modifier.clearAndSetSemantics { contentDescription = unreadLabel.orEmpty() }) {
-                    Text(if (count > 99) "99+" else count.toString())
-                }
-            }
-        },
+        trailingContent = badges,
         colors = if (selected) {
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
         } else {

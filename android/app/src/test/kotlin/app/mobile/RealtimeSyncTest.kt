@@ -1,15 +1,24 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.OffsetDateTime
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RealtimeSyncTest {
     private val messageDao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
@@ -32,9 +42,21 @@ class RealtimeSyncTest {
     private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users)
-    private val sync = RealtimeSync(messages, conversations, workspaces)
+    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
     private val channel = CHANNEL.toString()
+
+    private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
+        val job = SupervisorJob()
+        val sync = RealtimeSync(
+            messages, conversations, workspaces,
+            CoroutineScope(job + StandardTestDispatcher(testScheduler)),
+        )
+        try {
+            test(sync)
+        } finally {
+            job.cancel()
+        }
+    }
 
     private fun json(message: MessagesList200ResponseMessagesInner): JsonElement =
         buildJsonObject { put("message", Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), message)) }
@@ -46,8 +68,18 @@ class RealtimeSyncTest {
         messages.refreshLatest(channel)
     }
 
+    /** The channel in the conversation list, whether or not its feed was ever opened. */
+    private suspend fun listed(lastReadSeq: String = "9", unreadCount: Int = 0, mentionCount: Int = 0) {
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount, mentionCount = mentionCount))
+        }
+        conversations.refresh("team")
+    }
+
     @Test
-    fun aLiveMessageJoinsALoadedFeed() = runTest {
+    fun aLiveMessageJoinsALoadedFeed() = runSyncTest { sync ->
         workspaces.refresh()
         loaded(2)
         val live = serverMessage(3)
@@ -59,14 +91,208 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun aFeedNeverOpenedIgnoresLiveMessages() = runTest {
-        sync.onEvent("message:new", json(serverMessage(1)))
+    fun aFeedNeverOpenedIgnoresTheMessageButCountsIt() = runSyncTest { sync ->
+        listed()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:new", json(serverMessage(10)))
 
         assertTrue(bodies().isEmpty())
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
     }
 
     @Test
-    fun aMessageAboveAHoleCatchesUpTheMissedOnes() = runTest {
+    fun liveUnreadCountsSeqDistanceAndNeverARepeatTwice() = runSyncTest { sync ->
+        listed()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:new", json(serverMessage(12)))
+        sync.onEvent("message:new", json(serverMessage(12)))
+        sync.onEvent("message:new", json(serverMessage(8)))
+
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun anOwnMessageMovesThePointerAndAnOlderReadDoesNotMoveItBack() = runSyncTest { sync ->
+        listed(unreadCount = 2, mentionCount = 1)
+
+        sync.onEvent("message:new", json(serverMessage(10, author = ME)))
+        assertEquals(ChannelUnread(10, 1, 1), conversations.observeUnread(channel).first())
+
+        sync.onEvent(
+            "read:updated",
+            buildJsonObject { put("channelId", channel); put("lastReadSeq", "11"); put("mentionCount", 0) },
+        )
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+
+        sync.onEvent(
+            "read:updated",
+            buildJsonObject { put("channelId", channel); put("lastReadSeq", "10"); put("mentionCount", 2) },
+        )
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMessageWaitsForAListRowStillOnTheWire() = runSyncTest { sync ->
+        workspaces.refresh()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 0, mentionCount = 0))
+        }
+        sync.onConnected()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aBufferedMessageFollowsAListRowFromAnyRefresh() = runSyncTest { sync ->
+        workspaces.refresh()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        runCurrent()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 0, mentionCount = 0))
+        }
+        conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMessageWaitsForTheProfileBeforeTheOwnForeignCall() = runSyncTest { sync ->
+        users.user.value = null
+        listed()
+
+        sync.onEvent("message:new", json(serverMessage(10)))
+        sync.onEvent("message:new", json(serverMessage(11, author = ME)))
+        runCurrent()
+        assertEquals(ChannelUnread(9, 0, 0), conversations.observeUnread(channel).first())
+
+        users.user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+        runCurrent()
+
+        // First the foreign 10 counts, then the own 11 moves the pointer over it.
+        assertEquals(ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMentionRaisesItsBadgeAndTheServerListKeepsTheTruth() = runSyncTest { sync ->
+        listed()
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 1, mentionCount = 1))
+        }
+
+        sync.onEvent(
+            "mention:new",
+            buildJsonObject {
+                put("channelId", channel)
+                put("messageId", idOf("message:10").toString())
+                put("seq", "10")
+                put("authorId", idOf("user:Ada").toString())
+                put("kind", "USER")
+            },
+        )
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 1), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aBurstOfEditsReadsTheListOnceMoreAndNeverHoldsUpTheConnection() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        var reads = 0
+        val release = CompletableDeferred<Unit>()
+        val answer = channelsApi.channels
+        channelsApi.channels = { key ->
+            reads++
+            release.await()
+            answer(key)
+        }
+
+        // Each returns although the list request it asked for is still out.
+        sync.onEvent("message:updated", json(serverMessage(2)))
+        runCurrent()
+        repeat(5) { sync.onEvent("message:updated", json(serverMessage(2))) }
+        sync.onEvent("message:new", json(serverMessage(10)))
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun aReadOnAnotherDeviceWaitsForAListRowStillOnTheWire() = runSyncTest { sync ->
+        workspaces.refresh()
+        for ((seq, mentions) in listOf("11" to 1, "10" to 2)) {
+            sync.onEvent("read:updated", buildJsonObject { put("channelId", channel); put("lastReadSeq", seq); put("mentionCount", mentions) })
+        }
+
+        listed(lastReadSeq = "9", unreadCount = 3, mentionCount = 2)
+        runCurrent()
+
+        assertEquals(ChannelUnread(11, 1, 1), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aWaitingMessageOutlivesAProfileRefresh() = runSyncTest { sync ->
+        workspaces.refresh()
+        runCurrent()
+        sync.onEvent("message:new", json(serverMessage(10)))
+        val me = users.user.value
+        users.user.value = null
+        runCurrent()
+        users.user.value = me
+        runCurrent()
+
+        listed()
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aListReadBeforeARemovalDoesNotKeepTheChannel() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        val before = channelsApi.channels
+        val release = CompletableDeferred<Unit>()
+        channelsApi.channels = { key -> release.await(); before(key) }
+        sync.onEvent("mention:new", buildJsonObject { put("channelId", channel); put("seq", "10") })
+        runCurrent()
+
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        channelsApi.channels = { emptyList() }
+        release.complete(Unit)
+        runCurrent()
+
+        assertTrue(conversations.observe("team").first().isEmpty())
+    }
+
+    @Test
+    fun aBusyChannelOfAnotherWorkspaceDoesNotPushOutAWaitingMessage() = runSyncTest { sync ->
+        workspaces.refresh()
+        val other = idOf("elsewhere")
+        (1L..600L).forEach { sync.onEvent("message:new", json(serverMessage(it).copy(channelId = other))) }
+        sync.onEvent("message:new", json(serverMessage(10)))
+
+        listed()
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aMessageAboveAHoleCatchesUpTheMissedOnes() = runSyncTest { sync ->
         loaded(2)
         api.server += (3L..5L).map { serverMessage(it) }
 
@@ -77,7 +303,7 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun editsAndDeletesReplaceTheStoredCopyButNeverGoBack() = runTest {
+    fun editsAndDeletesReplaceTheStoredCopyButNeverGoBack() = runSyncTest { sync ->
         loaded(2)
         val edited = serverMessage(2).copy(body = "m2 edited", version = 2, editedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z"))
         sync.onEvent("message:updated", json(edited))
@@ -97,7 +323,7 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun theSendersOwnLiveCopyAndPostAnswerAreOneRow() = runTest {
+    fun theSendersOwnLiveCopyAndPostAnswerAreOneRow() = runSyncTest { sync ->
         loaded(1)
         messages.send(channel, "mine")
         val local = messages.observe(channel).first().last()
@@ -110,7 +336,7 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun aRemovedChannelLeavesTheDevice() = runTest {
+    fun aRemovedChannelLeavesTheDevice() = runSyncTest { sync ->
         loaded(2)
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
@@ -127,7 +353,7 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun aChangedChannelListIsReadAgainForTheShownWorkspaceOnly() = runTest {
+    fun aChangedChannelListIsReadAgainForTheShownWorkspaceOnly() = runSyncTest { sync ->
         workspaces.refresh()
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general"), channel("new")) }
@@ -136,11 +362,12 @@ class RealtimeSyncTest {
         assertTrue(conversations.observe("other").first().isEmpty())
 
         sync.onEvent("direct-messages:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", "x") })
+        runCurrent()
         assertEquals(listOf("general", "new"), conversations.observe("team").first().map { it.name })
     }
 
     @Test
-    fun aReconnectCatchesUpWhatWasMissedWhileAway() = runTest {
+    fun aReconnectCatchesUpWhatWasMissedWhileAway() = runSyncTest { sync ->
         workspaces.refresh()
         loaded(3)
         api.server += (4L..5L).map { serverMessage(it) }
@@ -151,7 +378,7 @@ class RealtimeSyncTest {
     }
 
     @Test
-    fun missingMoreThanAPageResetsToTheNewestPage() = runTest {
+    fun missingMoreThanAPageResetsToTheNewestPage() = runSyncTest { sync ->
         workspaces.refresh()
         loaded(3)
         api.server += (4L..10L).map { serverMessage(it) }

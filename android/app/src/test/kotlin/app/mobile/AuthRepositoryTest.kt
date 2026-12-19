@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.Session
@@ -38,7 +39,7 @@ class AuthRepositoryTest {
     private val emailLink = FakeEmailLinkApi()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository =
-        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, setOf(hook))
+        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, setOf(hook), AccountLock())
 
     @Test
     fun signInStoresThePairAndTheProfile() = runTest {

@@ -1,12 +1,19 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
+import app.mobile.auth.Tokens
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,12 +21,13 @@ import org.junit.Test
 import java.io.IOException
 import java.time.OffsetDateTime
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ConversationRepositoryTest {
     private val dao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
     private val workspaceApi = FakeWorkspaceApi()
     private val users = FakeCurrentUserDao()
-    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users)
+    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
 
     @Test
     fun channelsComeUnderTheirProjectsThenDirectMessagesThenGroups() = runTest {
@@ -37,12 +45,12 @@ class ConversationRepositoryTest {
 
         assertEquals(
             listOf(
-                Conversation(idOf("general").toString(), ConversationKind.CHANNEL, "general", projectKey = "CORE", projectName = "Core"),
-                Conversation(idOf("leads").toString(), ConversationKind.CHANNEL, "leads", isPrivate = true, projectKey = "CORE", projectName = "Core"),
-                Conversation(idOf("frontend").toString(), ConversationKind.CHANNEL, "frontend", projectKey = "WEB", projectName = "Web"),
-                Conversation(idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada"),
-                Conversation(idOf("dm:Grace").toString(), ConversationKind.DIRECT, "Grace", active = false),
-                Conversation(idOf("group:Ada, Alan").toString(), ConversationKind.GROUP, "Ada, Alan"),
+                Conversation(idOf("general").toString(), ConversationKind.CHANNEL, "general", projectKey = "CORE", projectName = "Core", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("leads").toString(), ConversationKind.CHANNEL, "leads", isPrivate = true, projectKey = "CORE", projectName = "Core", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("frontend").toString(), ConversationKind.CHANNEL, "frontend", projectKey = "WEB", projectName = "Web", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("dm:Grace").toString(), ConversationKind.DIRECT, "Grace", active = false, lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
+                Conversation(idOf("group:Ada, Alan").toString(), ConversationKind.GROUP, "Ada, Alan", lastReadSeq = 0, unreadCount = 0, mentionCount = 0),
             ),
             repository.observe("team").first(),
         )
@@ -61,13 +69,65 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun unreadCountsStayUnknownWhileTheServerHasNone() = runTest {
+    fun theServerReadStateIsStoredWithTheConversation() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
-        channelsApi.channels = { listOf(channel("general")) }
+        channelsApi.channels = { listOf(channel("general").copy(lastReadSeq = "7", unreadCount = 3, mentionCount = 2)) }
 
         repository.refresh("team")
 
-        assertEquals(null, repository.observe("team").first().single().unreadCount)
+        val stored = repository.observe("team").first().single()
+        assertEquals(7L, stored.lastReadSeq)
+        assertEquals(3, stored.unreadCount)
+        assertEquals(2, stored.mentionCount)
+    }
+
+    @Test
+    fun aReloadMergesAMessageThatArrivedWhileItWasInFlight() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channelsApi.channels = {
+            entered.complete(Unit)
+            release.await()
+            listOf(channel("general").copy(lastReadSeq = "4", unreadCount = 1))
+        }
+
+        val reload = async { repository.refresh("team") }
+        entered.await()
+        repository.applyMessage(idOf("general").toString(), 6, own = false)
+        release.complete(Unit)
+        reload.await()
+
+        val stored = repository.observe("team").first().single()
+        // The server's pointer moved to 4, but the live seq 6 keeps the unread tail long.
+        assertEquals(4L, stored.lastReadSeq)
+        assertEquals(2, stored.unreadCount)
+    }
+
+    @Test
+    fun aReloadMergesAReadThatArrivedWhileItWasInFlight() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general").copy(unreadCount = 5)) }
+        repository.refresh("team")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channelsApi.channels = {
+            entered.complete(Unit)
+            release.await()
+            listOf(channel("general").copy(unreadCount = 5))
+        }
+
+        val reload = async { repository.refresh("team") }
+        entered.await()
+        repository.applyRead(idOf("general").toString(), 5)
+        release.complete(Unit)
+        reload.await()
+
+        val stored = repository.observe("team").first().single()
+        assertEquals(5L, stored.lastReadSeq)
+        assertEquals(0, stored.unreadCount)
     }
 
     @Test
@@ -155,13 +215,75 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun signingOutClearsEveryWorkspace() = runTest {
+    fun aListAnswerOfTheOldAccountIsNotStored() = runTest {
+        val store = signedInStore()
+        val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), store, AccountLock())
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            store.save(Tokens("other-access", "other-refresh"))
+            listOf(channel("general"))
+        }
+
+        repository.refresh("team")
+
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
+    @Test
+    fun anAccountChangeCannotInterleaveWithTheCheckedMarkWrite() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
         repository.refresh("team")
+        val channelId = idOf("general").toString()
+        val store = signedInStore()
+        val lock = AccountLock()
+        val reads = FakeReadStateApi()
+        val lockedRepository = ConversationRepository(dao, channelsApi, workspaceApi, users, reads, store, lock)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var first = true
+        dao.beforeApplyRead = {
+            if (first) {
+                first = false
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val signIn = checkNotNull(store.session.value).signIn
+
+        val mark = async { lockedRepository.markRead(channelId, 5, signIn) }
+        entered.await()
+        val order = mutableListOf<String>()
+        val accountChange = async {
+            lock.withLock {
+                order += "account"
+                store.save(Tokens("other-access", "other-refresh"))
+            }
+        }
+        runCurrent()
+
+        // The write is inside the same lock, so the account change is still waiting.
+        assertEquals(emptyList<String>(), order)
+        assertEquals("access", store.tokens.value?.accessToken)
+
+        release.complete(Unit)
+        assertTrue(mark.await())
+        accountChange.await()
+        assertEquals(listOf("account"), order)
+        assertEquals(5L, dao.rows.value.single().lastReadSeq)
+    }
+
+    @Test
+    fun signingOutClearsEveryWorkspace() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general").copy(unreadCount = 5, mentionCount = 2)) }
+        repository.refresh("team")
+        val id = idOf("general").toString()
+        assertEquals(ChannelUnread(0, 5, 2), repository.observeUnread(id).first())
 
         repository.onSignOut()
 
         assertTrue(dao.rows.value.isEmpty())
+        assertEquals(null, repository.observeUnread(id).first())
     }
 }

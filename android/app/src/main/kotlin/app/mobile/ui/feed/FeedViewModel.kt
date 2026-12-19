@@ -2,9 +2,12 @@ package app.mobile.ui.feed
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.TokenStore
 import app.mobile.chats.ChangeResult
+import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
@@ -12,6 +15,8 @@ import app.mobile.realtime.Realtime
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +44,8 @@ data class FeedItem(
     val deleted: Boolean,
     val deletedByModerator: Boolean,
     val status: MessageStatus,
+    /** The channel sequence number; null while the message is only in the outbox. */
+    val seq: Long?,
     /** Written by the signed-in user. */
     val own: Boolean = false,
 ) {
@@ -66,6 +73,8 @@ class FeedViewModel @Inject constructor(
     private val messages: MessageRepository,
     workspaces: WorkspaceRepository,
     realtime: Realtime,
+    private val conversations: ConversationRepository,
+    private val tokens: TokenStore,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -111,7 +120,30 @@ class FeedViewModel @Inject constructor(
     private val noticeState = MutableStateFlow<FeedNotice?>(null)
     val notice: StateFlow<FeedNotice?> = noticeState.asStateFlow()
 
+    /** Rows on screen, whether or not their unread state is known yet. */
+    private val visibleSeqs = mutableSetOf<Long>()
+    private val markJobs = mutableMapOf<Long, Job>()
+
+    /** Rows whose second is over while a newer row was on screen: they need no second one. */
+    private val readRows = mutableSetOf<Long>()
+
+    /** The furthest mark sent: it spoke for every row below it, so those start a new second. */
+    private var triedSeq = 0L
+    private var readingActive = false
+    private var lastReadSeq: Long? = null
+
     init {
+        viewModelScope.launch {
+            channel.flatMapLatest { id -> id?.let(conversations::observeUnread) ?: flowOf(null) }.collect(::updateReadState)
+        }
+        // Rows still visible after a reconnect try a failed mark again.
+        var previous: ConnectionState? = null
+        viewModelScope.launch {
+            connection.collect { state ->
+                if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) retryVisibleReads()
+                previous = state
+            }
+        }
         // Author names follow the workspace; a failure keeps the stored ones.
         viewModelScope.launch {
             slug.filterNotNull().collectLatest { current ->
@@ -127,6 +159,9 @@ class FeedViewModel @Inject constructor(
 
     fun open(channelId: String) {
         if (channel.value == channelId) return
+        cancelMarks()
+        visibleSeqs.clear()
+        lastReadSeq = null
         channel.value = channelId
         refresh()
     }
@@ -147,6 +182,98 @@ class FeedViewModel @Inject constructor(
                 refreshingState.value = false
             }
         }
+    }
+
+    /** The stored messages now on screen; rows that left cancel their one-second wait. */
+    fun noteVisibleSeqs(seqs: Collection<Long>) {
+        val next = seqs.toSet()
+        val removed = visibleSeqs - next
+        val added = next - visibleSeqs
+        visibleSeqs.removeAll(removed)
+        removed.forEach { seq ->
+            markJobs.remove(seq)?.cancel()
+            readRows.remove(seq)
+        }
+        added.forEach(::noteVisible)
+        // The highest visible row posts for every row below it. It may be a new one now, or one whose
+        // mark failed: a scroll is a reason to try again.
+        if (removed.isNotEmpty() || added.isNotEmpty()) visibleSeqs.maxOrNull()?.let(::markHighest)
+    }
+
+    /** The app's foreground state. Time in the background never counts toward the second. */
+    fun setReadingActive(active: Boolean) {
+        if (readingActive == active) return
+        readingActive = active
+        if (active) visibleSeqs.forEach(::scheduleMark) else cancelMarks()
+    }
+
+    private fun noteVisible(seq: Long) {
+        val pointer = lastReadSeq
+        if (pointer != null && seq <= pointer) return
+        visibleSeqs += seq
+        scheduleMark(seq)
+    }
+
+    private fun updateReadState(state: ChannelUnread?) {
+        if (state == null) {
+            lastReadSeq = null
+            cancelMarks()
+            return
+        }
+        val current = lastReadSeq
+        if (current == null || state.lastReadSeq > current) lastReadSeq = state.lastReadSeq
+        val pointer = lastReadSeq ?: return
+        markJobs.keys.filter { it <= pointer }.forEach { seq ->
+            markJobs.remove(seq)?.cancel()
+        }
+        if (readingActive) visibleSeqs.forEach(::scheduleMark)
+    }
+
+    private fun scheduleMark(seq: Long) {
+        val pointer = lastReadSeq ?: return
+        if (!readingActive || seq <= pointer || markJobs.containsKey(seq)) return
+        val signIn = tokens.session.value?.signIn ?: return
+        markJobs[seq] = viewModelScope.launch {
+            delay(READ_PAUSE_MS)
+            markJobs.remove(seq)
+            if (visibleSeqs.maxOrNull() == seq) markIfStillVisible(seq, signIn) else if (seq > triedSeq) readRows += seq
+        }
+    }
+
+    private fun markHighest(seq: Long) {
+        val signIn = tokens.session.value?.signIn
+        if (signIn != null && readRows.remove(seq)) {
+            viewModelScope.launch { markIfStillVisible(seq, signIn) }
+        } else {
+            scheduleMark(seq)
+        }
+    }
+
+    private suspend fun markIfStillVisible(seq: Long, signIn: Int) {
+        // Only the highest visible row posts: reading it covers every visible row below it.
+        val pointer = lastReadSeq ?: return
+        val id = channel.value ?: return
+        if (!readingActive || !visibleSeqs.contains(seq) || visibleSeqs.maxOrNull() != seq || seq <= pointer) return
+        triedSeq = maxOf(triedSeq, seq)
+        readRows.removeAll { it <= seq }
+        try {
+            conversations.markRead(id, seq, signIn)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // No loop: the row entering again, a newer message or a reconnect tries again.
+        }
+    }
+
+    private fun retryVisibleReads() {
+        if (readingActive) visibleSeqs.forEach(::scheduleMark)
+    }
+
+    private fun cancelMarks() {
+        markJobs.values.forEach { it.cancel() }
+        markJobs.clear()
+        readRows.clear()
+        triedSeq = 0
     }
 
     /** The page above the oldest shown message; one at a time, and only while there is more. */
@@ -218,6 +345,8 @@ class FeedViewModel @Inject constructor(
     }
 
     companion object {
+        internal const val READ_PAUSE_MS = 1_000L
+
         fun canSend(text: String) = text.isNotBlank() && text.length <= MESSAGE_BODY_MAX_LENGTH
 
         private fun MessageEntity.toItem(authors: Map<String, String>, me: String?) = FeedItem(
@@ -230,6 +359,7 @@ class FeedViewModel @Inject constructor(
             deleted = deleted,
             deletedByModerator = deletedByModerator,
             status = status,
+            seq = seq,
             own = me != null && authorId == me,
         )
     }

@@ -111,8 +111,22 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   chats tab shows them under sticky section headers. The list refreshes when the workspace changes,
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
   too, never polling. "New message" lists the workspace's people and opens the direct message with
-  the one picked (`POST …/direct-messages`). The server has no unread counts yet, so the row's badge
-  stays hidden until it does.
+  the one picked (`POST …/direct-messages`).
+- **Unread** (UL-779): every conversation row keeps the server's `lastReadSeq`, `unreadCount` and
+  `mentionCount`; seq values are `Long`. A live `message:new` moves them even when the channel's
+  feed was never opened: someone else's message raises the seq-distance counter, one's own moves the
+  read pointer, `read:updated` lowers the counters monotonically and `mention:new` raises only the
+  mention badge. A list answer is merged with the newer live state inside one Room transaction, so a
+  message or a read that arrived while the list request was out is not lost. While a channel is open
+  in the foreground, the highest visible unread seq (at least half of its row on screen, as on the
+  web) that stays visible for one unbroken second is posted to `POST /channels/:id/read`; leaving
+  the foreground or scrolling away cancels the wait, only the highest visible row posts, and a
+  failed request waits for a new message, the row entering again or a reconnect rather than retrying
+  in a loop. The mark carries the sign-in stamp and its answer is checked and written under
+  `AccountLock`, as a list answer is, so neither can land in the next account. An edit, a deletion
+  or a mention reads the list again for its mention count, beside the connection and once per burst.
+  The list shows the exact unread number (iOS does not cap it) and a `@count` mention pill, both
+  hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach
@@ -154,6 +168,18 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   On Android 13+ a card above the conversations explains notifications before the system dialog.
   Notifications go to the "Messages" channel, one per conversation; a tap opens that conversation,
   switching workspace when needed.
+
+  Launcher badge: Android has no general badge API. On Android 8+ a launcher that supports numeric
+  badging may use the `Notification.number` of the app's active notifications, so a message
+  notification received in the foreground carries its own conversation's stored unread count; since
+  the app keeps one notification per conversation, a launcher that aggregates those counts can show
+  their combined count. Android promises no sum and every launcher decides what, if anything,
+  it shows. That is all the platform offers here: FCM posts notification pushes itself while the
+  app is in the background, before app code runs, so those carry no custom number; many launchers
+  show a dot or count notifications instead of the number; conversations without an active notification (or
+  whose notification was dismissed) cannot contribute; and reading messages does not rewrite
+  notifications that are already up. No badge-only notification is posted and no
+  manufacturer-specific badge dependency is used.
 - **GitHub sign-in** (UL-514): PKCE S256 over the api's native routes (UL-495). The app makes the
   verifier, `POST /api/auth/github/native/start` returns GitHub's address and the `state`, the page
   opens in a Custom Tab, and GitHub returns to `<scheme>:/oauth/github`

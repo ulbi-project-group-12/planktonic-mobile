@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
@@ -37,7 +38,7 @@ class ChatsViewModelTest {
     private val workspaceApi = FakeWorkspaceApi()
     private val workspaces = WorkspaceRepository(workspaceDao, currentWorkspace, PendingInvite(), workspaceApi, FakeInviteApi())
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, FakeCurrentUserDao())
+    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, FakeCurrentUserDao(), FakeReadStateApi(), signedInStore(), AccountLock())
 
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -63,11 +64,11 @@ class ChatsViewModelTest {
 
         assertEquals(
             listOf(
-                ChannelSection("project:CORE", SectionTitle.Project("Core"), listOf(ChannelRow(idOf("general").toString(), "general"))),
+                ChannelSection("project:CORE", SectionTitle.Project("Core"), listOf(ChannelRow(idOf("general").toString(), "general", unread = 0, mentions = 0))),
                 ChannelSection(
                     "direct",
                     SectionTitle.Direct,
-                    listOf(ChannelRow(idOf("dm:Ada").toString(), "Ada", kind = ConversationKind.DIRECT)),
+                    listOf(ChannelRow(idOf("dm:Ada").toString(), "Ada", kind = ConversationKind.DIRECT, unread = 0, mentions = 0)),
                 ),
             ),
             viewModel.sections.value,

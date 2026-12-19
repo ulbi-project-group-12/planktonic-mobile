@@ -1,5 +1,7 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
+import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
@@ -38,6 +40,12 @@ class FeedViewModelTest {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
     private val messages = MessageRepository(FakeMessageDao(), api, workspaceApi, users, scheduler, Clock { 1_765_000_000_000L })
+    private val conversationDao = FakeConversationDao()
+    private val readStateApi = FakeReadStateApi()
+    private val tokens = signedInStore()
+    private val conversations = ConversationRepository(
+        conversationDao, FakeChannelsApi(), workspaceApi, users, readStateApi, tokens, AccountLock(),
+    )
     private val channel = CHANNEL.toString()
 
     @Before
@@ -48,7 +56,7 @@ class FeedViewModelTest {
 
     private suspend fun opened(): FeedViewModel {
         workspaces.refresh()
-        return FeedViewModel(messages, workspaces, FakeRealtime()).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens).also { it.open(channel) }
     }
 
     @Test

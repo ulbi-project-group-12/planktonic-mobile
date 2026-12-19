@@ -28,7 +28,7 @@ object MessageNotifications {
      */
     // areNotificationsEnabled() is false without POST_NOTIFICATIONS on Android 13+.
     @SuppressLint("MissingPermission")
-    fun show(context: Context, title: String?, body: String?, data: Map<String, String>) {
+    fun show(context: Context, title: String?, body: String?, data: Map<String, String>, unreadCount: Int? = null) {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         val target = PushExtras.target(data::get)
@@ -50,6 +50,7 @@ object MessageNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(open)
+            .apply { if (unreadCount != null) setNumber(unreadCount) }
             .build()
         manager.notify(target?.channelId, NOTIFICATION_ID, notification)
     }

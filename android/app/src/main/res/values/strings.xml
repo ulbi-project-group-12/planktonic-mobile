@@ -77,7 +77,14 @@
     <string name="chats_section_direct">Direct messages</string>
     <string name="chats_private">Private channel</string>
     <string name="chats_deactivated">Deactivated</string>
-    <string name="chats_unread">Unread: %1$d</string>
+    <plurals name="chats_unread">
+        <item quantity="one">%1$d unread message</item>
+        <item quantity="other">%1$d unread messages</item>
+    </plurals>
+    <plurals name="chats_unread_mentions">
+        <item quantity="one">%1$d unread mention</item>
+        <item quantity="other">%1$d unread mentions</item>
+    </plurals>
     <string name="chats_sync_failed">Could not update the list. Pull down to try again.</string>
     <string name="new_message_nobody">There is no one else in this workspace yet.</string>
     <string name="new_message_forbidden">You cannot write to this person.</string>

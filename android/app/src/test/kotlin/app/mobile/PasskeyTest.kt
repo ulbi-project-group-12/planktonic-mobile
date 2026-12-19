@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.AccountLock
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AppleSignIn
@@ -75,7 +76,7 @@ class PasskeyTest {
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
         store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(),
+        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), emptySet(), AccountLock()
     )
     private val api = FakePasskeyApi()
     private val passkeys = PasskeyRepository(api, store, auth)
