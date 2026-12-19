@@ -57,7 +57,8 @@ data class HistoryWindow(
     /** The copy from before a refused optimistic change, unless a newer live one arrived meanwhile. */
     fun rolledBack(before: MessageEntity): HistoryWindow {
         val shown = shownMessage(before) ?: return this
-        return if (shown.version <= before.version) replaceLocal(before) else this
+        if (shown.version > before.version) return this
+        return copy(messages = messages.map { if (sameMessage(it, before)) before else it })
     }
 
     /** A live seq below the window. Repeats and out-of-order events do not count twice. */
@@ -92,10 +93,11 @@ data class HistoryWindow(
 
     private fun shows(message: MessageEntity): Boolean = shownMessage(message) != null
 
-    private fun shownMessage(message: MessageEntity): MessageEntity? = messages.firstOrNull { shown ->
-        (message.id != null && shown.id == message.id) ||
-            (shown.authorId == message.authorId && shown.clientMsgId == message.clientMsgId)
-    }
+    private fun shownMessage(message: MessageEntity): MessageEntity? = messages.firstOrNull { sameMessage(it, message) }
+
+    private fun sameMessage(left: MessageEntity, right: MessageEntity): Boolean =
+        (right.id != null && left.id == right.id) ||
+            (left.authorId == right.authorId && left.clientMsgId == right.clientMsgId)
 
     companion object {
         fun keyOf(message: MessageEntity): String = "${message.authorId}:${message.clientMsgId}"

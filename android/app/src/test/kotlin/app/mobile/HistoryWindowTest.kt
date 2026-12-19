@@ -72,6 +72,17 @@ class HistoryWindowTest {
     }
 
     @Test
+    fun aRefusedDeletionRollsBackAcrossTheOptimisticTombstone() {
+        val before = row(11)
+        val window = window(10L..12L).replaceLocal(before.copy(body = "", deleted = true))
+
+        val rolledBack = window.rolledBack(before)
+
+        assertFalse(rolledBack.messages.single { it.seq == 11L }.deleted)
+        assertEquals("m11", rolledBack.messages.single { it.seq == 11L }.body)
+    }
+
+    @Test
     fun aRefusedChangeDoesNotRollBackOverANewerLiveCopy() {
         val before = row(11)
         val newerLive = row(11, body = "live", version = 2)

@@ -108,7 +108,13 @@ class FeedUnreadUiTest {
     fun aPageEdgeAloneMakesNoDividerWhenTheMessagesBeforeItAreUnknown() {
         show(
             (10L..40L).map(::message),
-            FeedUi(items = (10L..40L).map(::message), firstUnreadSeq = 9, hasMoreBefore = true),
+            FeedUi(
+                items = (10L..40L).map(::message),
+                firstUnreadSeq = 9,
+                hasMoreBefore = true,
+                jumpSeq = 10,
+                jumpToken = 1,
+            ),
         )
 
         compose.onNodeWithText("New").assertDoesNotExist()

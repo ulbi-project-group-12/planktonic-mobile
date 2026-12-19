@@ -230,6 +230,24 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun aRefusedDeleteOfAWindowCopyBringsTheMessageBack() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.server[40] = serverMessage(41, author = ME)
+        val viewModel = opened("40", 160)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.changeFailure = { IOException("offline") }
+
+        viewModel.delete(viewModel.items.value?.single { it.seq == 41L } ?: error("missing item"))
+        advanceUntilIdle()
+
+        val item = viewModel.items.value?.single { it.seq == 41L }
+        assertFalse(item?.deleted == true)
+        assertEquals("m41", item?.body)
+    }
+
+    @Test
     fun jumpToOpensAroundTheRequestedSeq() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
@@ -297,16 +315,17 @@ class UnreadWindowTest {
         viewModel.loadNewer()
         runCurrent()
         assertTrue(entered.isCompleted)
-        viewModel.jumpTo(250)
+        val tokenBeforeSecondJump = viewModel.jumpToken.value
+        viewModel.jumpTo(100)
         advanceUntilIdle()
-        assertEquals(200L, viewModel.items.value?.first()?.seq)
+        assertTrue(viewModel.jumpToken.value > tokenBeforeSecondJump)
+        assertEquals((50L..149L).toList(), viewModel.items.value?.map { it.seq })
 
         release.complete(Unit)
         advanceUntilIdle()
 
-        assertEquals(250L, viewModel.jumpSeq.value)
-        assertEquals(200L, viewModel.items.value?.first()?.seq)
-        assertEquals((200L..299L).toList(), viewModel.items.value?.map { it.seq })
+        assertEquals(100L, viewModel.jumpSeq.value)
+        assertEquals((50L..149L).toList(), viewModel.items.value?.map { it.seq })
     }
 
     @Test
