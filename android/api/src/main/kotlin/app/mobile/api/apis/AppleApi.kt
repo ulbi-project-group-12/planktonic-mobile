@@ -13,11 +13,11 @@ import app.mobile.api.models.AuthAppleAndroidCompleteRequest
 import app.mobile.api.models.AuthAppleAndroidStart200Response
 import app.mobile.api.models.AuthAppleAndroidStartRequest
 import app.mobile.api.models.AuthAppleNonce200Response
-import app.mobile.api.models.AuthAppleSignIn200Response
 import app.mobile.api.models.AuthAppleSignIn401Response
 import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthAppleSignInRequest
+import app.mobile.api.models.TokenPair
 
 interface AppleApi {
     /**
@@ -33,10 +33,10 @@ interface AppleApi {
      *  - 503: Sign in with Apple on Android is unavailable
      *
      * @param authAppleAndroidCompleteRequest 
-     * @return [AuthAppleSignIn200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/apple/android/complete")
-    suspend fun authAppleAndroidComplete(@Body authAppleAndroidCompleteRequest: AuthAppleAndroidCompleteRequest): AuthAppleSignIn200Response
+    suspend fun authAppleAndroidComplete(@Body authAppleAndroidCompleteRequest: AuthAppleAndroidCompleteRequest): TokenPair
 
     /**
      * POST api/auth/apple/android/start
@@ -81,9 +81,9 @@ interface AppleApi {
      *  - 503: Sign in with Apple is unavailable
      *
      * @param authAppleSignInRequest 
-     * @return [AuthAppleSignIn200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/apple")
-    suspend fun authAppleSignIn(@Body authAppleSignInRequest: AuthAppleSignInRequest): AuthAppleSignIn200Response
+    suspend fun authAppleSignIn(@Body authAppleSignInRequest: AuthAppleSignInRequest): TokenPair
 
 }
