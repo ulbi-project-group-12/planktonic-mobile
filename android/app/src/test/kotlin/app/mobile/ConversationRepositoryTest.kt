@@ -121,7 +121,7 @@ class ConversationRepositoryTest {
 
         val reload = async { repository.refresh("team") }
         entered.await()
-        repository.applyRead(idOf("general").toString(), 5)
+        repository.applyRead(idOf("general").toString(), 5, unreadCount = 0, mentionCount = 0)
         release.complete(Unit)
         reload.await()
 

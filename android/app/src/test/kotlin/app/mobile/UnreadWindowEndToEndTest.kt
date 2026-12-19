@@ -168,7 +168,7 @@ class UnreadWindowEndToEndTest {
     }
 
     @Test
-    fun scrollingDownPageByPageMarksOnlyRowsReallyShown() {
+    fun scrollingDownPageByPageDoesNotMarkRowsThatOnlyPassedQuickly() {
         api.seed(500)
         val newerRequests = mutableListOf<String>()
         api.beforeList = { afterSeq, _, _ ->
@@ -240,7 +240,9 @@ class UnreadWindowEndToEndTest {
             ),
             stages,
         )
-        assertEquals(listOf("44", "90", "190", "290", "390", "490"), marks.marks.map { it.second })
+        // Rows 45 and later passed too quickly for their one second. The rows dwelled on after each
+        // page are remembered for this visit, but the contiguous frontier is still stopped at 45.
+        assertEquals(listOf("44"), marks.marks.map { it.second })
     }
 
     private val nextPage = CompletableDeferred<Unit>()

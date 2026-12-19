@@ -5,6 +5,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
@@ -146,6 +147,7 @@ class UnreadWindowReviewTest {
     ): FeedViewModel {
         api.seed(200)
         api.server[94] = serverMessage(95, author = ME)
+        messages.refreshLatest(channel)
         val viewModel = opened("100", 100)
         collectItems(viewModel)
         advanceUntilIdle()
@@ -430,8 +432,9 @@ class UnreadWindowReviewTest {
         val viewModel = opened("100", 2)
         collectItems(viewModel)
         advanceUntilIdle()
-        assertEquals(101L, viewModel.jumpSeq.value)
-        assertEquals(2, viewModel.newBelowCount.value)
+        assertEquals(102L, viewModel.jumpSeq.value)
+        // The pill counts strictly below the row the reader is placed on: only 103 is below 102.
+        assertEquals(1, viewModel.newBelowCount.value)
     }
 
     @Test
@@ -658,7 +661,7 @@ class UnreadWindowReviewTest {
         val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        conversationDao.applyRead(channel, 90, serverUnread = 110, serverMentions = 0)
+        conversationDao.writeUnread(channel, ChannelUnread(90, 110, 0))
         advanceUntilIdle()
 
         viewModel.jumpTo(20)
@@ -802,6 +805,8 @@ class UnreadWindowReviewTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
         api.server[94] = serverMessage(95, author = ME)
+        // Room's newest rows are seeded explicitly; the opening no longer chooses them by count.
+        messages.refreshLatest(channel)
         val viewModel = opened("100", 100)
         collectItems(viewModel)
         advanceUntilIdle()

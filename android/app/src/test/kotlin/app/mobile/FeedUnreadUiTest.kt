@@ -18,13 +18,16 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -37,6 +40,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
+import app.mobile.ui.feed.UnreadAboveUi
 import app.mobile.ui.feed.scrollAfterFinger
 import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
@@ -70,6 +74,8 @@ class FeedUnreadUiTest {
     private var clearedThrough = 0L
     private var loadNewerCalls = 0
     private var loadOlderCalls = 0
+    private var firstUnreadCalls = 0
+    private var markAllCalls = 0
     private var acceptNewer = true
 
     private fun message(seq: Long, body: String = "msg $seq", own: Boolean = false) = FeedItem(
@@ -92,6 +98,7 @@ class FeedUnreadUiTest {
         restoration: StateRestorationTester? = null,
         acceptNewerRequests: Boolean = true,
         height: Dp = 600.dp,
+        width: Dp = 400.dp,
     ) {
         items = messages
         ui = state
@@ -99,10 +106,12 @@ class FeedUnreadUiTest {
         clearCountCalls = 0
         loadNewerCalls = 0
         loadOlderCalls = 0
+        firstUnreadCalls = 0
+        markAllCalls = 0
         acceptNewer = acceptNewerRequests
         val content: @Composable () -> Unit = {
             AppTheme {
-                Box(Modifier.size(400.dp, height)) {
+                Box(Modifier.size(width, height)) {
                     ChannelFeed(
                         ui.copy(items = items),
                         onLoadOlder = { loadOlderCalls++ },
@@ -117,6 +126,14 @@ class FeedUnreadUiTest {
                         onSend = { true },
                         onRetry = {},
                         onVisibleSeqs = { seen = it },
+                        onJumpToFirstUnread = {
+                            firstUnreadCalls++
+                            ui = ui.copy(jumpSeq = 1, jumpToken = ui.jumpToken + 1)
+                        },
+                        onMarkAllRead = {
+                            markAllCalls++
+                            ui = ui.copy(unreadAbove = null)
+                        },
                     )
                 }
             }
@@ -284,11 +301,58 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun theUnreadBarExposesBothActionsToClicksAndScreenReaders() {
+        val rows = (1L..12L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+
+        compose.onNodeWithText("3 unread above").assertIsDisplayed()
+        compose.onNodeWithText("Go to first unread").assertHasClickAction().performClick()
+        compose.waitForIdle()
+        assertEquals(1, firstUnreadCalls)
+        compose.onNodeWithContentDescription("Jumped to the first unread message").assertIsDisplayed()
+        compose.onNode(isFocused()).fetchSemanticsNode()
+
+        compose.onNodeWithText("Mark all read").assertHasClickAction().performClick()
+        compose.waitForIdle()
+        assertEquals(1, markAllCalls)
+        compose.onNodeWithContentDescription("Channel marked as read").assertIsDisplayed()
+        compose.onNode(isFocused()).fetchSemanticsNode()
+    }
+
+    @Test
+    fun rowsUnderTheUnreadBarDoNotCountAsSeen() {
+        val rows = (1L..40L).map(::message)
+        val state = { unread: UnreadAboveUi? ->
+            FeedUi(rows, firstUnreadSeq = 20, jumpSeq = 35, jumpToken = 1, hasMoreBefore = true, unreadAbove = unread)
+        }
+        show(rows, state(null))
+        val withoutBar = seen
+        ui = ui.copy(unreadAbove = UnreadAboveUi(3))
+        compose.waitForIdle()
+        val withBar = seen
+
+        assertTrue("without $withoutBar with $withBar", withBar.size < withoutBar.size)
+        assertTrue(withoutBar.containsAll(withBar))
+    }
+
+    @Test
+    fun aFailedUnreadBarShowsTheErrorAndTurnsItsActionIntoRetry() {
+        val rows = (1L..12L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3, failed = true)), width = 240.dp)
+
+        compose.onNodeWithText("Could not mark the channel read.").assertIsDisplayed()
+        compose.onNodeWithText("Go to first unread").assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertHasClickAction().performClick()
+        assertEquals(1, markAllCalls)
+    }
+
+    @Test
     fun theDividerSkipsOwnMessagesAndStandsAboveTheFirstUnreadOneFromOthers() {
         val rows = listOf(message(35, own = true), message(36), message(37, own = true))
 
         assertEquals(rows[1].key, unreadDividerKey(rows, 35, hasMoreBefore = false))
-        assertEquals(null, unreadDividerKey(listOf(rows[0], rows[2]), 35, hasMoreBefore = false))
+        // A gap stops the proof at the earliest position rather than visually skipping what may hide in it.
+        assertEquals(rows[0].key, unreadDividerKey(listOf(rows[0], rows[2]), 35, hasMoreBefore = false))
     }
 
     @Test

@@ -100,9 +100,9 @@ class FakeConversationDao : ConversationDao() {
         rows.value = rows.value.filterNot { it.id in ids }
     }
 
-    override suspend fun applyRead(channelId: String, lastReadSeq: Long, serverUnread: Int?, serverMentions: Int?) {
+    override suspend fun writeUnread(channelId: String, state: app.mobile.data.local.ChannelUnread) {
         beforeApplyRead()
-        super.applyRead(channelId, lastReadSeq, serverUnread, serverMentions)
+        super.writeUnread(channelId, state)
     }
 
     override suspend fun insert(conversations: List<ConversationEntity>) {

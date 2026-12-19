@@ -87,6 +87,45 @@ class UnreadStateTest {
     }
 
     @Test
+    fun aMentionTheListAlreadyCountedIsNotAddedByItsLateEvent() {
+        val ledger = ledger(pointer = 9, unread = 0)
+        ledger.message(10, at = 1)
+        ledger.message(11, at = 2)
+        // The list was asked for after message 11, so it counts that message and its mention.
+        ledger.loaded(ChannelReadPosition(9, 2, 1), requestedAt = 2)
+
+        ledger.message(11, mentionsReader = true, at = 3)
+
+        assertEquals(ChannelReadPosition(9, 2, 1), ledger.state)
+    }
+
+    @Test
+    fun aMessageAMarkAnswerAlreadyCountedIsNotAddedByItsLateEvent() {
+        val late = ledger(pointer = 9, unread = 1)
+        late.read(10, unreadCount = 1, mentionCount = 0)
+        late.message(11, at = 1)
+        assertEquals(1, late.state?.unreadCount)
+
+        val early = ledger(pointer = 9, unread = 1)
+        early.message(11, at = 1)
+        early.read(10, unreadCount = 1, mentionCount = 0)
+        assertEquals(1, early.state?.unreadCount)
+    }
+
+    @Test
+    fun aMessageAfterTheAnswerIsStillAddedInEitherOrder() {
+        val list = ledger(pointer = 9, unread = 1)
+        list.message(11, at = 1)
+        list.loaded(ChannelReadPosition(9, 1, 0), requestedAt = 0)
+        assertEquals(2, list.state?.unreadCount)
+
+        val mark = ledger(pointer = 9, unread = 1)
+        mark.message(11, at = 1)
+        mark.read(10, unreadCount = 0, mentionCount = 0)
+        assertEquals(1, mark.state?.unreadCount)
+    }
+
+    @Test
     fun aReadAtANewerPointerWinsAndAnOlderOneIsIgnored() {
         val ledger = ledger()
         ledger.message(11, at = 1)
@@ -256,7 +295,7 @@ class UnreadStateTest {
                 val server = model.answer().state
                 val between = model.positions(server.lastReadSeq, local?.lastReadSeq ?: 0) { it != ModelKind.OWN }
                 val settled = between.isEmpty() && (local?.lastReadSeq ?: -1) >= server.lastReadSeq &&
-                    local?.unreadCount == server.unreadCount && local?.mentionCount == server.mentionCount
+                    local?.unreadCount == server.unreadCount && local.mentionCount == server.mentionCount
                 assertTrue("not settled: seed $seed, ${model.ledger.state}, ${model.answer().state}", settled)
                 if (!settled) return
             }

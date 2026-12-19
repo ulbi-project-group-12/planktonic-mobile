@@ -35,17 +35,18 @@ class RealtimeSync @Inject constructor(
     private val workspaces: WorkspaceRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) : RealtimeHandler, SignOutHook {
-    /** Whose messages of a channel wait; a null author is anyone but the signed-in user. */
-    private data class Waiting(val channelId: String, val authorId: String?)
+    /** One live position waiting for the profile or for the channel's first list row. */
+    private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
 
     /**
-     * `message:new` events that wait for the profile (is it the user's own?) or for the channel's
-     * list row (UL-779). Counters are seq distances, so the furthest seq says it all: one entry per
-     * channel, however busy a workspace never opened on this device is.
+     * Events that wait for the profile (is it the user's own?). Every position is kept in arrival
+     * order: counts are no seq distances, and events that arrived before the first list answer must
+     * still floor that answer. Once authorship is known the ledger accepts positions even before
+     * the channel's row exists.
      */
-    private val pendingMessages = mutableMapOf<Waiting, Long>()
+    private val pendingMessages = linkedSetOf<PendingMessage>()
 
-    private data class WaitingRead(val seq: Long, val mentionCount: Int?)
+    private data class WaitingRead(val seq: Long, val unreadCount: Int?, val mentionCount: Int?)
 
     /** `read:updated` events that wait for the channel's list row, the furthest of each channel. */
     private val pendingReads = mutableMapOf<String, WaitingRead>()
@@ -62,6 +63,9 @@ class RealtimeSync @Inject constructor(
         // answer to a ping, and a burst of edits is one reload.
         scope.launch {
             for (request in listReloads) refreshCurrentList()
+        }
+        scope.launch {
+            conversations.countSettlementRequests.collect { listReloads.trySend(Unit) }
         }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
@@ -114,20 +118,19 @@ class RealtimeSync @Inject constructor(
             READ_UPDATED -> {
                 val channelId = text(data, "channelId") ?: return
                 val seq = text(data, "lastReadSeq")?.toLongOrNull() ?: return
-                applyReadCounter(channelId, WaitingRead(seq, number(data, "mentionCount")))
+                applyReadCounter(channelId, WaitingRead(seq, number(data, "unreadCount"), number(data, "mentionCount")))
             }
             MENTION_NEW -> {
                 val channelId = text(data, "channelId") ?: return
                 val seq = text(data, "seq")?.toLongOrNull() ?: return
-                conversations.applyMention(channelId, seq)
-                listReloads.trySend(Unit)
+                applyMentionCounter(channelId, seq, text(data, "authorId").orEmpty())
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 messages.removeChannels(ids)
                 conversations.removeChannels(ids)
                 pendingLock.withLock {
-                    pendingMessages.keys.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
+                    pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
                     pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
@@ -162,13 +165,22 @@ class RealtimeSync @Inject constructor(
         pendingLock.withLock {
             val userId = userId()
             val own = authorId.equals(userId, ignoreCase = true)
-            if (userId != null && conversations.observeUnread(channelId).first() != null) {
+            if (userId != null) {
                 conversations.applyMessage(channelId, seq, own)
                 return
             }
-            val waiting = Waiting(channelId, if (userId == null || own) authorId else null)
-            val furthest = pendingMessages[waiting]
-            if (furthest != null || pendingMessages.size < PENDING_LIMIT) pendingMessages[waiting] = maxOf(seq, furthest ?: 0)
+            pendingMessages += PendingMessage(channelId, seq, authorId)
+        }
+    }
+
+    /** A mention implies its foreign message; both facts are replayed together once the row exists. */
+    private suspend fun applyMentionCounter(channelId: String, seq: Long, authorId: String) {
+        pendingLock.withLock {
+            if (userId() != null) {
+                conversations.applyMention(channelId, seq)
+                return
+            }
+            pendingMessages += PendingMessage(channelId, seq, authorId, mention = true)
         }
     }
 
@@ -176,7 +188,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun applyReadCounter(channelId: String, read: WaitingRead) {
         pendingLock.withLock {
             if (conversations.observeUnread(channelId).first() != null) {
-                conversations.applyRead(channelId, read.seq, read.mentionCount)
+                conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
                 return
             }
             val furthest = pendingReads[channelId]
@@ -198,13 +210,17 @@ class RealtimeSync @Inject constructor(
     private suspend fun flushPendingLocked(userId: String) {
         if (pendingMessages.isEmpty() && pendingReads.isEmpty()) return
         val counted = conversations.countedChannels()
-        val ready = pendingMessages.filterKeys { it.channelId in counted }
-        for ((waiting, seq) in ready) {
-            conversations.applyMessage(waiting.channelId, seq, own = userId.equals(waiting.authorId, ignoreCase = true))
+        val ready = pendingMessages.toList()
+        for (waiting in ready) {
+            if (waiting.mention) {
+                conversations.applyMention(waiting.channelId, waiting.seq)
+            } else {
+                conversations.applyMessage(waiting.channelId, waiting.seq, own = userId.equals(waiting.authorId, ignoreCase = true))
+            }
         }
-        pendingMessages.keys.removeAll(ready.keys)
+        pendingMessages.removeAll(ready.toSet())
         val reads = pendingReads.filterKeys { it in counted }
-        for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.mentionCount)
+        for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
         pendingReads.keys.removeAll(reads.keys)
     }
 
@@ -227,7 +243,6 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         private const val PENDING_LIMIT = 500
-
         private fun text(data: JsonObject, key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
 
         private fun number(data: JsonObject, key: String): Int? = text(data, key)?.toIntOrNull()
