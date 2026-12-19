@@ -59,6 +59,14 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aWindowWithAHoleInsideNeverJoinsRoom() = runTest {
+        val rows = listOf(10L, 11L, 13L).map { messages.entityFromWire(serverMessage(it)) }
+
+        assertFalse(messages.joinWindow(channel, rows, hasMoreBefore = true))
+        assertNull(messages.seqRange(channel))
+    }
+
+    @Test
     fun aWindowEditAndDeleteUseTheServerCopy() = runTest {
         api.server += serverMessage(11, author = ME)
         val before = messages.entityFromWire(api.server.single())

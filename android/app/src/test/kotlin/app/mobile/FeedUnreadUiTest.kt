@@ -23,6 +23,7 @@ import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
+import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -121,6 +122,14 @@ class FeedUnreadUiTest {
         )
 
         compose.onNodeWithText("New").assertIsDisplayed()
+    }
+
+    @Test
+    fun theDividerSkipsOwnMessagesAndStandsAboveTheFirstUnreadOneFromOthers() {
+        val rows = listOf(message(35, own = true), message(36), message(37, own = true))
+
+        assertEquals(rows[1].key, unreadDividerKey(rows, 35, hasMoreBefore = false))
+        assertEquals(null, unreadDividerKey(listOf(rows[0], rows[2]), 35, hasMoreBefore = false))
     }
 
     @Test

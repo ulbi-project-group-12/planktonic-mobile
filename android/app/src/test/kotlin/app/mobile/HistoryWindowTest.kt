@@ -72,6 +72,20 @@ class HistoryWindowTest {
     }
 
     @Test
+    fun aRefusedChangeDoesNotRollBackOverANewerLiveCopy() {
+        val before = row(11)
+        val newerLive = row(11, body = "live", version = 2)
+        val window = window(10L..12L)
+            .replaceLocal(before.copy(body = "mine"))
+            .replaceChanged(newerLive)
+
+        val rolledBack = window.rolledBack(before)
+
+        assertEquals("live", rolledBack.messages.single { it.seq == 11L }.body)
+        assertEquals(2, rolledBack.messages.single { it.seq == 11L }.version)
+    }
+
+    @Test
     fun theWindowTouchesOnlyAnOverlappingOrAdjacentRun() {
         val window = window(10L..12L)
 
