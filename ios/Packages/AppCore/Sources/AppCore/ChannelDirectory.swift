@@ -85,6 +85,9 @@ public final class ChannelDirectory {
     /// The current workspace's message search (UL-678); made with the workspace and kept across
     /// reloads, so leaving the Search tab or switching the layout does not lose it.
     public private(set) var search: MessageSearch?
+    /// The current workspace's "Saved" list, once the screen has asked for it. Kept so live
+    /// events reach it and so its write path shares the channels' queues.
+    public private(set) var savedMessagesList: SavedMessagesList?
 
     private let client: Client
     /// Open feeds by channel id: the outbox and the draft outlive the screen (UL-505). Not
@@ -94,6 +97,9 @@ public final class ChannelDirectory {
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// Saved-mark stores by channel id, lowercased. They outlive individual feeds: the Saved
+    /// screen and every incarnation of a channel's feed share one per-message write queue.
+    @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
     /// Unread state by channel id, lowercased, from the loaded lists and the live events.
     @ObservationIgnored private var unreadStates: [String: ChannelUnread] = [:]
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
@@ -125,7 +131,7 @@ public final class ChannelDirectory {
             // Never show one workspace's channels under another's name.
             projects = []
             conversations = []
-            retireFeeds()
+            retireSavedState()
             feeds = [:]
             conversationNames = [:]
             conversationMembers = [:]
@@ -260,6 +266,7 @@ public final class ChannelDirectory {
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: unreadStates[id],
+            saved: savedStore(for: id),
             onRead: { [weak self] state in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
@@ -275,13 +282,32 @@ public final class ChannelDirectory {
     /// The feed of [channelID] if it is open.
     public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
-    /// A "Saved" list of the current workspace (UL-605). A removal there goes through the
-    /// channel's own marks when its feed is open, so the row in the feed loses its mark too.
+    /// The channel's saved-mark store, made once for the workspace and shared by the feed and
+    /// the "Saved" screen. Its own queue therefore survives the feed being closed or recreated.
+    private func savedStore(for channelID: String) -> ChannelSavedMessages {
+        let id = channelID.lowercased()
+        if let store = savedStores[id] { return store }
+        let store = ChannelSavedMessages(
+            client: client, channelID: id,
+            onWriteSettled: { [weak self] _ in self?.savedMessagesList?.savedWriteSettled() })
+        savedStores[id] = store
+        return store
+    }
+
+    /// A "Saved" list of the current workspace (UL-605). A removal there goes through the same
+    /// per-message queue as the channel's feed, whether that feed is open or not.
     public func savedMessages() -> SavedMessagesList? {
         guard let workspaceSlug else { return nil }
-        return SavedMessagesList(
+        if let savedMessagesList { return savedMessagesList }
+        let client = client
+        let list = SavedMessagesList(
             client: client, workspaceSlug: workspaceSlug,
-            channelSaves: { [weak self] in self?.openFeed($0)?.saved })
+            channelSaves: { [weak self] channelID in
+                guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
+                return savedStore(for: channelID)
+            })
+        savedMessagesList = list
+        return list
     }
 
     /// The unread state of a listed channel; nil until the lists have brought it.
@@ -374,7 +400,9 @@ public final class ChannelDirectory {
         for (id, state) in unreadStates { feeds[id]?.updateReadState(state) }
     }
 
-    /// Channels the user can no longer read (`channel:removed`): their feeds go.
+    /// Channels the user can no longer read (`channel:removed`): their feeds go. The saved-mark
+    /// stores stay with the directory: writes the user already chose keep their order across a
+    /// recreated feed, and the workspace's retirement still stops them on sign-out.
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
@@ -382,8 +410,6 @@ public final class ChannelDirectory {
         search?.keepFilters(within: filterChannels)
         for channelID in channels {
             let id = channelID.lowercased()
-            // A dropped feed is out of reach of a later sign-out: its queued writes stop now.
-            feeds[id]?.saved.retire()
             feeds[id] = nil
             unreadStates[id] = nil
             archivedChannels.remove(id)
@@ -393,7 +419,7 @@ public final class ChannelDirectory {
     /// Signed out, or no workspace: nothing to list.
     public func reset() {
         generation += 1
-        retireFeeds()
+        retireSavedState()
         feeds = [:]
         conversationNames = [:]
         conversationMembers = [:]
@@ -409,10 +435,13 @@ public final class ChannelDirectory {
         loadFailure = nil
     }
 
-    /// Feeds about to be dropped stop their queued saved-message writes: after a sign-out the
-    /// shared client would sign them as whoever signs in next (UL-605).
-    private func retireFeeds() {
-        for feed in feeds.values { feed.saved.retire() }
+    /// Saved-mark state about to be dropped stops its queued writes: after a sign-out or a
+    /// workspace switch the shared client would sign them as whoever signs in next (UL-605).
+    private func retireSavedState() {
+        for store in savedStores.values { store.retire() }
+        savedStores = [:]
+        savedMessagesList?.retire()
+        savedMessagesList = nil
     }
 
         private nonisolated static func isCancellation(_ error: any Error) -> Bool {
