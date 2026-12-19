@@ -123,21 +123,25 @@ func testClient(_ transport: SavedTransport) -> Client {
 }
 
 
-/// Waits for [condition], but never forever: a regression fails the test instead of hanging it.
+struct SavedWaitTimedOut: Error {}
+
+/// Waits for [condition], but never forever. A timeout throws, so the test ends there and does
+/// not go on to await a task that may never finish.
 @MainActor
 func savedEventually(
     _ condition: @MainActor () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation
-) async {
+) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     while ContinuousClock.now < deadline {
         if await condition() { return }
         await Task.yield()
     }
     Issue.record("The awaited state was not reached", sourceLocation: sourceLocation)
+    throw SavedWaitTimedOut()
 }
 
-/// Waits for a queued write by yielding, never by the clock, and never forever: a regression
-/// fails the test instead of hanging it.
+/// Waits for a queued write by yielding, never by the clock, and never forever. Use it with
+/// `#require`, so that a regression ends the test instead of hanging it.
 @MainActor
 func queuedWritesEventually(_ saved: ChannelSavedMessages, equals count: Int) async -> Bool {
     for _ in 0..<1_000 {
@@ -214,7 +218,7 @@ struct ChannelSavedMessagesTests {
         #expect(saved.ids == [savedMessageID(3)])
     }
 
-    @Test func failedWritesFallBackToWhatTheServerConfirmedEvenIfTheRefetchFails() async {
+    @Test func failedWritesFallBackToWhatTheServerConfirmedEvenIfTheRefetchFails() async throws {
         let backend = SavedBackend()
         let saved = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
         await saved.load()
@@ -223,10 +227,10 @@ struct ChannelSavedMessagesTests {
         await backend.holdPut()
 
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
-        await savedEventually { await backend.isHolding }
+        try await savedEventually { await backend.isHolding }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        #expect(await queuedWritesEventually(saved, equals: 1))
+        try #require(await queuedWritesEventually(saved, equals: 1))
         await backend.release()
         _ = await save.result
         _ = await remove.result
@@ -241,12 +245,12 @@ struct ChannelSavedMessagesTests {
         await backend.holdPut()
 
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
-        await savedEventually { await backend.isHolding }
+        try await savedEventually { await backend.isHolding }
         #expect(saved.isSaved(savedMessageID(7)))
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The removal flips the mark at once but waits for the save on the wire.
         // The queued write has reached its wait for the earlier one.
-        #expect(await queuedWritesEventually(saved, equals: 1))
+        try #require(await queuedWritesEventually(saved, equals: 1))
         #expect(!saved.isSaved(savedMessageID(7)))
         #expect(await backend.order.isEmpty)
 
@@ -257,7 +261,7 @@ struct ChannelSavedMessagesTests {
         #expect(saved.ids == [])
     }
 
-    @Test func aWriteStillQueuedWhenTheStoreRetiresIsNeverSent() async {
+    @Test func aWriteStillQueuedWhenTheStoreRetiresIsNeverSent() async throws {
         // Sign-out while a save is out and a removal waits behind it: the removal must not go out
         // later, when the shared client may already sign requests as another account.
         let backend = SavedBackend()
@@ -267,10 +271,10 @@ struct ChannelSavedMessagesTests {
         await backend.holdPut()
 
         let save = Task { try await saved.setSaved(true, messageID: savedMessageID(7)) }
-        await savedEventually { await backend.isHolding }
+        try await savedEventually { await backend.isHolding }
         let remove = Task { try await saved.setSaved(false, messageID: savedMessageID(7)) }
         // The queued write has reached its wait for the earlier one.
-        #expect(await queuedWritesEventually(saved, equals: 1))
+        try #require(await queuedWritesEventually(saved, equals: 1))
         saved.retire()
         await backend.release()
 
@@ -397,7 +401,7 @@ struct SavedMessagesListTests {
         let list = standAloneList(testClient(transport))
         await list.load()
         let removal = Task { try await list.remove(try #require(list.items?.first)) }
-        await savedEventually { await gate.isHolding }
+        try await savedEventually { await gate.isHolding }
 
         // A refresh while the removal is out keeps the entry away.
         await list.load()

@@ -29,6 +29,9 @@ public final class ChannelSavedMessages {
     /// Writes not settled yet: a list read meanwhile may predate them, so it is not applied and
     /// the last write to settle fetches again.
     @ObservationIgnored private var pendingWrites = 0
+    /// What the server last applied in a message's queue still running. A failed write behind it
+    /// leaves this state, whoever sent the one that succeeded.
+    @ObservationIgnored private var appliedInQueue: [String: Bool] = [:]
     /// The last write per message. A Remove tapped while its Save is still out must reach the
     /// server after it, or the message would stay saved against the user's last choice.
     @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
@@ -120,6 +123,7 @@ public final class ChannelSavedMessages {
             // Confirmed inside the queue, in the order the server applied the writes: the callers
             // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
             self.confirm(saved, messageID: messageID)
+            self.appliedInQueue[messageID] = saved
             settled?(true)
         }
         lastWrite[messageID] = write
@@ -128,6 +132,7 @@ public final class ChannelSavedMessages {
         if latestForMessage {
             lastWrite[messageID] = nil
             choices[messageID] = nil
+            appliedInQueue[messageID] = nil
         }
         pendingWrites -= 1
         showConfirmedAndChoices()
@@ -137,6 +142,9 @@ public final class ChannelSavedMessages {
         if pendingWrites == 0 { await load() }
         if case .failure(let error) = outcome { throw error }
     }
+
+    /// Whether the message's running queue has already taken the mark off on the server.
+    func queueRemoved(_ messageID: String) -> Bool { appliedInQueue[messageID] == false }
 
     private func confirm(_ saved: Bool, messageID: String) {
         guard !retired else { return }
@@ -434,9 +442,10 @@ public final class SavedMessagesList {
             items?.remove(at: index)
         }
         pendingRemovals[item.id, default: 0] += 1
+        let saves = channelSaves(item.channelID)
         // Handled when the request settles, not when the ids refetch after it ends: by then the
         // message may have been saved or removed again, or read from the server.
-        try await channelSaves(item.channelID).setSaved(false, messageID: item.message.id) { [weak self] applied in
+        try await saves.setSaved(false, messageID: item.message.id) { [weak self] applied in
             guard let self else { return }
             let others = pendingRemovals[item.id, default: 1] - 1
             pendingRemovals[item.id] = others > 0 ? others : nil
@@ -444,10 +453,10 @@ public final class SavedMessagesList {
             if applied {
                 clock += 1
                 removedAt[item.id] = clock
-                hiddenRows[item.id] = nil
-            } else if others == 0, let hidden = hiddenRows.removeValue(forKey: item.id) {
-                restore(hidden)
             }
+            guard others == 0, let hidden = hiddenRows.removeValue(forKey: item.id) else { return }
+            // An earlier write of the queue, from here or from the feed, may have removed the mark.
+            if !applied, !saves.queueRemoved(item.message.id) { restore(hidden) }
         }
     }
 
@@ -518,10 +527,12 @@ public final class SavedMessagesList {
         let shown = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let read = payloads.compactMap(Self.item)
         for item in read {
-            // Not shown while its removal is out, but a failed removal must not bring back an older copy.
-            if let hidden = hiddenRows[item.id], item.message.version > hidden.item.message.version {
-                hiddenRows[item.id]?.item = hidden.item.replacingMessage(item.message)
-            }
+            // Not shown while its removal is out, but a failed removal must not bring back an older
+            // copy. A read that started after the removal also has the newer `savedAt` and channel.
+            guard let hidden = hiddenRows[item.id] else { continue }
+            let kept = hidden.item.message
+            guard readAt > hidden.removalStartedAt || item.message.version > kept.version else { continue }
+            hiddenRows[item.id]?.item = kept.version > item.message.version ? item.replacingMessage(kept) : item
         }
         return read.filter { admits($0, readAt: readAt) }.map { item in
             var item = item
