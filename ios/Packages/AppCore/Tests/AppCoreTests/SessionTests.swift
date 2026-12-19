@@ -58,7 +58,11 @@ struct OfflineTransport: ClientTransport {
 
 actor Flag {
     private(set) var raised = 0
-    func raise() { raised += 1 }
+    /// The new count, so that two callers at once never read the same one.
+    @discardableResult func raise() -> Int {
+        raised += 1
+        return raised
+    }
 }
 
 /// Holds one server answer until the test has put another session in its place.

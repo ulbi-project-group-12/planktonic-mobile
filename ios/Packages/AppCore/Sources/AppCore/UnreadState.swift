@@ -57,6 +57,9 @@ struct UnreadLedger: Equatable, Sendable {
         return Int64(known) >= newest - pointer
     }
 
+    /// The newest message from somebody else that came live and is above the pointer.
+    var newestForeign: Int64? { foreign.keys.max() }
+
     private var newestKnown: Int64? {
         [foreign.keys.max(), own.max()].compactMap { $0 }.max()
     }
@@ -108,23 +111,40 @@ struct UnreadLedger: Equatable, Sendable {
     /// messages above it the server had seen, so all of them may be missing from its count.
     mutating func read(through pointer: Int64, unreadCount: Int?, mentionCount: Int?) -> Change {
         guard let state, pointer > state.lastReadSeq else { return .none }
+        // Without a mention count the old one stands, less what is known to be read.
+        let readMentions = mentions.count { $0 > state.lastReadSeq && $0 <= pointer }
+        let keptMentions = max(0, state.mentionCount - readMentions)
         guard let unreadCount else {
             // An older api sends no count: subtract what is known to be read, never a distance.
             serverPointer = pointer
             serverUnread = 0
             let read = foreign.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
-            let readMentions = mentions.count { $0 > state.lastReadSeq && $0 <= pointer }
+            let readOwn = own.count { $0 > state.lastReadSeq && $0 <= pointer }
+            // A position nobody told about may have been unread: the count stays high, and a list
+            // answer has to settle it.
+            let complete = Int64(read + readOwn) >= pointer - state.lastReadSeq
             let unread = max(0, state.unreadCount - read)
             self.state = ChannelUnread(
                 lastReadSeq: pointer, unreadCount: unread,
-                mentionCount: min(mentionCount ?? max(0, state.mentionCount - readMentions), unread))
+                mentionCount: min(mentionCount ?? keptMentions, unread))
             prune(through: pointer)
-            return .exact
+            return complete || unread == 0 ? .exact : .uncertain
         }
-        return answer(
-            ChannelUnread(
-                lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: mentionCount ?? state.mentionCount),
+        if let mentionCount {
+            return answer(
+                ChannelUnread(lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: mentionCount),
+                requestedAt: nil)
+        }
+        let change = answer(
+            ChannelUnread(lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: min(keptMentions, unreadCount)),
             requestedAt: nil)
+        // The server said nothing about mentions: one whose event is still to come is not counted.
+        for seq in foreign.keys { foreign[seq]?.counted = false }
+        guard let counted = self.state else { return change }
+        let left = min(keptMentions, counted.unreadCount)
+        self.state = ChannelUnread(
+            lastReadSeq: counted.lastReadSeq, unreadCount: counted.unreadCount, mentionCount: left)
+        return left > 0 ? .uncertain : change
     }
 
     /// A list answer whose request started at [requestedAt] on the event clock.

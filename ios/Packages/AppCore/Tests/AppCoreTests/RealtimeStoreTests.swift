@@ -553,7 +553,7 @@ struct RealtimeStoreTests {
     }
 
 
-    @Test func anUncertainOwnMessageIsShownBeforeTheListsAnswer() async {
+    @Test func anUncertainOwnMessageHoldsUpNeitherItselfNorTheNextEvents() async {
         let base = serverWithUnreadChannel()
         let armed = Flag()
         let asked = Flag()
@@ -561,7 +561,8 @@ struct RealtimeStoreTests {
         let transport = ScriptedTransport { path, authorization, body in
             if path == "/api/workspaces/team/projects", await armed.raised > 0 {
                 await asked.raise()
-                _ = await eventually { await release.raised > 0 }
+                // Longer than the test waits for the next event below, and still bounded.
+                for _ in 0..<3 where await release.raised == 0 { _ = await eventually { await release.raised > 0 } }
             }
             return await base.answer(path, authorization, body)
         }
@@ -577,9 +578,15 @@ struct RealtimeStoreTests {
 
         // Foreign 10 came with the page, not as an event, so own 11 needs the server's word.
         let own = event("message:new", #"{"message":\#(wireMessage(seq: 11, author: ada))}"#)
-        let handling = Task { await store.handle(own) }
+        let next = event("message:new", #"{"message":\#(wireMessage(seq: 12))}"#)
+        let handling = Task {
+            await store.handle(own)
+            await store.handle(next)
+        }
         #expect(await eventually { await asked.raised > 0 })
-        #expect(feed.messages.last?.seq == 11)
+        #expect(await eventually { await MainActor.run { feed.messages.last?.seq == 12 } })
+        #expect(feed.messages.contains { $0.seq == 11 })
+        #expect(await release.raised == 0)
         await release.raise()
         await handling.value
     }

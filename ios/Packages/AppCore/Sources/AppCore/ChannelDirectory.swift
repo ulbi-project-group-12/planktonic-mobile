@@ -108,17 +108,28 @@ public final class ChannelDirectory {
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
     /// How long after an answer an event it already counted may still arrive.
     private static let raceWindow: Duration = .seconds(10)
-    @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var loadsInFlight = 0
-    @ObservationIgnored private var settleAfterLoad = false
+    /// The one reload somebody asked for (an uncertain count or own message), not started yet.
+    /// `askedAt` is the load generation then: an answer to a later request settles it as well.
+    @ObservationIgnored private var wantedReload: (askedAt: Int, due: ContinuousClock.Instant)?
+    @ObservationIgnored private var reloadTimer: Task<Void, Never>?
+    /// The pause before the next settling reload, and when the last one was asked for.
+    @ObservationIgnored private var settlePause = ChannelDirectory.firstSettlePause
+    @ObservationIgnored private var settleAskedAt: ContinuousClock.Instant?
+    private static let firstSettlePause: Duration = .seconds(2)
+    private static let longestSettlePause: Duration = .seconds(60)
+    /// Asked for again within this time, the pause doubles.
+    private static let settleBackoffWindow: Duration = .seconds(120)
+    private let clock: any PauseClock
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
     /// keeps reading its history and must not offer actions that change it.
     private var archivedChannels: Set<String> = []
     /// An answer for an older load (another workspace, or a sign-out since) is dropped.
     private var generation = 0
 
-    public init(client: Client) {
+    public init(client: Client, clock: any PauseClock = SystemPauseClock()) {
         self.client = client
+        self.clock = clock
     }
 
     public var isEmpty: Bool {
@@ -138,7 +149,7 @@ public final class ChannelDirectory {
         loadsInFlight += 1
         defer {
             loadsInFlight -= 1
-            if loadsInFlight == 0, settleAfterLoad { settleCounts() }
+            startWantedReload()
         }
         let started = generation
         let requestedAt = eventClock
@@ -151,7 +162,7 @@ public final class ChannelDirectory {
             conversationNames = [:]
             conversationMembers = [:]
             ledgers = [:]
-            stopSettling()
+            dropWantedReload()
             archivedChannels = []
             filterChannels = [:]
             search?.retire()
@@ -249,10 +260,14 @@ public final class ChannelDirectory {
             // A list answer can have been read before a live event or a mark that already changed
             // the local state: the ledger decides what it still says.
             for id in ledgers.keys where unread[id] == nil { ledgers[id]?.unlist() }
+            if let wanted = wantedReload, wanted.askedAt < started { wantedReload = nil }
+            var uncertain = false
             for (id, state) in unread {
-                _ = ledgers[id, default: UnreadLedger()].loaded(state, requestedAt: requestedAt)
+                let change = ledgers[id, default: UnreadLedger()].loaded(state, requestedAt: requestedAt)
+                uncertain = uncertain || change == .uncertain
             }
-            answeredAt = .now
+            answeredAt = clock.now
+            if uncertain { settleCounts() }
             // A channel that was listed and no longer is was lost while its event was missed.
             let listedBefore = filterChannels.values.joined().map(\.id) + conversations.map(\.id)
             let listedNow = Set(channelsForFilter.values.joined().map(\.id) + loadedConversations.map(\.id))
@@ -262,6 +277,8 @@ public final class ChannelDirectory {
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             savedMessagesList?.forget(channels: lost)
+            // The same as `channel:removed`. An archived channel is still listed and keeps its feed.
+            for channelID in lost { dropFeed(channelID.lowercased()) }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
@@ -291,6 +308,8 @@ public final class ChannelDirectory {
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount)
             })
+        // What came live before the feed existed counts for "Mark all read" too.
+        if let newest = ledgers[id]?.newestForeign { feed.noteLiveForeign(seq: newest) }
         feeds[id] = feed
         return feed
     }
@@ -364,13 +383,14 @@ public final class ChannelDirectory {
         let change = ledgers[id]?.read(
             through: lastReadSeq, unreadCount: serverUnread, mentionCount: serverMentions) ?? .none
         guard change != .none else { return }
-        answeredAt = .now
+        answeredAt = clock.now
         publishUnread(id)
         if change == .uncertain { settleCounts() }
     }
 
     /// A message arrived while its channel may be closed. A foreign one adds at most one, once. An
-    /// own message never counts; `uncertain` asks the caller to reload the server's state.
+    /// own message never counts. When the rows before it are not all known, only the server can say
+    /// whether its transaction moved the pointer: the lists are loaded again, without waiting here.
     @discardableResult
     public func applyMessage(channelID: String, seq: Int64, own: Bool) -> OwnMessageEffect? {
         let id = channelID.lowercased()
@@ -380,6 +400,7 @@ public final class ChannelDirectory {
         }
         let effect = ledgers[id, default: UnreadLedger()].ownMessage(seq)
         if effect == .moved { publishUnread(id) }
+        if effect == .uncertain { requestReload() }
         return effect
     }
 
@@ -391,12 +412,13 @@ public final class ChannelDirectory {
 
     private func applyForeign(_ id: String, seq: Int64, mentionsReader: Bool) {
         eventClock += 1
+        feeds[id]?.noteLiveForeign(seq: seq)
         let change = ledgers[id, default: UnreadLedger()]
             .message(seq, mentionsReader: mentionsReader, at: eventClock)
         guard change != .none else { return }
         publishUnread(id)
         // Only a message that raced a server answer can be counted twice.
-        if change == .uncertain, let answeredAt, .now - answeredAt < Self.raceWindow { settleCounts() }
+        if change == .uncertain, let answeredAt, clock.now - answeredAt < Self.raceWindow { settleCounts() }
     }
 
     /// The counters of one channel, to its row and its open feed.
@@ -406,32 +428,48 @@ public final class ChannelDirectory {
         feeds[id]?.updateReadState(state)
     }
 
-    /// One list reload for counts that may be too high. Never more than one at a time, and its own
-    /// answer does not open a new race window, so a busy channel cannot keep it going.
+    /// A count may be too high: one reload settles it, after a pause that collects what else comes.
+    /// The pause doubles while the traffic keeps raising doubts, so a busy channel cannot turn this
+    /// into a request loop.
     private func settleCounts() {
-        guard settling == nil, let slug = workspaceSlug else { return }
-        // A newer load would drop the answer somebody is waiting for.
-        settleAfterLoad = loadsInFlight > 0
-        guard !settleAfterLoad else { return }
-        settling = Task { [weak self] in
-            guard let self, self.workspaceSlug == slug, !Task.isCancelled else { return }
-            // Another load may have started before this task ran: wait for it, as above.
-            guard self.loadsInFlight == 0 else {
-                self.settling = nil
-                self.settleAfterLoad = true
-                return
-            }
+        if wantedReload == nil {
+            let now = clock.now
+            let again = settleAskedAt.map { now - $0 < Self.settleBackoffWindow } == true
+            settlePause = again ? min(settlePause * 2, Self.longestSettlePause) : Self.firstSettlePause
+            settleAskedAt = now
+        }
+        requestReload(after: settlePause)
+    }
+
+    /// Asks for one list reload and returns at once. It belongs to this workspace and session, and
+    /// never overtakes a load in flight: that answer is for somebody who is waiting.
+    private func requestReload(after pause: Duration = .zero) {
+        guard workspaceSlug != nil else { return }
+        let due = clock.now + pause
+        wantedReload = (generation, min(wantedReload?.due ?? due, due))
+        startWantedReload()
+    }
+
+    /// Runs again at the end of every load.
+    private func startWantedReload() {
+        reloadTimer?.cancel()
+        reloadTimer = nil
+        guard let due = wantedReload?.due, loadsInFlight == 0 else { return }
+        reloadTimer = Task { [weak self, clock] in
+            await clock.pause(until: due)
+            guard let self, !Task.isCancelled else { return }
+            self.reloadTimer = nil
+            guard self.loadsInFlight == 0, let slug = self.workspaceSlug else { return }
+            self.wantedReload = nil
             await self.load(workspace: slug)
-            guard !Task.isCancelled else { return }
-            self.answeredAt = nil
-            self.settling = nil
         }
     }
 
-    private func stopSettling() {
-        settling?.cancel()
-        settling = nil
-        settleAfterLoad = false
+    private func dropWantedReload() {
+        reloadTimer?.cancel()
+        reloadTimer = nil
+        wantedReload = nil
+        settleAskedAt = nil
         answeredAt = nil
     }
 
@@ -469,8 +507,7 @@ public final class ChannelDirectory {
         search?.keepFilters(within: filterChannels)
         for channelID in channels {
             let id = channelID.lowercased()
-            feeds[id]?.retire()
-            feeds[id] = nil
+            dropFeed(id)
             ledgers[id] = nil
             archivedChannels.remove(id)
         }
@@ -484,7 +521,7 @@ public final class ChannelDirectory {
         conversationNames = [:]
         conversationMembers = [:]
         ledgers = [:]
-        stopSettling()
+        dropWantedReload()
         archivedChannels = []
         filterChannels = [:]
         search?.retire()
@@ -494,6 +531,11 @@ public final class ChannelDirectory {
         workspaceSlug = nil
         loadedSlug = nil
         loadFailure = nil
+    }
+
+    private func dropFeed(_ id: String) {
+        feeds[id]?.retire()
+        feeds[id] = nil
     }
 
     /// A view can still hold a dropped feed, and its marks can be under way.

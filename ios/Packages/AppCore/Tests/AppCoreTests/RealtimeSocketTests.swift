@@ -108,6 +108,15 @@ func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
     return false
 }
 
+/// Gives work that should not happen the chance to happen: every round waits for a turn on the main
+/// actor, which a fixed sleep does not get while other suites keep it busy.
+func quiet(rounds: Int = 60) async {
+    for _ in 0..<rounds {
+        await MainActor.run {}
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
 private func socket(
     _ connector: FakeConnector, _ recorder: Recorder,
     deadline: @escaping @Sendable (Double) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }

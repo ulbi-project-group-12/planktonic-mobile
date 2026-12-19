@@ -19,6 +19,8 @@ public final class ChannelReadTracker {
     }
 
     private var rows: [Int64: Row] = [:]
+    /// For tests: what is still remembered.
+    var trackedRows: [Int64] { rows.keys.sorted() }
     /// One timer for all rows: it wakes for the next due one. A row that left does not stop it; the
     /// wake-up then finds nothing due and waits for the next.
     private var timer: Task<Void, Never>?
@@ -121,16 +123,16 @@ public final class ChannelReadTracker {
             advance()
             return
         }
-        guard seq > readThrough else { return }
-        readThrough = seq
+        // The server has this position, even when this visit had already read that far: a mark that
+        // failed on this device needs no second try.
         confirmed = max(confirmed, seq)
         attempted = max(attempted, seq)
         if failedThrough.map({ $0 <= seq }) == true { failedThrough = nil }
+        guard seq > readThrough else { return }
+        readThrough = seq
         seenForeign = seenForeign.filter { $0 > seq }
         knownOwn = knownOwn.filter { $0 > seq }
-        for (rowSeq, row) in Array(rows) where rowSeq <= seq {
-            rows[rowSeq] = row.read ? row : nil
-        }
+        rows = rows.filter { $0.key > seq }
         // Rows read ahead in this visit count as soon as the stored stretch reaches them; an
         // explicit mark from another device is one way the stretch can move without a row here.
         advance()
@@ -209,6 +211,8 @@ public final class ChannelReadTracker {
             let own = knownOwn.remove(next) != nil
             guard foreignRead || own else { break }
             readThrough = next
+            // Behind the frontier a row has nothing left to prove.
+            rows[next] = nil
             moved = true
         }
         if moved {

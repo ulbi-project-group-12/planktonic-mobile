@@ -9,6 +9,23 @@ private let backendChannels = #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","n
 private let directMessages = #"[{"channelId":"0190f5c4-0000-7000-8000-0000000000d1","peer":{"userId":"00000000-0000-4000-8000-000000000002","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
 private let groups = #"[{"channelId":"0190f5c4-0000-7000-8000-0000000000e1","participants":[{"userId":"00000000-0000-4000-8000-000000000002","name":"Grace","active":true},{"userId":"00000000-0000-4000-8000-000000000003","name":"Linus","active":false}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
 
+private let general = "0190f5c4-0000-7000-8000-0000000000c1"
+
+/// One project channel whose counts the test decides per request (1, 2, ...).
+private func countingServer(
+    _ id: String, _ unread: @escaping @Sendable (_ request: Int) async -> Int
+) -> ScriptedTransport {
+    let base = workspaceServer()
+    let requests = Flag()
+    return ScriptedTransport { path, authorization, body in
+        guard path == "/api/workspaces/team/projects/BE/channels" else {
+            return await base.answer(path, authorization, body)
+        }
+        let count = await unread(await requests.raise())
+        return (200, #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":\#(count),"mentionCount":0}]"#)
+    }
+}
+
 private func signedIn() -> InMemoryTokenStore {
     InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
 }
@@ -156,22 +173,6 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: channelID) == ChannelUnread(lastReadSeq: 10, unreadCount: 2, mentionCount: 2))
     }
 
-    /// One project channel whose counts the test decides per request (1, 2, ...).
-    private func countingServer(
-        _ id: String, _ unread: @escaping @Sendable (_ request: Int) async -> Int
-    ) -> ScriptedTransport {
-        let base = workspaceServer()
-        let requests = Flag()
-        return ScriptedTransport { path, authorization, body in
-            guard path == "/api/workspaces/team/projects/BE/channels" else {
-                return await base.answer(path, authorization, body)
-            }
-            await requests.raise()
-            let count = await unread(await requests.raised)
-            return (200, #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":\#(count),"mentionCount":0}]"#)
-        }
-    }
-
     @Test func aReloadPublishesTheMergedCountsNotTheStaleSnapshot() async {
         let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
         let asked = Flag()
@@ -199,20 +200,179 @@ struct ChannelDirectoryTests {
         #expect(directory.totalUnreadCount == 1)
     }
 
-    /// The settling reload is already scheduled when somebody refreshes: their answer still counts.
+    /// A reload the directory wants waits for the one somebody asked for, whose answer settles it.
     @Test func aSettlingReloadDoesNotOvertakeARefresh() async {
-        let channelID = "0190f5c4-0000-7000-8000-0000000000c1"
+        let clock = ManualClock()
+        let asked = Flag()
         let release = Flag()
-        let transport = countingServer(channelID) { request in
-            if request > 2 { _ = await eventually { await release.raised > 0 } }
+        let transport = countingServer(general) { request in
+            await asked.raise()
+            if request == 2 { _ = await eventually { await release.raised > 0 } }
             return request == 1 ? 0 : 3
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: general, seq: 5, own: false)
+        #expect(await eventually { clock.waiting == 1 })
+        let refresh = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised == 2 })
+        clock.advance(by: .seconds(2))
+        // An own message across unknown positions wants one at once, and waits all the same.
+        directory.applyMessage(channelID: general, seq: 7, own: true)
+        await quiet()
+        #expect(await asked.raised == 2)
+
+        await release.raise()
+        await refresh.value
+        #expect(directory.unread(for: general)?.unreadCount == 3)
+        // The own message came after the refresh had asked: one more list, and only one.
+        #expect(await eventually { await asked.raised == 3 })
+        clock.advance(by: .seconds(120))
+        await quiet()
+        #expect(await asked.raised == 3)
+    }
+
+    @Test func aRefreshAfterTheDoubtMakesTheSettlingReloadNeedless() async {
+        let clock = ManualClock()
+        let asked = Flag()
+        let transport = countingServer(general) { request in
+            await asked.raise()
+            return request == 1 ? 0 : 1
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: general, seq: 5, own: false)
+        await directory.load(workspace: "team")
+        clock.advance(by: .seconds(120))
+        await quiet()
+        #expect(await asked.raised == 2)
+    }
+
+    /// The next session's first load fails: what the last one wanted must not run in its place.
+    @Test func aWantedReloadEndsWithTheSession() async {
+        let clock = ManualClock()
+        let asked = Flag()
+        let broken = Flag()
+        let base = countingServer(general) { _ in 0 }
+        let transport = ScriptedTransport { path, authorization, body in
+            guard path == "/api/workspaces/team/projects" else { return await base.answer(path, authorization, body) }
+            await asked.raise()
+            if await broken.raised > 0 { return (500, #"{"statusCode":500,"message":"Broken"}"#) }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: general, seq: 5, own: false)
+        #expect(await eventually { clock.waiting == 1 })
+        directory.reset()
+        #expect(await eventually { clock.waiting == 0 })
+        await broken.raise()
+        await directory.load(workspace: "team")
+        #expect(directory.loadFailure != nil)
+        let before = await asked.raised
+        clock.advance(by: .seconds(120))
+        await quiet()
+        #expect(await asked.raised == before)
+    }
+
+    /// 1 and 3 are in the first list's count already, 2 is the reader's own and unknown here. The
+    /// event for 3 comes while that list is on its way.
+    @Test func aCountAListLeavesInDoubtIsSettledByOneMore() async {
+        let clock = ManualClock()
+        let asked = Flag()
+        let release = Flag()
+        let transport = countingServer(general) { request in
+            await asked.raise()
+            if request == 1 { _ = await eventually { await release.raised > 0 } }
+            return 2
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+        let loading = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised == 1 })
+        directory.applyMessage(channelID: general, seq: 3, own: false)
+        await release.raise()
+        await loading.value
+        #expect(directory.unread(for: general)?.unreadCount == 3)
+
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(2))
+        #expect(await eventually { await directory.unread(for: general)?.unreadCount == 2 })
+        clock.advance(by: .seconds(120))
+        await quiet()
+        #expect(await asked.raised == 2)
+    }
+
+    @Test func aReadWithoutCountsIsSettledByAList() async {
+        let clock = ManualClock()
+        let asked = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            guard path == "/api/workspaces/team/projects/BE/channels" else {
+                return await base.answer(path, authorization, body)
+            }
+            await asked.raise()
+            let read = await asked.raised > 1
+            return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"\#(read ? 10 : 9)","unreadCount":\#(read ? 0 : 1),"mentionCount":0}]"#)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+        await directory.load(workspace: "team")
+        directory.applyRead(channelID: general, lastReadSeq: 10)
+        #expect(directory.unread(for: general) == ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(2))
+        #expect(await eventually { await directory.unread(for: general)?.unreadCount == 0 })
+    }
+
+    /// 205 is known from its event alone, before or after the feed was made; 206 came after the press.
+    @Test(arguments: [false, true]) func markAllReadKnowsWhatTheDirectoryHeard(feedFirst: Bool) async {
+        let base = workspaceServer()
+        let messages = "/api/channels/\(general)/messages"
+        let transport = ScriptedTransport { path, authorization, body in
+            if path.hasPrefix(messages) {
+                let rows = (path.contains("limit=1") && !path.contains("around") ? 206...206 : 17...66).map {
+                    #"{"id":"0190f5c4-0000-7000-9000-\#(String(format: "%012d", $0))","seq":"\#($0)","channelId":"\#(general)","authorId":"someone","clientMsgId":"key-\#($0)","body":"hello","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+                }
+                return (200, #"{"messages":[\#(rows.joined(separator: ","))],"hasMore":true,"hasMoreAfter":true}"#)
+            }
+            if path == "/api/channels/\(general)/read" {
+                let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
+                return (200, #"{"channelId":"\#(general)","lastReadSeq":"\#(seq)","unreadCount":0,"mentionCount":0}"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        if feedFirst { _ = directory.feed(for: general, authorID: "me") }
+        directory.applyMessage(channelID: general, seq: 205, own: false)
+        let feed = directory.feed(for: general, authorID: "me")!
+        #expect(await feed.jumpTo(seq: 41))
+        #expect(await feed.markAllRead())
+        #expect(feed.lastReadSeq == 205)
+    }
+
+    /// Everything the list names stays; a channel it no longer names loses its feed.
+    @Test func aListRetiresTheFeedsOfLostChannelsButKeepsArchivedOnes() async {
+        let (kept, lost) = (general, "0190f5c4-0000-7000-8000-0000000000c2")
+        let later = Flag()
+        let base = workspaceServer()
+        let transport = ScriptedTransport { path, authorization, body in
+            guard path == "/api/workspaces/team/projects/BE/channels" else {
+                return await base.answer(path, authorization, body)
+            }
+            let gone = await later.raised > 0
+            let first = #"{"id":"\#(kept)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(gone ? #""2026-11-01T10:00:00.000Z""# : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+            let second = #"{"id":"\#(lost)","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+            return (200, gone ? "[\(first)]" : "[\(first),\(second)]")
         }
         let directory = ChannelDirectory(client: client(transport, signedIn()))
         await directory.load(workspace: "team")
-        directory.applyMessage(channelID: channelID, seq: 5, own: false)
+        let archived = directory.feed(for: kept, authorID: "me")
+        let dropped = directory.feed(for: lost, authorID: "me")
+        await later.raise()
         await directory.load(workspace: "team")
-        #expect(directory.unread(for: channelID)?.unreadCount == 3)
-        await release.raise()
+        #expect(directory.openFeed(lost) == nil)
+        #expect(directory.openFeed(kept) === archived)
+        await #expect(throws: CancellationError.self) { try await dropped?.postReadMark(1) }
     }
 
     @Test func aReloadAheadOfThePointerKeepsTheLiveUnreadTail() async {
@@ -225,9 +385,9 @@ struct ChannelDirectoryTests {
         let base = workspaceServer()
         let transport = ScriptedTransport { path, authorization, body in
             if path == "/api/workspaces/team/projects/BE/channels", await read11.raised > 0 {
-                await asked.raise()
                 // Read before message 12; an answer asked for after it counts it.
                 let count = await release.raised > 0 ? 1 : 0
+                await asked.raise()
                 _ = await eventually { await release.raised > 0 }
                 return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":\#(count),"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
             }
@@ -501,29 +661,36 @@ struct ChannelDirectoryRaceTests {
         #expect(directory.projects.first?.channels.first?.unreadCount == 1)
     }
 
-    /// The reader's own 2 is unknown here, so nothing local can tell that the list already counted
-    /// 3 when its event comes: one reload settles it without waiting for anybody.
-    @Test func aCountThatMayBeTooHighIsSettledByOneReload() async {
-        let id = "0190f5c4-0000-7000-8000-0000000000c1"
-        let base = workspaceServer()
-        let path = "/api/workspaces/team/projects/BE/channels"
-        let transport = ScriptedTransport { asked, authorization, body in
-            guard asked == path else { return await base.answer(asked, authorization, body) }
-            return (200, #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":2,"mentionCount":0}]"#)
+    /// The reader's own 2 is unknown here, so nothing local can tell that the list already counted 3
+    /// when its event comes. Each such event gets a list, and the pauses grow: busy traffic that
+    /// keeps racing the answers cannot turn this into a loop.
+    @Test func eachDoubtfulCountIsSettledByOneReloadAndThePausesGrow() async {
+        let clock = ManualClock()
+        let asked = Flag()
+        // The n-th list has counted the first n+1 messages of somebody else: 1, 3, 4, ...
+        let transport = countingServer(general) { request in
+            await asked.raise()
+            return request + 1
         }
-        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
         await directory.load(workspace: "team")
-        directory.applyMessage(channelID: id, seq: 3, own: false)
-        #expect(directory.unread(for: id)?.unreadCount == 3)
-        #expect(await eventually { await directory.unread(for: id)?.unreadCount == 2 })
-
-        // The settling answer opens no new race: the next message asks for nothing.
-        let asked = await transport.count(path)
-        #expect(asked == 2)
-        try? await Task.sleep(for: .milliseconds(30))
-        directory.applyMessage(channelID: id, seq: 4, own: false)
-        try? await Task.sleep(for: .milliseconds(30))
-        #expect(await transport.count(path) == asked)
-        #expect(directory.unread(for: id)?.unreadCount == 3)
+        for (index, pause) in [2, 4, 8, 16, 32, 60, 60].enumerated() {
+            let requests = index + 1
+            // This message is in the last answer already, and its event comes late.
+            directory.applyMessage(channelID: general, seq: Int64(requests + 2), own: false)
+            #expect(directory.unread(for: general)?.unreadCount == requests + 2)
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause) - .milliseconds(1))
+            #expect(clock.waiting == 1)
+            #expect(await asked.raised == requests)
+            clock.advance(by: .milliseconds(1))
+            #expect(await eventually { await asked.raised == requests + 1 })
+            #expect(await eventually { await directory.unread(for: general)?.unreadCount == requests + 2 && clock.waiting == 0 })
+            await quiet(rounds: 10)
+        }
+        // Nothing more arrives: nothing more is asked.
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await asked.raised == 8)
     }
 }

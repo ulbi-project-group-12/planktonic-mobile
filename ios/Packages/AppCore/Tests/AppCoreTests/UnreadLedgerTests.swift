@@ -18,7 +18,7 @@ private struct SeededGenerator: RandomNumberGenerator {
 /// The server as the api defines it, and a client that hears of it late and in pieces.
 private struct UnreadModel {
     enum Kind { case foreign, mention, own }
-    enum Event { case message(Int64, own: Bool), mention(Int64), read(Answer) }
+    enum Event { case message(Int64, own: Bool), mention(Int64), read(Answer), readWithout(Answer, unread: Bool) }
     struct Answer { let state: ChannelUnread, newest: Int64 }
 
     var log: [Kind] = []
@@ -58,9 +58,9 @@ private struct UnreadModel {
         if kind == .mention { events.append(.mention(seq)) }
     }
 
-    mutating func mark(_ seq: Int64) {
+    mutating func mark(_ seq: Int64, legacy: Bool = false, using random: inout SeededGenerator) {
         pointer = max(pointer, seq)
-        events.append(.read(answer()))
+        events.append(legacy ? .readWithout(answer(), unread: Bool.random(using: &random)) : .read(answer()))
         markAnswers.append(answer())
     }
 
@@ -89,6 +89,11 @@ private struct UnreadModel {
             told.insert(seq)
             toldMentions.insert(seq)
         case .read(let answer): apply(mark: answer)
+        case .readWithout(let answer, let unread):
+            let change = ledger.read(
+                through: answer.state.lastReadSeq, unreadCount: unread ? answer.state.unreadCount : nil,
+                mentionCount: nil)
+            if change != .none, unread { told.formUnion(positions(above: 0, through: answer.newest) { $0 != .own }) }
         }
     }
 
@@ -99,12 +104,14 @@ private struct UnreadModel {
         listAnswer = nil
     }
 
-    mutating func step(shuffled: Bool, ownEventsLost: Bool, using random: inout SeededGenerator) {
+    mutating func step(shuffled: Bool, ownEventsLost: Bool, legacy: Bool = false, using random: inout SeededGenerator) {
         switch Int.random(in: 0..<12, using: &random) {
         case 0, 1: post(.foreign, eventLost: false)
         case 2: post(.mention, eventLost: false)
         case 3: post(.own, eventLost: ownEventsLost && Bool.random(using: &random))
-        case 4: if !log.isEmpty { mark(Int64.random(in: 1...Int64(log.count), using: &random)) }
+        case 4:
+            guard !log.isEmpty else { return }
+            mark(Int64.random(in: 1...Int64(log.count), using: &random), legacy: legacy, using: &random)
         case 5: if listRequestedAt == nil { listRequestedAt = clock }
         case 6: if listRequestedAt != nil, listAnswer == nil { listAnswer = answer() }
         case 7: applyList()
@@ -184,20 +191,54 @@ struct UnreadLedgerTests {
         #expect(ledger.state?.unreadCount == 1)
     }
 
+    @Test func aReadWithoutCountsAcrossUnknownPositionsAsksForAList() {
+        // The list counted 10, whose event never came: nothing says what the read covered.
+        var unknown = ledger(9, 1)
+        #expect(unknown.read(through: 10, unreadCount: nil, mentionCount: nil) == .uncertain)
+        #expect(unknown.state == ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+
+        var known = ledger(9, 0)
+        _ = known.message(10, at: 1)
+        _ = known.message(11, at: 2)
+        #expect(known.read(through: 10, unreadCount: nil, mentionCount: nil) == .exact)
+        #expect(known.state == ChannelUnread(lastReadSeq: 10, unreadCount: 1))
+    }
+
+    @Test func aReadWithoutAMentionCountKeepsNoMoreMentionsThanUnreadMessages() {
+        var read = ledger(9, 1, 1)
+        _ = read.read(through: 10, unreadCount: 0, mentionCount: nil)
+        #expect(read.state == ChannelUnread(lastReadSeq: 10, unreadCount: 0))
+
+        // 11 mentions the reader and came before the read of 10: it is still one mention, not two.
+        var later = ledger(9, 1)
+        _ = later.message(11, mentionsReader: true, at: 1)
+        #expect(later.read(through: 10, unreadCount: 2, mentionCount: nil) == .uncertain)
+        #expect(later.state?.mentionCount == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func readsWithoutCountsNeverHideAMessageInAnyOrder(shuffled: Bool, ownEventsLost: Bool) {
+        run(shuffled: shuffled, ownEventsLost: ownEventsLost, legacy: true)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func randomOrdersNeverHideAMessageAndSettleOnTheServersCount(shuffled: Bool, ownEventsLost: Bool) {
+        run(shuffled: shuffled, ownEventsLost: ownEventsLost, legacy: false)
+    }
+
+    private func run(shuffled: Bool, ownEventsLost: Bool, legacy: Bool) {
         for seed in UInt64(1)...1500 {
             var random = SeededGenerator(state: seed)
             var model = UnreadModel()
             for step in 0..<60 {
-                model.step(shuffled: shuffled, ownEventsLost: ownEventsLost, using: &random)
+                model.step(shuffled: shuffled, ownEventsLost: ownEventsLost, legacy: legacy, using: &random)
                 guard let state = model.ledger.state else { continue }
                 let told = model.told.count { $0 > state.lastReadSeq }
                 let mentions = model.toldMentions.count { $0 > state.lastReadSeq }
                 let hidden = state.unreadCount < told || state.mentionCount < mentions
                 #expect(!hidden, "too low: seed \(seed), step \(step), \(state), told \(told), mentions \(mentions)")
                 // Events in order and no own message missed: the count is exact at every step.
-                let exact = shuffled || ownEventsLost || state.unreadCount == told
+                let exact = shuffled || ownEventsLost || legacy || state.unreadCount == told
                 #expect(exact, "not exact: seed \(seed), step \(step), \(state), told \(told)")
                 if hidden || !exact { return }
             }

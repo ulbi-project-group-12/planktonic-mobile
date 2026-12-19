@@ -355,14 +355,13 @@ private struct FeedContent: View {
     /// Only a genuine failure of the latest pick says so: a jump that another navigation superseded
     /// (a later pin, "Back to latest", the visit's retry) stays silent, or its alert would offer the
     /// old pin over the history that replaced it.
-    private func jumpToMessage(_ seq: Int64, completion: ((MessageFeed.JumpOutcome) -> Void)? = nil) {
+    private func jumpToMessage(_ seq: Int64) {
         failedJumpSeq = nil
         pinJumpGeneration += 1
         let generation = pinJumpGeneration
         Task {
             let outcome = await feed.jump(to: seq)
             if outcome == .failed, generation == pinJumpGeneration { failedJumpSeq = seq }
-            completion?(outcome)
         }
     }
 
@@ -380,30 +379,32 @@ private struct FeedContent: View {
     /// place; only a position outside the shown history opens a window, so live arrivals keep
     /// joining the live feed whenever possible.
     private func goToFirstUnread(using proxy: ScrollViewProxy) {
-        guard let (target, loaded) = feed.firstUnreadDestination else { return }
-        if loaded, let row = feed.messages.first(where: { $0.seq == target }) {
-            // The middle, as for every jump: at the top the bar would cover it.
-            withAnimation { proxy.scrollTo(row.id, anchor: .center) }
-            Task {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard onScreen else { return }
-                voiceOverFocus = .message(row.id)
-                announce(String(localized: "Jumped to the first unread message."))
-            }
-            return
-        }
-        jumpToMessage(target) { outcome in
-            guard outcome == .opened else { return }
-            Task {
+        failedJumpSeq = nil
+        pinJumpGeneration += 1
+        let generation = pinJumpGeneration
+        Task {
+            switch await feed.goToFirstUnread() {
+            case .shown(let landing):
+                // The middle, as for every jump: at the top the bar would cover it.
+                withAnimation { proxy.scrollTo(landing.id, anchor: .center) }
+                await focusFirstUnread(landing, after: .milliseconds(100))
+            case .opened(let landing?):
                 // The window's rows are laid out after the jump token's programmatic scroll.
-                try? await Task.sleep(for: .milliseconds(300))
-                guard onScreen else { return }
-                if let row = feed.messages.first(where: { ($0.seq ?? 0) >= target }) {
-                    voiceOverFocus = .message(row.id)
-                }
-                announce(String(localized: "Jumped to the first unread message."))
+                await focusFirstUnread(landing, after: .milliseconds(300))
+            case .failed(let seq):
+                if generation == pinJumpGeneration { failedJumpSeq = seq }
+            case .opened(nil), .superseded, .nothing:
+                break
             }
         }
+    }
+
+    /// Nothing is focused or announced once another jump has replaced the rows.
+    private func focusFirstUnread(_ landing: MessageFeed.Landing, after pause: Duration) async {
+        try? await Task.sleep(for: pause)
+        guard onScreen, feed.isCurrent(landing) else { return }
+        voiceOverFocus = .message(landing.id)
+        announce(String(localized: "Jumped to the first unread message."))
     }
 
     /// The bar's explicit escape: mark through the channel's newest message. A failure keeps the

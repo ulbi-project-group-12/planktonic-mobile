@@ -132,6 +132,10 @@ public final class MessageFeed {
     /// nobody had agreed to mark it, so the mark stops below it. nil while no lookup runs.
     private var markAllCeiling: Int64?
     private var markAllLookups = 0
+    /// The newest position known when the lookup started: a late event up to it is nothing new.
+    private var markAllKnownThrough: Int64 = 0
+    /// The newest message from somebody else that came live.
+    private var newestLiveForeign: Int64?
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     private var openTarget: Int64?
@@ -250,10 +254,12 @@ public final class MessageFeed {
         }
         openTarget = nil
         jumpSeq = nil
+        let knewState = unreadState != nil
         let opened = await loadLatest()
-        guard opened else { return }
-        // A state arriving while the page loaded counts too. If the loaded live rows contain the
-        // first foreign unread the reader may simply read down from here; otherwise open a window
+        // Opened before the lists said how far the channel is read, the feed stays at the end, even
+        // when they say it while the page loads: the bar leads to what was skipped.
+        guard opened, knewState else { return }
+        // If the loaded live rows contain the first foreign unread the reader may simply read down from here; otherwise open a window
         // at the earliest possible unread position.
         if let state = unreadState,
             let firstUnread = firstUnreadTarget(
@@ -493,14 +499,21 @@ public final class MessageFeed {
     }
 
     /// Marks the whole channel read: the explicit action of the unread-above bar. It covers the
-    /// channel as it was when the person asked. The live feed already ends there; only a history
-    /// window has to look the end up, and a message arriving during that lookup stays unread.
-    /// False means the bar stays and offers the retry.
+    /// channel as it was when the person asked. The live feed already ends there; a history window
+    /// has to look the end up, and goes no further than the newest live message known at the press
+    /// (the web's rule). With none known, the server's answer counts, below whatever arrives during
+    /// the lookup. A retry is a new press. False means the bar stays and offers the retry.
     @discardableResult
     public func markAllRead() async -> Bool {
         do {
-            var end = messages.last?.seq
-            if hasNewer || !loadedOnce {
+            let pointer = lastReadSeq ?? 0
+            let reachesEnd = loadedOnce && !hasNewer
+            let known = [reachesEnd ? messages.last?.seq : nil, newestLiveForeign]
+                .compactMap { $0 }.max().flatMap { $0 > pointer ? $0 : nil }
+            var end = known
+            if !reachesEnd {
+                let newest = max(messages.last?.seq ?? 0, highestArrivalSeq ?? 0)
+                markAllKnownThrough = markAllLookups == 0 ? newest : min(markAllKnownThrough, newest)
                 markAllLookups += 1
                 defer {
                     markAllLookups -= 1
@@ -509,8 +522,8 @@ public final class MessageFeed {
                 let page = try await client.messagesList(
                     path: .init(channelId: channelID), query: .init(limit: "1")
                 ).ok.body.json
-                end = page.messages.compactMap { Self.message($0)?.seq }.last ?? end
-                if let ceiling = markAllCeiling, let found = end { end = min(found, ceiling - 1) }
+                let found = page.messages.compactMap { Self.message($0)?.seq }.last
+                end = [found, known, markAllCeiling.map { $0 - 1 }].compactMap { $0 }.min()
             }
             guard let end, end > (lastReadSeq ?? 0) else { return true }
             try await postReadMark(end)
@@ -531,6 +544,68 @@ public final class MessageFeed {
         guard let seq = firstUnreadPosition(unread: basis, messages: seqAuthorships, currentUserID: authorID)
         else { return nil }
         return (seq, messages.contains { $0.seq == seq })
+    }
+
+    /// A message from somebody else came live, whether or not it is shown here.
+    func noteLiveForeign(seq: Int64) {
+        newestLiveForeign = max(newestLiveForeign ?? seq, seq)
+    }
+
+    /// A row a navigation led to. It is worth acting on only while that navigation is the last one.
+    public struct Landing: Equatable, Sendable {
+        public let id: String
+        public let seq: Int64
+        fileprivate let generation: Int
+    }
+
+    public enum FirstUnreadOutcome: Equatable, Sendable {
+        /// Already among the shown rows; nothing was replaced.
+        case shown(Landing)
+        /// A window was opened. nil: it does not show who the first unread message is from.
+        case opened(Landing?)
+        case superseded
+        case failed(seq: Int64)
+        /// Nothing is unread any more.
+        case nothing
+    }
+
+    /// Goes to the first unread message of somebody else. The position asked for can turn out to be
+    /// the reader's own message; then the loaded rows lead on from there.
+    public func goToFirstUnread() async -> FirstUnreadOutcome {
+        guard let destination = firstUnreadDestination else { return .nothing }
+        if destination.loaded, let landing = landing(on: destination.seq) { return .shown(landing) }
+        var target = destination.seq
+        for _ in 0..<Self.firstUnreadWindows {
+            switch await jump(to: target) {
+            case .failed: return .failed(seq: target)
+            case .superseded: return .superseded
+            case .opened: break
+            }
+            guard let next = firstUnreadDestination else { return .opened(nil) }
+            if next.loaded, let landing = landing(on: next.seq) {
+                if next.seq != target {
+                    jumpSeq = next.seq
+                    jumpToken += 1
+                }
+                return .opened(landing)
+            }
+            // A whole window of own messages: what comes after it is the next candidate.
+            guard next.seq > target else { break }
+            target = next.seq
+        }
+        return .opened(nil)
+    }
+
+    /// Windows one press may open in search of somebody else's message.
+    private static let firstUnreadWindows = 4
+
+    private func landing(on seq: Int64) -> Landing? {
+        messages.first { $0.seq == seq }.map { Landing(id: $0.id, seq: seq, generation: historyGeneration) }
+    }
+
+    /// Whether no other navigation has taken over since [landing] was reached.
+    public func isCurrent(_ landing: Landing) -> Bool {
+        landing.generation == historyGeneration && messages.contains { $0.id == landing.id }
     }
 
     /// Clears the pill's count when the reader returns to the newest end.
@@ -636,7 +711,8 @@ public final class MessageFeed {
     @discardableResult
     public func receive(_ message: FeedMessage) async -> Bool {
         guard let seq = message.seq else { return true }
-        if markAllLookups > 0 { markAllCeiling = min(markAllCeiling ?? seq, seq) }
+        if message.authorId.caseInsensitiveCompare(authorID) != .orderedSame { noteLiveForeign(seq: seq) }
+        if markAllLookups > 0, seq > markAllKnownThrough { markAllCeiling = min(markAllCeiling ?? seq, seq) }
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true
