@@ -56,7 +56,7 @@ class FeedViewModelTest {
 
     private suspend fun opened(): FeedViewModel {
         workspaces.refresh()
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
     }
 
     @Test

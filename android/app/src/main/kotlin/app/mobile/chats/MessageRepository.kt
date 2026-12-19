@@ -16,6 +16,8 @@ import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -55,6 +57,12 @@ sealed interface ChangeResult {
     data object Unavailable : ChangeResult
 }
 
+
+/** Whether a wire message is new or a change to one already shown. */
+enum class LiveMessageKind { NEW, UPDATED, DELETED }
+
+/** A message as it arrived on the realtime connection. */
+data class LiveMessage(val kind: LiveMessageKind, val message: MessagesList200ResponseMessagesInner)
 
 /** One raw page read for an in-memory history window. */
 data class WindowPage(
@@ -114,6 +122,17 @@ class MessageRepository @Inject constructor(
     private val scheduler: SendScheduler,
     private val clock: Clock,
 ) : SignOutHook {
+    private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
+
+    /** Live wire copies, before Room decides whether they belong to its newest run. */
+    val liveMessages: SharedFlow<LiveMessage> = liveMessagesFlow
+
+    /** Publishes a realtime copy for open windows, then applies it to Room's run when it belongs there. */
+    suspend fun receiveLive(kind: LiveMessageKind, message: MessagesList200ResponseMessagesInner) {
+        liveMessagesFlow.emit(LiveMessage(kind, message))
+        applyLive(message)
+    }
+
     fun observe(channelId: String): Flow<List<MessageEntity>> = dao.observe(channelId).distinctUntilChanged()
 
     fun observeHasMoreBefore(channelId: String): Flow<Boolean> =
@@ -195,13 +214,14 @@ class MessageRepository @Inject constructor(
      * Joins a contiguous window to Room's run. False means there is still a hole: nothing is stored,
      * because Room must never hold two pieces of a channel with unknown messages between them.
      */
-    suspend fun joinWindow(channelId: String, rows: List<MessageEntity>): Boolean {
+    suspend fun joinWindow(channelId: String, rows: List<MessageEntity>, hasMoreBefore: Boolean): Boolean {
         val seqs = rows.mapNotNull { it.seq }.distinct().sorted()
         if (seqs.size != rows.size || seqs.isEmpty()) return false
         seqs.zipWithNext().forEach { (seq, next) -> if (next != seq + 1) return false }
-        val run = seqRange(channelId) ?: return false
-        if (seqs.first() > run.last + 1 || seqs.last() + 1 < run.first) return false
+        val run = seqRange(channelId)
+        if (run != null && (seqs.first() > run.last + 1 || seqs.last() + 1 < run.first)) return false
         store(rows)
+        dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore))
         return true
     }
 

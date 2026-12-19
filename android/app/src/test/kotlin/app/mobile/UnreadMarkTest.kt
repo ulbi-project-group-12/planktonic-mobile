@@ -55,7 +55,7 @@ class UnreadMarkTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "10", unreadCount = 5)) }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, realtime, conversations, tokens).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
     }
 
     private fun marks() = readStateApi.marks.map { it.second }

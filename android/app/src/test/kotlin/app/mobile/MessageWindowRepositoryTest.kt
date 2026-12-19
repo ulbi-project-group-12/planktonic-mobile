@@ -40,11 +40,11 @@ class MessageWindowRepositoryTest {
         assertEquals(198L..200L, messages.seqRange(channel)?.let { it.first..it.last })
 
         val detached = (190L..192L).map { messages.entityFromWire(serverMessage(it)) }
-        assertFalse(messages.joinWindow(channel, detached))
+        assertFalse(messages.joinWindow(channel, detached, hasMoreBefore = true))
         assertEquals(listOf(198L, 199L, 200L), dao.seqs(channel))
 
         val adjacent = (195L..197L).map { messages.entityFromWire(serverMessage(it)) }
-        assertTrue(messages.joinWindow(channel, adjacent))
+        assertTrue(messages.joinWindow(channel, adjacent, hasMoreBefore = true))
         assertEquals((195L..200L).toList(), dao.seqs(channel))
     }
 

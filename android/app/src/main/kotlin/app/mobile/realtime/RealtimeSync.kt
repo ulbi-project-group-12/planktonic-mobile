@@ -4,6 +4,7 @@ import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
 import app.mobile.workspace.WorkspaceRepository
@@ -100,10 +101,13 @@ class RealtimeSync @Inject constructor(
                 val message = decodeMessage(element)
                 val seq = message.seq.toLongOrNull() ?: return@let
                 applyMessageCounter(message.channelId.toString(), seq, message.authorId.toString())
-                messages.applyLive(message)
+                messages.receiveLive(LiveMessageKind.NEW, message)
             }
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
-                data["message"]?.let { messages.applyLive(decodeMessage(it)) }
+                data["message"]?.let {
+                    val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
+                    messages.receiveLive(kind, decodeMessage(it))
+                }
                 // An edit can remove a mention and a deletion always does: the list has the count.
                 listReloads.trySend(Unit)
             }
