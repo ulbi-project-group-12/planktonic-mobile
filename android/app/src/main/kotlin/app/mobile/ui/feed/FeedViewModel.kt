@@ -229,6 +229,9 @@ class FeedViewModel @Inject constructor(
     private var readerPositionSeq = 0L
     private var countableAfterSeq = 0L
 
+    /** Room's run was read up to the live end in this visit; live events keep it there. */
+    private var runIsCurrent = false
+
     /** The newest navigation owns the feed; a late answer of an older one changes nothing. */
     private var navigationGeneration = 0
     private var loadingOlderGeneration = 0
@@ -300,6 +303,8 @@ class FeedViewModel @Inject constructor(
 
     private fun moveReaderTo(seq: Long) {
         readerPositionSeq = seq
+        // The end was reached: scrolling up again does not make the same messages new.
+        if (seq >= knownEndSeq) countableAfterSeq = maxOf(countableAfterSeq, knownEndSeq)
         updateNewBelowCount()
     }
 
@@ -325,6 +330,7 @@ class FeedViewModel @Inject constructor(
         knownEndSeq = 0
         readerPositionSeq = 0
         countableAfterSeq = 0
+        runIsCurrent = false
         loadingOlderGeneration += 1
         loadingNewerGeneration += 1
         loadingOlderState.value = false
@@ -486,13 +492,16 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-    /** A window joins only when the union with Room's run is known to reach the live end. */
+    /**
+     * A window joins only when the union with Room's run is known to reach the live end. The unread
+     * count cannot tell where that is: the server leaves the reader's own messages out of it.
+     */
     private fun canJoin(window: HistoryWindow, run: SeqRange?): Boolean {
         val end = window.endSeq ?: return false
         val windowReachesEnd = !window.hasMoreAfter && (window.highestArrivalSeq ?: end) <= end && end >= knownEndSeq
         if (run == null) return windowReachesEnd
         if (!window.touches(run)) return false
-        return if (run.last >= end) knownEndSeq != 0L && run.last >= knownEndSeq else windowReachesEnd
+        return windowReachesEnd || (runIsCurrent && run.last >= end && run.last >= knownEndSeq)
     }
 
     private fun commitLocalJump(id: String, generation: Int, seq: Long) {
@@ -546,6 +555,7 @@ class FeedViewModel @Inject constructor(
     private suspend fun fetchLatest(id: String): Boolean {
         return try {
             messages.refreshLatest(id)
+            if (channel.value == id) runIsCurrent = true
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -607,6 +617,7 @@ class FeedViewModel @Inject constructor(
         knownEndSeq = 0
         readerPositionSeq = 0
         countableAfterSeq = 0
+        runIsCurrent = false
         firstUnreadSeqState.value = null
         jumpSeqState.value = null
         retryJumpSeq = null

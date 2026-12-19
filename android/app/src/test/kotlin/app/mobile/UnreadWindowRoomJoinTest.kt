@@ -112,7 +112,11 @@ class UnreadWindowRoomJoinTest {
         pumpUntil("the opening window") { ranges.lastOrNull() == 1L..90L }
         val windowAt = ranges.size
         viewModel.loadNewer()
-        pumpUntil("the joined live end") { ranges.lastOrNull() == 1L..200L }
+        // It overlaps the stored run now, but nothing has shown that run to be current.
+        pumpUntil("the window's next page") { ranges.lastOrNull() == 1L..190L && !viewModel.loadingNewer.value }
+        assertTrue(viewModel.hasMoreAfter.value)
+        viewModel.loadNewer()
+        pumpUntil("the joined live end, shown by Room") { ranges.lastOrNull() == 1L..200L && !viewModel.windowActive.value }
         ShadowLooper.idleMainLooper()
 
         assertEquals(1L..200L, ranges.last())

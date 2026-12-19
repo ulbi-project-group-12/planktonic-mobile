@@ -109,6 +109,44 @@ class UnreadWindowReviewTest {
     }
 
     @Test
+    fun aCountWithoutTheReadersOwnMessagesDoesNotEndTheFeedEarly() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        messages.refreshLatest(channel)
+        while (dao.minSeq(channel)!! > 150) messages.loadOlder(channel)
+        api.server += (201L..500L).map { serverMessage(it) }
+
+        // 460 messages above the pointer, most of them the reader's own: the count is only 105.
+        val viewModel = opened("40", 105)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        var guard = 0
+        while (viewModel.hasMoreAfter.value && guard++ < 10) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
+
+        assertEquals(500L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun scrollingUpAfterTheEndDoesNotCountTheSameMessagesAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        viewModel.noteVisibleSeqs(setOf(198L, 199L, 200L))
+        viewModel.noteVisibleSeqs(setOf(194L, 195L, 196L))
+        assertEquals(0, viewModel.newBelowCount.value)
+
+        messages.receiveLive(LiveMessageKind.NEW, serverMessage(201))
+        advanceUntilIdle()
+        assertEquals(1, viewModel.newBelowCount.value)
+    }
+
+    @Test
     fun retryAfterAFailedFirstLoadReturnsToTheSameFirstUnread() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
