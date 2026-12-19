@@ -1,19 +1,30 @@
 package app.mobile.ui.theme
 
+import android.graphics.drawable.ColorDrawable
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 
 // The web's color tokens (apps/web/src/_app/styles/tokens/colors.css), so both clients look alike.
+private val LightBackground = Color(0xFFF7F8FA)
+private val DarkBackground = Color(0xFF12141A)
+
+/** The first frame's window color for an effective theme, before Compose has measured anything. */
+fun windowBackgroundArgb(dark: Boolean): Int = (if (dark) DarkBackground else LightBackground).toArgb()
+
 private val LightColors = lightColorScheme(
     primary = Color(0xFF6C5CE7),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE6E5F8),
     onPrimaryContainer = Color(0xFF5A4BD1),
-    background = Color(0xFFF7F8FA),
+    background = LightBackground,
     onBackground = Color(0xFF171A21),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF171A21),
@@ -29,7 +40,7 @@ private val DarkColors = darkColorScheme(
     onPrimary = Color(0xFF12141A),
     primaryContainer = Color(0xFF20203B),
     onPrimaryContainer = Color(0xFF9C90FF),
-    background = Color(0xFF12141A),
+    background = DarkBackground,
     onBackground = Color(0xFFEDEFF3),
     surface = Color(0xFF1B1F28),
     onSurface = Color(0xFFEDEFF3),
@@ -39,8 +50,24 @@ private val DarkColors = darkColorScheme(
     outlineVariant = Color(0xFF2C3242),
 )
 
-/** Light or dark after the system setting. The window behind it uses the same colors (res/values*). */
+/** Light or dark after the system setting unless the user's choice says otherwise. */
 @Composable
 fun AppTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
+    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors) {
+        SystemBars(darkTheme)
+        content()
+    }
+}
+
+/** The window behind Compose and the system bar icons follow the same effective theme. */
+@Composable
+private fun SystemBars(darkTheme: Boolean) {
+    val activity = LocalActivity.current ?: return
+    val background = MaterialTheme.colorScheme.background
+    SideEffect {
+        activity.window.setBackgroundDrawable(ColorDrawable(background.toArgb()))
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.isAppearanceLightStatusBars = !darkTheme
+        controller.isAppearanceLightNavigationBars = !darkTheme
+    }
 }
