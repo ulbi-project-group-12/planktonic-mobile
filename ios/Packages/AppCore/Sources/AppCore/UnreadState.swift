@@ -1,7 +1,8 @@
 import Foundation
 
 /// How far the signed-in user has read one channel (UL-762): the server's pointer and counters.
-/// `unreadCount` is `lastSeq − lastReadSeq` on the server, not a count of rows.
+/// `unreadCount` is an exact server count: own messages are excluded and tombstones included, so
+/// it is never a distance in seq.
 public struct ChannelUnread: Equatable, Sendable {
     public let lastReadSeq: Int64
     public let unreadCount: Int
@@ -11,5 +12,165 @@ public struct ChannelUnread: Equatable, Sendable {
         self.lastReadSeq = lastReadSeq
         self.unreadCount = unreadCount
         self.mentionCount = mentionCount
+    }
+}
+
+/// One channel's unread counters: the server's last answer plus the live events since (UL-769).
+///
+/// A server count is an aggregate that does not say how far it reaches, so a message may be in the
+/// count already when its own event is handled. Two facts settle most of it, because `seq` is
+/// gapless and everything an answer counts lies below what it has not seen:
+/// - a message whose event was handled before the request started is in the answer;
+/// - the unread messages up to the newest known position are at most all positions above the
+///   pointer except the reader's own known ones (`ceiling`).
+/// Where they do not decide, the count stays on the high side: too low would hide a message.
+struct UnreadLedger: Equatable, Sendable {
+    private(set) var state: ChannelUnread?
+    /// The last pointer the server named. The local one may be ahead of it, over own messages only.
+    private var serverPointer: Int64 = 0
+    /// The count it named there. At one pointer it only grows (a deleted message keeps its
+    /// position), so a smaller one is an older snapshot.
+    private var serverUnread = 0
+
+    private struct Arrival: Equatable, Sendable {
+        /// The directory's event clock when the event was handled.
+        let at: Int
+        /// The server's counts in `state` are known to include this message.
+        var counted = false
+    }
+
+    private var foreign: [Int64: Arrival] = [:]
+    private var own: Set<Int64> = []
+    private var mentions: Set<Int64> = []
+
+    enum Change: Equatable, Sendable {
+        case none
+        case exact
+        /// The count may be too high; only a fresh list answer can tell.
+        case uncertain
+    }
+
+    /// Every position from the pointer to the newest known one is known.
+    private var positionsAreComplete: Bool {
+        guard let pointer = state?.lastReadSeq, let newest = newestKnown else { return true }
+        let known = foreign.keys.count { $0 > pointer } + own.count { $0 > pointer }
+        return Int64(known) >= newest - pointer
+    }
+
+    private var newestKnown: Int64? {
+        [foreign.keys.max(), own.max()].compactMap { $0 }.max()
+    }
+
+    /// The most unread messages there can be between [pointer] and the newest known position.
+    private func ceiling(above pointer: Int64) -> Int {
+        guard let newest = newestKnown, newest > pointer else { return 0 }
+        return Int(newest - pointer) - own.count { $0 > pointer }
+    }
+
+    /// `message:new` from somebody else, or the message behind a `mention:new`. At most one is
+    /// added per position, and none when the count already covers it.
+    mutating func message(_ seq: Int64, mentionsReader: Bool = false, at clock: Int) -> Change {
+        let first = foreign[seq] == nil
+        if first { foreign[seq] = Arrival(at: clock) }
+        let firstMention = mentionsReader && mentions.insert(seq).inserted
+        guard first || firstMention, let state, seq > state.lastReadSeq else { return .none }
+        var unread = state.unreadCount
+        if first, unread < ceiling(above: state.lastReadSeq) { unread += 1 }
+        let added = firstMention && foreign[seq]?.counted != true
+        let next = ChannelUnread(
+            lastReadSeq: state.lastReadSeq, unreadCount: unread,
+            mentionCount: min(state.mentionCount + (added ? 1 : 0), unread))
+        guard next != state else { return .none }
+        self.state = next
+        return unread > state.unreadCount && !positionsAreComplete ? .uncertain : .exact
+    }
+
+    /// The reader's own message: it moves the pointer only when known consecutive own positions
+    /// prove that nothing foreign lies between.
+    mutating func ownMessage(_ seq: Int64) -> ChannelDirectory.OwnMessageEffect {
+        own.insert(seq)
+        guard let state else { return .absent }
+        let pointer = state.lastReadSeq
+        guard seq > pointer else { return .blocked }
+        if foreign.keys.contains(where: { $0 > pointer && $0 < seq }) {
+            return pointer == 0 ? .uncertain : .blocked
+        }
+        var target = pointer
+        while own.contains(target + 1) { target += 1 }
+        guard target >= seq else { return .uncertain }
+        self.state = ChannelUnread(
+            lastReadSeq: target, unreadCount: state.unreadCount, mentionCount: state.mentionCount)
+        prune(through: target)
+        return .moved
+    }
+
+    /// A mark's answer, or `read:updated`. Only a newer pointer counts. Nothing says which live
+    /// messages above it the server had seen, so all of them may be missing from its count.
+    mutating func read(through pointer: Int64, unreadCount: Int?, mentionCount: Int?) -> Change {
+        guard let state, pointer > state.lastReadSeq else { return .none }
+        guard let unreadCount else {
+            // An older api sends no count: subtract what is known to be read, never a distance.
+            serverPointer = pointer
+            serverUnread = 0
+            let read = foreign.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
+            let readMentions = mentions.count { $0 > state.lastReadSeq && $0 <= pointer }
+            let unread = max(0, state.unreadCount - read)
+            self.state = ChannelUnread(
+                lastReadSeq: pointer, unreadCount: unread,
+                mentionCount: min(mentionCount ?? max(0, state.mentionCount - readMentions), unread))
+            prune(through: pointer)
+            return .exact
+        }
+        return answer(
+            ChannelUnread(
+                lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: mentionCount ?? state.mentionCount),
+            requestedAt: nil)
+    }
+
+    /// A list answer whose request started at [requestedAt] on the event clock.
+    mutating func loaded(_ answer: ChannelUnread, requestedAt: Int) -> Change {
+        guard let state else { return self.answer(answer, requestedAt: requestedAt) }
+        guard state.lastReadSeq > answer.lastReadSeq else {
+            if answer.lastReadSeq == state.lastReadSeq, answer.unreadCount < serverUnread { return .none }
+            return self.answer(answer, requestedAt: requestedAt)
+        }
+        // The local pointer is newer than the snapshot, and so are its counts; unless only own
+        // messages lie between the two, which change no count.
+        guard answer.lastReadSeq >= serverPointer, answer.unreadCount >= serverUnread else { return .none }
+        let named = answer.lastReadSeq
+        let change = self.answer(
+            ChannelUnread(
+                lastReadSeq: state.lastReadSeq, unreadCount: answer.unreadCount, mentionCount: answer.mentionCount),
+            requestedAt: requestedAt)
+        serverPointer = named
+        return change
+    }
+
+    /// The channel is no longer listed; its known positions stay for when it returns.
+    mutating func unlist() { state = nil }
+
+    private mutating func answer(_ server: ChannelUnread, requestedAt: Int?) -> Change {
+        serverPointer = server.lastReadSeq
+        serverUnread = server.unreadCount
+        prune(through: server.lastReadSeq)
+        let late = foreign.filter { requestedAt == nil || $0.value.at > requestedAt! }.keys
+        let possible = min(server.unreadCount + late.count, ceiling(above: server.lastReadSeq))
+        let complete = possible <= server.unreadCount
+        for seq in foreign.keys where complete || !late.contains(seq) { foreign[seq]?.counted = true }
+        guard !complete else {
+            state = server
+            return .exact
+        }
+        for seq in late { foreign[seq]?.counted = false }
+        state = ChannelUnread(
+            lastReadSeq: server.lastReadSeq, unreadCount: possible,
+            mentionCount: min(server.mentionCount + mentions.count { late.contains($0) }, possible))
+        return positionsAreComplete ? .exact : .uncertain
+    }
+
+    private mutating func prune(through seq: Int64) {
+        foreign = foreign.filter { $0.key > seq }
+        own = own.filter { $0 > seq }
+        mentions = mentions.filter { $0 > seq }
     }
 }

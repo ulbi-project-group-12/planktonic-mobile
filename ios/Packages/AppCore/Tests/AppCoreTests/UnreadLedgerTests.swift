@@ -1,0 +1,236 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+/// Repeatable random choices: a failure names its seed.
+private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// The server as the api defines it, and a client that hears of it late and in pieces.
+private struct UnreadModel {
+    enum Kind { case foreign, mention, own }
+    enum Event { case message(Int64, own: Bool), mention(Int64), read(Answer) }
+    struct Answer { let state: ChannelUnread, newest: Int64 }
+
+    var log: [Kind] = []
+    var pointer: Int64 = 0
+    var events: [Event] = []
+    var markAnswers: [Answer] = []
+    var listRequestedAt: Int?
+    var listAnswer: Answer?
+
+    var ledger = UnreadLedger()
+    var clock = 0
+    /// What the client was told of, by an event or inside an answer it applied.
+    var told: Set<Int64> = []
+    var toldMentions: Set<Int64> = []
+
+    func positions(above seq: Int64, through last: Int64, _ match: (Kind) -> Bool) -> Set<Int64> {
+        guard last > seq else { return [] }
+        return Set((seq + 1...last).filter { match(log[Int($0) - 1]) })
+    }
+
+    func answer() -> Answer {
+        let newest = Int64(log.count)
+        return Answer(
+            state: ChannelUnread(
+                lastReadSeq: pointer,
+                unreadCount: positions(above: pointer, through: newest) { $0 != .own }.count,
+                mentionCount: positions(above: pointer, through: newest) { $0 == .mention }.count),
+            newest: newest)
+    }
+
+    mutating func post(_ kind: Kind, eventLost: Bool) {
+        let seq = Int64(log.count) + 1
+        let free = positions(above: pointer, through: seq - 1) { $0 != .own }.isEmpty
+        log.append(kind)
+        if kind == .own, free { pointer = seq }
+        if !eventLost { events.append(.message(seq, own: kind == .own)) }
+        if kind == .mention { events.append(.mention(seq)) }
+    }
+
+    mutating func mark(_ seq: Int64) {
+        pointer = max(pointer, seq)
+        events.append(.read(answer()))
+        markAnswers.append(answer())
+    }
+
+    mutating func tell(_ answer: Answer) {
+        told.formUnion(positions(above: 0, through: answer.newest) { $0 != .own })
+        toldMentions.formUnion(positions(above: 0, through: answer.newest) { $0 == .mention })
+    }
+
+    mutating func apply(mark answer: Answer) {
+        let change = ledger.read(
+            through: answer.state.lastReadSeq, unreadCount: answer.state.unreadCount,
+            mentionCount: answer.state.mentionCount)
+        if change != .none { tell(answer) }
+    }
+
+    mutating func handle(_ event: Event) {
+        switch event {
+        case .message(let seq, own: true): _ = ledger.ownMessage(seq)
+        case .message(let seq, own: false):
+            clock += 1
+            _ = ledger.message(seq, at: clock)
+            told.insert(seq)
+        case .mention(let seq):
+            clock += 1
+            _ = ledger.message(seq, mentionsReader: true, at: clock)
+            told.insert(seq)
+            toldMentions.insert(seq)
+        case .read(let answer): apply(mark: answer)
+        }
+    }
+
+    mutating func applyList() {
+        guard let requestedAt = listRequestedAt, let answer = listAnswer else { return }
+        if ledger.loaded(answer.state, requestedAt: requestedAt) != .none { tell(answer) }
+        listRequestedAt = nil
+        listAnswer = nil
+    }
+
+    mutating func step(shuffled: Bool, ownEventsLost: Bool, using random: inout SeededGenerator) {
+        switch Int.random(in: 0..<12, using: &random) {
+        case 0, 1: post(.foreign, eventLost: false)
+        case 2: post(.mention, eventLost: false)
+        case 3: post(.own, eventLost: ownEventsLost && Bool.random(using: &random))
+        case 4: if !log.isEmpty { mark(Int64.random(in: 1...Int64(log.count), using: &random)) }
+        case 5: if listRequestedAt == nil { listRequestedAt = clock }
+        case 6: if listRequestedAt != nil, listAnswer == nil { listAnswer = answer() }
+        case 7: applyList()
+        case 8: if !markAnswers.isEmpty { apply(mark: markAnswers.removeFirst()) }
+        default:
+            guard !events.isEmpty else { return }
+            handle(events.remove(at: shuffled ? Int.random(in: events.indices, using: &random) : 0))
+        }
+    }
+}
+
+struct UnreadLedgerTests {
+    private func ledger(_ pointer: Int64, _ unread: Int, _ mentions: Int = 0) -> UnreadLedger {
+        var ledger = UnreadLedger()
+        _ = ledger.loaded(
+            ChannelUnread(lastReadSeq: pointer, unreadCount: unread, mentionCount: mentions), requestedAt: 0)
+        return ledger
+    }
+
+    @Test func aMessageTheListAlreadyCountedIsNotAddedByItsLateEvent() {
+        // 10 is unread, 11 mentions the reader, 12 is posted while the mention's reload runs.
+        var late = ledger(9, 1)
+        _ = late.message(11, mentionsReader: true, at: 1)
+        _ = late.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1), requestedAt: 1)
+        _ = late.message(12, at: 2)
+        #expect(late.state == ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1))
+
+        // The other order: the event first, then the list that counts it too.
+        var early = ledger(9, 1)
+        _ = early.message(11, mentionsReader: true, at: 1)
+        _ = early.message(12, at: 2)
+        _ = early.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1), requestedAt: 1)
+        #expect(early.state == ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1))
+    }
+
+    @Test func aMessageAMarkAnswerAlreadyCountedIsNotAddedByItsLateEvent() {
+        var late = ledger(9, 1)
+        _ = late.read(through: 10, unreadCount: 1, mentionCount: 0)
+        _ = late.message(11, at: 1)
+        #expect(late.state?.unreadCount == 1)
+
+        var early = ledger(9, 1)
+        _ = early.message(11, at: 1)
+        _ = early.read(through: 10, unreadCount: 1, mentionCount: 0)
+        #expect(early.state?.unreadCount == 1)
+    }
+
+    @Test func aMentionTheListAlreadyCountedIsNotAddedByItsLateEvent() {
+        var ledger = ledger(9, 0)
+        _ = ledger.message(10, at: 1)
+        _ = ledger.message(11, at: 2)
+        // The list was asked for after message 11, so it counts that message and its mention.
+        _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 2, mentionCount: 1), requestedAt: 2)
+        _ = ledger.message(11, mentionsReader: true, at: 3)
+        #expect(ledger.state == ChannelUnread(lastReadSeq: 9, unreadCount: 2, mentionCount: 1))
+    }
+
+    @Test func aMessageAfterTheAnswerIsStillAddedInEitherOrder() {
+        // The answers were computed before 11 existed: losing it would hide a message.
+        var list = ledger(9, 1)
+        _ = list.message(11, at: 1)
+        _ = list.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 1), requestedAt: 0)
+        #expect(list.state?.unreadCount == 2)
+
+        var mark = ledger(9, 1)
+        _ = mark.message(11, at: 1)
+        _ = mark.read(through: 10, unreadCount: 0, mentionCount: 0)
+        #expect(mark.state?.unreadCount == 1)
+    }
+
+    @Test func aLaterListBringsACountThatWasTooHighDown() {
+        // 10 is the reader's own, unknown here. The list counts 11 already, its event comes late.
+        var ledger = ledger(9, 1)
+        #expect(ledger.message(11, at: 1) == .uncertain)
+        #expect(ledger.state?.unreadCount == 2)
+        _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 1), requestedAt: 1)
+        #expect(ledger.state?.unreadCount == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func randomOrdersNeverHideAMessageAndSettleOnTheServersCount(shuffled: Bool, ownEventsLost: Bool) {
+        for seed in UInt64(1)...1500 {
+            var random = SeededGenerator(state: seed)
+            var model = UnreadModel()
+            for step in 0..<60 {
+                model.step(shuffled: shuffled, ownEventsLost: ownEventsLost, using: &random)
+                guard let state = model.ledger.state else { continue }
+                let told = model.told.count { $0 > state.lastReadSeq }
+                let mentions = model.toldMentions.count { $0 > state.lastReadSeq }
+                let hidden = state.unreadCount < told || state.mentionCount < mentions
+                #expect(!hidden, "too low: seed \(seed), step \(step), \(state), told \(told), mentions \(mentions)")
+                // Events in order and no own message missed: the count is exact at every step.
+                let exact = shuffled || ownEventsLost || state.unreadCount == told
+                #expect(exact, "not exact: seed \(seed), step \(step), \(state), told \(told)")
+                if hidden || !exact { return }
+            }
+            // Everything arrives, then one quiet list reload.
+            while !model.events.isEmpty { model.handle(model.events.removeFirst()) }
+            model.applyList()
+            model.listRequestedAt = model.clock
+            model.listAnswer = model.answer()
+            model.applyList()
+            // The local pointer may stand ahead of the server's, over the reader's own messages.
+            let (local, server) = (model.ledger.state, model.answer().state)
+            let between = model.positions(above: server.lastReadSeq, through: local?.lastReadSeq ?? 0) { $0 != .own }
+            let settled = between.isEmpty && local.map { $0.lastReadSeq >= server.lastReadSeq } == true
+                && local?.unreadCount == server.unreadCount && local?.mentionCount == server.mentionCount
+            #expect(settled, "not settled: seed \(seed), \(String(describing: model.ledger.state)), \(model.answer().state)")
+            if !settled { return }
+        }
+    }
+}
+
+@MainActor
+struct FeedCoverTests {
+    @Test func theFeedStaysCoveredUntilTheLastSheetIsGone() {
+        let navigation = AppNavigation()
+        let (first, second) = (UUID(), UUID())
+        #expect(!navigation.feedIsCovered)
+        navigation.cover(first, shown: true)
+        navigation.cover(first, shown: true)
+        navigation.cover(second, shown: true)
+        navigation.cover(first, shown: false)
+        #expect(navigation.feedIsCovered)
+        navigation.cover(second, shown: false)
+        navigation.cover(second, shown: false)
+        #expect(!navigation.feedIsCovered)
+    }
+}
