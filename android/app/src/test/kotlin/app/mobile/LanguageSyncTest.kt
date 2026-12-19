@@ -124,26 +124,27 @@ class LanguageSyncTest {
     @Test
     fun aBackfillIsDroppedWhileAUsersSaveIsOutAndRetriedLater() = runTest {
         signIn()
+        // A load brought a profile from before UL-451: no language saved yet.
+        users.user.value = users.user.value?.copy(locale = null)
         val gate = CompletableDeferred<Unit>()
         usersApi.answer = {
             gate.await()
-            me(verified = true).copy(name = it.name ?: "Ada")
+            me(verified = true, locale = null).copy(name = it.name ?: "Ada")
         }
         val save = async { repository.updateProfile(name = "Grace") }
         runCurrent()
         usersApi.sent.clear()
-        meApi.answer = { me(verified = true, locale = null) }
 
-        repository.refreshProfile()
+        repository.syncSystemLanguage()
         assertTrue("the automatic write never goes out over a user's save", usersApi.sent.isEmpty())
 
-        usersApi.answer = { me(verified = true).copy(name = it.name ?: "Ada", locale = it.locale?.value) }
         gate.complete(Unit)
         assertEquals(AuthResult.Success, save.await())
         assertEquals("Grace", users.user.value?.name)
 
-        // Once the save is done the next load may backfill: deferred, never blocking, never lost.
-        repository.refreshProfile()
+        // Once the save is done the next sync may backfill: deferred, never blocking, never lost.
+        usersApi.answer = { me(verified = true).copy(locale = it.locale?.value) }
+        repository.syncSystemLanguage()
         assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
     }
 
