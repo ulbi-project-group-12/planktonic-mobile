@@ -30,45 +30,75 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param id
- * @param previewUrl
- * @param status
- * @param thumbUrl
- * @param url
+ * 
+ *
  */
-@Serializable
+@Serializable(with = FilesSign200ResponseFilesInnerSerializer::class)
+sealed interface FilesSign200ResponseFilesInner {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : FilesSign200ResponseFilesInner
 
-data class FilesSign200ResponseFilesInner (
+    @JvmInline
+    value class FilesSign200ResponseFilesInnerOneOfValue(val value: FilesSign200ResponseFilesInnerOneOf) : FilesSign200ResponseFilesInner
 
-    @Contextual @SerialName(value = "id")
-    val id: java.util.UUID,
+    @JvmInline
+    value class FilesSign200ResponseFilesInnerOneOf1Value(val value: FilesSign200ResponseFilesInnerOneOf1) : FilesSign200ResponseFilesInner
 
-    @Contextual @SerialName(value = "previewUrl")
-    val previewUrl: java.net.URI?,
+}
 
-    @SerialName(value = "status")
-    val status: FilesSign200ResponseFilesInner.Status,
+object FilesSign200ResponseFilesInnerSerializer : KSerializer<FilesSign200ResponseFilesInner> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("FilesSign200ResponseFilesInner")
 
-    @Contextual @SerialName(value = "thumbUrl")
-    val thumbUrl: java.net.URI?,
+    override fun serialize(encoder: Encoder, value: FilesSign200ResponseFilesInner) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("FilesSign200ResponseFilesInner can only be serialized with Json")
 
-    @Contextual @SerialName(value = "url")
-    val url: java.net.URI
-
-) {
-
-    /**
-     * Values: UNAVAILABLE
-     */
-    @Serializable
-    enum class Status(val value: kotlin.String) {
-        @SerialName(value = "unavailable") UNAVAILABLE("unavailable");
+        when (value) {
+            is FilesSign200ResponseFilesInner.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOfValue -> jsonEncoder.encodeSerializableValue(FilesSign200ResponseFilesInnerOneOf.serializer(), value.value)
+            is FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOf1Value -> jsonEncoder.encodeSerializableValue(FilesSign200ResponseFilesInnerOneOf1.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): FilesSign200ResponseFilesInner {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("FilesSign200ResponseFilesInner can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<FilesSign200ResponseFilesInnerOneOf>(jsonElement)
+                return FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as FilesSign200ResponseFilesInnerOneOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<FilesSign200ResponseFilesInnerOneOf1>(jsonElement)
+                return FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as FilesSign200ResponseFilesInnerOneOf1: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return FilesSign200ResponseFilesInner.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize FilesSign200ResponseFilesInner. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 
