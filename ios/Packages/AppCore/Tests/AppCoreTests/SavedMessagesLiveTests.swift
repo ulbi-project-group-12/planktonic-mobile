@@ -284,9 +284,29 @@ struct SavedMessagesLiveListTests {
         #expect(await reread.value)
         #expect(list.items?.map(\.id) == [savedMessageID(3)])
 
-        // A read that starts after the removal is the server's truth again.
+        // Saved again in the channel meanwhile, it is the server's truth for a read that starts
+        // after the removal: the clock must not keep the row out forever.
+        _ = await backend.write("PUT", 4)
         await list.load()
         #expect(list.items?.map(\.id) == [savedMessageID(4), savedMessageID(3)])
+    }
+
+    @Test func aFailedRemovalDoesNotReturnAfterItsChannelIsLost() async throws {
+        let backend = SavedBackend([4])
+        await backend.setFailing()
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages)))
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let removal = Task { try await list.remove(item) }
+        while !(await backend.isHolding) { await Task.yield() }
+        list.forget(channels: [savedChannel])
+        await backend.release()
+
+        await #expect(throws: (any Error).self) { try await removal.value }
+        #expect(list.items == [])
     }
 
     @Test func aRetiredListDropsALateReadAnswer() async throws {

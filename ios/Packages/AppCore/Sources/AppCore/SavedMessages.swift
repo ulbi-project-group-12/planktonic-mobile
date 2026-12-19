@@ -357,6 +357,10 @@ public final class SavedMessagesList {
         clock += 1
         let readAt = clock
         let pageCount = max(loadedPages, 1)
+        // Paging from a cursor of the span being replaced would load the wrong page; the button
+        // stays disabled for this short read instead of spending a request that must be dropped.
+        loading = true
+        defer { if started == generation { loading = false } }
         var refreshed: [SavedMessage] = []
         var cursor: String?
         var endCursor: String?
@@ -404,7 +408,11 @@ public final class SavedMessagesList {
                 removedAt[item.id] = clock
             }
         } catch {
-            if !retired, let index, var current = items, !current.contains(where: { $0.id == item.id }) {
+            // A channel lost meanwhile keeps its entries away even when the removal itself failed:
+            // access, not the personal mark, decides whether the row may be shown. A settled write
+            // refetches the list, so regained access still brings the server's row back.
+            let channelLost = channelRemovedAt[item.channelID.lowercased()] != nil
+            if !retired, !channelLost, let index, var current = items, !current.contains(where: { $0.id == item.id }) {
                 current.insert(item, at: min(index, current.count))
                 items = current
             }
