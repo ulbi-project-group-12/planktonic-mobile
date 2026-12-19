@@ -1,4 +1,4 @@
-# TEMPORARY (UL-769): reproduces the signal 6 abort of the AppCore tests. Removed before the final head.
+# TEMPORARY (UL-769): which construct aborts with Swift 6.3.3. Removed before the final head.
 name: tmp-ul769-abort
 on:
   pull_request:
@@ -6,42 +6,16 @@ on:
 permissions:
   contents: read
 jobs:
-  loop:
+  probe:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: main, ref: 5d74c7b }
-          - { name: pr, ref: 3badd96f4ea85e8166f6c4271ac43cdbc04e077a }
-    name: loop ${{ matrix.name }}
+        cmd: ['micro.sh', 'package.sh debug', 'package.sh release']
+    name: probe ${{ matrix.cmd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - run: git checkout -q ${{ matrix.ref }}
-      - run: swift --version && swift build --build-tests --package-path ios/Packages/AppCore 2>&1 | tail -2
-      - run: |
-          ok=0; bad=0; end=$((SECONDS+840))
-          for i in $(seq 1 300); do
-            [ $SECONDS -ge $end ] && break
-            [ $bad -ge 6 ] && break
-            if perl -e 'alarm 90; exec @ARGV' swift test --skip-build --package-path ios/Packages/AppCore > out.txt 2>&1; then ok=$((ok+1)); else
-              bad=$((bad+1)); echo "--- run $i failed"; grep -E "✘|freed pointer|signal code|Fatal" out.txt | cut -c1-300 | head -8
-            fi
-          done
-          echo "RESULT ${{ matrix.name }} ok=$ok bad=$bad"
-          sleep 8
-          python3 - <<'P'
-          import json,glob,os
-          for p in sorted(glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/*.ips')))[:8]:
-              try: d=json.loads(open(p).read().split('\n',1)[1])
-              except Exception as e: print(p,e); continue
-              if 'threads' not in d: continue
-              im=d['usedImages']; print('=== ',os.path.basename(p),d.get('termination'),d.get('asi'))
-              for t in d['threads']:
-                  if t.get('triggered'):
-                      for f in t['frames'][:40]: print('  ',im[f['imageIndex']].get('name'),f.get('symbol'),f.get('sourceFile'),f.get('sourceLine'))
-          P
+      - run: bash scripts/tmp-ul769/${{ matrix.cmd }}
