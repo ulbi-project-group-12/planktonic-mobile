@@ -268,7 +268,7 @@ private fun MessageList(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val newestFirstState = rememberUpdatedState(newestFirst)
-    val navigationLoading = rememberUpdatedState(state.navigationLoading)
+    val currentState = rememberUpdatedState(state)
     val seqsByKey = rememberUpdatedState(
         newestFirst.mapNotNull { item -> item.seq?.let { seq -> item.key to seq } }.toMap(),
     )
@@ -290,7 +290,9 @@ private fun MessageList(
         val targetIndex = if (target == null) {
             0
         } else {
-            newestFirstState.value.indexOfFirst { it.seq == target }.takeIf { it >= 0 }?.plus(newerRows)
+            items.indexOfFirst { (it.seq ?: 0) >= target }
+                .takeIf { it >= 0 }
+                ?.let { items.size - 1 - it + newerRows }
                 ?: return@LaunchedEffect
         }
         handledJumpToken = state.jumpToken
@@ -321,7 +323,7 @@ private fun MessageList(
         val newest = newestFirstState.value.firstOrNull() ?: return@LaunchedEffect
         val seq = newest.seq ?: return@LaunchedEffect
         val previous = newestSeenSeq
-        if (navigationLoading.value || previous == null || seq < previous) {
+        if (currentState.value.navigationLoading || previous == null || seq < previous) {
             newestSeenSeq = seq
             if (seq < previous ?: 0) unseenBelow = 0
             return@LaunchedEffect
@@ -343,9 +345,14 @@ private fun MessageList(
             val seen = listState.layoutInfo.seenItems().mapNotNull { info ->
                 (info.key as? String)?.let(seqsByKey.value::get)
             }.toSet()
-            Triple(seen, endVisible, navigationLoading.value)
+            Triple(seen, endVisible, currentState.value.navigationLoading)
         }.collect { (seen, endVisible, loading) ->
             atBottom = endVisible
+            if (endVisible && !currentState.value.hasMoreAfter) {
+                // Reaching the live end by hand clears the pill just as tapping it does.
+                unseenBelow = 0
+                if (currentState.value.newBelowCount > 0) onClearNewBelow()
+            }
             onVisibleSeqs(if (loading) emptySet() else seen)
         }
     }
@@ -396,9 +403,13 @@ private fun MessageList(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
                 onClick = {
                     unseenBelow = 0
-                    onClearNewBelow()
-                    if (state.windowActive) onJumpToLatest()
-                    scope.launch { listState.scrollToItem(0) }
+                    if (state.windowActive) {
+                        // The count is cleared only when this jump succeeds; until then the pill is its retry.
+                        onJumpToLatest()
+                    } else {
+                        onClearNewBelow()
+                        scope.launch { listState.scrollToItem(0) }
+                    }
                 },
             )
         }

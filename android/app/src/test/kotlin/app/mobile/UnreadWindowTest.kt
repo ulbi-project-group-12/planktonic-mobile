@@ -149,6 +149,24 @@ class UnreadWindowTest {
         assertEquals((1L..200L).toList(), dao.seqs(channel))
     }
 
+    @Test
+    fun loadingUpJoinsTheWindowWithoutDuplicatesOrAHole() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        val viewModel = opened("300", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertEquals(50L, viewModel.items.value?.first()?.seq)
+        assertTrue(viewModel.hasMoreBefore.value)
+
+        viewModel.loadOlder()
+        advanceUntilIdle()
+
+        assertEquals((1L..149L).toList(), viewModel.items.value?.map { it.seq })
+        assertFalse(viewModel.hasMoreBefore.value)
+    }
 
     @Test
     fun loadingDownJoinsAnExistingRunAsSoonAsTheyTouchEvenBeforeTheLiveEnd() = runTest {
@@ -322,7 +340,6 @@ class UnreadWindowTest {
         assertNull(viewModel.jumpSeq.value)
         assertTrue(viewModel.items.value?.last()?.own == true)
     }
-
 
     @Test
     fun aRemovedChannelLeavesNoStaleWindowCountOrDivider() = runTest {

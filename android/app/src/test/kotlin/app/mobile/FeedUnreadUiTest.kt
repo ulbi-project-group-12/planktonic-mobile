@@ -141,8 +141,19 @@ class FeedUnreadUiTest {
         pill.performClick()
         compose.waitForIdle()
 
-        assertEquals(1, clearCountCalls)
+        assertEquals(0, clearCountCalls)
         assertEquals(1, jumpLatestCalls)
+    }
+
+    @Test
+    fun atTheEndTheFeedFollowsANewMessage() {
+        show((1L..40L).map(::message))
+
+        items = items + message(41)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("msg 41").assertIsDisplayed()
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
     }
 
     @Test
@@ -158,7 +169,6 @@ class FeedUnreadUiTest {
         compose.onNodeWithText("1 new message").assertIsDisplayed()
     }
 
-
     @Test
     fun scrolledUpAnArrivalDoesNotMoveTheRowsOnScreen() {
         show((1L..40L).map(::message))
@@ -170,6 +180,21 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         assertEquals(before, compose.onNodeWithText("msg 20").getBoundsInRoot())
+    }
+
+    @Test
+    fun scrollingToTheEndByHandAlsoClearsTheCount() {
+        show((1L..40L).map(::message))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        compose.waitForIdle()
+        items = items + message(41)
+        compose.waitForIdle()
+        compose.onNodeWithText("1 new message").assertIsDisplayed()
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
     }
 
     @Test
