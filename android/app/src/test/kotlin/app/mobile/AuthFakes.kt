@@ -255,7 +255,14 @@ class FakeAppLanguage(
     val applied = mutableListOf<String>()
     private var synced: String? = null
 
-    override fun current(): String = current
+    /** Runs after the next read of the language: what another thread does right then. */
+    var afterRead: (() -> Unit)? = null
+
+    override fun current(): String = current.also {
+        val then = afterRead
+        afterRead = null
+        then?.invoke()
+    }
 
     override fun apply(language: String) {
         applied += language

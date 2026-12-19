@@ -5,6 +5,7 @@ import app.mobile.profile.ProfileLanguageSync
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.CurrentUserDao
@@ -339,10 +340,15 @@ class LanguageSyncTest {
     @Test
     fun aStoredProfileReadBeforeAnAccountChangeDoesNotSetTheLanguage() = runTest {
         val read = CompletableDeferred<Unit>()
+        var slowRead = false
         val slowUsers = object : CurrentUserDao by users {
             override fun observe() = flow {
-                read.await()
-                emit(CurrentUserEntity("old", "old@example.com", "Old", true, "ru", "UTC"))
+                if (slowRead) {
+                    slowRead = false
+                    read.await()
+                    emit(CurrentUserEntity("old", "old@example.com", "Old", true, "ru", "UTC"))
+                }
+                emitAll(users.observe())
             }
 
             override suspend fun replace(user: CurrentUserEntity) = users.replace(user)
@@ -353,6 +359,7 @@ class LanguageSyncTest {
             usersApi, appLanguage, emptySet(), AccountLock(),
         )
         slow.beginSession(app.mobile.auth.Tokens("a1", "r1"))
+        slowRead = true
         val sync = async { slow.syncSystemLanguage() }
         runCurrent()
 
@@ -412,5 +419,20 @@ class LanguageSyncTest {
 
         assertEquals("the second return tries again", 2, usersApi.sent.size)
         assertEquals("en", users.user.value?.locale)
+    }
+
+    @Test
+    fun aLoadOvertakenBeforeItAppliesItsLanguageLeavesTheNewerOne() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+        meApi.answer = { me(verified = true, locale = "en") }
+        // A newer load stores "ru" again between this one's answer and its language.
+        appLanguage.afterRead = { users.user.value = users.user.value?.copy(locale = "ru") }
+
+        repository.refreshProfile()
+
+        assertEquals("ru", appLanguage.current())
+        assertTrue(appLanguage.applied.isEmpty())
     }
 }

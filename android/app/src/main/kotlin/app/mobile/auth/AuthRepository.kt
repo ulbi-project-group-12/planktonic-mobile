@@ -328,6 +328,9 @@ class AuthRepository @Inject constructor(
         reconcileLanguage(asked.signIn, user.locale)
     }
 
+    /** The current sign-in, to tell an answer asked for in an earlier one, also of the same account. */
+    val signIn: Int? get() = store.session.value?.signIn
+
     /**
      * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
      * [locale] is omitted, never rewritten. Only a save of the language changes the app's language.
@@ -390,7 +393,10 @@ class AuthRepository @Inject constructor(
         if (current != saved && pickedInSettings) {
             writeAutomaticLocale(signIn, current)
         } else {
-            accountLock.withLock { if (store.session.value?.signIn == signIn) applyProfileLanguage(saved) }
+            accountLock.withLock {
+                // Only while it is still the stored one: a newer load, save or account brings its own.
+                if (users.observe().first()?.locale == saved) applyProfileLanguage(saved)
+            }
         }
     }
 

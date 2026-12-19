@@ -164,6 +164,26 @@ class EditProfileScreenTest {
     }
 
     @Test
+    fun aSaveOfAnEarlierSignInDoesNotCloseTheEditorOfTheSameAccount() {
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = true)
+        }
+        show()
+        compose.onNodeWithText("Ada").performTextReplacement("Grace")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        runTest { repository.beginSession(Tokens("b1", "s1")) }
+        gate.complete(Unit)
+        compose.waitForIdle()
+
+        assertFalse(closed)
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    @Test
     fun anEditClearsTheLastError() {
         usersApi.answer = { throw IOException("offline") }
         show()

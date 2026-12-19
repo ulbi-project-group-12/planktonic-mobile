@@ -46,9 +46,11 @@ class ProfileViewModel @Inject constructor(
     fun saveProfile(name: String?, timeZone: String?, locale: String?) {
         if (saveState.value.busy) return
         saveState.value = ProfileSaveState(busy = true)
+        val signIn = repository.signIn
         viewModelScope.launch {
             val result = repository.updateProfile(name = name, timeZone = timeZone, locale = locale)
-            saveState.value = ProfileSaveState(result = result)
+            // Signed out and in again meanwhile: the result is not for the editor open now.
+            saveState.value = ProfileSaveState(result = result.takeIf { repository.signIn == signIn })
         }
     }
 
