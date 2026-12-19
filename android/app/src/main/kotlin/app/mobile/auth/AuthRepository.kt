@@ -346,9 +346,9 @@ class AuthRepository @Inject constructor(
         val write = profileWriteGeneration.incrementAndGet()
         try {
             return call {
-                val answer = usersApi.usersUpdateMe(
-                    UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone),
-                )
+                val answer = sentAs(asked.signIn) {
+                    usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone))
+                }
                 accountLock.withLock {
                     if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
                     users.replace(answer.toEntity())
@@ -397,8 +397,8 @@ class AuthRepository @Inject constructor(
             writeAutomaticLocale(signIn, current)
         } else {
             accountLock.withLock {
-                // Only while it is still the stored one: a newer load, save or account brings its own.
-                if (users.observe().first()?.locale == saved) applyProfileLanguage(saved)
+                // Only while it is still the stored one: a newer load or save brings its own.
+                if (store.session.value?.signIn == signIn && users.observe().first()?.locale == saved) applyProfileLanguage(saved)
             }
         }
     }
@@ -422,7 +422,7 @@ class AuthRepository @Inject constructor(
         if (!AppLanguage.isKnown(language) || manualSaveOut(signIn)) return
         if (!automaticLocaleWrite.compareAndSet(false, true)) return
         try {
-            val answer = usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language)))
+            val answer = sentAs(signIn) { usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language))) }
             accountLock.withLock {
                 if (store.session.value?.signIn != signIn || profileWriteGeneration.get() != write) return@withLock
                 automaticWriteGeneration.incrementAndGet()

@@ -1,5 +1,12 @@
 package app.mobile
 
+import kotlinx.coroutines.runBlocking
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.auth.SignInCalls
+import app.mobile.auth.AuthResult
+import app.mobile.auth.AuthRepository
+import app.mobile.auth.AccountLock
+import app.mobile.api.apis.UsersApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthRefresh200Response
@@ -250,6 +257,56 @@ class RefreshAuthenticatorTest {
 
         assertEquals(List(8) { 401 }, eightAtOnce(appClient(store, base)))
         assertEquals(Tokens("a1", "r1"), store.tokens.value)
+    }
+
+    /** The profile writes over the app's own call factory and client; [users] holds the signed-in account. */
+    private fun profileWrites(store: MemoryTokenStore, users: FakeCurrentUserDao, base: OkHttpClient): AuthRepository {
+        val api = Retrofit.Builder()
+            .baseUrl("http://127.0.0.1:${listener.localPort}/")
+            .callFactory(SignInCalls(appClient(store, base)))
+            .addConverterFactory(Serializer.kotlinxSerializationJson.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(UsersApi::class.java)
+        return AuthRepository(
+            store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
+            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            api, FakeAppLanguage(), emptySet(), AccountLock(),
+        )
+    }
+
+    /** Another account signs in after the request was made and before it gets its token. */
+    private fun signInBeforeSending(store: MemoryTokenStore) =
+        OkHttpClient.Builder().addInterceptor { store.save(Tokens("b1", "s1")); it.proceed(it.request()) }.build()
+
+    @Test
+    fun aSaveThatWaitedThroughANewSignInIsNotSentToTheNewAccount() = runBlocking {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+
+        val result = profileWrites(store, FakeCurrentUserDao(), signInBeforeSending(store)).updateProfile(name = "Ada")
+
+        assertEquals(AuthResult.Offline, result)
+        assertEquals(emptyList<String?>(), sentTokens.toList())
+    }
+
+    @Test
+    fun anAutomaticLanguageWriteIsNotSentToTheNewAccount() = runBlocking {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("ada", "ada@example.com", "Ada", true, null, "UTC") }
+
+        profileWrites(store, users, signInBeforeSending(store)).syncSystemLanguage()
+
+        assertEquals("the write was tried", Tokens("b1", "s1"), store.tokens.value)
+        assertEquals(emptyList<String?>(), sentTokens.toList())
+    }
+
+    @Test
+    fun aSaveWithAnExpiredTokenIsStillRefreshedAndRepeated() = runBlocking {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+
+        // The listener's answer is no profile; only what was sent matters here.
+        runCatching { profileWrites(store, FakeCurrentUserDao(), OkHttpClient()).updateProfile(name = "Ada") }
+
+        assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
     }
 
     @Test

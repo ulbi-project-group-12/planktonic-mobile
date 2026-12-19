@@ -1,5 +1,6 @@
 package app.mobile.di
 
+import app.mobile.auth.SignInCalls
 import android.content.Context
 import androidx.room.Room
 import app.mobile.BuildConfig
@@ -174,7 +175,7 @@ object AppModule {
             // A build without a domain never sends a request (the app stops at the configuration
             // error), but Retrofit still needs a well-formed base URL to be built.
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
-            .client(client)
+            .callFactory(SignInCalls(client))
             .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
             .build()
 

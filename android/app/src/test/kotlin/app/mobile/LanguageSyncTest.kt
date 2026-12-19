@@ -14,6 +14,7 @@ import app.mobile.auth.AccountLock
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.TokenResponse
+import app.mobile.auth.Tokens
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -433,6 +434,23 @@ class LanguageSyncTest {
         repository.refreshProfile()
 
         assertEquals("ru", appLanguage.current())
+        assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    @Test
+    fun aSyncOfAnEarlierSignInLeavesTheNextAccountsChoiceAlone() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        signIn()
+        appLanguage.applied.clear()
+        // Between this sync's checks and its lock, an account with the same language signs in and picks another.
+        appLanguage.afterRead = {
+            store.save(Tokens("b1", "s1"))
+            appLanguage.current = "en"
+        }
+
+        repository.syncSystemLanguage()
+
+        assertEquals("en", appLanguage.current())
         assertTrue(appLanguage.applied.isEmpty())
     }
 }
