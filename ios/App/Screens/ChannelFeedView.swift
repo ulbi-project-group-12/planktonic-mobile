@@ -194,6 +194,7 @@ private struct FeedContent: View {
             seenJumpToken = feed.jumpToken
             newestSeenSeq = feed.timeline.last?.seq
             unseenBelow = 0
+            followOnlyFromTheEnd()
             scrollToJump(using: proxy)
         }
         // A saved message of this channel chosen while it is already open (the iPad columns).
@@ -205,7 +206,7 @@ private struct FeedContent: View {
         }
         // A sheet over the feed hides it as much as leaving the app does.
         .onChange(
-            of: scenePhase == .active && !showsPins && !navigation.showsChannelSwitcher, initial: true
+            of: scenePhase == .active && !navigation.feedIsCovered, initial: true
         ) { _, reading in
             feed.setReadingActive(reading)
         }
@@ -237,6 +238,7 @@ private struct FeedContent: View {
                             localized: "unknown user", comment: "A mention of a user the client does not know"))
                 },
                 onJump: { seq in jumpToMessage(seq) })
+                .coversFeed(navigation)
         }
     }
 
@@ -556,6 +558,13 @@ private struct FeedContent: View {
         }
     }
 
+    /// Another page took the place of the newest row. The old row's disappearance no longer counts,
+    /// so without this the feed would still think the reader is at the end and pull them there with
+    /// the next arrival.
+    private func followOnlyFromTheEnd() {
+        atBottom = feed.messages.last?.seq.map(feed.visibleSeqs.contains) ?? true
+    }
+
     private func scrollToNewest(using proxy: ScrollViewProxy) {
         guard let id = feed.timeline.last?.id else { return }
         atBottom = true
@@ -586,6 +595,7 @@ private struct FeedContent: View {
         Task {
             await feed.loadNewer()
             newestSeenSeq = feed.timeline.last?.seq
+            followOnlyFromTheEnd()
             if !feed.hasNewer, feed.newBelowCount > 0 {
                 unseenBelow += feed.newBelowCount
                 feed.clearNewBelow()

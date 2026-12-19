@@ -94,13 +94,14 @@ public func firstUnreadPosition(
 }
 
 /// Counts unread positions above the first visible row. The server's total is exact but only
-/// aggregate. When contiguous loaded rows reach the live end, foreign positions in them give an
-/// exact local count; across a hole the count stays at the channel total and never below the
+/// aggregate. When every position from the first unread one to the viewport is loaded, the rows
+/// themselves are the exact answer, as they are when they reach the live end; across a hole the count stays at the channel total and never below the
 /// foreign rows already known above the viewport.
 public struct UnreadAboveCounter: Sendable {
     private let unread: ChannelUnread?
     private let firstUnread: Int64?
     private let loadedForeign: [Int64]
+    private let loadedSeqs: [Int64]
     private let foreignFromEnd: [Int64: Int]
 
     public init(
@@ -110,11 +111,13 @@ public struct UnreadAboveCounter: Sendable {
         firstUnread = firstUnreadPosition(unread: unread, messages: messages, currentUserID: currentUserID)
         guard let unread, let currentUserID else {
             loadedForeign = []
+            loadedSeqs = []
             foreignFromEnd = [:]
             return
         }
         let me = currentUserID.lowercased()
         let loaded = uniqueBySeq(messages, currentUserID: currentUserID)
+        loadedSeqs = loaded.map(\.seq)
         loadedForeign = loaded
             .filter { $0.authorId.lowercased() != me && $0.seq > unread.lastReadSeq }
             .map(\.seq)
@@ -134,13 +137,13 @@ public struct UnreadAboveCounter: Sendable {
         }
     }
 
-    /// The foreign positions in the half-open interval [`lower`, `upper`).
-    private func foreignBefore(_ seq: Int64) -> Int {
+    /// How many of the ascending [seqs] lie before [seq].
+    private static func count(_ seqs: [Int64], before seq: Int64) -> Int {
         var low = 0
-        var high = loadedForeign.count
+        var high = seqs.count
         while low < high {
             let middle = (low + high) / 2
-            if loadedForeign[middle] < seq { low = middle + 1 } else { high = middle }
+            if seqs[middle] < seq { low = middle + 1 } else { high = middle }
         }
         return low
     }
@@ -151,7 +154,10 @@ public struct UnreadAboveCounter: Sendable {
         let next = max(readThroughSeq ?? 0, pointer) + 1
         // Nothing unread lies above the first unread position, whatever is loaded after it.
         if firstVisibleSeq <= next || firstVisibleSeq <= firstUnread { return 0 }
-        let provenAbove = foreignBefore(firstVisibleSeq) - foreignBefore(next)
+        let provenAbove = Self.count(loadedForeign, before: firstVisibleSeq) - Self.count(loadedForeign, before: next)
+        // seq is gapless: as many rows as positions means there is no hole.
+        let loadedAbove = Self.count(loadedSeqs, before: firstVisibleSeq) - Self.count(loadedSeqs, before: next)
+        if Int64(loadedAbove) == firstVisibleSeq - next { return provenAbove }
         guard let below = foreignFromEnd[firstVisibleSeq] else {
             return max(provenAbove, unread.unreadCount)
         }

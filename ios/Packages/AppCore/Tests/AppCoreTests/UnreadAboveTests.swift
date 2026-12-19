@@ -47,6 +47,20 @@ struct UnreadAboveTests {
         #expect(counter.count(firstVisibleSeq: 50, readThroughSeq: 10) == 30)
     }
 
+    @Test func aWindowWithoutAHoleAboveTheScreenCountsItsOwnRows() {
+        // 200 unread from 101; the window around it is loaded, the live end is far away.
+        let rows = (75...124).map { row(Int64($0), own: $0 == 102) }
+        let counter = UnreadAboveCounter(
+            unread: ChannelUnread(lastReadSeq: 100, unreadCount: 200), messages: rows,
+            currentUserID: aboveMe, liveReachesEnd: false)
+        #expect(counter.count(firstVisibleSeq: 104, readThroughSeq: 100) == 2)
+        // One missing row may be anything: the total stays.
+        let holed = UnreadAboveCounter(
+            unread: ChannelUnread(lastReadSeq: 100, unreadCount: 200), messages: rows.filter { $0.seq != 102 },
+            currentUserID: aboveMe, liveReachesEnd: false)
+        #expect(holed.count(firstVisibleSeq: 104, readThroughSeq: 100) == 200)
+    }
+
     @Test func contiguousRowsToTheLiveEndCountOnlyForeignPositionsAboveTheViewport() {
         // 11 and 12 are read through; 13 and 16 are own; 14, 15 and 17 lie above visible 18.
         let rows = [

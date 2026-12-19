@@ -381,7 +381,6 @@ public final class RealtimeStore {
             pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
-            if let seq = feed.seq { directory.forgetMention(channelID: message.channelId, seq: seq) }
             directory.savedMessagesList?.applyMessage(feed)
             if let open = directory.openFeed(message.channelId) {
                 open.replace(feed)

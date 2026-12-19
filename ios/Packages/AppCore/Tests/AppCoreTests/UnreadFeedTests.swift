@@ -238,6 +238,7 @@ struct UnreadFeedTests {
         // completion itself still checks the active state.
         feed.setReadingActive(false)
         await feed.completeMarkWait(11)
+        #expect(feed.readThroughSeq == 10)
         try? await Task.sleep(for: .milliseconds(20))
         #expect(await transport.count(readPath) == 0)
         feed.setReadingActive(true)
@@ -781,6 +782,23 @@ struct UnreadFeedTests {
 
         feed.updateReadState(ChannelUnread(lastReadSeq: 260, unreadCount: 0))
         #expect(feed.firstUnreadDestination == nil)
+    }
+
+    @Test func rowsSeenBeyondAGapAreForgottenWithTheVisit() async {
+        let transport = readEchoServer(messages: unreadPage(1...15, hasMore: false))
+        let feed = unreadFeed(
+            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5),
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        feed.noteVisible(seq: 15)
+        await feed.completeMarkWait(15)
+        feed.noteHidden(seq: 15)
+
+        await feed.beginVisit(unread: ChannelUnread(lastReadSeq: 10, unreadCount: 5))
+        for seq in 11...14 {
+            feed.noteVisible(seq: Int64(seq))
+            await feed.completeMarkWait(Int64(seq))
+        }
+        #expect(feed.readThroughSeq == 14)
     }
 
     @Test func aVisitKeepsTheFeedsNewerCountOverTheScreensOlderCopy() async {

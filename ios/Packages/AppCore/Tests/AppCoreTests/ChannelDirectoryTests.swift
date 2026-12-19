@@ -177,9 +177,13 @@ struct ChannelDirectoryTests {
         // The server's answer changes between loads: first the channel is fully read at 10,
         // then another device reads 11 — while a live message at 12 lands between the two.
         let read11 = Flag()
+        let asked = Flag()
+        let release = Flag()
         let base = workspaceServer()
         let transport = ScriptedTransport { path, authorization, body in
             if path == "/api/workspaces/team/projects/BE/channels", await read11.raised > 0 {
+                await asked.raise()
+                _ = await eventually { await release.raised > 0 }
                 return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
             }
             return await base.answer(path, authorization, body)
@@ -188,12 +192,14 @@ struct ChannelDirectoryTests {
         await directory.load(workspace: "team")
         directory.applyRead(channelID: channelID, lastReadSeq: 10, unreadCount: 0)
 
-        // The live tail: foreign 12 is unread here while the other device reads 11 alone.
+        // The live tail: foreign 12 arrives while the answer, read before it, is on its way.
+        await read11.raise()
+        let loading = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised > 0 })
         directory.applyMessage(channelID: channelID, seq: 12, own: false)
         #expect(directory.unread(for: channelID)?.unreadCount == 1)
-
-        await read11.raise()
-        await directory.load(workspace: "team")
+        await release.raise()
+        await loading.value
         // The loaded pointer is ahead (11) but the live endpoint (12) survives the merge:
         // exactly one message — 12 — is unread.
         #expect(directory.unread(for: channelID)?.lastReadSeq == 11)
@@ -235,8 +241,6 @@ struct ChannelDirectoryTests {
         directory.applyMessage(channelID: channelID, seq: 12, own: false)
         directory.applyMention(channelID: channelID, seq: 12)
         #expect(directory.unread(for: channelID)?.mentionCount == 1)
-        // The edit event for message 12 forgets the optimistic mention before the reload.
-        directory.forgetMention(channelID: channelID, seq: 12)
         await edited.raise()
         await directory.load(workspace: "team")
         #expect(directory.unread(for: channelID)?.mentionCount == 0)
@@ -450,5 +454,31 @@ struct ChannelDirectoryRaceTests {
         await loading.value
         #expect(directory.unread(for: id)?.unreadCount == 1)
         #expect(directory.projects.first?.channels.first?.unreadCount == 1)
+    }
+
+    /// The reader's own 2 is unknown here, so nothing local can tell that the list already counted
+    /// 3 when its event comes: one reload settles it without waiting for anybody.
+    @Test func aCountThatMayBeTooHighIsSettledByOneReload() async {
+        let id = "0190f5c4-0000-7000-8000-0000000000c1"
+        let base = workspaceServer()
+        let path = "/api/workspaces/team/projects/BE/channels"
+        let transport = ScriptedTransport { asked, authorization, body in
+            guard asked == path else { return await base.answer(asked, authorization, body) }
+            return (200, #"[{"id":"\#(id)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":2,"mentionCount":0}]"#)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        directory.applyMessage(channelID: id, seq: 3, own: false)
+        #expect(directory.unread(for: id)?.unreadCount == 3)
+        #expect(await eventually { await directory.unread(for: id)?.unreadCount == 2 })
+
+        // The settling answer opens no new race: the next message asks for nothing.
+        let asked = await transport.count(path)
+        #expect(asked == 2)
+        try? await Task.sleep(for: .milliseconds(30))
+        directory.applyMessage(channelID: id, seq: 4, own: false)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await transport.count(path) == asked)
+        #expect(directory.unread(for: id)?.unreadCount == 3)
     }
 }
