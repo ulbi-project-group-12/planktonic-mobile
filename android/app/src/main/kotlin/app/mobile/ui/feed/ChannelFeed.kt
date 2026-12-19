@@ -44,6 +44,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -272,6 +274,9 @@ private data class VisibleFeedState(
     val newerFailed: Boolean,
 )
 
+/** Between the pill and the list's end. */
+private val PILL_MARGIN = 12.dp
+
 /** Centre [index]; a row taller than the viewport starts at its top instead. */
 private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
     listState.scrollToItem(index)
@@ -314,6 +319,7 @@ private fun MessageList(
     var handledJumpToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     var handledOwnSendToken by key(state.restorationId) { rememberSaveable { mutableIntStateOf(0) } }
     var newerReached by remember { mutableStateOf(false) }
+    var pillHeight by remember { mutableIntStateOf(0) }
     val showNewerRow = state.hasMoreAfter && (!state.loadingNewer || state.newerFailed)
     val newerRows = if (showNewerRow) 1 else 0
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
@@ -406,7 +412,12 @@ private fun MessageList(
         ) {
             if (showNewerRow) {
                 item(key = "newer") {
-                    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    // The pill floats over the list's end; the retry and the spinner stand above it.
+                    val pillSpace = with(LocalDensity.current) { pillHeight.toDp() } + PILL_MARGIN
+                    Box(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = pillSpace),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         if (state.newerFailed) {
                             TextButton(onClick = { onLoadNewer() }) { Text(stringResource(R.string.action_retry)) }
                         } else {
@@ -436,7 +447,7 @@ private fun MessageList(
             NewMessagesPill(
                 count = pillCount,
                 backOnly = pillCount == 0,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = PILL_MARGIN).onSizeChanged { pillHeight = it.height },
                 onClick = {
                     if (state.windowActive) {
                         // The count is cleared only when this jump succeeds; until then the pill is its retry.

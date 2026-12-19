@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -553,5 +554,21 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("msg 205").assertIsDisplayed()
+    }
+
+    @Test
+    fun theRetryAndTheSpinnerOfTheNextPageStandAboveThePill() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(items = rows, hasMoreAfter = true, windowActive = true, newerFailed = true))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        val pill = compose.onNodeWithText("Back to latest").getBoundsInRoot()
+        val retry = compose.onNodeWithText("Try again").getBoundsInRoot()
+        assertTrue("retry $retry lies under the pill $pill", retry.bottom <= pill.top)
+
+        ui = ui.copy(newerFailed = false)
+        compose.waitForIdle()
+        val spinner = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).getBoundsInRoot()
+        assertTrue("spinner $spinner lies under the pill $pill", spinner.bottom <= pill.top)
     }
 }

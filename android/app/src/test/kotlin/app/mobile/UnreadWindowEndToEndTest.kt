@@ -8,9 +8,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import app.mobile.auth.AccountLock
@@ -25,9 +28,11 @@ import app.mobile.ui.feed.MessageActions
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +41,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** The real view model and screen reading down through a 500-row unread window (UL-780). */
@@ -222,5 +228,75 @@ class UnreadWindowEndToEndTest {
             stages,
         )
         assertEquals(listOf("44", "90", "190", "290", "390", "490"), marks.marks.map { it.second })
+    }
+
+    private val nextPage = CompletableDeferred<Unit>()
+
+    /** A full-size screen at the end of the opening window, whose next page failed. */
+    private fun failedAtTheWindowsEnd(): FeedViewModel {
+        api.seed(500)
+        runBlocking {
+            workspaces.refresh()
+            workspaceApi.projects = { listOf(project("CORE")) }
+            channelsApi.channels = {
+                listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = 460))
+            }
+            conversations.refresh("team")
+        }
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, signedInStore(), Clock { 1L })
+        viewModel.setReadingActive(true)
+        compose.setContent { AppTheme { RealFeed(viewModel, viewModel::noteVisibleSeqs) } }
+        viewModel.open(channel)
+        pumpUntil("the opening window") { viewModel.items.value?.lastOrNull()?.seq == 90L }
+        api.listFailure = { IOException("offline") }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        pumpUntil("the next page failed") { viewModel.newerFailed.value }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        pump()
+        dwellForReadMark()
+        api.listFailure = null
+        // The answer takes longer than a frame, as on a network: the loading state is drawn first.
+        api.beforeList = { afterSeq, _, _ -> if (afterSeq != null) nextPage.await() }
+        return viewModel
+    }
+
+    /** The banner's button and the list's one, from the top. */
+    private fun retryButtons(): List<SemanticsNodeInteraction> {
+        val all = compose.onAllNodesWithText("Try again")
+        val nodes = all.fetchSemanticsNodes()
+        assertEquals("the banner's retry and the list's", 2, nodes.size)
+        return nodes.indices.sortedBy { nodes[it].boundsInRoot.top }.map { all[it] }
+    }
+
+    private fun assertNextPageWithoutAJump(viewModel: FeedViewModel) {
+        pumpUntil("the next page is requested") { viewModel.loadingNewer.value }
+        pump()
+        nextPage.complete(Unit)
+        pumpUntil("the next page") { viewModel.items.value?.lastOrNull()?.seq == 190L }
+        dwellForReadMark()
+        assertFalse(viewModel.newerFailed.value)
+        assertTrue("still the same window", viewModel.windowActive.value)
+        val rows = shown()
+        assertTrue("the rows on screen stay: $rows", 90 in rows)
+        assertTrue(
+            "marks ${marks.marks.map { it.second }} exceed the rows really shown $rows",
+            marks.marks.all { it.second.toInt() <= rows.last() },
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aTouchOnTheFailedPagesRetryLoadsThatPage() {
+        val viewModel = failedAtTheWindowsEnd()
+        retryButtons().last().performClick()
+        assertNextPageWithoutAJump(viewModel)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun theBannersRetryAlsoLoadsTheFailedPage() {
+        val viewModel = failedAtTheWindowsEnd()
+        retryButtons().first().performClick()
+        assertNextPageWithoutAJump(viewModel)
     }
 }

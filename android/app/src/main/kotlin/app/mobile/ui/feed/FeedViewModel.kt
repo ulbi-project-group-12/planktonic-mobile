@@ -424,12 +424,14 @@ class FeedViewModel @Inject constructor(
         if (refreshingState.value) return
         val refreshing = beginRefreshing()
         viewModelScope.launch {
-            try {
-                val ok = fetchLatest(id)
-                if (ok) syncFailedState.value = false else syncFailedState.value = true
+            val ok = try {
+                fetchLatest(id)
             } finally {
                 endRefreshing(refreshing)
             }
+            syncFailedState.value = !ok
+            // The banner's retry also asks again for the window's failed page; only after the refresh ends.
+            if (ok && newerFailedState.value) loadNewer()
         }
     }
 
@@ -485,19 +487,24 @@ class FeedViewModel @Inject constructor(
                 hasMoreBefore = page.hasMoreBefore,
                 hasMoreAfter = page.hasMoreAfter,
             )
-            val withArrivals = missedArrivalSeq?.let(initial::noteArrival) ?: initial
-            val adjusted = if ((withArrivals.highestArrivalSeq ?: 0) > (withArrivals.endSeq ?: 0)) {
-                withArrivals.copy(hasMoreAfter = true)
-            } else {
-                withArrivals
+            joinMutex.withLock {
+                // A newer navigation may have taken over while this one waited for its turn.
+                if (!isCurrent(id, generation)) return false
+                val withArrivals = missedArrivalSeq?.let(initial::noteArrival) ?: initial
+                val adjusted = if ((withArrivals.highestArrivalSeq ?: 0) > (withArrivals.endSeq ?: 0)) {
+                    withArrivals.copy(hasMoreAfter = true)
+                } else {
+                    withArrivals
+                }
+                if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
+                windowState.value = PresentedWindow(adjusted)
+                retryJumpSeq = null
+                syncFailedState.value = false
+                jumpSeqState.value = seq
+                jumpTokenState.value += 1
+                moveReaderTo(seq)
+                joinShown(id)
             }
-            if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
-            joinMutex.withLock { windowState.value = PresentedWindow(adjusted, join(id, adjusted)) }
-            retryJumpSeq = null
-            syncFailedState.value = false
-            jumpSeqState.value = seq
-            jumpTokenState.value += 1
-            moveReaderTo(seq)
             return true
         } finally {
             finishNavigation(generation)
@@ -523,6 +530,23 @@ class FeedViewModel @Inject constructor(
             windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version == row.version } ?: row
         }
         return messages.joinWindow(id, confirmed, window.hasMoreBefore)
+    }
+
+    /**
+     * Joins the window on screen, under [joinMutex]. Room is read and written meanwhile, so a live
+     * message, an edit or an answer may change the window: then the changed one takes another turn,
+     * and the join counts only for the window it really stored.
+     */
+    private suspend fun joinShown(id: String) {
+        var shown = windowState.value ?: return
+        while (join(id, shown.window)) {
+            val latest = windowState.value ?: return
+            if (latest == shown) {
+                windowState.value = latest.copy(joined = true)
+                return
+            }
+            shown = latest
+        }
     }
 
     private fun commitLocalJump(id: String, generation: Int, seq: Long) {
@@ -814,13 +838,15 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val page = messages.readWindowAfter(id, end, WINDOW_PAGE_LIMIT)
-                if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
-                val current = windowState.value?.takeIf { !it.joined && it.window.targetSeq == window.targetSeq } ?: return@launch
-                var updated = current.window.merged(page.messages)
-                val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
-                updated = updated.copy(hasMoreAfter = hasMore)
-                if (!hasMore) noteKnownEnd(updated.endSeq)
-                joinMutex.withLock { windowState.value = current.copy(window = updated, joined = join(id, updated)) }
+                joinMutex.withLock {
+                    if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
+                    val current = windowState.value?.takeIf { !it.joined && it.window.targetSeq == window.targetSeq } ?: return@launch
+                    val updated = current.window.merged(page.messages)
+                    val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
+                    if (!hasMore) noteKnownEnd(updated.endSeq)
+                    windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore))
+                    joinShown(id)
+                }
                 newerFailedState.value = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -848,6 +874,8 @@ class FeedViewModel @Inject constructor(
             LiveMessageKind.NEW -> {
                 val seq = event.message.seq.toLongOrNull() ?: return
                 noteKnownEnd(seq)
+                // Also with a window on screen: the jump under way replaces it.
+                if (navigationLoadingState.value) missedArrivalSeq = maxOf(seq, missedArrivalSeq ?: 0)
                 val presented = windowState.value
                 if (presented != null && !presented.joined) {
                     var updated = presented.window.noteArrival(seq)
@@ -855,8 +883,6 @@ class FeedViewModel @Inject constructor(
                         updated = updated.copy(hasMoreAfter = true)
                     }
                     windowState.value = presented.copy(window = updated)
-                } else if (navigationLoadingState.value) {
-                    missedArrivalSeq = maxOf(seq, missedArrivalSeq ?: 0)
                 }
             }
             LiveMessageKind.UPDATED, LiveMessageKind.DELETED -> {
