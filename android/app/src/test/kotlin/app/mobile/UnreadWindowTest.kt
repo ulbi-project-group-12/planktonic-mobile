@@ -462,6 +462,26 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun aFeedRecreatedAfterProcessDeathUsesTheCurrentReadStateNotTheOldWindow() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val first = opened("40", 160)
+        collectItems(first)
+        advanceUntilIdle()
+        assertEquals(41L, first.firstUnreadSeq.value)
+        conversationDao.applyRead(channel, 100, serverUnread = 100, serverMentions = 0)
+
+        val recreated = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
+        collectItems(recreated)
+        recreated.open(channel)
+        advanceUntilIdle()
+
+        assertEquals(101L, recreated.firstUnreadSeq.value)
+        assertEquals(101L, recreated.jumpSeq.value)
+        assertEquals(0, recreated.newBelowCount.value)
+    }
+
+    @Test
     fun theFrozenFirstUnreadDoesNotMoveWhenTheReadMarkDoes() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
