@@ -17,6 +17,8 @@ import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -47,6 +49,12 @@ fun serverMessage(seq: Long, author: UUID = idOf("user:Ada"), body: String = "m$
 class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     val server = mutableListOf<MessagesList200ResponseMessagesInner>()
     var listFailure: (() -> Throwable)? = null
+    var listFailureFor: ((afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Throwable?)? = null
+    var beforeList: (suspend (afterSeq: String?, beforeSeq: String?, aroundSeq: String?) -> Unit)? = null
+
+    /** Holds an answer the server has already given, so it is older than what happens meanwhile. */
+    var afterList: (suspend () -> Unit)? = null
+    var omitHasMoreAfter = false
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
     val createRequests = mutableListOf<MessagesCreateRequest>()
@@ -62,14 +70,29 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         aroundSeq: String?,
         limit: String?,
     ): MessagesList200Response {
+        beforeList?.invoke(afterSeq, beforeSeq, aroundSeq)
+        listFailureFor?.invoke(afterSeq, beforeSeq, aroundSeq)?.let { throw it }
         listFailure?.let { throw it() }
+        val size = limit?.toIntOrNull() ?: pageSize
         val all = server.filter { it.channelId == channelId }.sortedBy { it.seq.toLong() }
-        val (page, hasMore) = when {
-            beforeSeq != null -> all.filter { it.seq.toLong() < beforeSeq.toLong() }.let { it.takeLast(pageSize) to (it.size > pageSize) }
-            afterSeq != null -> all.filter { it.seq.toLong() > afterSeq.toLong() }.let { it.take(pageSize) to (it.size > pageSize) }
-            else -> all.takeLast(pageSize) to (all.size > pageSize)
+        if (aroundSeq != null) {
+            val target = aroundSeq.toLong()
+            val older = all.filter { it.seq.toLong() < target }
+            val newer = all.filter { it.seq.toLong() >= target }
+            val olderCount = size / 2
+            val afterCount = size - olderCount
+            return MessagesList200Response(
+                hasMore = older.size > olderCount,
+                messages = older.takeLast(olderCount) + newer.take(afterCount),
+                hasMoreAfter = if (omitHasMoreAfter) null else newer.size > afterCount,
+            ).also { afterList?.invoke() }
         }
-        return MessagesList200Response(hasMore = hasMore, messages = page)
+        val (page, hasMore) = when {
+            beforeSeq != null -> all.filter { it.seq.toLong() < beforeSeq.toLong() }.let { it.takeLast(size) to (it.size > size) }
+            afterSeq != null -> all.filter { it.seq.toLong() > afterSeq.toLong() }.let { it.take(size) to (it.size > size) }
+            else -> all.takeLast(size) to (all.size > size)
+        }
+        return MessagesList200Response(hasMore = hasMore, messages = page).also { afterList?.invoke() }
     }
 
     override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner {
@@ -92,6 +115,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** Runs before an edit or a delete; a returned error is thrown instead. */
     var changeFailure: (suspend () -> Throwable?)? = null
     val updates = mutableListOf<MessagesUpdateRequest>()
+    val deletes = mutableListOf<UUID>()
 
     private suspend fun change(messageId: UUID, apply: (MessagesList200ResponseMessagesInner) -> MessagesList200ResponseMessagesInner): MessagesList200ResponseMessagesInner {
         changeFailure?.invoke()?.let { throw it }
@@ -107,8 +131,10 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         messagesForwardRequest: MessagesForwardRequest,
     ): MessagesList200ResponseMessagesInner = unused()
 
-    override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner =
-        change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1) }
+    override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner {
+        deletes += messageId
+        return change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1) }
+    }
 
     override suspend fun messagesUpdate(
         channelId: UUID,
@@ -142,6 +168,14 @@ class FakeSendScheduler : SendScheduler {
 
 /** The DAO in memory, with the same order as its query: by seq, then unsent ones by time. */
 class FakeMessageDao : MessageDao() {
+    /** Test hook before a channel's seqs are read. */
+    var beforeSeqs: suspend (String) -> Unit = {}
+
+    /** Test hook after they were read, before the reader gets them. */
+    var afterSeqs: suspend (String) -> Unit = {}
+
+    /** Test hook after a message was looked up, before the reader gets it. */
+    var afterFind: suspend () -> Unit = {}
     val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
     val history = MutableStateFlow<Map<String, ChannelHistoryEntity>>(emptyMap())
     val members = MutableStateFlow<List<MemberEntity>>(emptyList())
@@ -159,12 +193,23 @@ class FakeMessageDao : MessageDao() {
         messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING }.sortedBy { it.createdAt }
 
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
-        messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }
+        messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
+
+    /** Test hook after rows were written. */
+    var afterUpsert: suspend () -> Unit = {}
+
+    /** A transaction commits as a whole even when its caller is cancelled meanwhile. */
+    override suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        withContext(NonCancellable) { super.replaceSentUpTo(top, messages, history) }
+
+    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) =
+        withContext(NonCancellable) { super.upsertWithHistory(messages, history) }
 
     override suspend fun upsert(messages: List<MessageEntity>) {
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()
         messages.forEach { byKey[it.authorId to it.clientMsgId] = it }
         this.messages.value = byKey.values.toList()
+        afterUpsert()
     }
 
     override suspend fun delete(authorId: String, clientMsgId: String) {
@@ -181,19 +226,18 @@ class FakeMessageDao : MessageDao() {
         }
     }
 
-    override suspend fun clearSent(channelId: String) {
-        messages.value = messages.value.filterNot { it.channelId == channelId && it.status == MessageStatus.SENT }
-    }
-
     override fun observeHistory(channelId: String): Flow<ChannelHistoryEntity?> = history.map { it[channelId] }
 
     override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId]
 
     override suspend fun loadedChannels(): List<String> = history.value.keys.toList()
 
-    override suspend fun seqs(channelId: String): List<Long> = ordered(channelId).mapNotNull { it.seq }
+    override suspend fun seqs(channelId: String): List<Long> {
+        beforeSeqs(channelId)
+        return ordered(channelId).mapNotNull { it.seq }.also { afterSeqs(channelId) }
+    }
 
-    override suspend fun findById(id: String): MessageEntity? = messages.value.firstOrNull { it.id == id }
+    override suspend fun findById(id: String): MessageEntity? = messages.value.firstOrNull { it.id == id }.also { afterFind() }
 
     override suspend fun clearSentUpTo(channelId: String, top: Long) {
         messages.value = messages.value.filterNot {

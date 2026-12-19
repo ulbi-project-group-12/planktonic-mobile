@@ -12,7 +12,6 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -62,15 +61,11 @@ class FeedVisibilityTest {
     }
 
     @Test
-    fun aMessageThatArrivesBelowTheEdgeIsSeenOnlyOnceScrolledTo() {
+    fun aMessageThatArrivesAtTheEndIsFollowedAndSeen() {
         show((1L..40L).map { message(it) })
         assertEquals(40L, seen.max())
 
         items = items + message(41)
-        compose.waitForIdle()
-        assertEquals(40L, seen.max())
-
-        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.waitForIdle()
         assertEquals(41L, seen.max())
     }
