@@ -23,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
@@ -75,6 +76,7 @@ class FeedUnreadUiTest {
         state: FeedUi = FeedUi(messages),
         restoration: StateRestorationTester? = null,
         acceptNewerRequests: Boolean = true,
+        height: Dp = 600.dp,
     ) {
         items = messages
         ui = state
@@ -85,7 +87,7 @@ class FeedUnreadUiTest {
         acceptNewer = acceptNewerRequests
         val content: @Composable () -> Unit = {
             AppTheme {
-                Box(Modifier.size(400.dp, 600.dp)) {
+                Box(Modifier.size(400.dp, height)) {
                     ChannelFeed(
                         ui.copy(items = items),
                         onLoadOlder = { loadOlderCalls++ },
@@ -570,5 +572,112 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         val spinner = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).getBoundsInRoot()
         assertTrue("spinner $spinner lies under the pill $pill", spinner.bottom <= pill.top)
+    }
+
+    /** Forty messages of a window, scrolled to its end, where the "newer" row with its retry stands. */
+    private fun showWindowsEnd(rows: List<FeedItem> = (1L..40L).map(::message), height: Dp = 600.dp) {
+        show(rows, FeedUi(items = rows, hasMoreAfter = true, windowActive = true, newerFailed = true), height = height)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+    }
+
+    private fun unsent(body: String) = message(99, body = body, own = true).copy(seq = null, status = MessageStatus.FAILED)
+
+    private fun top(seq: Long) = compose.onNodeWithText("msg $seq").getBoundsInRoot().top
+
+    @Test
+    fun aPageThatComesInOneCompositionKeepsTheRowsOnScreen() {
+        showWindowsEnd()
+        val before = top(40)
+        items = (1L..140L).map(::message)
+        ui = ui.copy(newerFailed = false)
+        compose.waitForIdle()
+        assertEquals(before, top(40))
+        assertTrue("seen $seen", seen.max() < 50)
+    }
+
+    @Test
+    fun aPageThatComesTogetherWithItsJoinKeepsTheRowsOnScreen() {
+        showWindowsEnd()
+        val before = top(40)
+        items = (1L..200L).map(::message)
+        ui = ui.copy(newerFailed = false, hasMoreAfter = false, windowActive = false)
+        compose.waitForIdle()
+        assertEquals(before, top(40))
+        assertTrue("seen $seen", seen.max() < 50)
+    }
+
+    @Test
+    fun aPageThatComesWhileTheLastRowGoesKeepsTheRowBeforeIt() {
+        showWindowsEnd()
+        val before = top(39)
+        items = (1L..140L).filter { it != 40L }.map(::message)
+        compose.waitForIdle()
+        assertEquals(before, top(39))
+    }
+
+    @Test
+    fun aPageAboveAnUnsentMessageKeepsTheRowsOnScreen() {
+        val mine = unsent("mine")
+        showWindowsEnd((1L..40L).map(::message) + mine)
+        ui = ui.copy(newerFailed = false, loadingNewer = true)
+        compose.waitForIdle()
+        val before = top(40)
+        items = (1L..140L).map(::message) + mine
+        ui = ui.copy(loadingNewer = false)
+        compose.waitForIdle()
+        assertEquals(before, top(40))
+        assertTrue("seen $seen", seen.max() < 50)
+    }
+
+    @Test
+    fun anUnsentMessageThatFillsTheScreenStaysWhenAPageComes() {
+        val mine = unsent("mine\n".repeat(60))
+        showWindowsEnd((1L..40L).map(::message) + mine)
+        ui = ui.copy(newerFailed = false, loadingNewer = true)
+        compose.waitForIdle()
+        items = (1L..140L).map(::message) + mine
+        ui = ui.copy(loadingNewer = false)
+        compose.waitForIdle()
+        assertEquals(emptySet<Long>(), seen)
+    }
+
+    @Test
+    fun aMessageSentAtTheWindowsEndIsShownWhole() {
+        showWindowsEnd()
+        items = items + unsent("mine\n".repeat(12))
+        compose.waitForIdle()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+    }
+
+    @Test
+    fun onAListLowerThanTheNewerRowAPageDoesNotMoveTheReaderToItsEnd() {
+        // The banner is not shown here, so the rest of the height is the composer's.
+        showWindowsEnd(height = 160.dp)
+        assertEquals("the newer row fills the list", emptySet<Long>(), seen)
+        items = (1L..140L).map(::message)
+        ui = ui.copy(newerFailed = false)
+        compose.waitForIdle()
+        assertTrue("seen $seen", seen.isNotEmpty() && seen.all { it in 40L..50L })
+    }
+
+    @Test
+    fun anArrivalAboveAnUnsentMessageAtTheLiveEndKeepsTheEnd() {
+        val mine = unsent("mine")
+        show((1L..40L).map(::message) + mine)
+        val end = compose.onNodeWithText("mine").getBoundsInRoot()
+        items = (1L..41L).map(::message) + mine
+        compose.waitForIdle()
+        assertEquals(end, compose.onNodeWithText("mine").getBoundsInRoot())
+        compose.onNodeWithText("msg 41").assertIsDisplayed()
+    }
+
+    @Test
+    fun aJumpThatComesTogetherWithAPageIsPlaced() {
+        showWindowsEnd()
+        items = (1L..140L).map(::message)
+        ui = ui.copy(newerFailed = false, jumpSeq = 100, jumpToken = 1)
+        compose.waitForIdle()
+        compose.onNodeWithText("msg 100").assertIsDisplayed()
     }
 }

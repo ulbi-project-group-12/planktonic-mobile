@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -291,6 +292,37 @@ private suspend fun centreJumpTarget(listState: LazyListState, index: Int) {
     }
 }
 
+/** What the list composed last, for [keepPlaceInWindow]. */
+private class ComposedRows {
+    var newestFirst = emptyList<FeedItem>()
+    var hasMoreAfter = false
+}
+
+/**
+ * A page toward the end must not move the rows on screen. The list keeps the place of its first item
+ * by key, but at a window's end that item may be the "newer" row or an unsent message, and both stay
+ * below the new page. Then the last message that was there before keeps its place instead. This cannot
+ * rely on a frame without the "newer" row: a page that arrives in the background comes with none.
+ */
+private fun keepPlaceInWindow(listState: LazyListState, before: ComposedRows, newestFirst: List<FeedItem>, newerRows: Int) {
+    if (!before.hasMoreAfter || before.newestFirst === newestFirst) return
+    val visible = listState.layoutInfo.visibleItemsInfo
+    val confirmed = before.newestFirst.filter { it.seq != null }
+    val first = visible.firstOrNull() ?: return
+    // The list keeps this one by itself; a request would only stop a scroll under way.
+    if (confirmed.any { it.key == first.key }) return
+    val indexByKey = newestFirst.withIndex().associate { (index, item) -> item.key to index }
+    val anchor = confirmed.firstOrNull { it.key in indexByKey } ?: return
+    val index = indexByKey.getValue(anchor.key)
+    if (newestFirst.take(index).none { it.seq != null }) return
+    // On a very low list the "newer" row may hide the anchor, which starts where that row ends. An
+    // unsent message that fills the list hides it too, and stays itself.
+    val offset = visible.firstOrNull { it.key == anchor.key }?.offset
+        ?: visible.last().takeIf { it.key == "newer" }?.let { it.offset + it.size }
+        ?: return
+    listState.requestScrollToItem(index + newerRows, -offset)
+}
+
 @Composable
 private fun MessageList(
     items: List<FeedItem>,
@@ -324,6 +356,14 @@ private fun MessageList(
     val newerRows = if (showNewerRow) 1 else 0
     val dividerKey = remember(items, state.firstUnreadSeq, state.hasMoreBefore) {
         unreadDividerKey(items, state.firstUnreadSeq, state.hasMoreBefore)
+    }
+
+    val composed = remember { ComposedRows() }
+    SideEffect {
+        // A jump in the same composition is placed after this and decides the position itself.
+        keepPlaceInWindow(listState, composed, newestFirst, newerRows)
+        composed.newestFirst = newestFirst
+        composed.hasMoreAfter = state.hasMoreAfter
     }
 
     // A jump waits for its target to be in the page it loaded; a newer answer replaces the token.

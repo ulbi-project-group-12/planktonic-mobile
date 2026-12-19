@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -16,12 +17,24 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import app.mobile.auth.AccountLock
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.ui.feed.ChannelFeed
+import app.mobile.ui.feed.ChannelFeedRoute
 import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.ui.feed.MessageActions
@@ -232,8 +245,32 @@ class UnreadWindowEndToEndTest {
 
     private val nextPage = CompletableDeferred<Unit>()
 
+    /** The screen's own lifecycle, so that another app can come in front of it. */
+    private class ScreenLifecycle : LifecycleOwner {
+        val registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+    }
+
+    /** Gives the route [viewModel] instead of Hilt's. */
+    private class FeedOwner(private val viewModel: FeedViewModel) : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
+        override val viewModelStore = ViewModelStore()
+        override val defaultViewModelProviderFactory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T = viewModel as T
+        }
+    }
+
+    private fun ScreenLifecycle.moveTo(state: Lifecycle.State) {
+        compose.runOnUiThread { registry.currentState = state }
+        pump()
+    }
+
+    private fun resumedScreen() = ScreenLifecycle().also { screen ->
+        compose.runOnUiThread { screen.registry.currentState = Lifecycle.State.RESUMED }
+    }
+
     /** A full-size screen at the end of the opening window, whose next page failed. */
-    private fun failedAtTheWindowsEnd(): FeedViewModel {
+    private fun failedAtTheWindowsEnd(lifecycle: ScreenLifecycle? = null): FeedViewModel {
         api.seed(500)
         runBlocking {
             workspaces.refresh()
@@ -244,9 +281,18 @@ class UnreadWindowEndToEndTest {
             conversations.refresh("team")
         }
         val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, signedInStore(), Clock { 1L })
-        viewModel.setReadingActive(true)
-        compose.setContent { AppTheme { RealFeed(viewModel, viewModel::noteVisibleSeqs) } }
-        viewModel.open(channel)
+        if (lifecycle == null) {
+            viewModel.setReadingActive(true)
+            compose.setContent { AppTheme { RealFeed(viewModel, viewModel::noteVisibleSeqs) } }
+            viewModel.open(channel)
+        } else {
+            val owner = FeedOwner(viewModel)
+            compose.setContent {
+                CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalLifecycleOwner provides lifecycle) {
+                    AppTheme { ChannelFeedRoute(channel) }
+                }
+            }
+        }
         pumpUntil("the opening window") { viewModel.items.value?.lastOrNull()?.seq == 90L }
         api.listFailure = { IOException("offline") }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
@@ -272,6 +318,10 @@ class UnreadWindowEndToEndTest {
         pumpUntil("the next page is requested") { viewModel.loadingNewer.value }
         pump()
         nextPage.complete(Unit)
+        assertTheReaderStayed(viewModel)
+    }
+
+    private fun assertTheReaderStayed(viewModel: FeedViewModel) {
         pumpUntil("the next page") { viewModel.items.value?.lastOrNull()?.seq == 190L }
         dwellForReadMark()
         assertFalse(viewModel.newerFailed.value)
@@ -298,5 +348,54 @@ class UnreadWindowEndToEndTest {
         val viewModel = failedAtTheWindowsEnd()
         retryButtons().first().performClick()
         assertNextPageWithoutAJump(viewModel)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aPageThatArrivesWithoutADelayKeepsTheReadersPlace() {
+        val viewModel = failedAtTheWindowsEnd()
+        nextPage.complete(Unit)
+        retryButtons().last().performClick()
+        assertTheReaderStayed(viewModel)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aPageThatArrivesBehindAnotherAppKeepsTheReadersPlace() {
+        val screen = resumedScreen()
+        val viewModel = failedAtTheWindowsEnd(screen)
+        val refresh = holdTheRefresh()
+        retryButtons().first().performClick()
+        pump()
+        screen.moveTo(Lifecycle.State.CREATED)
+        refresh.complete(Unit)
+        nextPage.complete(Unit)
+        pumpUntil("the page arrives in the background") { !viewModel.newerFailed.value && !viewModel.loadingNewer.value }
+        screen.moveTo(Lifecycle.State.RESUMED)
+        assertTheReaderStayed(viewModel)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aPageAskedForByTheRefreshOnReturnKeepsTheReadersPlace() {
+        val screen = resumedScreen()
+        val viewModel = failedAtTheWindowsEnd(screen)
+        val refresh = holdTheRefresh()
+        screen.moveTo(Lifecycle.State.CREATED)
+        screen.moveTo(Lifecycle.State.RESUMED)
+        assertTrue("the return refreshes", viewModel.refreshing.value)
+        screen.moveTo(Lifecycle.State.CREATED)
+        refresh.complete(Unit)
+        nextPage.complete(Unit)
+        pumpUntil("the page arrives in the background") { !viewModel.newerFailed.value && !viewModel.loadingNewer.value }
+        screen.moveTo(Lifecycle.State.RESUMED)
+        assertTheReaderStayed(viewModel)
+    }
+
+    /** Holds the newest page until the returned gate opens; the next one waits for [nextPage]. */
+    private fun holdTheRefresh(): CompletableDeferred<Unit> {
+        val refresh = CompletableDeferred<Unit>()
+        api.beforeList = { afterSeq, _, _ -> if (afterSeq != null) nextPage.await() else refresh.await() }
+        return refresh
     }
 }
