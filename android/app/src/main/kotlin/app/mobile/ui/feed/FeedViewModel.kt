@@ -467,6 +467,7 @@ class FeedViewModel @Inject constructor(
         missedArrivalSeq = null
         if (suppressReads) {
             navigationLoadingState.value = true
+            newerFailedState.value = false
             cancelMarks()
             visibleSeqs.clear()
         }

@@ -329,6 +329,28 @@ class UnreadWindowTest {
     }
 
     @Test
+    fun aNewJumpLeavesTheOldWindowsForwardFailureBehind() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        val viewModel = opened("300", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        api.listFailureFor = { afterSeq, _, _ -> if (afterSeq != null) IOException("offline") else null }
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        assertTrue(viewModel.newerFailed.value)
+
+        api.listFailureFor = null
+        viewModel.jumpTo(200)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertFalse(viewModel.newerFailed.value)
+    }
+
+    @Test
     fun aFailedWindowFallsBackToTheEndWithTheSyncErrorAndRetriesItsTarget() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(200)
