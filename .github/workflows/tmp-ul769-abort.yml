@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmd: ['micro.sh', 'package.sh debug', 'package.sh release']
+        cmd: ['probe2.sh which 2', 'probe2.sh closures 8', 'probe2.sh app-debug 20', 'probe2.sh app-release 20']
     name: probe ${{ matrix.cmd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
