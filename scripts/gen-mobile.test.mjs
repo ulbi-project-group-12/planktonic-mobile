@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   addUnknownVariant,
+  checkUnionsPatched,
   dropEnumValuesLine,
   flattenListParameters,
   normalizeSpec,
@@ -283,12 +284,24 @@ describe('flattenListParameters', () => {
     assert.deepEqual(flattenListParameters(out), out);
   });
 
-  it('leaves other unions alone', () => {
+  it('refuses any other union in a query parameter, also in a list or a component', () => {
+    const union = { oneOf: [{ type: 'integer' }, list] };
+    const components = { schemas: { Union: union } };
+    for (const schema of [
+      union,
+      { type: 'array', items: union },
+      { $ref: '#/components/schemas/Union' },
+    ]) {
+      assert.throws(
+        () => flattenListParameters({ components, parameters: [{ in: 'query', name: 'a', schema }] }),
+        /query parameter a: .* union/,
+      );
+    }
+  });
+
+  it('leaves plain parameters and the unions of bodies alone', () => {
     const spec = {
-      parameters: [
-        { in: 'query', name: 'a', schema: { anyOf: [{ type: 'integer' }, list] } },
-        { in: 'query', name: 'b', schema: id },
-      ],
+      parameters: [{ in: 'query', name: 'b', schema: id }],
       body: { schema: { anyOf: [id, list] } },
     };
     assert.deepEqual(flattenListParameters(spec), spec);
@@ -331,5 +344,27 @@ describe('addUnknownVariant', () => {
       () => addUnknownVariant(generated.replace('Cannot deserialize', 'No match for')),
       /unexpected shape/,
     );
+  });
+});
+
+describe('checkUnionsPatched', () => {
+  const union = { oneOf: [{ type: 'object' }, { type: 'string' }] };
+  const spec = {
+    components: {
+      schemas: {
+        Scope: union,
+        Same: { properties: { scope: { nullable: true, ...union } } },
+        ErrorParams: { additionalProperties: { anyOf: [{ type: 'string' }, { type: 'number' }] } },
+      },
+    },
+  };
+
+  it('accepts one patched file per different union', () => {
+    checkUnionsPatched(spec, ['    value class Unknown(val value: JsonElement) : Scope', 'class A']);
+  });
+
+  it('fails when the declaration of a union changed, so it was not patched', () => {
+    const source = addUnknownVariant('sealed class Scope {\n}');
+    assert.throws(() => checkUnionsPatched(spec, [source]), /1 different unions, but only 0/);
   });
 });

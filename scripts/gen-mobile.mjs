@@ -276,16 +276,16 @@ export function dropEnumValuesLine(source) {
 /**
  * A query parameter that takes one value or a list of them (`anyOf: [T, T[]]`) becomes the list
  * (UL-782). For Kotlin only: Retrofit writes a parameter with `toString()`, so a union class would
- * send its own name; a list repeats the key, and a list of one is the single value.
- * Pure and idempotent.
+ * send its own name; a list repeats the key, and a list of one is the single value. Any other
+ * union in a query parameter throws for the same reason. Pure and idempotent.
  *
- * @param {any} node @returns {any}
+ * @param {any} node @param {any} [spec] the whole document, for `$ref`s @returns {any}
  */
-export function flattenListParameters(node) {
-  if (Array.isArray(node)) return node.map(flattenListParameters);
+export function flattenListParameters(node, spec = node) {
+  if (Array.isArray(node)) return node.map((item) => flattenListParameters(item, spec));
   if (node === null || typeof node !== 'object') return node;
   const out = Object.fromEntries(
-    Object.entries(node).map(([key, value]) => [key, flattenListParameters(value)]),
+    Object.entries(node).map(([key, value]) => [key, flattenListParameters(value, spec)]),
   );
   const variants = out.in === 'query' ? (out.schema?.anyOf ?? out.schema?.oneOf) : undefined;
   if (Array.isArray(variants) && variants.length === 2) {
@@ -293,7 +293,21 @@ export function flattenListParameters(node) {
     const single = variants.find((variant) => variant !== list);
     if (list && JSON.stringify(list.items) === JSON.stringify(single)) out.schema = list;
   }
+  if (out.in === 'query' && hasUnion(out.schema, spec)) {
+    throw new Error(
+      `query parameter ${out.name}: the Kotlin client can send a union only as [T, T[]] (flattenListParameters)`,
+    );
+  }
   return out;
+}
+
+/** @param {any} schema @param {any} spec @returns {boolean} a union, or a list of one */
+function hasUnion(schema, spec) {
+  if (schema?.$ref) {
+    return hasUnion(spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)], spec);
+  }
+  if (schema?.anyOf || schema?.oneOf) return true;
+  return schema?.items ? hasUnion(schema.items, spec) : false;
 }
 
 /**
@@ -334,17 +348,51 @@ export function addUnknownVariant(source) {
   return out;
 }
 
-/** Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model. */
-function postProcessKotlin() {
+/**
+ * Throws when fewer generated files have the variant `Unknown` than the document has different
+ * unions: addUnknownVariant finds a union by its declaration, so a changed declaration would
+ * otherwise pass unnoticed. The generator makes one class of unions with the same variants.
+ * `ErrorParams` values are not counted: they are mapped to JsonPrimitive (generateKotlin).
+ *
+ * @param {any} spec the Kotlin generator's input @param {string[]} sources the processed models
+ */
+export function checkUnionsPatched(spec, sources) {
+  const unions = new Set();
+  const mapped = spec.components?.schemas?.ErrorParams?.additionalProperties;
+  const walk = (/** @type {any} */ node) => {
+    if (node === null || typeof node !== 'object' || node === mapped) return;
+    for (const variants of [node.oneOf, node.anyOf]) {
+      if (Array.isArray(variants)) unions.add(JSON.stringify(variants));
+    }
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(spec);
+  const patched = sources.filter((source) => source.includes('value class Unknown(')).length;
+  if (patched < unions.size) {
+    throw new Error(
+      `the document has ${unions.size} different unions, but only ${patched} generated Kotlin files got the variant Unknown (addUnknownVariant)`,
+    );
+  }
+}
+
+/**
+ * Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model.
+ * @param {any} spec the Kotlin generator's input
+ */
+function postProcessKotlin(spec) {
   const packageDir = join(root, KOTLIN_MODULE, 'src/main/kotlin', ...KOTLIN_PACKAGE.split('.'));
   const models = join(packageDir, 'models');
+  /** @type {string[]} */
+  const sources = [];
   for (const name of readdirSync(models)) {
     if (!name.endsWith('.kt')) continue;
     const path = join(models, name);
     const source = readFileSync(path, 'utf8');
     const out = addUnknownVariant(dropEnumValuesLine(source));
     if (out !== source) writeFileSync(path, out);
+    sources.push(out);
   }
+  checkUnionsPatched(spec, sources);
 }
 
 /** @param {unknown} value @returns {unknown} */
@@ -469,12 +517,10 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    writeFileSync(
-      join(root, normalizedAndroid),
-      `${JSON.stringify(flattenListParameters(spec), null, 2)}\n`,
-    );
+    const androidSpec = flattenListParameters(spec);
+    writeFileSync(join(root, normalizedAndroid), `${JSON.stringify(androidSpec, null, 2)}\n`);
     generateKotlin(normalizedAndroid);
-    postProcessKotlin();
+    postProcessKotlin(androidSpec);
     outputs.push(KOTLIN_MODULE);
   }
 
