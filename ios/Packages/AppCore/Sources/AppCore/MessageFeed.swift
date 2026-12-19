@@ -259,8 +259,8 @@ public final class MessageFeed {
         // Opened before the lists said how far the channel is read, the feed stays at the end, even
         // when they say it while the page loads: the bar leads to what was skipped.
         guard opened, knewState else { return }
-        // If the loaded live rows contain the first foreign unread the reader may simply read down from here; otherwise open a window
-        // at the earliest possible unread position.
+        // If the loaded live rows contain the first foreign unread the reader may simply read down
+        // from here; otherwise open a window at the earliest possible unread position.
         if let state = unreadState,
             let firstUnread = firstUnreadTarget(
                 unread: state, liveMessages: seqAuthorships, currentUserID: authorID)
