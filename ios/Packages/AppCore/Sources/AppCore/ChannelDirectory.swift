@@ -104,10 +104,6 @@ public final class ChannelDirectory {
     @ObservationIgnored private var ledgers: [String: UnreadLedger] = [:]
     /// Counts handled messages, so a list answer knows which came after its request.
     @ObservationIgnored private var eventClock = 0
-    /// When the server last answered with counts, for `raceWindow`.
-    @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
-    /// How long after an answer an event it already counted may still arrive.
-    private static let raceWindow: Duration = .seconds(10)
     @ObservationIgnored private var loadsInFlight = 0
     /// The one reload somebody asked for (an uncertain count or own message), not started yet.
     /// `askedAt` is the load generation then: an answer to a later request settles it as well.
@@ -129,6 +125,8 @@ public final class ChannelDirectory {
     private var archivedChannels: Set<String> = []
     /// An answer for an older load (another workspace, or a sign-out since) is dropped.
     private var generation = 0
+    /// Bumped when the workspace or the session ends: a load from before says nothing about now.
+    @ObservationIgnored private var scope = 0
 
     public init(client: Client, clock: any PauseClock = SystemPauseClock()) {
         self.client = client
@@ -147,9 +145,9 @@ public final class ChannelDirectory {
         return conversations.first { $0.id == id }?.title
     }
 
-    ///
     /// True when the lists are at least as new as this request. A load that a newer one replaced
-    /// says false while that one is still under way.
+    /// says false while that one is still under way, and for good once its workspace or session has
+    /// ended: what another one's lists answered is not its success.
     @discardableResult
     public func load(workspace slug: String) async -> Bool {
         generation += 1
@@ -162,6 +160,7 @@ public final class ChannelDirectory {
         let requestedAt = eventClock
         if workspaceSlug != slug {
             // Never show one workspace's channels under another's name.
+            scope += 1
             projects = []
             conversations = []
             retireSavedState()
@@ -178,6 +177,7 @@ public final class ChannelDirectory {
             loadedSlug = nil
             loadFailure = nil
         }
+        let startedScope = scope
         do {
             let client = self.client
             async let projectList = client.projectList(path: .init(slug: slug)).ok.body.json
@@ -256,7 +256,9 @@ public final class ChannelDirectory {
                     MentionCandidate(userId: $0.userId, name: $0.name)
                 }
             }
-            guard started == generation else { return answeredGeneration >= started }
+            guard started == generation else {
+                return startedScope == scope && answeredGeneration >= started
+            }
             conversationNames = names
             conversationMembers = members
             archivedChannels = archived
@@ -274,7 +276,6 @@ public final class ChannelDirectory {
                 uncertain = uncertain || change == .uncertain || ledgers[id]?.mayBeTooLow == true
             }
             answeredGeneration = started
-            answeredAt = clock.now
             if uncertain { settleCounts() }
             // A channel that was listed and no longer is was lost while its event was missed.
             let listedBefore = filterChannels.values.joined().map(\.id) + conversations.map(\.id)
@@ -295,7 +296,9 @@ public final class ChannelDirectory {
             loadFailure = nil
             return true
         } catch {
-            guard started == generation else { return answeredGeneration >= started }
+            guard started == generation else {
+                return startedScope == scope && answeredGeneration >= started
+            }
             oweReload(slug)
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
@@ -315,10 +318,11 @@ public final class ChannelDirectory {
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
             saved: savedStore(for: id),
-            onRead: { [weak self] state in
+            eventClock: { [weak self] in self?.eventClock ?? 0 },
+            onRead: { [weak self] state, requestedAt in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
-                    mentionCount: state.mentionCount)
+                    mentionCount: state.mentionCount, requestedAt: requestedAt)
             })
         feeds[id] = feed
         return feed
@@ -384,16 +388,17 @@ public final class ChannelDirectory {
     }
 
     /// The channel was read up to [lastReadSeq]: this device's mark, or `read:updated` from
-    /// another one. Monotonic: an older pointer changes nothing.
+    /// another one. Monotonic: an older pointer changes nothing. [requestedAt]: the event clock when
+    /// this device's mark was sent.
     public func applyRead(
         channelID: String, lastReadSeq: Int64, unreadCount serverUnread: Int? = nil,
-        mentionCount serverMentions: Int? = nil
+        mentionCount serverMentions: Int? = nil, requestedAt: Int? = nil
     ) {
         let id = channelID.lowercased()
         let change = ledgers[id]?.read(
-            through: lastReadSeq, unreadCount: serverUnread, mentionCount: serverMentions) ?? .none
+            through: lastReadSeq, unreadCount: serverUnread, mentionCount: serverMentions,
+            requestedAt: requestedAt) ?? .none
         guard change != .none else { return }
-        answeredAt = clock.now
         publishUnread(id)
         if change == .uncertain { settleCounts() }
     }
@@ -430,10 +435,7 @@ public final class ChannelDirectory {
         let change = ledgers[id, default: UnreadLedger()]
             .message(seq, mentionsReader: mentionsReader, at: eventClock)
         if change != .none { publishUnread(id) }
-        // Only a message that raced a server answer can be counted twice. One that was never heard of
-        // is missing whenever the last answer was.
-        let raced = answeredAt.map { clock.now - $0 < Self.raceWindow } == true
-        if ledgers[id]?.mayBeTooLow == true || (change == .uncertain && raced) { settleCounts() }
+        if change == .uncertain || ledgers[id]?.mayBeTooLow == true { settleCounts() }
     }
 
     /// The counters of one channel, to its row and its open feed.
@@ -501,7 +503,6 @@ public final class ChannelDirectory {
         reloadTimer = nil
         wantedReload = nil
         settleAskedAt = nil
-        answeredAt = nil
     }
 
     private func updateListUnread(channelID id: String, count: Int, mentions: Int) {
@@ -547,6 +548,7 @@ public final class ChannelDirectory {
     /// Signed out, or no workspace: nothing to list.
     public func reset() {
         generation += 1
+        scope += 1
         retireSavedState()
         retireFeeds()
         conversationNames = [:]

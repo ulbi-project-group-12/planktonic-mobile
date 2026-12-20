@@ -349,7 +349,7 @@ struct ChannelDirectoryTests {
         #expect(directory.unread(for: general) == ChannelUnread(lastReadSeq: 19, unreadCount: 10))
         let feed = directory.feed(for: general, authorID: "me")!
         #expect(await feed.jumpTo(seq: 5))
-        #expect(await feed.markAllRead() == .partly)
+        #expect(await feed.markAllRead().value == .partly)
         #expect(await marks.raised == 0)
     }
 
@@ -376,8 +376,124 @@ struct ChannelDirectoryTests {
         directory.applyMessage(channelID: general, seq: 205, own: false)
         let feed = directory.feed(for: general, authorID: "me")!
         #expect(await feed.jumpTo(seq: 41))
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 205)
+    }
+
+    private nonisolated static let row = #"{"id":"\#(general)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"#
+
+    /// One channel read up to 9; a mark's answer waits for [release] and then says [left] are unread.
+    private func markServer(listed: Int, left: Int, asked: Flag, release: Flag) -> ScriptedTransport {
+        let base = workspaceServer()
+        return ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels" {
+                return (200, "[" + Self.row + #""lastReadSeq":"9","unreadCount":\#(listed),"mentionCount":0}]"#)
+            }
+            if path.hasPrefix("/api/channels/\(general)/messages") {
+                return (200, #"{"messages":[{"id":"0190f5c4-0000-7000-9000-000000000012","seq":"12","channelId":"\#(general)","authorId":"someone","clientMsgId":"key-12","body":"hello","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":true}"#)
+            }
+            if path == "/api/channels/\(general)/read" {
+                await asked.raise()
+                _ = await eventually { await release.raised > 0 }
+                let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
+                return (200, #"{"channelId":"\#(general)","lastReadSeq":"\#(seq)","unreadCount":\#(left),"mentionCount":0}"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+    }
+
+    enum BeforeTheAnswer: CaseIterable {
+        /// Only the `read:updated` without counts.
+        case nothing
+        /// The list had no unread messages, the events brought them: the estimate is zero.
+        case estimateIsZero
+        /// 13 arrives live after it.
+        case arrival
+        /// A list at the new pointer answers after it, with 13 and 14.
+        case newerCounts
+    }
+
+    /// An older api's `read:updated` overtakes the answer to the mark that caused it (UL-805).
+    @Test(arguments: BeforeTheAnswer.allCases, [0, 1])
+    func thePressSaysWhatTheServerAnswered(before: BeforeTheAnswer, left: Int) async {
+        let (asked, release) = (Flag(), Flag())
+        let transport = markServer(
+            listed: before == .estimateIsZero ? 0 : 3, left: left, asked: asked, release: release)
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        if before == .estimateIsZero {
+            for seq in Int64(10)...12 { directory.applyMessage(channelID: general, seq: seq, own: false) }
+        }
+        let feed = directory.feed(for: general, authorID: "me")!
+        let marking = feed.markAllRead()
+        #expect(await eventually { await asked.raised == 1 })
+        directory.applyRead(channelID: general, lastReadSeq: 12)
+        #expect(feed.unreadState == ChannelUnread(lastReadSeq: 12, unreadCount: before == .estimateIsZero ? 0 : 3))
+        var expected = left
+        switch before {
+        case .nothing, .estimateIsZero: break
+        case .arrival:
+            // With one left the answer may have counted it: 13 is all there can be.
+            directory.applyMessage(channelID: general, seq: 13, own: false)
+            expected = 1
+        case .newerCounts:
+            directory.applyRead(channelID: general, lastReadSeq: 12, unreadCount: 2, mentionCount: 0)
+            expected = 2
+        }
+        await release.raise()
+        #expect(await marking.value == (expected == 0 ? .all : .partly))
+        #expect(directory.unread(for: general) == ChannelUnread(lastReadSeq: 12, unreadCount: expected))
+        #expect(feed.unreadState == directory.unread(for: general))
+    }
+
+    /// 13 is handled after the press and before its work starts (UL-805).
+    @Test func markAllReadStopsAtWhatWasThereAtThePressItself() async {
+        let release = Flag()
+        await release.raise()
+        let transport = markServer(listed: 3, left: 1, asked: Flag(), release: release)
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: general, authorID: "me")!
+        #expect(await feed.loadLatest())
+        let marking = feed.markAllRead()
+        directory.applyMessage(channelID: general, seq: 13, own: false)
+        #expect(await marking.value == .partly)
+        #expect(feed.unreadState == ChannelUnread(lastReadSeq: 12, unreadCount: 1))
+        let marks = await transport.sent.filter { $0.path.hasSuffix("/read") }.map(\.body)
+        #expect(marks == [#"{"seq":"12"}"#])
+    }
+
+    enum ScopeEnd: CaseIterable { case otherWorkspace, backAgain, newSession }
+
+    /// The old load ends after lists of another workspace or session were applied, with an answer or
+    /// with a failure (UL-805).
+    @Test(arguments: ScopeEnd.allCases, [200, 503])
+    func aLoadDoesNotReportTheSuccessOfAnotherScope(end: ScopeEnd, status: Int) async {
+        let (asked, release) = (Flag(), Flag())
+        let (team, side) = (workspaceServer(), workspaceServer(slug: "side"))
+        let transport = ScriptedTransport { path, authorization, body in
+            if path.hasPrefix("/api/workspaces/side/") { return await side.answer(path, authorization, body) }
+            if path == "/api/workspaces/team/projects", await asked.raise() == 1 {
+                _ = await eventually { await release.raised > 0 }
+                if status != 200 { return (status, #"{"statusCode":503,"message":"Unavailable"}"#) }
+            }
+            return await team.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        let old = Task { await directory.load(workspace: "team") }
+        #expect(await eventually { await asked.raised == 1 })
+        switch end {
+        case .otherWorkspace: #expect(await directory.load(workspace: "side"))
+        case .backAgain:
+            #expect(await directory.load(workspace: "side"))
+            #expect(await directory.load(workspace: "team"))
+        case .newSession:
+            directory.reset()
+            #expect(await directory.load(workspace: "team"))
+        }
+        await release.raise()
+        #expect(await old.value == false)
+        #expect(directory.loadFailure == nil)
     }
 
     /// Everything the list names stays; a channel it no longer names loses its feed.

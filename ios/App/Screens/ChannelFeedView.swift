@@ -302,10 +302,14 @@ private struct FeedContent: View {
 
     /// One message, with the «New» divider above the first unread one and its menu.
     private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        FeedRow(viewport: viewport) { shown in
+            guard let seq = message.seq else { return }
+            if shown { feed.noteVisible(seq: seq) } else { feed.noteHidden(seq: seq) }
+        } header: {
             if message.id == dividerMessageID {
                 NewMessagesDivider()
             }
+        } message: {
             MessageRow(
                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
                 pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
@@ -318,10 +322,6 @@ private struct FeedContent: View {
         }
         .id(message.id)
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
-        .modifier(ShownRow(viewport: viewport) { shown in
-            guard let seq = message.seq else { return }
-            if shown { feed.noteVisible(seq: seq) } else { feed.noteHidden(seq: seq) }
-        })
         .onAppear { rowVisible(message) }
         .onDisappear { rowHidden(message) }
     }
@@ -425,8 +425,10 @@ private struct FeedContent: View {
         guard !markingAllRead else { return }
         markingAllRead = true
         markAllFailed = false
+        // Here, not in the task: what arrives before it runs was not there at the press.
+        let marking = feed.markAllRead()
         Task {
-            let outcome = await feed.markAllRead()
+            let outcome = await marking.value
             markingAllRead = false
             markAllFailed = outcome == .failed
             if outcome != .failed { markAllLeftSome = outcome == .partly && feed.unreadCount > 0 }
@@ -791,34 +793,6 @@ private struct NewMessagesDivider: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("New messages")
-    }
-}
-
-/// Reports when a row is really shown, and when it no longer is. A lazy stack also calls `onAppear`
-/// for rows it only prepares outside the screen; those must not count as read (UL-769).
-private struct ShownRow: ViewModifier {
-    let viewport: FeedViewport?
-    let onChange: (Bool) -> Void
-    @State private var laidOut = false
-    @State private var inViewport = false
-
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: Bool.self) { [viewport] row in
-                let frame = row.frame(in: .global)
-                return viewport?.shows(rowTop: frame.minY, rowBottom: frame.maxY) ?? false
-            } action: { shown in
-                inViewport = shown
-                onChange(laidOut && shown)
-            }
-            .onAppear {
-                laidOut = true
-                onChange(inViewport)
-            }
-            .onDisappear {
-                laidOut = false
-                onChange(false)
-            }
     }
 }
 

@@ -32,6 +32,9 @@ struct UnreadLedger: Equatable, Sendable {
     /// The count it named there. At one pointer it only grows (a deleted message keeps its
     /// position), so a smaller one is an older snapshot.
     private var serverUnread = 0
+    /// The last read came without some of its counts, so `state` holds an estimate until a server
+    /// answer at that pointer names them.
+    private var isEstimate = false
 
     /// Every message up to here was there when a server answer in `state` was computed.
     private var coveredThrough: Int64 = 0
@@ -87,20 +90,24 @@ struct UnreadLedger: Equatable, Sendable {
     }
 
     /// `message:new` from somebody else, or the message behind a `mention:new`. At most one is
-    /// added per position, and none when the count already covers it.
+    /// added per position, and none when the count already covers it. `uncertain` when the server's
+    /// count may have included the message: how long ago it answered proves nothing.
     mutating func message(_ seq: Int64, mentionsReader: Bool = false, at clock: Int) -> Change {
         let first = foreign[seq] == nil
         if first { foreign[seq] = Arrival(at: clock) }
         let firstMention = mentionsReader && mentions.insert(seq).inserted
         guard first || firstMention, let state, seq > state.lastReadSeq else { return .none }
         var unread = state.unreadCount
-        if first, unread < ceiling(above: state.lastReadSeq) { unread += 1 }
+        let covered = seq <= coveredThrough
+        if first, !covered, unread < ceiling(above: state.lastReadSeq) { unread += 1 }
         let added = firstMention && foreign[seq]?.counted != true
         let next = ChannelUnread(
             lastReadSeq: state.lastReadSeq, unreadCount: unread,
             mentionCount: min(state.mentionCount + (added ? 1 : 0), unread))
         guard next != state else { return .none }
         self.state = next
+        // The answer that covers the position may have counted the mention too.
+        if added, covered { return .uncertain }
         return unread > state.unreadCount && !positionsAreComplete ? .uncertain : .exact
     }
 
@@ -123,10 +130,24 @@ struct UnreadLedger: Equatable, Sendable {
         return .moved
     }
 
-    /// A mark's answer, or `read:updated`. Only a newer pointer counts. Nothing says which live
-    /// messages above it the server had seen, so all of them may be missing from its count.
-    mutating func read(through pointer: Int64, unreadCount: Int?, mentionCount: Int?) -> Change {
-        guard let state, pointer > state.lastReadSeq else { return .none }
+    /// A mark's answer, whose request started at [requestedAt] on the event clock, or
+    /// `read:updated`, which has no request: nothing says which live messages above the pointer the
+    /// server had seen then, so all of them may be missing from its count.
+    /// Only a newer pointer counts, or exact counts that `settles` accepts.
+    mutating func read(
+        through pointer: Int64, unreadCount: Int?, mentionCount: Int?, requestedAt: Int? = nil
+    ) -> Change {
+        guard let state else { return .none }
+        guard pointer > state.lastReadSeq else {
+            guard let unreadCount, let mentionCount, settles(pointer, unreadCount) else { return .none }
+            // Only own messages lie between this pointer and a local one ahead of it.
+            let change = answer(
+                ChannelUnread(
+                    lastReadSeq: state.lastReadSeq, unreadCount: unreadCount, mentionCount: mentionCount),
+                requestedAt: requestedAt)
+            serverPointer = pointer
+            return change
+        }
         // Without a mention count the old one stands, less what is known to be read.
         let readMentions = mentions.count { $0 > state.lastReadSeq && $0 <= pointer }
         let keptMentions = max(0, state.mentionCount - readMentions)
@@ -134,6 +155,7 @@ struct UnreadLedger: Equatable, Sendable {
             // An older api sends no count: subtract what is known to be read, never a distance.
             serverPointer = pointer
             serverUnread = 0
+            isEstimate = true
             let read = foreign.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
             let readOwn = own.keys.count { $0 > state.lastReadSeq && $0 <= pointer }
             // A position nobody told about may have been unread: the count stays high, and a list
@@ -149,11 +171,12 @@ struct UnreadLedger: Equatable, Sendable {
         if let mentionCount {
             return answer(
                 ChannelUnread(lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: mentionCount),
-                requestedAt: nil)
+                requestedAt: requestedAt)
         }
         let change = answer(
             ChannelUnread(lastReadSeq: pointer, unreadCount: unreadCount, mentionCount: min(keptMentions, unreadCount)),
-            requestedAt: nil)
+            requestedAt: requestedAt)
+        isEstimate = true
         // The server said nothing about mentions: one whose event is still to come is not counted.
         for seq in foreign.keys { foreign[seq]?.counted = false }
         guard let counted = self.state else { return change }
@@ -161,6 +184,14 @@ struct UnreadLedger: Equatable, Sendable {
         self.state = ChannelUnread(
             lastReadSeq: counted.lastReadSeq, unreadCount: counted.unreadCount, mentionCount: left)
         return left > 0 ? .uncertain : change
+    }
+
+    /// Whether exact counts at [pointer], no newer than the local one, still say something new: the
+    /// local ones are an estimate, or fewer were counted there. An equal or smaller count is no
+    /// newer than what `state` holds.
+    private func settles(_ pointer: Int64, _ unreadCount: Int) -> Bool {
+        guard pointer >= serverPointer else { return false }
+        return isEstimate ? unreadCount >= serverUnread : unreadCount > serverUnread
     }
 
     /// A list answer whose request started at [requestedAt] on the event clock.
@@ -188,6 +219,7 @@ struct UnreadLedger: Equatable, Sendable {
     private mutating func answer(_ server: ChannelUnread, requestedAt: Int?) -> Change {
         serverPointer = server.lastReadSeq
         serverUnread = server.unreadCount
+        isEstimate = false
         prune(through: server.lastReadSeq)
         // So many unread messages need as many positions. And a message handled before the request
         // was there with everything below it.

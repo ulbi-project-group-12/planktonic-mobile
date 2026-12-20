@@ -33,7 +33,7 @@ private func unreadFeed(
     MessageFeed(
         client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
         workspaceSlug: "team", channelID: unreadChannel, authorID: unreadAda,
-        unread: unread, readPause: readPause, clock: clock, onRead: onRead)
+        unread: unread, readPause: readPause, clock: clock, onRead: { state, _ in onRead(state) })
 }
 
 /// Pauses the feed's marking timers until the test releases them, so their order of completion
@@ -420,10 +420,10 @@ struct UnreadFeedTests {
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
         }
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 200, unreadCount: 60))
-        #expect(await feed.markAllRead() == .failed)
+        #expect(await feed.markAllRead().value == .failed)
         #expect(feed.lastReadSeq == 200)
 
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         let request = await transport.sent.last { $0.path == readPath }
         #expect(request?.body.contains(#""seq":"260""#) == true)
         #expect(feed.lastReadSeq == 260)
@@ -792,7 +792,7 @@ struct UnreadFeedTests {
         }
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 100, unreadCount: 50))
         #expect(await feed.loadLatest())
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 150)
     }
 
@@ -812,7 +812,7 @@ struct UnreadFeedTests {
         }
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 180))
         #expect(await feed.jumpTo(seq: 41))
-        let marking = Task { await feed.markAllRead() }
+        let marking = feed.markAllRead()
         #expect(await eventually { await transport.sent.contains { $0.path.hasSuffix("?limit=1") } })
         _ = await feed.receive(arrival(201))
         await gate.open()
@@ -900,7 +900,7 @@ struct UnreadFeedTests {
         let transport = windowServer(end: 200, gate: gate)
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 64, unreadCount: 136))
         #expect(await feed.jumpTo(seq: 41))
-        let marking = Task { await feed.markAllRead() }
+        let marking = feed.markAllRead()
         #expect(await eventually { await transport.sent.contains { $0.path.hasSuffix("?limit=1") } })
         // 65 is loaded: it was in the channel before the press.
         _ = await feed.receive(arrival(65))
@@ -916,12 +916,12 @@ struct UnreadFeedTests {
         let feed = unreadFeed(windowServer(end: 206, gate: gate), unread: ChannelUnread(lastReadSeq: 20, unreadCount: 185))
         #expect(await feed.jumpTo(seq: 41))
         _ = await feed.receive(arrival(205))
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 205)
 
         // Pressed again, it covers what is known by then.
         _ = await feed.receive(arrival(206))
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 206)
     }
 
@@ -933,7 +933,7 @@ struct UnreadFeedTests {
         _ = await feed.receive(arrival(205))
         feed.updateReadState(ChannelUnread(lastReadSeq: 210, unreadCount: 90))
         // Old knowledge is not the end: the server's answer counts.
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 300)
     }
 
@@ -1054,11 +1054,11 @@ struct UnreadFeedTests {
         if loadedEndFirst { #expect(await feed.loadLatest()) }
         #expect(await feed.jumpTo(seq: 41))
         await server.postAtNextLookup()
-        #expect(await feed.markAllRead() == .partly)
+        #expect(await feed.markAllRead().value == .partly)
         #expect(feed.lastReadSeq == 200)
         #expect(feed.unreadState?.unreadCount == 1)
         // The lookup is remembered: pressed again, it covers 201.
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 201)
     }
 
@@ -1068,7 +1068,7 @@ struct UnreadFeedTests {
             server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 100), clock: ManualClock())
         #expect(await feed.jumpTo(seq: 41))
         _ = await feed.receive(arrival(Int64(await server.post())))
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 201)
     }
 
@@ -1079,9 +1079,9 @@ struct UnreadFeedTests {
         let feed = unreadFeed(
             server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 130), clock: ManualClock())
         #expect(await feed.jumpTo(seq: 41))
-        #expect(await feed.markAllRead() == .partly)
+        #expect(await feed.markAllRead().value == .partly)
         #expect(feed.lastReadSeq == 150)
-        #expect(await feed.markAllRead() == .all)
+        #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 200)
     }
 
@@ -1108,7 +1108,7 @@ struct UnreadFeedTests {
                 default:
                     let atPress = await server.newest
                     if Bool.random(using: &random) { await server.postAtNextLookup() }
-                    let outcome = await feed.markAllRead()
+                    let outcome = await feed.markAllRead().value
                     let (pointer, newest) = (await server.pointer, await server.newest)
                     if newest > atPress { late += 1 }
                     #expect(pointer <= atPress, "seed \(seed): marked \(pointer), pressed at \(atPress)")
@@ -1119,8 +1119,8 @@ struct UnreadFeedTests {
             }
             await server.calm()
             _ = await feed.jumpTo(seq: 41)
-            _ = await feed.markAllRead()
-            #expect(await feed.markAllRead() == .all)
+            _ = await feed.markAllRead().value
+            #expect(await feed.markAllRead().value == .all)
             #expect(await server.unread == 0)
         }
         #expect(late > 20)

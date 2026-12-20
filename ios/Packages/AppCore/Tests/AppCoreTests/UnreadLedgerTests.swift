@@ -24,7 +24,7 @@ private struct UnreadModel {
     var log: [Kind] = []
     var pointer: Int64 = 0
     var events: [Event] = []
-    var markAnswers: [Answer] = []
+    var markAnswers: [(answer: Answer, requestedAt: Int)] = []
     var listRequestedAt: Int?
     var listAnswer: Answer?
 
@@ -67,7 +67,7 @@ private struct UnreadModel {
         // Another device read it.
         guard !offline else { return }
         events.append(legacy ? .readWithout(answer(), unread: Bool.random(using: &random)) : .read(answer()))
-        markAnswers.append(answer())
+        markAnswers.append((answer(), clock))
     }
 
     mutating func tell(_ answer: Answer) {
@@ -76,27 +76,46 @@ private struct UnreadModel {
         toldMentions.formUnion(positions(above: 0, through: answer.newest) { $0 == .mention })
     }
 
-    mutating func apply(mark answer: Answer) {
+    /// The order of requests and doubts, and the doubt no list has settled yet: the directory asks
+    /// for a list then, and only an answer to a later request ends it.
+    var ticks = 0
+    var wantedAt: Int?
+    var listTick = 0
+
+    mutating func note(_ change: UnreadLedger.Change) {
+        guard change == .uncertain || ledger.mayBeTooLow else { return }
+        ticks += 1
+        wantedAt = ticks
+    }
+
+    mutating func requestList() {
+        ticks += 1
+        listTick = ticks
+        listRequestedAt = clock
+    }
+
+    mutating func apply(mark answer: Answer, requestedAt: Int? = nil) {
         let change = ledger.read(
             through: answer.state.lastReadSeq, unreadCount: answer.state.unreadCount,
-            mentionCount: answer.state.mentionCount)
+            mentionCount: answer.state.mentionCount, requestedAt: requestedAt)
         if change != .none { tell(answer) }
+        note(change)
     }
 
     mutating func handle(_ event: Event) {
         switch event {
         case .message(let seq, own: true):
             clock += 1
-            _ = ledger.ownMessage(seq, at: clock)
+            note(ledger.ownMessage(seq, at: clock) == .uncertain ? .uncertain : .none)
             heard = max(heard, seq)
         case .message(let seq, own: false):
             clock += 1
-            _ = ledger.message(seq, at: clock)
+            note(ledger.message(seq, at: clock))
             told.insert(seq)
             heard = max(heard, seq)
         case .mention(let seq):
             clock += 1
-            _ = ledger.message(seq, mentionsReader: true, at: clock)
+            note(ledger.message(seq, mentionsReader: true, at: clock))
             told.insert(seq)
             toldMentions.insert(seq)
             heard = max(heard, seq)
@@ -105,13 +124,17 @@ private struct UnreadModel {
             let change = ledger.read(
                 through: answer.state.lastReadSeq, unreadCount: unread ? answer.state.unreadCount : nil,
                 mentionCount: nil)
+            note(change)
             if change != .none, unread { told.formUnion(positions(above: 0, through: answer.newest) { $0 != .own }) }
         }
     }
 
     mutating func applyList() {
         guard let requestedAt = listRequestedAt, let answer = listAnswer else { return }
-        if ledger.loaded(answer.state, requestedAt: requestedAt) != .none { tell(answer) }
+        let change = ledger.loaded(answer.state, requestedAt: requestedAt)
+        if change != .none { tell(answer) }
+        if wantedAt.map({ $0 < listTick }) == true { wantedAt = nil }
+        note(change)
         listRequestedAt = nil
         listAnswer = nil
     }
@@ -147,10 +170,13 @@ private struct UnreadModel {
         case 4:
             guard !log.isEmpty else { return }
             mark(Int64.random(in: 1...Int64(log.count), using: &random), legacy: legacy, using: &random)
-        case 5: if listRequestedAt == nil { listRequestedAt = clock }
+        case 5: if listRequestedAt == nil { requestList() }
         case 6: if listRequestedAt != nil, listAnswer == nil { listAnswer = answer() }
         case 7: applyList()
-        case 8: if !markAnswers.isEmpty { apply(mark: markAnswers.removeFirst()) }
+        case 8:
+            guard !markAnswers.isEmpty else { return }
+            let (answer, requestedAt) = markAnswers.removeFirst()
+            apply(mark: answer, requestedAt: requestedAt)
         default:
             guard !events.isEmpty else { return }
             handle(events.remove(at: shuffled ? Int.random(in: events.indices, using: &random) : 0))
@@ -316,6 +342,96 @@ struct UnreadLedgerTests {
             }
         }
         #expect(passed > 1000)
+    }
+
+    /// Whatever the order, the own events lost and the lists that failed: once everything on its way
+    /// has arrived, either the count is the server's or the ledger has asked for one more list, and
+    /// that one settles it (UL-805).
+    @Test(arguments: [false, true], [false, true])
+    func aCountThatDiffersFromTheServersAlwaysAsksForAList(shuffled: Bool, legacy: Bool) {
+        var (asked, high) = (0, 0)
+        for seed in UInt64(1)...4000 {
+            var random = SeededGenerator(state: seed)
+            var model = UnreadModel()
+            model.requestList()
+            model.listAnswer = model.answer()
+            model.applyList()
+            for _ in 0..<60 {
+                if model.listRequestedAt != nil, Int.random(in: 0..<8, using: &random) == 0 { model.failList() }
+                model.step(shuffled: shuffled, ownEventsLost: true, legacy: legacy, using: &random)
+            }
+            while !model.events.isEmpty { model.handle(model.events.removeFirst()) }
+            while !model.markAnswers.isEmpty {
+                let (answer, requestedAt) = model.markAnswers.removeFirst()
+                model.apply(mark: answer, requestedAt: requestedAt)
+            }
+            model.failList()
+            if model.wantedAt != nil {
+                asked += 1
+                if let state = model.ledger.state, state.unreadCount > model.answer().state.unreadCount { high += 1 }
+                model.requestList()
+                model.listAnswer = model.answer()
+                model.applyList()
+            }
+            let (local, server) = (model.ledger.state, model.answer().state)
+            let settled = model.wantedAt == nil && local?.unreadCount == server.unreadCount
+            #expect(settled, "seed \(seed): \(String(describing: local)), the server has \(server)")
+            if !settled { return }
+        }
+        // Both ways out were taken, and the doubts were not empty ones.
+        #expect(asked > 100 && asked < 4000)
+        #expect(high > 50)
+    }
+
+    /// 10 is the reader's own and unknown here. The list was asked for after 12 and counts 11 and 12.
+    @Test func aLateEventBelowTheCoverageRaisesNothing() {
+        var late = ledger(9, 0)
+        _ = late.message(12, at: 1)
+        _ = late.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 2), requestedAt: 1)
+        #expect(late.message(11, at: 2) == .none)
+        #expect(late.state?.unreadCount == 2)
+        // A mention there may be in the answer as well: only a list can tell.
+        #expect(late.message(11, mentionsReader: true, at: 3) == .uncertain)
+        #expect(late.state == ChannelUnread(lastReadSeq: 9, unreadCount: 2, mentionCount: 1))
+        // Above it the message is new.
+        _ = late.message(13, at: 4)
+        #expect(late.state?.unreadCount == 3)
+    }
+
+    @Test func aMarksAnswerSettlesTheEstimateAtItsPointer() {
+        // The list counted 10...12 without their events, so the read without counts knows nothing.
+        var high = ledger(9, 3)
+        _ = high.read(through: 11, unreadCount: nil, mentionCount: nil)
+        #expect(high.state?.unreadCount == 3)
+        // 13 came after the mark was sent: its answer does not count it.
+        _ = high.message(13, at: 1)
+        _ = high.read(through: 11, unreadCount: 1, mentionCount: 0, requestedAt: 0)
+        #expect(high.state == ChannelUnread(lastReadSeq: 11, unreadCount: 2))
+
+        // 10 is all this device knows of; the answer has counted 11, whose event is late.
+        var low = ledger(9, 0)
+        _ = low.message(10, at: 1)
+        _ = low.read(through: 10, unreadCount: nil, mentionCount: nil)
+        #expect(low.state?.unreadCount == 0)
+        _ = low.read(through: 10, unreadCount: 1, mentionCount: 0, requestedAt: 1)
+        #expect(low.state?.unreadCount == 1)
+        _ = low.message(11, at: 2)
+        #expect(low.state?.unreadCount == 1)
+    }
+
+    @Test func aMarksAnswerReplacesNoNewerCounts() {
+        var listed = ledger(9, 3)
+        _ = listed.read(through: 11, unreadCount: nil, mentionCount: nil)
+        _ = listed.loaded(ChannelUnread(lastReadSeq: 11, unreadCount: 2), requestedAt: 1)
+        #expect(listed.read(through: 11, unreadCount: 1, mentionCount: 0, requestedAt: 0) == .none)
+        #expect(listed.state?.unreadCount == 2)
+
+        // Another device read further meanwhile, and that count is an estimate as well.
+        var moved = ledger(9, 3)
+        _ = moved.read(through: 11, unreadCount: nil, mentionCount: nil)
+        _ = moved.read(through: 12, unreadCount: nil, mentionCount: nil)
+        #expect(moved.read(through: 11, unreadCount: 1, mentionCount: 0, requestedAt: 0) == .none)
+        #expect(moved.state?.lastReadSeq == 12)
     }
 
     @Test func aHoleAsksOnceAndOnlyForWhatNoAnswerCovers() {
