@@ -318,8 +318,9 @@ public final class Outbox {
                 attempts[channelID] = tries
                 let server = error.apiError?.retryAfter != nil
                 let wait = tries < Self.maxAttempts ? Self.wait(after: error, attempt: tries) : nil
-                if let wait, error.apiError?.status == 429 {
-                    let until = clock.now + wait
+                // Only the server's own wait: this channel's backoff is no reason for the others to wait.
+                if wait != nil, error.apiError?.status == 429, let asked = error.apiError?.retryAfter {
+                    let until = clock.now + .milliseconds((min(asked, 1e9) * 1000).rounded(.up))
                     limitedUntil = max(limitedUntil ?? until, until)
                 }
                 if let wait, error.apiError?.status == 429, wait <= Self.waitInPlace {

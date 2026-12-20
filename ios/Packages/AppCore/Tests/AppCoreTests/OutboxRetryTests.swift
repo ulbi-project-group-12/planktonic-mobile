@@ -105,6 +105,26 @@ struct OutboxRetryTests {
         #expect(await until { await Set(device.server.rows.map(\.key)) == [first, other] })
     }
 
+    /// The others wait as long as the server said, not as long as this channel's backoff.
+    @Test func otherChannelsWaitOnlyTheServersTime() async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable, .unavailable, .unavailable, .unavailable, .limited], in: World.general)
+        _ = try #require(device.app.feed().send("unlucky").id)
+        for attempt in 1...4 {
+            #expect(await until { await device.server.posts.count == attempt })
+            #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+            device.clock.advance(by: .seconds(10 << (attempt - 1)))
+        }
+        // The fifth answer asks for 5 s; the channel's own backoff is 160 s.
+        #expect(await until { await device.server.posts.count == 5 })
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        let other = try #require(device.app.feed(World.random).send("other").id)
+        #expect(await until { device.clock.waiting >= 2 })
+        device.clock.advance(by: .seconds(5))
+        #expect(await until { await device.server.rows(in: World.random).map(\.key) == [other] })
+        #expect(await device.server.rows(in: World.general).isEmpty)
+    }
+
     // MARK: retried without the user
 
     /// As on Android: offline or a 5xx, the app tries again with a growing pause, in order.
@@ -314,6 +334,22 @@ struct OutboxRetryTests {
     }
 
     // MARK: revoked channels and other sign-ins
+
+    /// A removed channel takes its pause along: written after its return, a message goes at once.
+    @Test func aRemovedChannelEndsItsPause() async throws {
+        let device = await Device.started()
+        await device.server.fail([.offline], in: World.general)
+        _ = try #require(device.app.feed().send("lost").id)
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        await device.server.close(World.general)
+        await device.app.realtime.handle(
+            SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
+        #expect(device.app.session.outbox?.pausedChannels.isEmpty == true)
+        await device.server.open(World.general)
+        await device.app.directory.load(workspace: "team")
+        let new = try #require(device.app.feed().send("new").id)
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+    }
 
     /// The record outlived `channel:removed`: with the access back it is still never sent.
     @Test func aMessageOfARemovedChannelStaysUnsentIfItsRecordStays() async throws {
