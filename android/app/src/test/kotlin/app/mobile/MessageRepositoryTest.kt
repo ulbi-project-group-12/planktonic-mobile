@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.chats.DrainResult
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
@@ -26,7 +27,7 @@ class MessageRepositoryTest {
     }
     private val scheduler = FakeSendScheduler()
     private var now = 1_765_000_000_000L
-    private val repository = MessageRepository(dao, api, workspaceApi, users, scheduler, Clock { now++ })
+    private val repository = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { now++ }, signedInStore().signIns)
     private val channel = CHANNEL.toString()
 
     private suspend fun stored() = repository.observe(channel).first()
@@ -198,7 +199,10 @@ class MessageRepositoryTest {
     fun givingUpMarksWhatIsLeftAsNotSent() = runTest {
         repository.send(channel, "hello")
 
-        repository.failPending(channel)
+        api.createFailure = { IOException("offline") }
+        assertEquals(DrainResult.Retry, repository.drain(channel))
+        assertEquals(MessageStatus.PENDING, stored().single().status)
+        assertEquals(DrainResult.Done, repository.drain(channel, last = true))
 
         assertEquals(MessageStatus.FAILED, stored().single().status)
     }

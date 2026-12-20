@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AppleSignIn
@@ -10,6 +10,7 @@ import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.PasskeyApi
+import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PasskeyOutcome
 import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyRepository
@@ -43,7 +44,7 @@ private const val CREATION_OPTIONS = """{"rp":{"id":"example.com","name":"X"},"u
 private const val ASSERTION = """{"id":"aWQ","rawId":"aWQ","type":"public-key","response":{"clientDataJSON":"Y2Q","authenticatorData":"YWQ","signature":"c2c"}}"""
 private const val ATTESTATION = """{"id":"aWQ","rawId":"aWQ","type":"public-key","response":{"clientDataJSON":"Y2Q","attestationObject":"YW8"}}"""
 
-class FakePasskeyApi : PasskeyApi {
+class FakePasskeyApi : PasskeySignInApi, PasskeyApi {
     val signIns = mutableListOf<JsonObject>()
     val optionRequests = mutableListOf<JsonObject>()
     val registrations = mutableListOf<JsonObject>()
@@ -75,11 +76,10 @@ class PasskeyTest {
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
-        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
-    )
+        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val api = FakePasskeyApi()
-    private val passkeys = PasskeyRepository(api, store, auth)
+    private val passkeys = PasskeyRepository(api, SessionApi(api), store.signIns, store, auth)
 
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -135,6 +135,7 @@ class PasskeyTest {
 
     @Test
     fun addingReauthenticatesWithWhatTheUserEntered() = runTest {
+        store.save(Tokens("a", "r"))
         val start = passkeys.registrationOptions("correct horse battery", " 123 456 ") as PasskeyStart.Prompt
         assertTrue(start.prompt is PasskeyPrompt.Create)
         assertEquals(JsonPrimitive("correct horse battery"), api.optionRequests.single()["password"])
@@ -150,6 +151,7 @@ class PasskeyTest {
 
     @Test
     fun addingRefusals() = runTest {
+        store.save(Tokens("a", "r"))
         api.registrationOptionsAnswer = { throw httpError(403, """{"code":"auth.invalid_password"}""") }
         assertEquals(PasskeyStart.Failed(AuthResult.ReauthenticationFailed), passkeys.registrationOptions("wrong", ""))
 

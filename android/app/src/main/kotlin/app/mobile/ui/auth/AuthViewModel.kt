@@ -96,6 +96,7 @@ class AuthViewModel @Inject constructor(
     /** Whose page the open Custom Tab shows; null when none is open or its redirect came back. */
     private var inBrowser: BrowserSignIn? = null
     private var completing = false
+    private var formJob: Job? = null
 
     init {
         // Keep the stored profile current (email confirmed on the web, a new name); offline it stays.
@@ -366,7 +367,9 @@ class AuthViewModel @Inject constructor(
     fun resendConfirmation() = submit(Notice.CONFIRMATION_SENT) { repository.resendConfirmation() }
 
     fun signOut() {
-        // A passkey ceremony of this session must not go on into the signed-out screen.
+        // Nothing of this session must go on into the signed-out screen.
+        formJob?.cancel()
+        formState.value = FormState()
         passkeyJob?.cancel()
         passkeyState.value = null
         googleJob?.cancel()
@@ -389,7 +392,7 @@ class AuthViewModel @Inject constructor(
         if (formState.value.busy) return
         formState.value = FormState(busy = true)
         noticeState.value = null
-        viewModelScope.launch {
+        formJob = viewModelScope.launch {
             val result = action()
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
             if (result == AuthResult.Success) noticeState.value = onSuccess

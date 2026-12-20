@@ -72,16 +72,10 @@ class SendMessagesWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val channelId = inputData.getString(CHANNEL_ID) ?: return Result.success()
-        return when (messages.drain(channelId)) {
+        return when (messages.drain(channelId, last = runAttemptCount + 1 >= MAX_ATTEMPTS)) {
+            // Also when it gave up, so a worker appended behind this one still runs.
             DrainResult.Done -> Result.success()
-            DrainResult.Retry -> if (runAttemptCount + 1 >= MAX_ATTEMPTS) {
-                // Given up: the messages show "not sent" and the user can send them again. Success,
-                // so a worker appended behind this one still runs.
-                messages.failPending(channelId)
-                Result.success()
-            } else {
-                Result.retry()
-            }
+            DrainResult.Retry -> Result.retry()
         }
     }
 

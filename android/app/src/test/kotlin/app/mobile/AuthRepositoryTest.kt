@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.Session
@@ -12,6 +12,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,7 +44,7 @@ class AuthRepositoryTest {
     private val appLanguage = FakeAppLanguage()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository =
-        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, usersApi, appLanguage, setOf(hook), AccountLock())
+        AuthRepository(store, users, login, register, SessionApi(meApi), verification, SessionApi(verification), SessionApi(logout), twoFactor, emailLink, emailLinkSignIn, SessionApi(usersApi), appLanguage, setOf(hook), store.signIns)
 
     @Test
     fun signInStoresThePairAndTheProfile() = runTest {
@@ -146,6 +148,17 @@ class AuthRepositoryTest {
 
         // Before the first session's tokens are stored, and after they are gone.
         assertEquals(listOf("cleared:none", "cleared:none"), hookCalls)
+    }
+
+    @Test
+    fun aLogoutWithoutAnAnswerDoesNotHoldTheSignOut() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        logout.answer = { awaitCancellation() }
+        val signOut = async { repository.signOut() }
+        advanceTimeBy(10_001)
+
+        assertTrue(signOut.isCompleted)
+        assertNull(store.tokens.value)
     }
 
     @Test

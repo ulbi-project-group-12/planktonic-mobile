@@ -1,11 +1,13 @@
 package app.mobile
 
 import kotlinx.coroutines.runBlocking
+import app.mobile.auth.AskedSignIn
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignInChangedException
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.auth.SignInCalls
 import app.mobile.auth.AuthResult
 import app.mobile.auth.AuthRepository
-import app.mobile.auth.AccountLock
 import app.mobile.api.apis.UsersApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.infrastructure.Serializer
@@ -134,15 +136,18 @@ class RefreshAuthenticatorTest {
             .authenticator(RefreshAuthenticator(TokenRefresher(store, api)))
             .build()
 
-    private fun get(client: OkHttpClient, request: Request = Request.Builder().url(url).build()) =
-        client.newCall(request).execute().use { it.code }
+    /** A request started in the store's sign-in, as [SignInCalls] makes it. */
+    private fun request(store: MemoryTokenStore) =
+        Request.Builder().url(url).tag(AskedSignIn::class.java, AskedSignIn(store.current.signIn)).build()
+
+    private fun get(client: OkHttpClient, request: Request) = client.newCall(request).execute().use { it.code }
 
     @Test
     fun anExpiredTokenIsRefreshedOnceAndTheRequestRetried() {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
 
-        assertEquals(200, get(client(store, api)))
+        assertEquals(200, get(client(store, api), request(store)))
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
         assertEquals(listOf<String?>("r1"), api.sent)
     }
@@ -157,7 +162,7 @@ class RefreshAuthenticatorTest {
         val client = client(store, api)
         val pool = Executors.newFixedThreadPool(4)
         val start = CountDownLatch(1)
-        val codes = (1..4).map { pool.submit<Int> { start.await(); get(client) } }
+        val codes = (1..4).map { pool.submit<Int> { start.await(); get(client, request(store)) } }
         start.countDown()
 
         assertEquals(List(4) { 200 }, codes.map { it.get(10, TimeUnit.SECONDS) })
@@ -166,11 +171,14 @@ class RefreshAuthenticatorTest {
     }
 
     @Test
-    fun aRequestWithoutASessionIsNeverRefreshed() {
-        val api = FakeRefreshApi { error("must not refresh") }
+    fun aRequestThatNamesNoSignInIsNotSent() {
+        for (store in listOf(MemoryTokenStore(), MemoryTokenStore(Tokens("a1", "r1")))) {
+            val api = FakeRefreshApi { error("must not refresh") }
+            val failure = runCatching { get(client(store, api), Request.Builder().url(url).build()) }.exceptionOrNull()
 
-        assertEquals(401, get(client(MemoryTokenStore(), api)))
-        assertEquals(emptyList<String?>(), api.sent)
+            assertTrue("$failure", failure is SignInChangedException)
+            assertEquals(emptyList<String?>(), sentTokens.toList() + api.sent)
+        }
     }
 
     @Test
@@ -179,7 +187,7 @@ class RefreshAuthenticatorTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
 
-        assertEquals(401, get(client(store, api)))
+        assertEquals(401, get(client(store, api), request(store)))
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
     }
 
@@ -191,7 +199,7 @@ class RefreshAuthenticatorTest {
         // The user signs in to another account while the request is out.
         onRequest = { store.save(Tokens("b1", "s1")) }
 
-        assertEquals(401, get(client(store, api)))
+        assertEquals(401, get(client(store, api), request(store)))
         assertEquals(listOf<String?>("a1"), sentTokens.toList())
         assertEquals(Tokens("b1", "s1"), store.tokens.value)
     }
@@ -208,11 +216,11 @@ class RefreshAuthenticatorTest {
     }
 
     /** The answers of 8 parallel calls, in the order they ended. */
-    private fun eightAtOnce(client: OkHttpClient): List<Int> {
+    private fun eightAtOnce(client: OkHttpClient, store: MemoryTokenStore): List<Int> {
         val codes = Collections.synchronizedList(mutableListOf<Int>())
         val done = CountDownLatch(8)
         repeat(8) {
-            client.newCall(Request.Builder().url(url).build()).enqueue(
+            client.newCall(request(store)).enqueue(
                 object : Callback {
                     override fun onResponse(call: Call, response: Response) {
                         response.use { codes += it.code }
@@ -244,7 +252,7 @@ class RefreshAuthenticatorTest {
             full.await(10, TimeUnit.SECONDS)
         }
 
-        assertEquals(List(8) { 200 }, eightAtOnce(client))
+        assertEquals(List(8) { 200 }, eightAtOnce(client, store))
         assertEquals(1, refreshes.get())
         assertEquals(Tokens("a2", "r2"), store.tokens.value)
     }
@@ -255,7 +263,7 @@ class RefreshAuthenticatorTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val base = OkHttpClient.Builder().readTimeout(500, TimeUnit.MILLISECONDS).build()
 
-        assertEquals(List(8) { 401 }, eightAtOnce(appClient(store, base)))
+        assertEquals(List(8) { 401 }, eightAtOnce(appClient(store, base), store))
         assertEquals(Tokens("a1", "r1"), store.tokens.value)
     }
 
@@ -268,9 +276,9 @@ class RefreshAuthenticatorTest {
             .build()
             .create(UsersApi::class.java)
         return AuthRepository(
-            store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-            api, FakeAppLanguage(), emptySet(), AccountLock(),
+            store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+            FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            SessionApi(api), FakeAppLanguage(), emptySet(), store.signIns,
         )
     }
 
@@ -284,7 +292,7 @@ class RefreshAuthenticatorTest {
 
         val result = profileWrites(store, FakeCurrentUserDao(), signInBeforeSending(store)).updateProfile(name = "Ada")
 
-        assertEquals(AuthResult.Offline, result)
+        assertEquals(AuthResult.SignInEnded, result)
         assertEquals(emptyList<String?>(), sentTokens.toList())
     }
 

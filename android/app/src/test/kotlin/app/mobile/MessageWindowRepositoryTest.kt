@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
+import app.mobile.auth.SessionApi
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.LiveMessage
 import app.mobile.chats.MessageRepository
@@ -32,7 +33,7 @@ class MessageWindowRepositoryTest {
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, signedInStore().signIns)
     private val channel = CHANNEL.toString()
 
     @Test
@@ -174,7 +175,7 @@ class MessageWindowRepositoryTest {
                 launch { removal() }
                 runCurrent()
             }
-            messages.storeWindowAnswer(row.copy(body = "edited", version = row.version + 1))
+            messages.storeWindowAnswer(row.copy(body = "edited", version = row.version + 1), messages.removals(channel))
             runCurrent()
             assertTrue(dao.messages.value.isEmpty())
         }
@@ -192,7 +193,7 @@ class MessageWindowRepositoryTest {
                 runCurrent()
             }
         }
-        messages.storeWindowAnswer(row.copy(body = "answer", version = 2))
+        messages.storeWindowAnswer(row.copy(body = "answer", version = 2), messages.removals(channel))
         runCurrent()
         assertTrue(lookups >= 2)
         assertEquals("later", dao.messages.value.first { it.seq == 5L }.body)

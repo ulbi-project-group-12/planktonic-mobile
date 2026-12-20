@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.models.TokenPair
 import app.mobile.auth.AppDestination
@@ -33,9 +33,8 @@ class AuthViewModelTest {
     private val twoFactor = FakeTwoFactorApi()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository = AuthRepository(
-        store, FakeCurrentUserDao(), login, FakeRegisterApi(), FakeMeApi { me() }, FakeEmailVerificationApi(), FakeLogoutApi(), twoFactor,
-        FakeEmailLinkApi(), emailLinkSignIn, FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
-    )
+        store, FakeCurrentUserDao(), login, FakeRegisterApi(), SessionApi(FakeMeApi { me() }), FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), twoFactor,
+        FakeEmailLinkApi(), emailLinkSignIn, SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val appLinks = appLinksFor()
 
     @Before

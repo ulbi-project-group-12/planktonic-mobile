@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushDeviceResponse
@@ -14,6 +15,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,7 +68,7 @@ class PushTest {
     private val state = MemoryPushState()
 
     private fun TestScope.registrar(store: MemoryTokenStore, source: PushTokenSource = this@PushTest.source) =
-        PushRegistrar(source, api, store, state, "1.2.3", backgroundScope)
+        PushRegistrar(source, SessionApi(api), store.signIns, state, "1.2.3", backgroundScope)
 
     @Test
     fun aLaunchWhileSignedInSendsTheToken() = runTest(UnconfinedTestDispatcher()) {
@@ -135,6 +138,44 @@ class PushTest {
 
         api.answer = { PushDeviceResponse("019a8f00-0000-7000-8000-000000000001") }
         assertTrue(registrar.register())
+    }
+
+    @Test
+    fun aNewTokenWithoutAnAnswerDoesNotHoldTheSignOut() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val hanging = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse = awaitCancellation()
+        }
+        val registrar = PushRegistrar(source, SessionApi(hanging), store.signIns, state, "1.2.3", backgroundScope)
+        registrar.onNewToken("fcm-new")
+        runCurrent()
+        registrar.onSignOut()
+        assertEquals(0, testScheduler.currentTime)
+        assertEquals(1, source.deleted)
+    }
+
+    @Test
+    fun aRegistrationWithoutAnAnswerHoldsNeitherTheSignOutNorTheNextSignIn() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val hanging = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+                api.register(body)
+                if (body.token == "fcm-1") awaitCancellation()
+                return api.answer()
+            }
+        }
+        val registrar = PushRegistrar(source, SessionApi(hanging), store.signIns, state, "1.2.3", backgroundScope)
+        registrar.start()
+        runCurrent()
+        store.signIns.change {
+            store.save(null)
+            registrar.onSignOut()
+        }
+        assertEquals(0, testScheduler.currentTime)
+        assertEquals(1, source.deleted)
+        store.save(Tokens("a2", "r2"))
+        runCurrent()
+        assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
     }
 
     @Test

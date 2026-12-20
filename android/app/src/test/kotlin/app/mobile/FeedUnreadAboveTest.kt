@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
@@ -37,22 +37,22 @@ import org.junit.Test
 /** The unread-above bar over the real repositories and view model (UL-789). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedUnreadAboveTest {
+    private val tokens = signedInStore()
     private val workspaceApi = FakeWorkspaceApi().apply {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     private val api = FakeMessagesApi(pageSize = 3)
     private val dao = FakeMessageDao()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
-    private val tokens = signedInStore()
     private val conversationDao = FakeConversationDao()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
     private val channel = CHANNEL.toString()
 
     @After

@@ -1,6 +1,7 @@
 package app.mobile
 
 import java.io.IOException
+import app.mobile.auth.SessionApi
 import app.mobile.profile.ProfileLanguageSync
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.LifecycleOwner
@@ -10,7 +11,6 @@ import kotlinx.coroutines.flow.flow
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.api.models.UsersUpdateMeRequest
-import app.mobile.auth.AccountLock
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.TokenResponse
@@ -37,9 +37,9 @@ class LanguageSyncTest {
     private val usersApi = FakeUsersApi()
     private val appLanguage = FakeAppLanguage()
     private val repository = AuthRepository(
-        store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-        usersApi, appLanguage, emptySet(), AccountLock(),
+        store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), SessionApi(meApi),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+        SessionApi(usersApi), appLanguage, emptySet(), store.signIns,
     )
 
     private suspend fun signIn() {
@@ -186,9 +186,9 @@ class LanguageSyncTest {
     fun belowAndroid13NothingIsAppliedOrUploadedButTheBackfillStillRuns() = runTest {
         val unsupported = FakeAppLanguage(current = "ru", perAppSupported = false)
         val below = AuthRepository(
-            store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
-            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-            usersApi, unsupported, emptySet(), AccountLock(),
+            store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), SessionApi(meApi),
+            FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            SessionApi(usersApi), unsupported, emptySet(), store.signIns,
         )
         meApi.answer = { me(verified = true).copy(locale = "en") }
 
@@ -355,9 +355,9 @@ class LanguageSyncTest {
             override suspend fun replace(user: CurrentUserEntity) = users.replace(user)
         }
         val slow = AuthRepository(
-            store, slowUsers, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
-            FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-            usersApi, appLanguage, emptySet(), AccountLock(),
+            store, slowUsers, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), SessionApi(meApi),
+            FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+            SessionApi(usersApi), appLanguage, emptySet(), store.signIns,
         )
         slow.beginSession(app.mobile.auth.Tokens("a1", "r1"))
         slowRead = true

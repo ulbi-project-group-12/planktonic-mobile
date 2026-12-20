@@ -1,28 +1,128 @@
 package app.mobile.auth
 
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
-import java.io.IOException
+import retrofit2.Retrofit
 
 /** The sign-in a request was started in; [BearerTokenInterceptor] sends it in no other. */
 class AskedSignIn(val signIn: Int)
 
-/** The request was not sent: its sign-in ended while it waited. */
-class SignInChangedException : IOException("The sign-in changed before the request was sent")
+/** The work's sign-in is over: its request was not sent, or its answer is nobody's any more. */
+class SignInChangedException : IOException("The sign-in changed meanwhile")
 
 private val askedSignIn = ThreadLocal<AskedSignIn?>()
 
 /**
- * Runs [block] so that the requests it makes belong to [signIn]. A request gets its token only when
- * OkHttp sends it, which can be after another account signed in: without this, an edit of one
- * account would be written to the next one.
+ * Which sign-in a piece of work belongs to (UL-783). Everything asked of the server with a session runs
+ * in [bound]: a [SessionApi] cannot be called anywhere else, and an answer reaches what is stored on
+ * the device through [SignedIn.write]. When another sign-in begins or this one ends, the work stops
+ * with a [SignInChangedException]; a token refresh keeps the sign-in.
+ *
+ * [bound] belongs around the whole action or job, since the sign-in is the one of the moment it starts.
+ * Inside another [bound] it goes on with that one's.
  */
-suspend fun <T> sentAs(signIn: Int, block: suspend () -> T): T =
-    withContext(askedSignIn.asContextElement(AskedSignIn(signIn))) { block() }
+@Singleton
+class SignIns @Inject constructor(private val store: TokenStore) {
+    /**
+     * One change of account, or write of an answer, at a time. Never held while a request to our
+     * server is out, and always taken before a repository's own lock, as the sign-out hooks do. The
+     * push hook may wait for FCM under it, for 5 seconds at most.
+     */
+    private val lock = Mutex()
 
-/** Tags the requests made inside [sentAs]. Retrofit makes the call on the caller's own thread. */
+    /** The sign-in of this moment; null when signed out. */
+    val current: Int? get() = store.session.value?.signIn
+
+    /** The device's sign-in as it changes; a token refresh keeps it. */
+    val changes: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
+
+    /** The sign-in of the caller's work, else the one of this moment. */
+    private suspend fun inherited(): Int? = currentCoroutineContext()[SignedIn]?.signIn ?: current
+
+    /** Runs [block] for [signIn]; throws [SignInChangedException] when that is not the sign-in to its end. */
+    suspend fun <T> bound(signIn: Int? = null, block: suspend SignedIn.() -> T): T {
+        val work = SignedIn(signIn ?: inherited() ?: throw SignInChangedException(), store, lock)
+        return withContext(work + askedSignIn.asContextElement(AskedSignIn(work.signIn))) { work.whileCurrent { work.block() } }
+    }
+
+    /** [bound], with [ended] as the result when the sign-in is over. */
+    suspend fun <T> boundOr(ended: T, signIn: Int? = null, block: suspend SignedIn.() -> T): T =
+        try {
+            bound(signIn, block)
+        } catch (_: SignInChangedException) {
+            ended
+        }
+
+    /**
+     * Starts or ends a session: no answer is written meanwhile, and none of the last session's after.
+     * A cancelled caller leaves no account half purged.
+     */
+    suspend fun <T> change(block: suspend () -> T): T = lock.withLock { withContext(NonCancellable) { block() } }
+}
+
+/** Work of one sign-in, see [SignIns.bound]. */
+class SignedIn internal constructor(val signIn: Int, private val store: TokenStore, private val lock: Mutex) :
+    AbstractCoroutineContextElement(SignedIn) {
+    internal companion object Key : CoroutineContext.Key<SignedIn>
+
+    fun ensureCurrent() {
+        if (store.session.value?.signIn != signIn) throw SignInChangedException()
+    }
+
+    /** Neither a result nor a failure of [block] comes back once the sign-in is over. */
+    internal suspend fun <T> whileCurrent(block: suspend () -> T): T {
+        ensureCurrent()
+        val result = try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            ensureCurrent()
+            throw failure
+        }
+        ensureCurrent()
+        return result
+    }
+
+    /** Calls the api; neither an answer nor a failure comes back once the sign-in is over. */
+    suspend operator fun <A, T> SessionApi<A>.invoke(call: suspend A.() -> T): T = send(this@SignedIn, call)
+
+    /**
+     * Writes what came of an answer, unless the sign-in is over. An account change waits for [block],
+     * and so does a cancellation: it must hold only local work, and no other [write].
+     */
+    suspend fun <T> write(block: suspend () -> T): T = lock.withLock {
+        ensureCurrent()
+        withContext(NonCancellable) { block() }
+    }
+}
+
+/** Routes that need a session. They can be called only in [SignIns.bound]. */
+class SessionApi<A>(private val api: A) {
+    internal suspend fun <T> send(work: SignedIn, call: suspend A.() -> T): T = work.whileCurrent { api.call() }
+}
+
+/** Makes [SessionApi]s only, so no route can be reached with the session's token but outside a sign-in. */
+class SessionRetrofit(private val retrofit: Retrofit) {
+    fun <A> create(api: Class<A>): SessionApi<A> = SessionApi(retrofit.create(api))
+}
+
+/** Tags requests with the sign-in of their work. Retrofit makes the call on the caller's own thread. */
 class SignInCalls(private val calls: Call.Factory) : Call.Factory {
     override fun newCall(request: Request): Call {
         val asked = askedSignIn.get() ?: return calls.newCall(request)

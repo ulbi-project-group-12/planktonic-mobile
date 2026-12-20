@@ -273,7 +273,7 @@ private fun JoinDialog(onJoin: (String) -> Boolean, onDismiss: () -> Unit) {
 @Composable
 private fun WorkspaceResultText(result: WorkspaceResult?) {
     val text = when (result) {
-        null, is WorkspaceResult.Success -> return
+        null, is WorkspaceResult.Success, WorkspaceResult.SignInEnded -> return
         WorkspaceResult.SlugTaken -> stringResource(R.string.error_slug_taken)
         is WorkspaceResult.Invalid -> stringResource(
             when (result.code) {

@@ -6,7 +6,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
@@ -64,12 +64,13 @@ class SendQueueTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val channel = CHANNEL.toString()
     private val api = FakeMessagesApi()
+    private val tokens = signedInStore()
     private val users = FakeCurrentUserDao().apply { user.value = user("Me") }
 
     private fun user(name: String) = CurrentUserEntity(idOf("user:$name").toString(), "$name@example.com", name, true, null, "UTC")
 
     private fun repository(dao: MessageDao, scheduler: FakeSendScheduler, users: CurrentUserDao = this.users) =
-        MessageRepository(dao, api, FakeWorkspaceApi(), users, scheduler, Clock { 1_765_000_000_000L })
+        MessageRepository(dao, SessionApi(api), SessionApi(FakeWorkspaceApi()), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
 
     private fun withRoom(dispatcher: CoroutineDispatcher, test: (MessageDao) -> Unit) {
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).setQueryCoroutineContext(dispatcher).build()
@@ -129,7 +130,8 @@ class SendQueueTest {
     fun aMessageSentAgainHasItsWorkerToo() = runTest {
         cutEverywhere({
             it.send(channel, "hello")
-            it.failPending(channel)
+            api.createFailure = { httpError(400) }
+            it.drain(channel)
         }) { messages, dao ->
             val failed = dao.observe(channel).first().single()
             messages.retry(failed.authorId, failed.clientMsgId)
@@ -151,8 +153,8 @@ class SendQueueTest {
             val workspaceApi = FakeWorkspaceApi()
             val sync = RealtimeSync(
                 messages,
-                ConversationRepository(FakeConversationDao(), FakeChannelsApi(), workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock()),
-                WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi()),
+                ConversationRepository(FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns),
+                WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns), tokens.signIns,
                 CoroutineScope(process + dispatcher),
             )
             runCurrent()
@@ -208,7 +210,12 @@ class SendQueueTest {
         messages.send(channel, "first")
         messages.send(channel, "second")
         api.createFailure = {
-            launch(start = CoroutineStart.UNDISPATCHED) { messages.onSignOut() }
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                tokens.signIns.change {
+                    tokens.save(null)
+                    messages.onSignOut()
+                }
+            }
             null
         }
         messages.drain(channel)

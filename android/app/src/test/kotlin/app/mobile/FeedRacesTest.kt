@@ -1,7 +1,7 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
-import app.mobile.auth.AccountLock
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DrainResult
@@ -57,22 +57,22 @@ private const val SEEDS = 400
 /** Live events, refused changes and failed reads that meet each other in one feed (UL-795). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedRacesTest {
+    private val tokens = signedInStore()
     private val workspaceApi = FakeWorkspaceApi().apply {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     private val api = FakeMessagesApi(pageSize = 3)
     private val dao = FakeMessageDao()
     private val scheduler = FakeSendScheduler()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, scheduler, Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
-    private val tokens = signedInStore()
-    private val conversations = ConversationRepository(FakeConversationDao(), channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
+    private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
     private val channel = CHANNEL.toString()
 
     @After
@@ -81,7 +81,7 @@ class FeedRacesTest {
     /** The app's coroutines beside the connection, which repair a feed by themselves. */
     private fun withSync(test: suspend TestScope.() -> Unit) = runTest {
         val job = SupervisorJob()
-        RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
             test()
         } finally {
@@ -542,7 +542,7 @@ class FeedRacesTest {
     @Test
     fun aRefusedChannelIsAskedForAgainOnlyOnceItIsListedOpenedOrReconnected() = runTest {
         val job = SupervisorJob()
-        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }
@@ -633,7 +633,7 @@ class FeedRacesTest {
     @Test
     fun aChannelListedAgainIsReadWhoeverAskedForTheList() = runTest {
         val job = SupervisorJob()
-        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }
@@ -676,7 +676,7 @@ class FeedRacesTest {
     @Test
     fun aListOfAnotherWorkspaceSaysNothingAboutARefusedChannel() = runTest {
         val job = SupervisorJob()
-        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }

@@ -29,8 +29,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import app.mobile.auth.SessionApi
 import app.mobile.api.models.ChannelMarkRead200Response
-import app.mobile.auth.AccountLock
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
@@ -71,17 +71,17 @@ class UnreadWindowEndToEndTest {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), signedInStore().signIns)
     private val api = FakeMessagesApi(pageSize = 50)
     private val dao = FakeMessageDao()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1L })
+    private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, signedInStore().signIns)
     private val channelsApi = FakeChannelsApi()
     private val marks = FakeReadStateApi()
     private val conversations = ConversationRepository(
-        FakeConversationDao(), channelsApi, workspaceApi, users, marks, signedInStore(), AccountLock(),
+        FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(marks), signedInStore().signIns,
     )
     private val channel = CHANNEL.toString()
 

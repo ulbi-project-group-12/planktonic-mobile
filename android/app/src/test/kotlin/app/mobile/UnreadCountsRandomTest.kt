@@ -1,9 +1,9 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.ChannelMarkRead200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
-import app.mobile.auth.AccountLock
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
@@ -44,22 +44,22 @@ class UnreadCountsRandomTest {
     private class Position(val own: Boolean, var mention: Boolean = false, var edited: Boolean = false, var deleted: Boolean = false)
 
     private inner class World(private val test: TestScope, private val random: Random) {
+        private val tokens = signedInStore()
         private val job = SupervisorJob()
         private val scope = CoroutineScope(job + StandardTestDispatcher(test.testScheduler))
         private val workspaceApi = FakeWorkspaceApi().apply {
             list = { listOf(workspace("team"), workspace("other")) }
             projects = { slug -> listOf(project(if (slug == "team") "CORE" else "WEB")) }
         }
-        private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), workspaceApi, FakeInviteApi())
+        private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
         private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC") }
         private val clock = Clock { test.testScheduler.currentTime }
-        private val messages = MessageRepository(FakeMessageDao(), FakeMessagesApi(), workspaceApi, users, FakeSendScheduler(), clock)
+        private val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), clock, tokens.signIns)
         private val dao = FakeConversationDao()
         private val channelsApi = FakeChannelsApi()
         private val readStateApi = FakeReadStateApi()
-        private val tokens = signedInStore()
-        private val conversations = ConversationRepository(dao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
-        private val sync = RealtimeSync(messages, conversations, workspaces, scope)
+        private val conversations = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
+        private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope)
 
         // The server.
         private val log = mutableListOf<Position>()
@@ -239,8 +239,10 @@ class UnreadCountsRandomTest {
 
         /** A screen that shows a workspace reads its list. */
         private fun enter(slug: String) {
-            workspaces.switchTo(slug)
-            scope.launch { readList(slug) }
+            scope.launch {
+                workspaces.switchTo(slug)
+                readList(slug)
+            }
         }
 
         private fun connect() {

@@ -2,6 +2,8 @@ package app.mobile.ui.workspace
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
 import app.mobile.workspace.InviteLink
 import app.mobile.workspace.InvitePreview
 import app.mobile.workspace.PendingInvite
@@ -11,6 +13,7 @@ import app.mobile.workspace.WorkspaceResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +50,7 @@ data class WorkspaceFormState(val busy: Boolean = false, val result: WorkspaceRe
 class WorkspaceViewModel @Inject constructor(
     private val repository: WorkspaceRepository,
     private val pendingInvite: PendingInvite,
+    private val signIns: SignIns,
 ) : ViewModel() {
     private val synced = MutableStateFlow(false)
     private val syncFailed = MutableStateFlow(false)
@@ -56,16 +60,16 @@ class WorkspaceViewModel @Inject constructor(
             WorkspacesState(list, current, ok, failed)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** The pending invitation's details, fetched whenever a new token arrives. */
-    val invite: StateFlow<InviteState?> = pendingInvite.token
-        .flatMapLatest { token ->
+    /** The pending invitation's details, fetched whenever a new token arrives or another user signs in. */
+    val invite: StateFlow<InviteState?> = combine(pendingInvite.token, signIns.changes) { token, signIn -> token.takeIf { signIn != null } to signIn }
+        .flatMapLatest { (token, _) ->
             if (token == null) {
                 flowOf<InviteState?>(null)
             } else {
                 flow<InviteState?> {
                     emit(InviteState.Loading)
                     val (preview, result) = repository.previewInvite(token)
-                    emit(preview?.let(InviteState::Ready) ?: InviteState.Failed(result))
+                    if (result != WorkspaceResult.SignInEnded) emit(preview?.let(InviteState::Ready) ?: InviteState.Failed(result))
                 }
             }
         }
@@ -79,8 +83,20 @@ class WorkspaceViewModel @Inject constructor(
     private val formState = MutableStateFlow(WorkspaceFormState())
     val form: StateFlow<WorkspaceFormState> = formState.asStateFlow()
 
+    private var submitting: Job? = null
+
     init {
-        refresh()
+        // The activity keeps this model across accounts: each sign-in starts afresh, with its own list.
+        viewModelScope.launch {
+            signIns.changes.collect { signIn ->
+                submitting?.cancel()
+                formState.value = WorkspaceFormState()
+                creatingState.value = false
+                synced.value = false
+                syncFailed.value = false
+                if (signIn != null) refresh()
+            }
+        }
     }
 
     fun refresh() {
@@ -91,6 +107,8 @@ class WorkspaceViewModel @Inject constructor(
                 syncFailed.value = false
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: SignInChangedException) {
+                // The next sign-in reads its own.
             } catch (_: Exception) {
                 syncFailed.value = true
             }
@@ -138,7 +156,7 @@ class WorkspaceViewModel @Inject constructor(
     private fun submit(action: suspend () -> WorkspaceResult) {
         if (formState.value.busy) return
         formState.value = WorkspaceFormState(busy = true)
-        viewModelScope.launch {
+        submitting = viewModelScope.launch {
             val result = action()
             formState.value = WorkspaceFormState(result = result.takeUnless { it is WorkspaceResult.Success })
         }

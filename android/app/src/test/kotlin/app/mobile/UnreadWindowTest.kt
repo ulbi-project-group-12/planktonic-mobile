@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
@@ -34,24 +34,24 @@ import java.time.OffsetDateTime
 /** The first-unread window, its live count, paging down, jumps and read suppression (UL-780). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class UnreadWindowTest {
+    private val tokens = signedInStore()
     private val workspaceApi = FakeWorkspaceApi().apply {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
     private val currentWorkspace = MemoryCurrentWorkspaceStore()
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     private val api = FakeMessagesApi(pageSize = 3)
     private val dao = FakeMessageDao()
     private val scheduler = FakeSendScheduler()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, scheduler, Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
-    private val tokens = signedInStore()
     private val conversationDao = FakeConversationDao()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, readStateApi, tokens, AccountLock())
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(readStateApi), tokens.signIns)
     private val channel = CHANNEL.toString()
 
     @After

@@ -6,7 +6,10 @@ import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.InviteAcceptRequest
 import app.mobile.api.models.WorkspaceCreateRequest
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignedIn
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -46,6 +49,9 @@ sealed interface WorkspaceResult {
 
     /** An invitation that expired, was used or was revoked: [code] says which. */
     data class InviteGone(val code: String?) : WorkspaceResult
+
+    /** The sign-in that asked is over: there is nobody to tell. */
+    data object SignInEnded : WorkspaceResult
 
     data object Offline : WorkspaceResult
 
@@ -99,8 +105,9 @@ class WorkspaceRepository @Inject constructor(
     private val dao: WorkspaceDao,
     private val currentStore: CurrentWorkspaceStore,
     private val pendingInvite: PendingInvite,
-    private val workspaceApi: WorkspaceApi,
-    private val inviteApi: InviteApi,
+    private val workspaceApi: SessionApi<WorkspaceApi>,
+    private val inviteApi: SessionApi<InviteApi>,
+    private val signIns: SignIns,
 ) : SignOutHook {
     val workspaces: Flow<List<Workspace>> =
         dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
@@ -110,39 +117,45 @@ class WorkspaceRepository @Inject constructor(
             .distinctUntilChanged()
 
     /** Replaces the stored list with the server's; throws when the request fails. */
-    suspend fun refresh() {
-        val list = workspaceApi.workspaceList()
-        dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
-        val slug = currentStore.slug.value
-        if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+    suspend fun refresh() = signIns.bound {
+        val list = workspaceApi { workspaceList() }
+        write {
+            dao.replaceAll(list.mapIndexed { index, it -> WorkspaceEntity(it.slug, it.id.toString(), it.name, index) })
+            val slug = currentStore.slug.value
+            if (slug == null || list.none { it.slug == slug }) currentStore.set(list.firstOrNull()?.slug)
+        }
     }
 
     /** The stored workspace with server id [id] (a push names it so, UL-520). */
     suspend fun slugOf(id: String): String? = dao.slugOf(id.lowercase())
 
     /** Switches to a workspace from the stored list, without asking the server. */
-    fun switchTo(slug: String) = currentStore.set(slug)
+    suspend fun switchTo(slug: String) = signIns.bound { write { currentStore.set(slug) } }
 
     /** Switches to [slug] after the server confirms the user may open it. */
-    suspend fun select(slug: String): WorkspaceResult = call {
-        workspaceApi.workspaceGetBySlug(slug)
-        currentStore.set(slug)
-        WorkspaceResult.Success(slug)
-    }.also { result ->
-        if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
+    suspend fun select(slug: String): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
+        call {
+            workspaceApi { workspaceGetBySlug(slug) }
+            write { currentStore.set(slug) }
+            WorkspaceResult.Success(slug)
+        }.also { result ->
+            if (result == WorkspaceResult.Forbidden || result == WorkspaceResult.NotFound) resetCurrent()
+        }
     }
 
     suspend fun create(name: String, slug: String): WorkspaceResult = call {
-        val created = workspaceApi.workspaceCreate(WorkspaceCreateRequest(name = name.trim(), slug = slug.trim()))
-        dao.upsert(listOf(WorkspaceEntity(created.slug, created.id.toString(), created.name, dao.nextPosition())))
-        currentStore.set(created.slug)
+        val created = workspaceApi { workspaceCreate(WorkspaceCreateRequest(name = name.trim(), slug = slug.trim())) }
+        write {
+            dao.upsert(listOf(WorkspaceEntity(created.slug, created.id.toString(), created.name, dao.nextPosition())))
+            currentStore.set(created.slug)
+        }
         WorkspaceResult.Success(created.slug)
     }
 
     suspend fun previewInvite(token: String): Pair<InvitePreview?, WorkspaceResult> {
         var preview: InvitePreview? = null
         val result = call {
-            val invite = inviteApi.invitePreview(InviteAcceptRequest(token))
+            val invite = inviteApi { invitePreview(InviteAcceptRequest(token)) }
             preview = InvitePreview(invite.workspaceName, invite.workspaceSlug, invite.role == "ADMIN")
             WorkspaceResult.Success(invite.workspaceSlug)
         }
@@ -151,8 +164,8 @@ class WorkspaceRepository @Inject constructor(
 
     /** Joins (or finds the user already in) the invitation's workspace and switches to it. */
     suspend fun acceptInvite(token: String): WorkspaceResult = call {
-        val answer = inviteApi.inviteAccept(InviteAcceptRequest(token))
-        pendingInvite.set(null)
+        val answer = inviteApi { inviteAccept(InviteAcceptRequest(token)) }
+        write { pendingInvite.set(null) }
         // The new workspace comes from the server's list; offline right now, the switch still holds.
         try {
             refresh()
@@ -160,7 +173,7 @@ class WorkspaceRepository @Inject constructor(
             throw cancelled
         } catch (_: Exception) {
         }
-        currentStore.set(answer.workspaceSlug)
+        write { currentStore.set(answer.workspaceSlug) }
         // JOINED and ALREADY_MEMBER end the same way: the user is in, and lands there.
         WorkspaceResult.Success(answer.workspaceSlug)
     }
@@ -171,18 +184,18 @@ class WorkspaceRepository @Inject constructor(
         currentStore.set(null)
     }
 
-    private suspend fun resetCurrent() {
-        currentStore.set(null)
+    private suspend fun SignedIn.resetCurrent() {
+        write { currentStore.set(null) }
         try {
             refresh()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            currentStore.set(workspaces.first().firstOrNull()?.slug)
+            write { currentStore.set(workspaces.first().firstOrNull()?.slug) }
         }
     }
 
-    private suspend fun call(block: suspend () -> WorkspaceResult): WorkspaceResult =
+    private suspend fun call(block: suspend SignedIn.() -> WorkspaceResult): WorkspaceResult = signIns.boundOr(WorkspaceResult.SignInEnded) {
         try {
             block()
         } catch (cancelled: CancellationException) {
@@ -192,6 +205,7 @@ class WorkspaceRepository @Inject constructor(
         } catch (_: IOException) {
             WorkspaceResult.Offline
         }
+    }
 
     companion object {
         fun errorResult(status: Int, body: String?): WorkspaceResult {

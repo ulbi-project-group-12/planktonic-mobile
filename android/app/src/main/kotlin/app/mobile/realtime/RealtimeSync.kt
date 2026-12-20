@@ -2,7 +2,10 @@ package app.mobile.realtime
 
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignedIn
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
@@ -40,6 +43,7 @@ class RealtimeSync @Inject constructor(
     private val messages: MessageRepository,
     private val conversations: ConversationRepository,
     private val workspaces: WorkspaceRepository,
+    private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
@@ -113,10 +117,8 @@ class RealtimeSync @Inject constructor(
             keepCollecting {
                 messages.observeCurrentUserId().collect { userId ->
                     currentUserId = userId
-                    pendingLock.withLock {
-                        // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
-                        if (userId != null) replayPending(userId)
-                    }
+                    // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
+                    if (userId != null) signIns.boundOr(Unit) { counting { replayPending(userId) } }
                     if (userId != null) messages.resumeSending()
                 }
             }
@@ -170,7 +172,10 @@ class RealtimeSync @Inject constructor(
         flushPendingMessages()
     }
 
-    override suspend fun onEvent(name: String, payload: JsonElement?) {
+    /** An event belongs to the account of its connection, and may still be in hand when that changes. */
+    override suspend fun onEvent(name: String, payload: JsonElement?) = signIns.bound { apply(name, payload) }
+
+    private suspend fun SignedIn.apply(name: String, payload: JsonElement?) {
         val data = payload as? JsonObject ?: return
         when (name) {
             MESSAGE_NEW -> data["message"]?.let { element ->
@@ -186,7 +191,9 @@ class RealtimeSync @Inject constructor(
                     val message = decodeMessage(it)
                     val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
                     val seq = message.seq.toLongOrNull()
-                    if (kind == LiveMessageKind.DELETED && seq != null) conversations.applyDeleted(message.channelId.toString(), seq)
+                    if (kind == LiveMessageKind.DELETED && seq != null) {
+                        write { conversations.applyDeleted(message.channelId.toString(), seq) }
+                    }
                     messages.receiveLive(kind, message)
                 }
             }
@@ -202,9 +209,9 @@ class RealtimeSync @Inject constructor(
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
-                messages.removeChannels(ids)
-                conversations.removeChannels(ids)
-                pendingLock.withLock {
+                counting {
+                    messages.removeChannels(ids)
+                    conversations.removeChannels(ids)
                     pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
                     pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
                 }
@@ -251,8 +258,8 @@ class RealtimeSync @Inject constructor(
     /** A failed read or a doubtful count waits for a list of [slug]. */
     private suspend fun owesList(slug: String): Boolean = owedLists.containsKey(slug) || conversations.needsSettling(slug)
 
-    private suspend fun refreshCurrentList() {
-        val slug = currentSlug() ?: return
+    private suspend fun refreshCurrentList() = signIns.boundOr(Unit) {
+        val slug = currentSlug() ?: return@boundOr
         if (readList(slug)) flushPendingMessages()
     }
 
@@ -268,6 +275,9 @@ class RealtimeSync @Inject constructor(
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: SignInChangedException) {
+            // Nobody is left to owe it to.
+            false
         } catch (_: Exception) {
             oweList(slug, read)
             false
@@ -279,28 +289,31 @@ class RealtimeSync @Inject constructor(
         settlements.trySend(Unit)
     }
 
+    /** What changes the counts or waits to: never in between the parts of an account's purge. */
+    private suspend fun SignedIn.counting(apply: suspend () -> Unit) = write { pendingLock.withLock { apply() } }
+
     /**
      * Counts a live message once the profile says whether it is the user's own. Until then the event
      * waits rather than guessing; a list row still loading keeps it waiting too.
      */
-    private suspend fun applyMessageCounter(channelId: String, seq: Long, authorId: String) {
-        pendingLock.withLock {
+    private suspend fun SignedIn.applyMessageCounter(channelId: String, seq: Long, authorId: String) {
+        counting {
             val userId = userId()
             val own = authorId.equals(userId, ignoreCase = true)
             if (userId != null) {
                 conversations.applyMessage(channelId, seq, own)
-                return
+                return@counting
             }
             wait(PendingMessage(channelId, seq, authorId))
         }
     }
 
     /** A mention implies its foreign message; both facts are replayed together once the row exists. */
-    private suspend fun applyMentionCounter(channelId: String, seq: Long, authorId: String) {
-        pendingLock.withLock {
+    private suspend fun SignedIn.applyMentionCounter(channelId: String, seq: Long, authorId: String) {
+        counting {
             if (userId() != null) {
                 conversations.applyMention(channelId, seq)
-                return
+                return@counting
             }
             wait(PendingMessage(channelId, seq, authorId, mention = true))
         }
@@ -316,14 +329,14 @@ class RealtimeSync @Inject constructor(
     }
 
     /** A read on another device; one whose list row is still loading waits for it. */
-    private suspend fun applyReadCounter(channelId: String, read: WaitingRead) {
-        pendingLock.withLock {
+    private suspend fun SignedIn.applyReadCounter(channelId: String, read: WaitingRead) {
+        counting {
             if (conversations.observeUnread(channelId).first() != null) {
                 conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
-                return
+                return@counting
             }
             val furthest = pendingReads[channelId]
-            if (furthest == null && pendingReads.size >= PENDING_LIMIT) return
+            if (furthest == null && pendingReads.size >= PENDING_LIMIT) return@counting
             if (furthest == null || read.seq > furthest.seq) pendingReads[channelId] = read
         }
     }
@@ -332,8 +345,8 @@ class RealtimeSync @Inject constructor(
     private suspend fun userId(): String? =
         currentUserId ?: messages.observeCurrentUserId().first()?.also { currentUserId = it }
 
-    private suspend fun flushPendingMessages() {
-        pendingLock.withLock {
+    private suspend fun flushPendingMessages() = signIns.boundOr(Unit) {
+        counting {
             if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { replayPending(it) }
         }
     }
