@@ -304,7 +304,7 @@ public final class ChannelDirectory {
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
             for id in unread.keys {
-                feeds[id]?.noteListAnswer()
+                feeds[id]?.noteServerCounts()
                 publishUnread(id)
             }
             loadedSlug = slug
@@ -353,6 +353,10 @@ public final class ChannelDirectory {
     public func openFeed(_ channelID: String) -> MessageFeed? {
         feeds[channelID.lowercased()].flatMap { $0.canSend ? $0 : nil }
     }
+
+    /// The feed of [channelID] even while the lists miss its channel: an edit or a deletion that
+    /// still comes must reach the rows it keeps.
+    func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
     /// The channel's saved-mark store, made once for the workspace and shared by the feed and
     /// the "Saved" screen. Its own queue therefore survives the feed being closed or recreated.
@@ -419,6 +423,7 @@ public final class ChannelDirectory {
             through: lastReadSeq, unreadCount: serverUnread, mentionCount: serverMentions,
             requestedAt: requestedAt) ?? .none
         guard change != .none else { return }
+        feeds[id]?.noteServerCounts()
         publishUnread(id)
         if change == .uncertain { settleCounts() }
     }

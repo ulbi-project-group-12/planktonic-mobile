@@ -69,6 +69,8 @@ private struct FeedContent: View {
     @State private var unreadBarHeight: CGFloat = 0
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
+    /// The visit has begun: only then may this screen end it.
+    @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     @FocusState private var composing: Bool
@@ -175,6 +177,9 @@ private struct FeedContent: View {
             }
         }
         .task {
+            // The screen can be gone before its task starts.
+            guard !Task.isCancelled else { return }
+            visiting = true
             // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
             await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
             // A feed with cached rows reports its opening failure through the banner instead
@@ -209,7 +214,8 @@ private struct FeedContent: View {
         .onAppear { onScreen = true }
         .onDisappear {
             onScreen = false
-            feed.endVisit()
+            if visiting { feed.endVisit() }
+            visiting = false
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }

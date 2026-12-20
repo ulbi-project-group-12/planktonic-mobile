@@ -181,7 +181,7 @@ struct ChannelDirectoryTests {
         let transport = countingServer(channelID) { request in
             if request == 2 {
                 await asked.raise()
-                _ = await eventually { await release.raised > 0 }
+                await release.untilRaised()
             }
             return request > 2 ? 1 : 0
         }
@@ -207,7 +207,7 @@ struct ChannelDirectoryTests {
         let release = Flag()
         let transport = countingServer(general) { request in
             await asked.raise()
-            if request == 2 { _ = await eventually { await release.raised > 0 } }
+            if request == 2 { await release.untilRaised() }
             return request == 1 ? 0 : 3
         }
         let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
@@ -283,7 +283,7 @@ struct ChannelDirectoryTests {
         let release = Flag()
         let transport = countingServer(general) { request in
             await asked.raise()
-            if request == 1 { _ = await eventually { await release.raised > 0 } }
+            if request == 1 { await release.untilRaised() }
             return 2
         }
         let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
@@ -394,7 +394,7 @@ struct ChannelDirectoryTests {
             }
             if path == "/api/channels/\(general)/read" {
                 await asked.raise()
-                _ = await eventually { await release.raised > 0 }
+                await release.untilRaised()
                 let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
                 return (200, #"{"channelId":"\#(general)","lastReadSeq":"\#(seq)","unreadCount":\#(left),"mentionCount":0}"#)
             }
@@ -474,7 +474,7 @@ struct ChannelDirectoryTests {
         let transport = ScriptedTransport { path, authorization, body in
             if path.hasPrefix("/api/workspaces/side/") { return await side.answer(path, authorization, body) }
             if path == "/api/workspaces/team/projects", await asked.raise() == 1 {
-                _ = await eventually { await release.raised > 0 }
+                await release.untilRaised()
                 if status != 200 { return (status, #"{"statusCode":503,"message":"Unavailable"}"#) }
             }
             return await team.answer(path, authorization, body)
@@ -534,7 +534,7 @@ struct ChannelDirectoryTests {
                 // Read before message 12; an answer asked for after it counts it.
                 let count = await release.raised > 0 ? 1 : 0
                 await asked.raise()
-                _ = await eventually { await release.raised > 0 }
+                await release.untilRaised()
                 return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000c1","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"11","unreadCount":\#(count),"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c2","name":"ops","description":"","type":"PRIVATE","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0},{"id":"0190f5c4-0000-7000-8000-0000000000c3","name":"old","description":"","type":"PUBLIC","archivedAt":"2026-11-01T10:00:00.000Z","lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
             }
             return await base.answer(path, authorization, body)
@@ -768,7 +768,7 @@ struct ChannelDirectoryRaceTests {
         let transport = ScriptedTransport { path, authorization, body in
             guard path == "/api/channels/\(id)/read" else { return await base.answer(path, authorization, body) }
             await asked.raise()
-            _ = await eventually { await release.raised > 0 }
+            await release.untilRaised()
             return (200, #"{"channelId":"\#(id)","lastReadSeq":"7","unreadCount":0,"mentionCount":0}"#)
         }
         let directory = ChannelDirectory(client: client(transport, signedIn()))
@@ -792,7 +792,7 @@ struct ChannelDirectoryRaceTests {
         let transport = ScriptedTransport { path, authorization, body in
             if path == "/api/workspaces/team/projects" {
                 await asked.raise()
-                _ = await eventually { await release.raised > 0 }
+                await release.untilRaised()
             }
             return await base.answer(path, authorization, body)
         }

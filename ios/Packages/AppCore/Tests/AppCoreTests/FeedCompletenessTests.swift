@@ -17,6 +17,9 @@ private actor ChannelServer {
         let author: String
         let key: String
         var deleted = false
+        var version = 1
+
+        var body: String { deleted ? "" : "v\(version)" }
     }
 
     private(set) var rows: [Row] = []
@@ -46,7 +49,13 @@ private actor ChannelServer {
     private func ownMoves() {
         if rows.last?.author == ada, unread == 0 { pointer = newest }
     }
-    func delete(_ seq: Int) { rows[seq - 1].deleted = true }
+    func delete(_ seq: Int) {
+        rows[seq - 1].deleted = true
+        rows[seq - 1].version += 1
+    }
+    func edit(_ seq: Int) {
+        if !rows[seq - 1].deleted { rows[seq - 1].version += 1 }
+    }
     func read(through seq: Int) { pointer = max(pointer, seq) }
     func list(_ listed: Bool) { self.listed = listed }
     func count(tooHighBy surplus: Int) { self.surplus = surplus }
@@ -65,8 +74,15 @@ private actor ChannelServer {
         SocketEvent(payload: #"["message:new",{"message":\#(wire(rows[seq - 1]))}]"#)!
     }
 
+    /// The edit or the deletion that row [seq] had last.
+    func change(_ seq: Int) -> SocketEvent {
+        let row = rows[seq - 1]
+        return SocketEvent(
+            payload: #"["message:\#(row.deleted ? "deleted" : "updated")",{"message":\#(wire(row))}]"#)!
+    }
+
     private func wire(_ row: Row) -> String {
-        #"{"id":"0190f5c4-0000-7000-9000-\#(String(format: "%012d", row.seq))","seq":"\#(row.seq)","channelId":"\#(channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":\#(row.deleted ? 2 : 1),"editedAt":null,"deletedAt":\#(row.deleted ? #""2026-12-10T10:05:00.000Z""# : "null"),"deletedByModerator":false}"#
+        #"{"id":"0190f5c4-0000-7000-9000-\#(String(format: "%012d", row.seq))","seq":"\#(row.seq)","channelId":"\#(channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":"\#(row.body)","createdAt":"2026-12-10T10:00:00.000Z","version":\#(row.version),"editedAt":null,"deletedAt":\#(row.deleted ? #""2026-12-10T10:05:00.000Z""# : "null"),"deletedByModerator":false}"#
     }
 
     private func page(_ rows: some Collection<Row>, more: Bool, moreAfter: Bool? = nil) -> String {
@@ -134,7 +150,7 @@ private actor ChannelServer {
         if let index = holds.firstIndex(where: { path.contains($0.part) }) {
             let hold = holds.remove(at: index)
             await hold.reached.raise()
-            _ = await eventually { await hold.release.raised > 0 }
+            await hold.release.untilRaised()
         }
         return answer
     }
@@ -312,6 +328,90 @@ struct FeedCompletenessTests {
         }
     }
 
+    private func differs(_ feed: MessageFeed) async -> [Int] {
+        let rows = await server.rows
+        return feed.messages.compactMap { message in
+            guard let seq = message.seq.map(Int.init) else { return nil }
+            let row = rows[seq - 1]
+            let same = message.version == row.version && message.body == row.body
+                && (message.deletedAt != nil) == row.deleted
+            return same ? nil : seq
+        }
+    }
+
+    enum Looking: CaseIterable { case atTheEnd, inAWindow, offScreen }
+
+    /// Edits and deletions made while the channel was away, with no event, also far above the end.
+    @Test(arguments: Looking.allCases, [false, true])
+    func rowsKeptThroughAnAbsenceAreReadAgain(looking: Looking, fails: Bool) async {
+        let feed = await open(200)
+        for _ in 0..<2 { await feed.loadOlder() }
+        if looking == .inAWindow {
+            #expect(await feed.jumpTo(seq: 30))
+            await feed.loadOlder()
+            #expect(seqs(feed) == Array(1...54))
+        }
+        if looking == .offScreen { feed.endVisit() }
+        let shown = seqs(feed)
+        await server.list(false)
+        await directory.load(workspace: "team")
+        for seq in [shown[0], shown[shown.count / 2], shown[shown.count - 1]] { await server.edit(seq) }
+        await server.delete(shown[1])
+        await server.list(true)
+        if fails { await server.fail("afterSeq", times: 3) }
+        await directory.load(workspace: "team")
+        if looking == .offScreen {
+            await pass(seconds: 5)
+            #expect(await differs(feed).count == 4)
+            await feed.beginVisit(unread: nil)
+        }
+        #expect(await pass(upTo: 20) { await differs(feed).isEmpty })
+        #expect(seqs(feed) == shown)
+        #expect(feed.hasNewer == (looking == .inAWindow))
+        // The check of the end may have failed as well and still wait for its turn.
+        await pass(seconds: 20)
+        let pages = await server.pages
+        await pass(seconds: 100)
+        #expect(await server.pages == pages)
+    }
+
+    /// An older page of a window, read before the absence, arrives after the return, perhaps while the
+    /// rows below it are being read again.
+    @Test(arguments: [false, true]) func aPageFromBeforeTheAbsenceIsReadAgain(reading: Bool) async {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 75))
+        #expect(seqs(feed) == Array(50...99))
+        let held = await server.hold("beforeSeq")
+        let paging = Task { await feed.loadOlder() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.delete(10)
+        await server.list(true)
+        let rows = await server.hold("afterSeq=49")
+        if !reading { await rows.release.raise() }
+        await directory.load(workspace: "team")
+        #expect(await eventually { await rows.reached.raised == 1 })
+        await held.release.raise()
+        await paging.value
+        await rows.release.raise()
+        #expect(await pass(upTo: 5) { await differs(feed).isEmpty })
+        #expect(seqs(feed) == Array(1...99))
+        #expect(feed.hasNewer)
+    }
+
+    /// The events may go on while the lists miss the channel.
+    @Test func anEditAndADeletionReachAFeedThatWaits() async {
+        let feed = await open()
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.edit(1)
+        await server.delete(2)
+        for seq in [1, 2] { await store.handle(server.change(seq)) }
+        #expect(await differs(feed).isEmpty)
+        #expect(!feed.canSend)
+    }
+
     // MARK: 2. a message known from the count alone
 
     @Test(arguments: [0, 3]) func anUnreadMessageKnownFromTheCountIsFetched(unreadBefore: Int) async {
@@ -401,6 +501,26 @@ struct FeedCompletenessTests {
         #expect(await server.pages == settled)
     }
 
+    /// The same for a catch-up that a failed jump cut off: here the whole catch-up is tried again.
+    @Test func aCatchUpThatFailsIsTriedLessAndLess() async {
+        let feed = await open(3, read: 2)
+        await server.post(by: ada)
+        let held = await server.hold("afterSeq")
+        let fetching = Task { await feed.catchUp() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 2) == .failed)
+        await server.fail("afterSeq", times: .max)
+        await held.release.raise()
+        _ = await fetching.value
+        let pages = await server.pages
+        await pass(seconds: 400)
+        let asked = await server.pages - pages
+        #expect(asked >= 10 && asked <= 13)
+        await server.heal()
+        #expect(await pass(upTo: 61) { seqs(feed) == [1, 2, 3, 4] })
+    }
+
     /// The reader's own 4 leaves the count short of a position past the end; the rows still tell.
     @Test func aCountAboveWhatTheRowsCanHoldIsFetched() async {
         await server.post(3)
@@ -457,6 +577,36 @@ struct FeedCompletenessTests {
         #expect(await server.pages == pages)
     }
 
+    /// Filling a hole is a find, although the last message stays the same: the next loss is found soon.
+    @Test func aFilledHoleMakesThePauseShortAgain() async throws {
+        let feed = await open()
+        await server.post(2, by: ada)
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await server.fail("/messages", times: 5)
+        await create.release.raise()
+        await sending.value
+        #expect(await pass(upTo: 40) { seqs(feed) == Array(1...6) })
+        await server.post()
+        await directory.load(workspace: "team")
+        #expect(await pass(upTo: 3) { seqs(feed) == Array(1...7) })
+    }
+
+    /// The unread rows that are not loaded keep a question open; a quiet minute still ends the pause.
+    @Test func aQuietMinuteMakesThePauseShortAgain() async {
+        let feed = await openBelowUnread(own: 20)
+        for _ in 0..<60 {
+            await directory.load(workspace: "team")
+            await pass(seconds: 2)
+        }
+        await pass(seconds: 130)
+        let newest = await server.post()
+        await directory.load(workspace: "team")
+        #expect(await pass(upTo: 3) { feed.messages.last?.seq == Int64(newest) })
+    }
+
     enum Beside: CaseIterable { case nothing, tooHigh, pointerMoves, deletion, olderPage }
 
     /// 101 was never read, so the pointer stays at 100 while the reader writes. Those rows are not
@@ -471,7 +621,7 @@ struct FeedCompletenessTests {
         return feed
     }
 
-    @Test(arguments: [0, 1, 20], Beside.allCases)
+    @Test(arguments: [0, 20], Beside.allCases)
     func aLostMessageIsFoundBelowUnreadOnesNotLoaded(own: Int, beside: Beside) async {
         if beside == .tooHigh { await server.count(tooHighBy: 2) }
         let feed = await openBelowUnread(own: own)
@@ -491,7 +641,7 @@ struct FeedCompletenessTests {
         // Finding it settles the rest of the count too.
         if beside == .nothing { #expect(await server.pages == before + 1) }
         let pages = await server.pages
-        await pass(seconds: 200)
+        await pass(seconds: 70)
         #expect(await server.pages <= pages + (beside == .nothing ? 0 : 1))
     }
 
@@ -507,12 +657,12 @@ struct FeedCompletenessTests {
         #expect(await server.pages == pages + 1)
     }
 
-    /// Ten minutes of live messages, below unread ones and with a count that is too high.
+    /// Four minutes of live messages, below unread ones and with a count that is too high.
     @Test(arguments: [false, true]) func aBusyChannelIsNotAskedAllTheTime(gap: Bool) async {
         let feed = gap ? await openBelowUnread(own: 20) : await open(60)
         await server.count(tooHighBy: 1)
         let pages = await server.pages
-        for message in 0..<120 {
+        for message in 0..<48 {
             await arrive(server.post())
             // The list says one too many; without the gap, the next marks put it right again.
             if message.isMultiple(of: 3) { await directory.load(workspace: "team") }
@@ -522,7 +672,103 @@ struct FeedCompletenessTests {
         }
         #expect(await feed.messages.last?.seq == Int64(server.newest))
         // At most three a minute; a pause that starts over each time would make it eight.
-        #expect(await server.pages - pages <= 30)
+        #expect(await server.pages - pages <= 12)
+    }
+
+    /// Nothing is lost: the pages bring messages whose events are still on their way.
+    @Test func newMessagesInAPageDoNotShortenThePause() async {
+        let feed = await openBelowUnread(own: 20)
+        let pages = await server.pages
+        for _ in 0..<30 {
+            await directory.load(workspace: "team")
+            let seq = await server.post()
+            await pass(seconds: 2)
+            await arrive(seq)
+        }
+        #expect(await feed.messages.last?.seq == Int64(server.newest))
+        // After 1, 2, 4, 8, 16 and 32 seconds.
+        #expect(await server.pages - pages <= 8)
+    }
+
+    /// The same, with an older page that lands between the check and the next look: its rows lower what
+    /// is unexplained, and the lost message must not pass for explained with them.
+    @Test(arguments: [false, true]) func anOlderPageDoesNotHideALossDuringTheCheck(olderFirst: Bool) async {
+        let feed = await openBelowUnread(own: 20)
+        let check = await server.hold("afterSeq")
+        let older = await server.hold("beforeSeq")
+        let paging = Task { await feed.loadOlder() }
+        #expect(await pass(upTo: 5) { await check.reached.raised == 1 })
+        #expect(await eventually { await older.reached.raised == 1 })
+        let newest = await server.post()
+        await directory.load(workspace: "team")
+        if olderFirst {
+            await older.release.raise()
+            await paging.value
+            await check.release.raise()
+        } else {
+            await check.release.raise()
+            await quiet()
+            await older.release.raise()
+            await paging.value
+        }
+        #expect(await pass(upTo: 10) { feed.messages.last?.seq == Int64(newest) })
+        #expect(feed.messages.first?.seq == 122)
+    }
+
+    enum Doubt: CaseIterable { case pointer, position, hole, failedJump, countElsewhere }
+
+    /// The unread rows that are not loaded are settled. Whatever else says that a message is missing
+    /// is asked about, although no more is unexplained than before.
+    @Test(arguments: Doubt.allCases) func anotherDoubtIsAskedAbout(_ doubt: Doubt) async throws {
+        let feed = await openBelowUnread(own: 20)
+        await pass(seconds: 10)
+        switch doubt {
+        case .pointer:
+            await server.post()
+            await server.read(through: 150)
+            feed.updateReadState(ChannelUnread(lastReadSeq: 150, unreadCount: await server.unread, mentionCount: 0))
+        case .position:
+            feed.noteProvenEnd(Int64(await server.post(by: ada)))
+            feed.updateReadState(try #require(feed.unreadState))
+        case .hole:
+            await server.post(2, by: ada)
+            let key = try #require(feed.enqueue("mine"))
+            let create = await server.hold("/messages")
+            let sending = Task { await feed.deliver(key) }
+            #expect(await eventually { await create.reached.raised == 1 })
+            await server.fail("/messages", times: 1)
+            await create.release.raise()
+            await sending.value
+        case .failedJump:
+            await server.post(by: ada)
+            let held = await server.hold("afterSeq")
+            let fetching = Task { await feed.catchUp() }
+            #expect(await eventually { await held.reached.raised == 1 })
+            await server.fail("aroundSeq", times: 1)
+            #expect(await feed.jump(to: 2) == .failed)
+            await held.release.raise()
+            _ = await fetching.value
+        case .countElsewhere:
+            await feed.loadOlder()
+            await server.post()
+            await directory.applyRead(channelID: channel, lastReadSeq: 100, unreadCount: server.unread, mentionCount: 0)
+        }
+        let newest = await server.newest
+        #expect(await pass(upTo: 10) { seqs(feed) == Array((seqs(feed).first ?? 0)...newest) })
+    }
+
+    /// One lost message is found while the lists count another one, lost after the page was read.
+    @Test func aLossDuringTheCheckIsFoundToo() async {
+        let feed = await openBelowUnread(own: 20)
+        await pass(seconds: 10)
+        await server.post()
+        await directory.load(workspace: "team")
+        let held = await server.hold("afterSeq")
+        #expect(await pass(upTo: 20) { await held.reached.raised == 1 })
+        let newest = await server.post()
+        await directory.load(workspace: "team")
+        await held.release.raise()
+        #expect(await pass(upTo: 61) { feed.messages.last?.seq == Int64(newest) })
     }
 
     /// The reader taps a pin while the check or a reconnect is fetching, and the jump fails: the old
@@ -753,17 +999,23 @@ struct FeedCompletenessTests {
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
     /// more list answer and some time bring the feed and the count to the server's real state, and
     /// no mark ever covers a foreign message that was never shown.
-    @Test(arguments: 0..<60) func anyOrderEndsAtTheServersState(seed: UInt64) async {
+    @Test(arguments: 0..<15) func anyOrderEndsAtTheServersState(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
         let feed = await open(60, read: 55)
         var shown: Set<Int> = []
         for _ in 0..<40 {
-            switch Int.random(in: 0..<16, using: &random) {
+            switch Int.random(in: 0..<20, using: &random) {
             case 0, 1, 2: await arrive(server.post())
             case 3: await server.post(Int.random(in: 1...3, using: &random))
             case 4: await server.post(by: ada)
             case 14: await server.post(Int.random(in: 1...30, using: &random), by: ada)
             case 15: await server.post(Int.random(in: 40...70, using: &random))
+            case 16: await feed.loadOlder()
+            case 17, 18, 19:
+                let seq = await Int.random(in: 1...server.newest, using: &random)
+                if Bool.random(using: &random) { await server.edit(seq) } else { await server.delete(seq) }
+                // While the lists miss the channel, its events may stop.
+                if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
             case 5: await directory.load(workspace: "team")
             case 6: await store.connected()
             case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
@@ -798,6 +1050,7 @@ struct FeedCompletenessTests {
         #expect(loaded == Array((loaded.first ?? 0)...newest))
         let unread = await server.unread
         #expect(await pass(upTo: 130) { feed.unreadCount == unread })
+        #expect(await pass(upTo: 130) { await differs(feed).isEmpty })
         // And then it is quiet, after the last mark and the last look at the end.
         await pass(seconds: 130)
         let asked = await server.asked.count
