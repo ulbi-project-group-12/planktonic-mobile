@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -254,7 +255,7 @@ fun SignInScreen(
     invitePending: Boolean = false,
 ) {
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by retain { mutableStateOf("") }
     FormColumn {
         Text(stringResource(R.string.sign_in_title), style = MaterialTheme.typography.headlineMedium)
         if (invitePending) InviteNotice()
@@ -369,8 +370,8 @@ fun RegisterScreen(
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var confirm by rememberSaveable { mutableStateOf("") }
+    var password by retain { mutableStateOf("") }
+    var confirm by retain { mutableStateOf("") }
     val tooShort = password.isNotEmpty() && password.codePointCount(0, password.length) < PASSWORD_MIN_LENGTH
     val mismatch = confirm.isNotEmpty() && confirm != password
     FormColumn {
@@ -497,6 +498,7 @@ internal fun EmailField(value: String, onChange: (String) -> Unit) {
     )
 }
 
+/** Line breaks are dropped, as in a browser's password field: one pasted along could not be typed later. */
 @Composable
 fun PasswordField(
     value: String,
@@ -508,7 +510,7 @@ fun PasswordField(
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = { text -> onChange(text.filterNot { it == '\n' || it == '\r' }) },
         label = { Text(stringResource(label)) },
         singleLine = true,
         isError = isError,

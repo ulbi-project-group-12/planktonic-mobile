@@ -1,16 +1,22 @@
 package app.mobile.ui.auth
 
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
@@ -31,6 +38,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.R
 import app.mobile.auth.AppLinks
@@ -203,21 +213,77 @@ private fun ResetResult(result: AuthResult?) {
 
 /**
  * A version that may only show the update screen leaves the reset link to the browser: whoever lost their
- * password must not have to update first. Without a browser for it the link waits.
+ * password must not have to update first. It opens by itself only in a browser that [Browsers] can be sure
+ * of, again at each return to the app if that failed; otherwise the person picks one here.
  */
 @Composable
 fun ResetLinkInBrowser(appLinks: AppLinks) {
     val context = LocalContext.current
     val link by appLinks.resetLink.collectAsStateWithLifecycle()
-    LaunchedEffect(link) {
-        val waiting = link ?: return@LaunchedEffect
-        val url = appLinks.resetUrl(waiting) ?: return@LaunchedEffect
-        // Named, or the system would bring this app's own link back here.
-        val browser = CustomTabsClient.getPackageName(context, null) ?: return@LaunchedEffect
-        try {
-            CustomTabsIntent.Builder().build().apply { intent.setPackage(browser) }.launchUrl(context, Uri.parse(url))
-            appLinks.closeReset(waiting)
-        } catch (_: ActivityNotFoundException) {
+    val busy = link?.busy?.collectAsStateWithLifecycle()?.value == true
+    var choice by remember { mutableStateOf(emptyList<Browser>()) }
+    fun open(browser: Browser): Boolean {
+        val waiting = link ?: return false
+        val url = appLinks.resetUrl(waiting) ?: return false
+        return openInBrowser(context, browser, url).also { if (it) appLinks.closeReset(waiting) }
+    }
+    LifecycleResumeEffect(link, busy) {
+        choice = emptyList()
+        if (!busy && link?.let(appLinks::resetUrl) != null) {
+            val browsers = Browsers.installed(context)
+            if (browsers.sure?.let(::open) != true) choice = browsers.all
+        }
+        onPauseOrDispose {}
+    }
+    if (choice.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            stringResource(R.string.reset_in_browser),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        choice.forEach { browser ->
+            OutlinedButton(onClick = { if (!open(browser)) choice = choice - browser }) {
+                Text(stringResource(R.string.reset_open_in, browser.label))
+            }
         }
     }
 }
+
+private data class Browser(val packageName: String, val label: String, val preinstalled: Boolean)
+
+/** Every browser but this app, and the one that may get a secret link unasked: any app can declare itself a browser. */
+private class Browsers(val all: List<Browser>, default: String?) {
+    /** The default one; without it the only one, else the only preinstalled one. */
+    val sure: Browser? = all.find { it.packageName == default } ?: all.singleOrNull() ?: all.singleOrNull { it.preinstalled }
+
+    companion object {
+        fun installed(context: Context): Browsers {
+            // Not "https://": its host is empty, not absent, and an app for the host "*" would match.
+            val web = Intent(Intent.ACTION_VIEW, Uri.parse("https:")).addCategory(Intent.CATEGORY_BROWSABLE)
+            val packages = context.packageManager
+            val all = packages.queryIntentActivities(web, PackageManager.MATCH_ALL or PackageManager.MATCH_DEFAULT_ONLY)
+                .map { it.activityInfo.applicationInfo }
+                .filter { it.packageName != context.packageName }
+                .distinctBy { it.packageName }
+                .map { Browser(it.packageName, it.loadLabel(packages).toString(), it.flags and ApplicationInfo.FLAG_SYSTEM != 0) }
+            // Without a default this is the system's own chooser, which is not in the list.
+            return Browsers(all, packages.resolveActivity(web, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName)
+        }
+    }
+}
+
+/**
+ * Opens [url] in [browser] alone: without its name the system would bring this app's own link back here.
+ * Without Custom Tabs it opens as an ordinary page. False if it did not open.
+ */
+private fun openInBrowser(context: Context, browser: Browser, url: String): Boolean =
+    try {
+        CustomTabsIntent.Builder().build().apply { intent.setPackage(browser.packageName) }.launchUrl(context, Uri.parse(url))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }

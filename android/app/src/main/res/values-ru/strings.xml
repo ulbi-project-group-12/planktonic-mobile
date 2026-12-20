@@ -47,9 +47,11 @@
     <string name="reset_done_body">Пароль сброшен, вы вышли из аккаунта на всех устройствах. Войдите с новым паролем.</string>
     <string name="reset_done_signed_in">Из аккаунта, для которого была ссылка, выполнен выход на всех устройствах. Войдите в него с новым паролем.</string>
     <string name="reset_done_other_account">Здесь по-прежнему выполнен вход как %1$s: это другой аккаунт.</string>
+    <string name="reset_in_browser">Чтобы сбросить пароль, откройте ссылку из письма в браузере.</string>
+    <string name="reset_open_in">Открыть в %1$s</string>
     <string name="error_password_reset_unavailable">Сброс пароля сейчас недоступен. Войдите другим способом или обратитесь в поддержку.</string>
     <string name="error_email_invalid">Введите корректный email.</string>
-    <string name="error_password_too_long">Пароль должен быть не длиннее %1$d символов.</string>
+    <string name="error_password_too_long">Пароль должен быть не длиннее %1$d символов. Большинство эмодзи считаются за два или больше.</string>
     <string name="error_rate_limited">Слишком много попыток. Попробуйте позже.</string>
     <string name="error_rate_limited_minutes">Слишком много попыток. Попробуйте через %1$d мин.</string>
 

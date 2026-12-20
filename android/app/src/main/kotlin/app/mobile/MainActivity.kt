@@ -11,7 +11,6 @@ import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.auth.AppLinks
 import app.mobile.ui.AppRoot
-import app.mobile.ui.AppState
 import app.mobile.ui.AppViewModel
 import app.mobile.settings.ThemeStore
 import app.mobile.ui.auth.ResetLinkInBrowser
@@ -57,8 +56,7 @@ class MainActivity : ComponentActivity() {
             val appearance by themeStore.appearance.collectAsStateWithLifecycle()
             AppTheme(darkTheme = appearance.dark(isSystemInDarkTheme())) {
                 val state = viewModel.state.collectAsStateWithLifecycle()
-                AppRoot(state.value)
-                if (state.value is AppState.UpdateRequired) ResetLinkInBrowser(appLinks)
+                AppRoot(state.value) { ResetLinkInBrowser(appLinks) }
             }
         }
     }

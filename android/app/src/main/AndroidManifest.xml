@@ -8,8 +8,14 @@
     <!-- Message notifications (UL-520), asked for on Android 13+ from the chats list. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Android 11+ package visibility: find a browser that supports Custom Tabs (UL-514). -->
+    <!-- Android 11+ package visibility: find a browser that supports Custom Tabs (UL-514), and any
+         browser at all for a reset link this version may not open (UL-819). -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>

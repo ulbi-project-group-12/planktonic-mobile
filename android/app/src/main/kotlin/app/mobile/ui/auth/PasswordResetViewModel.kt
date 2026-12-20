@@ -119,22 +119,29 @@ class PasswordResetViewModel @Inject constructor(
         val token = asked.token ?: return
         if (formState.value.busy || newPasswordProblem(password, confirmation) != null) return
         formState.value = FormState(busy = true)
+        asked.busy.value = true
+        val signIn = repository.signIn
         viewModelScope.launch {
             val result = repository.confirm(token, password, confirmation)
             // Another link took the screen, or it was closed: this answer is not about what it shows.
-            if (link !== asked) return@launch
+            if (link !== asked) {
+                // The password is changed all the same, and this app's session may have ended with it.
+                if (result == AuthResult.Success) repository.standingAccount()
+                return@launch
+            }
             when (result) {
                 AuthResult.Success -> {
                     finish(asked, ResetStep.Done())
                     // Asked after the result is shown, and never a sign-out of our own: the link does not
                     // say whose it is, and this app may be signed in to another account.
                     val account = repository.standingAccount()
-                    if (link === asked && account != null) go(ResetStep.Done(account))
+                    // A sign-in begun since may be to the link's own account, with the new password.
+                    if (link === asked && account != null && repository.signIn == signIn) go(ResetStep.Done(account))
                 }
                 AuthResult.LinkExpired -> finish(asked, ResetStep.InvalidLink)
                 else -> formState.value = FormState(result = result)
             }
-        }
+        }.invokeOnCompletion { asked.busy.value = false }
     }
 
     private fun finish(link: ResetLink, step: ResetStep) {

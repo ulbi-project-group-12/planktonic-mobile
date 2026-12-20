@@ -1,24 +1,31 @@
 package app.mobile
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcel
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -28,7 +35,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mobile.api.apis.PasswordResetApi
 import app.mobile.api.models.AuthConfirmPasswordReset200Response
@@ -40,6 +50,8 @@ import app.mobile.auth.AuthResult
 import app.mobile.auth.PasswordResetRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.ui.AppRoot
+import app.mobile.ui.AppState
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.NewPasswordProblem
 import app.mobile.ui.auth.PasswordResetViewModel
@@ -48,6 +60,8 @@ import app.mobile.ui.auth.ResetStep
 import app.mobile.ui.auth.SessionRoot
 import app.mobile.ui.auth.newPasswordProblem
 import app.mobile.ui.theme.AppTheme
+import app.mobile.version.AppVersion
+import app.mobile.version.UpdateRequirement
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -66,6 +80,16 @@ import org.robolectric.shadows.ShadowLog
 
 private const val PASSWORD = "correct horse battery"
 private val NEWER_TOKEN = "n".repeat(43)
+
+private val UPDATE = AppState.UpdateRequired(UpdateRequirement(AppVersion(9, 0, 0), null))
+
+/** What a browser declares. */
+private val WEB_PAGES = IntentFilter(Intent.ACTION_VIEW).apply {
+    addCategory(Intent.CATEGORY_DEFAULT)
+    addCategory(Intent.CATEGORY_BROWSABLE)
+    addDataScheme("http")
+    addDataScheme("https")
+}
 
 /** "Forgot password?" and the reset link's screen (UL-813), from the intent to the request. */
 @RunWith(RobolectricTestRunner::class)
@@ -262,6 +286,14 @@ class PasswordResetTest {
     }
 
     @Test
+    fun aPasswordTooLongInEmojiIsExplained() {
+        appLinks.offer(link())
+        show()
+        type("New password", "😀".repeat(65))
+        sees("The password must be at most 128 characters long. Most emoji count as two or more.")
+    }
+
+    @Test
     fun aRefusedPasswordKeepsTheFormAndTheLink() {
         appLinks.offer(link())
         show()
@@ -410,7 +442,131 @@ class PasswordResetTest {
         assertEquals(Tokens("a3", "r3"), store.tokens.value)
     }
 
+    @Test
+    fun aSignInBegunDuringTheResetIsNotCalledAnotherAccount() {
+        for (before in listOf(false, true)) {
+            if (before) signIn()
+            val answer = CompletableDeferred<Unit>()
+            api.confirmAnswer = { answer.await() }
+            if (!before) show()
+            open()
+            compose.waitForIdle()
+            typePasswords()
+            tap("Reset password")
+            compose.runOnIdle { store.save(Tokens("new", "new-refresh")) }
+            answer.complete(Unit)
+            compose.waitForIdle()
+            assertEquals("signed in before: $before", ResetStep.Done(), viewModel.open.value?.step)
+            compose.runOnIdle(viewModel::close)
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun aResetThatPassedUnderANewerLinkStillEndsTheSession() {
+        signIn()
+        meApi.answer = {
+            store.rotate("r1", null)
+            throw httpError(401)
+        }
+        val answer = CompletableDeferred<Unit>()
+        api.confirmAnswer = { answer.await() }
+        show()
+        open()
+        typePasswords()
+        tap("Reset password")
+        open(NEWER_TOKEN)
+        compose.waitForIdle()
+        answer.complete(Unit)
+        compose.waitForIdle()
+
+        assertNull(store.tokens.value)
+        assertEquals(ResetStep.NewPassword, viewModel.open.value?.step)
+        assertEquals(NEWER_TOKEN, appLinks.resetLink.value?.token)
+    }
+
     // Links over links, taps, rotation.
+
+    @Test
+    fun aResetLinkDropsTheSignInLinkThatWaits() {
+        appLinks.offer("https://app.example.com/login/link#$LINK_TOKEN")
+        appLinks.offer(link(NEWER_TOKEN))
+        assertNull(appLinks.emailLinkToken.value)
+        appLinks.offer("https://app.example.com/login/link#$LINK_TOKEN")
+        assertEquals(LINK_TOKEN, appLinks.emailLinkToken.value)
+    }
+
+    @Test
+    fun aLinkStartsWithoutTheRequestMadeBeforeIt() {
+        show()
+        tap("Forgot password?")
+        type("Email", "ada@example.com")
+        tap("Send reset link")
+        sees("Check your email")
+        open("short")
+        compose.waitForIdle()
+        tap("Request a new link")
+        sees("Forgot your password?")
+        seesNo("Check your email")
+    }
+
+    @Test
+    fun lineBreaksPastedWithAPasswordAreDropped() {
+        show()
+        open()
+        type("New password", "correct horse\r\n battery\n")
+        assertEquals(PASSWORD, viewModel.password)
+        type("New password", "\n")
+        type("New password", "!")
+        assertEquals("$PASSWORD!", viewModel.password)
+        type("Repeat the new password", "$PASSWORD!\n")
+        compose.onNodeWithText("Reset password").performScrollTo().assertIsEnabled()
+    }
+
+    @Test
+    fun aRotationKeepsThePasswordsOfSignInAndRegistration() {
+        val authViewModel = authViewModel(auth, store, appLinks)
+        fun rotate(first: Boolean = false) {
+            if (!first) compose.activityRule.scenario.recreate()
+            compose.activityRule.scenario.onActivity {
+                it.setContent { AppTheme { SessionRoot(authViewModel, viewModel) { _, _ -> } } }
+            }
+            compose.waitForIdle()
+        }
+        rotate(first = true)
+        type("Email", "ada@example.com")
+        type("Password", PASSWORD)
+        rotate()
+        compose.onNode(hasText("Sign in") and hasClickAction()).performScrollTo().assertIsEnabled()
+
+        tap("No account yet? Register")
+        type("Name", "Ada")
+        type("Email", "ada@example.com")
+        type("Password", PASSWORD)
+        type("Repeat the password", PASSWORD)
+        rotate()
+        compose.onNode(hasText("Register") and hasClickAction()).performScrollTo().assertIsEnabled()
+    }
+
+    @Test
+    fun signInAndRegistrationKeepPasswordsOutOfSavedState() {
+        val authViewModel = authViewModel(auth, store, appLinks)
+        compose.setContent { AppTheme { SessionRoot(authViewModel, viewModel) { _, _ -> } } }
+        type("Email", "ada@example.com")
+        type("Password", PASSWORD)
+        savedState().let {
+            assertTrue("the probe sees saved state", "ada@example.com" in it)
+            assertFalse(PASSWORD in it)
+        }
+        tap("No account yet? Register")
+        type("Email", "grace@example.com")
+        type("Password", PASSWORD)
+        type("Repeat the password", "$PASSWORD again")
+        savedState().let {
+            assertTrue("the probe sees saved state", "grace@example.com" in it)
+            assertFalse(PASSWORD in it)
+        }
+    }
 
     @Test
     fun aNewerLinkReplacesTheOpenOneAndItsLateAnswerChangesNothing() {
@@ -569,29 +725,286 @@ class PasswordResetTest {
         assertEquals(NEWER_TOKEN, appLinks.resetLink.value?.token)
     }
 
+    // A version that must be updated first.
+
+    private val packages get() = shadowOf(compose.activity.packageManager)
+
+    /** Installs an app that opens every web page; with [tabs], in Custom Tabs too. */
+    private fun installBrowser(name: String, tabs: Boolean = false) {
+        ComponentName(name, "$name.Main").let { packages.addActivityIfNotPresent(it); packages.addIntentFilterForActivity(it, WEB_PAGES) }
+        if (!tabs) return
+        val service = IntentFilter("android.support.customtabs.action.CustomTabsService")
+        ComponentName(name, "$name.Tabs").let { packages.addServiceIfNotPresent(it); packages.addIntentFilterForService(it, service) }
+    }
+
+    private fun started(): Intent? = shadowOf(compose.activity).nextStartedActivity
+
+    private fun comeBack() {
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+    }
+
     @Test
     fun aVersionThatMustBeUpdatedHandsTheLinkToTheBrowser() {
-        val packages = shadowOf(compose.activity.packageManager)
-        val web = IntentFilter(Intent.ACTION_VIEW).apply {
-            addCategory(Intent.CATEGORY_DEFAULT)
-            addDataScheme("http")
-        }
-        val tabs = IntentFilter("android.support.customtabs.action.CustomTabsService")
         appLinks.offer(link())
         var shown by mutableStateOf(0)
         compose.setContent { key(shown) { ResetLinkInBrowser(appLinks) } }
         compose.waitForIdle()
-        assertNull("no browser: the link waits", shadowOf(compose.activity).nextStartedActivity)
+        assertNull("no browser: the link waits", started())
         assertNotNull(appLinks.resetLink.value)
 
-        ComponentName("org.browser", "org.browser.Main").let { packages.addActivityIfNotPresent(it); packages.addIntentFilterForActivity(it, web) }
-        ComponentName("org.browser", "org.browser.Tabs").let { packages.addServiceIfNotPresent(it); packages.addIntentFilterForService(it, tabs) }
+        installBrowser("org.browser", tabs = true)
         shown = 1
         compose.waitForIdle()
-        val started = shadowOf(compose.activity).nextStartedActivity
+        val started = checkNotNull(started())
         assertEquals(link(), started.dataString)
         assertEquals("never back to this app", "org.browser", started.`package`)
         assertNull(appLinks.resetLink.value)
+    }
+
+    @Test
+    fun aBrowserWithoutCustomTabsTakesTheLinkWhenTheAppComesBack() {
+        appLinks.offer(link())
+        compose.setContent { ResetLinkInBrowser(appLinks) }
+        compose.waitForIdle()
+        assertNull(started())
+
+        installBrowser("org.plain")
+        comeBack()
+        val started = checkNotNull(started())
+        assertEquals(link(), started.dataString)
+        assertEquals("org.plain", started.`package`)
+        assertNull(appLinks.resetLink.value)
+        comeBack()
+        assertNull("opened once", started())
+    }
+
+    @Test
+    fun onlyTheNewestLinkIsHandedOverOnTheWayBack() {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        appLinks.offer(link("short"))
+        compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) { ResetLinkInBrowser(appLinks) } }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        compose.waitForIdle()
+        assertNull("no browser yet", started())
+        installBrowser("org.plain")
+        compose.runOnIdle {
+            owner.lifecycle.currentState = Lifecycle.State.CREATED
+            appLinks.offer(link())
+            // In one go, with no frame in between.
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+        compose.waitForIdle()
+        assertEquals(link(), started()?.dataString)
+        assertNull(started())
+    }
+
+    /** The update screen as [MainActivity] shows it, on a device that asks when there is no default browser. */
+    private fun showUpdateScreen(refuses: (String?) -> RuntimeException? = { null }): List<String?> {
+        packages.setShouldShowActivityChooser(true)
+        val asked = mutableListOf<String?>()
+        val context = object : ContextWrapper(compose.activity) {
+            override fun startActivity(intent: Intent, options: Bundle?) {
+                asked += intent.`package`
+                refuses(intent.`package`)?.let { throw it }
+                super.startActivity(intent, options)
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides context) {
+                AppTheme { AppRoot(UPDATE) { ResetLinkInBrowser(appLinks) } }
+            }
+        }
+        compose.waitForIdle()
+        return asked
+    }
+
+    private fun makeDefault(browser: String) {
+        @Suppress("DEPRECATION")
+        compose.activity.packageManager.addPreferredActivity(WEB_PAGES, IntentFilter.MATCH_CATEGORY_SCHEME, null, ComponentName(browser, "$browser.Main"))
+    }
+
+    private fun preinstall(browser: String) {
+        installBrowser(browser)
+        packages.getInternalMutablePackageInfo(browser).applicationInfo!!.apply { flags = flags or ApplicationInfo.FLAG_SYSTEM }
+    }
+
+    /** Not a browser, but it claims every host. */
+    private fun installAppForEveryHost(name: String) {
+        val filter = IntentFilter(WEB_PAGES).apply { addDataAuthority("*", null) }
+        ComponentName(name, "$name.Main").let { packages.addActivityIfNotPresent(it); packages.addIntentFilterForActivity(it, filter) }
+    }
+
+    @Test
+    fun aBrowserThatDoesNotOpenIsTriedAgainAndNoOtherGetsTheLinkUnasked() {
+        installBrowser("org.default")
+        installBrowser("org.other")
+        makeDefault("org.default")
+        appLinks.offer(link())
+        val failures = ArrayDeque(listOf(ActivityNotFoundException(), SecurityException()))
+        val asked = showUpdateScreen { failures.removeFirstOrNull() }
+        assertEquals(listOf<String?>("org.default"), asked)
+        sees("Open in org.default")
+        assertEquals("the link waits", LINK_TOKEN, appLinks.resetLink.value?.token)
+
+        comeBack()
+        assertEquals(listOf<String?>("org.default", "org.default"), asked)
+        tap("Open in org.other")
+        assertEquals("org.other", asked.last())
+        assertNull(appLinks.resetLink.value)
+        seesNo("Open in")
+    }
+
+    @Test
+    fun withoutADefaultBrowserThePersonPicksOne() {
+        installBrowser("org.one")
+        installBrowser("org.two")
+        installBrowser(compose.activity.packageName)
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        comeBack()
+        assertEquals("nobody gets it unasked", emptyList<String?>(), asked)
+        seesNo("Open in ${compose.activity.packageName}")
+
+        sees("To reset your password, open the link from the email in a browser.")
+        tap("Open in org.two")
+        val started = checkNotNull(started())
+        assertEquals("org.two" to link(), started.`package` to started.dataString)
+        assertNull(appLinks.resetLink.value)
+        seesNo("Open in")
+        comeBack()
+        assertEquals(1, asked.size)
+    }
+
+    @Test
+    fun withoutADefaultTheOnlyPreinstalledBrowserIsTrusted() {
+        installBrowser("org.another")
+        preinstall("org.preinstalled")
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        assertEquals(listOf<String?>("org.preinstalled"), asked)
+
+        preinstall("org.second")
+        open(NEWER_TOKEN)
+        compose.waitForIdle()
+        assertEquals("two of them: the person picks", 1, asked.size)
+        sees("Open in org.second")
+    }
+
+    @Test
+    fun anAppForEveryHostIsNoBrowser() {
+        installAppForEveryHost("org.claims.all")
+        installBrowser("org.plain")
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        assertEquals(listOf<String?>("org.plain"), asked)
+    }
+
+    @Test
+    fun anAppForEveryHostIsNotOfferedBesideTheDefaultBrowser() {
+        installAppForEveryHost("org.claims.all")
+        installBrowser("org.plain")
+        makeDefault("org.plain")
+        appLinks.offer(link())
+        val asked = showUpdateScreen { SecurityException() }
+        assertEquals(listOf<String?>("org.plain"), asked)
+        sees("Open in org.plain")
+        seesNo("Open in org.claims.all")
+    }
+
+    @Test
+    fun aPasswordOnItsWayIsWaitedForAndASpentLinkIsNotOpened() {
+        installBrowser("org.plain")
+        var updateRequired by mutableStateOf(false)
+        val authViewModel = authViewModel(auth, store, appLinks)
+        compose.setContent {
+            AppTheme { if (updateRequired) ResetLinkInBrowser(appLinks) else SessionRoot(authViewModel, viewModel) { _, _ -> } }
+        }
+        for ((error, opens) in listOf(null to false, httpError(410) to false, httpError(429) to true)) {
+            val answer = CompletableDeferred<Unit>()
+            api.confirmAnswer = {
+                answer.await()
+                error?.let { throw it }
+            }
+            open()
+            compose.waitForIdle()
+            typePasswords()
+            tap("Reset password")
+            updateRequired = true
+            compose.waitForIdle()
+            assertNull("$error: not before the answer", started())
+            answer.complete(Unit)
+            compose.waitForIdle()
+            assertEquals("$error", if (opens) link() else null, started()?.dataString)
+            updateRequired = false
+            compose.runOnIdle(viewModel::close)
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun theDefaultBrowserIsAskedFirstAndThisAppNever() {
+        installBrowser(compose.activity.packageName)
+        installBrowser("org.one", tabs = true)
+        installBrowser("org.two", tabs = true)
+        val system = compose.activity.packageManager
+        val page = Intent(Intent.ACTION_VIEW, Uri.parse("https://")).addCategory(Intent.CATEGORY_BROWSABLE)
+        val default = system.queryIntentActivities(page, 0).map { it.activityInfo.packageName }.last { it != compose.activity.packageName }
+        @Suppress("DEPRECATION")
+        system.addPreferredActivity(WEB_PAGES, IntentFilter.MATCH_CATEGORY_SCHEME, null, ComponentName(default, "$default.Main"))
+        assertEquals(default, system.resolveActivity(page, 0)?.activityInfo?.packageName)
+        compose.setContent { ResetLinkInBrowser(appLinks) }
+        open()
+        compose.waitForIdle()
+        assertEquals(default, started()?.`package`)
+    }
+
+    @Test
+    fun withThisAppAloneForWebPagesTheLinkWaits() {
+        installBrowser(compose.activity.packageName)
+        compose.setContent { ResetLinkInBrowser(appLinks) }
+        open()
+        compose.waitForIdle()
+        assertNull(started())
+        assertEquals(LINK_TOKEN, appLinks.resetLink.value?.token)
+    }
+
+    @Test
+    fun aMalformedLinkReachesTheBrowserWithoutItsTextAndASpentOneDoesNot() {
+        installBrowser("org.plain")
+        compose.setContent { ResetLinkInBrowser(appLinks) }
+        compose.runOnIdle { appLinks.offer(link("short")) }
+        compose.waitForIdle()
+        assertEquals("https://app.example.com/reset-password", started()?.dataString)
+        assertNull(appLinks.resetLink.value)
+
+        compose.runOnIdle {
+            appLinks.offer(link())
+            appLinks.resetLink.value?.forgetToken()
+        }
+        compose.waitForIdle()
+        assertNull(started())
+    }
+
+    @Test
+    fun anUpdateNeededAfterTheLinkWasOpenedHandsItOverToo() {
+        installBrowser("org.plain")
+        var updateRequired by mutableStateOf(false)
+        val authViewModel = authViewModel(auth, store, appLinks)
+        compose.setContent {
+            AppTheme { if (updateRequired) ResetLinkInBrowser(appLinks) else SessionRoot(authViewModel, viewModel) { _, _ -> } }
+        }
+        open()
+        typePasswords()
+        assertNull(started())
+        updateRequired = true
+        compose.waitForIdle()
+        assertEquals(link(), started()?.dataString)
+        assertNull(viewModel.open.value)
+        assertEquals("", viewModel.password)
     }
 
     // The intent.
