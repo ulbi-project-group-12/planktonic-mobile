@@ -64,7 +64,7 @@ private actor LossyServer: ClientTransport {
                 (status, answer) = (503, #"{"code":"unavailable"}"#)
             } else {
                 answer = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":\#(unread),"mentionCount":0}]"#
-                if let flag = held[listLoads] { _ = await eventually { await flag.raised > 0 } }
+                if let flag = held[listLoads] { await flag.untilRaised() }
             }
         } else if let after = path.firstMatch(of: /afterSeq=(\d+)/).flatMap({ Int($0.output.1) }) {
             answer = page(after < newest ? after + 1...newest : nil)

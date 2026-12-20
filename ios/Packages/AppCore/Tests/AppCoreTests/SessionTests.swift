@@ -63,6 +63,11 @@ actor Flag {
         raised += 1
         return raised
     }
+    /// Holds an answer until the test lets it go, however slow the machine is. The limit only keeps a
+    /// broken test from hanging.
+    func untilRaised() async {
+        for _ in 0..<12_000 where raised == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+    }
 }
 
 /// Holds one server answer until the test has put another session in its place.

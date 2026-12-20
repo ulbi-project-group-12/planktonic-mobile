@@ -50,11 +50,7 @@ private struct FeedContent: View {
     /// The first page is laid out at the bottom: only then may the top row ask for older ones
     /// (a lazy stack lays out its top rows while it settles).
     @State private var settled = false
-    @State private var atBottom = true
-    @State private var unseenBelow = 0
-    @State private var newestSeenSeq: Int64?
-    /// The feed's jump token as of the last newest-row change, to tell a jump from arrivals.
-    @State private var seenJumpToken = 0
+    @State private var arrivals = FeedArrivals()
     /// This visit's opening navigation failed while cached rows stay on screen (UL-763).
     @State private var openFailed = false
     @State private var showsPins = false
@@ -73,6 +69,8 @@ private struct FeedContent: View {
     @State private var unreadBarHeight: CGFloat = 0
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
+    /// The visit has begun: only then may this screen end it.
+    @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     @FocusState private var composing: Bool
@@ -99,7 +97,7 @@ private struct FeedContent: View {
     /// Split out of `body` so the compiler type-checks it in reasonable time.
     private func feedScroll(using proxy: ScrollViewProxy) -> some View {
         ScrollView {
-            history
+            history(using: proxy)
         }
         .scrollPosition(id: $anchor, anchor: .top)
         .defaultScrollAnchor(.bottom)
@@ -134,16 +132,16 @@ private struct FeedContent: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if feed.hasNewer || unseenBelow > 0 || feed.newBelowCount > 0 {
+            if feed.hasNewer || arrivals.unseen > 0 || feed.newBelowCount > 0 {
                 NewMessagesPill(
-                    count: max(unseenBelow, feed.newBelowCount),
-                    backOnly: unseenBelow == 0 && feed.newBelowCount == 0
+                    count: max(arrivals.unseen, feed.newBelowCount),
+                    backOnly: arrivals.unseen == 0 && feed.newBelowCount == 0
                 ) {
                     Task {
                         var returned = true
                         if feed.hasNewer { returned = await feed.jumpToLatest() }
                         guard returned else { return } // the pill stays up as the retry affordance
-                        unseenBelow = 0
+                        arrivals.clear()
                         feed.clearNewBelow()
                         scrollToNewest(using: proxy)
                     }
@@ -179,6 +177,9 @@ private struct FeedContent: View {
             }
         }
         .task {
+            // The screen can be gone before its task starts.
+            guard !Task.isCancelled else { return }
+            visiting = true
             // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
             await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
             // A feed with cached rows reports its opening failure through the banner instead
@@ -194,18 +195,15 @@ private struct FeedContent: View {
         .onChange(of: feed.jumpToken) { _, _ in
             // The jump is the new baseline even when its window ends at the same newest seq, so
             // the next live arrival still counts.
-            seenJumpToken = feed.jumpToken
-            newestSeenSeq = feed.timeline.last?.seq
-            unseenBelow = 0
-            followOnlyFromTheEnd()
+            newestChanged(using: proxy)
             scrollToJump(using: proxy)
         }
         // A saved message of this channel chosen while it is already open (the iPad columns).
         .onChange(of: navigation.messageTarget) { _, _ in
             if let seq = navigation.takeMessageTarget(for: feed.channelID) { jumpToMessage(seq) }
         }
-        .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
-            newestChanged(from: old, to: new, using: proxy)
+        .onChange(of: feed.messages.last?.seq, initial: true) { _, _ in
+            newestChanged(using: proxy)
         }
         // A sheet over the feed hides it as much as leaving the app does.
         .onChange(
@@ -216,7 +214,8 @@ private struct FeedContent: View {
         .onAppear { onScreen = true }
         .onDisappear {
             onScreen = false
-            feed.endVisit()
+            if visiting { feed.endVisit() }
+            visiting = false
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }
@@ -265,7 +264,7 @@ private struct FeedContent: View {
     }
 
     /// The loaded history with its paging controls at both ends.
-    private var history: some View {
+    private func history(using proxy: ScrollViewProxy) -> some View {
         let viewport = viewport
         return LazyVStack(alignment: .leading, spacing: 12) {
             if feed.hasOlder, settled {
@@ -283,12 +282,12 @@ private struct FeedContent: View {
             }
             if feed.hasNewer, settled {
                 if feed.newerFailed {
-                    Button("Load newer messages", systemImage: "arrow.clockwise") { loadNewer() }
+                    Button("Load newer messages", systemImage: "arrow.clockwise") { loadNewer(using: proxy) }
                         .frame(maxWidth: .infinity)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .onAppear { loadNewer() }
+                        .onAppear { loadNewer(using: proxy) }
                 }
             }
     }
@@ -303,8 +302,11 @@ private struct FeedContent: View {
     /// One message, with the «New» divider above the first unread one and its menu.
     private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
         FeedRow(viewport: viewport) { shown in
-            guard let seq = message.seq else { return }
-            if shown { feed.noteVisible(seq: seq) } else { feed.noteHidden(seq: seq) }
+            feed.noteRow(message, shown: shown)
+            if shown, message.id == feed.timeline.last?.id, !feed.hasNewer {
+                arrivals.clear()
+                feed.clearNewBelow()
+            }
         } header: {
             if message.id == dividerMessageID {
                 NewMessagesDivider()
@@ -313,6 +315,7 @@ private struct FeedContent: View {
             MessageRow(
                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
                 pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                canRetry: feed.canSend,
                 onRetry: { feed.retry(message.clientMsgId) },
                 onDiscard: { feed.discard(message.clientMsgId) })
                 .contextMenu {
@@ -322,8 +325,6 @@ private struct FeedContent: View {
         }
         .id(message.id)
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
-        .onAppear { rowVisible(message) }
-        .onDisappear { rowHidden(message) }
     }
 
     /// The row above which the frozen «New» divider stands. Own rows immediately after the
@@ -531,63 +532,20 @@ private struct FeedContent: View {
         }
     }
 
-    private func rowVisible(_ message: FeedMessage) {
-        if message.id == feed.timeline.last?.id {
-            atBottom = true
-            if !feed.hasNewer {
-                unseenBelow = 0
-                feed.clearNewBelow()
-            }
-        }
-    }
-
-    private func rowHidden(_ message: FeedMessage) {
-        if message.id == feed.timeline.last?.id { atBottom = false }
-    }
-
-    /// Counts arrivals while the reader is up in the history. Seqs are gapless, so the distance
-    /// between the last two newest seqs is exactly how many messages arrived.
-    private func newestChanged(from old: Int64?, to new: Int64?, using proxy: ScrollViewProxy) {
-        guard let new else { return }
-        if feed.jumpToken != seenJumpToken {
-            // A jump (a pin, a saved message, the unread window) replaced the shown history: its
-            // newer end is history, not arrivals; "Back to latest" stays while newer pages exist.
-            seenJumpToken = feed.jumpToken
-            newestSeenSeq = new
-            unseenBelow = 0
-            return
-        }
-        guard let seen = newestSeenSeq else {
-            newestSeenSeq = new
-            return
-        }
-        guard new != seen else { return }
-        if new < seen {
-            // A jump or a reload replaced the shown history.
-            newestSeenSeq = new
-            unseenBelow = 0
-            return
-        }
-        let arrivals = Int(new - seen)
-        newestSeenSeq = new
-        if atBottom || feed.timeline.last?.authorId == userID {
-            unseenBelow = 0
+    /// Follows a new newest row, or counts it while the reader is up in the history. An own message
+    /// always takes the reader to it.
+    private func newestChanged(using proxy: ScrollViewProxy) {
+        let own = feed.messages.last?.authorId == userID
+        if arrivals.newestChanged(
+            to: feed.messages.last?.seq, baseline: feed.arrivalBaseline, follows: feed.followsEnd || own)
+        {
             scrollToNewest(using: proxy)
-        } else {
-            unseenBelow += arrivals
         }
-    }
-
-    /// Another page took the place of the newest row. The old row's disappearance no longer counts,
-    /// so without this the feed would still think the reader is at the end and pull them there with
-    /// the next arrival.
-    private func followOnlyFromTheEnd() {
-        atBottom = feed.messages.last?.seq.map(feed.visibleSeqs.contains) ?? true
     }
 
     private func scrollToNewest(using proxy: ScrollViewProxy) {
         guard let id = feed.timeline.last?.id else { return }
-        atBottom = true
+        feed.followEnd()
         withAnimation { proxy.scrollTo(id, anchor: .bottom) }
     }
 
@@ -609,15 +567,14 @@ private struct FeedContent: View {
         }
     }
 
-    /// A forward page is history the reader asked for, not a fresh arrival. Once it reaches the
-    /// live end, the arrivals that waited below the window transfer to the ordinary pill count.
-    private func loadNewer() {
+    /// Once a forward page reaches the live end, the arrivals that waited below the window transfer
+    /// to the ordinary pill count.
+    private func loadNewer(using proxy: ScrollViewProxy) {
         Task {
             await feed.loadNewer()
-            newestSeenSeq = feed.timeline.last?.seq
-            followOnlyFromTheEnd()
+            newestChanged(using: proxy)
             if !feed.hasNewer, feed.newBelowCount > 0 {
-                unseenBelow += feed.newBelowCount
+                arrivals.add(feed.newBelowCount)
                 feed.clearNewBelow()
             }
         }
@@ -925,6 +882,7 @@ private struct MessageRow: View {
     let currentUserID: String
     let pinned: Bool
     let saved: Bool
+    let canRetry: Bool
     let onRetry: () -> Void
     let onDiscard: () -> Void
 
@@ -964,6 +922,7 @@ private struct MessageRow: View {
             if message.delivery == .failed {
                 HStack {
                     Button("Retry", systemImage: "arrow.clockwise", action: onRetry)
+                        .disabled(!canRetry)
                     Button("Delete", systemImage: "trash", role: .destructive, action: onDiscard)
                 }
                 .font(.caption)
@@ -1119,6 +1078,12 @@ private struct Composer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("People to mention")
             }
+            if !feed.canSend {
+                // The draft stays: the channel may come back.
+                Text("This channel is not available to you.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $feed.draft, axis: .vertical)
                     .lineLimit(1...6)
@@ -1129,7 +1094,7 @@ private struct Composer: View {
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
-                .disabled(!MessageFeed.fits(encodedDraft))
+                .disabled(!feed.canSend || !MessageFeed.fits(encodedDraft))
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
             }

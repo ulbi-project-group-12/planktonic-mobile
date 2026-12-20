@@ -97,6 +97,9 @@ public final class ChannelDirectory {
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
+    /// is sent there until a list names them again.
+    @ObservationIgnored private var unavailable: Set<String> = []
     /// Saved-mark stores by channel id, lowercased. They outlive individual feeds: the Saved
     /// screen and every incarnation of a channel's feed share one per-message write queue.
     @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
@@ -286,12 +289,24 @@ public final class ChannelDirectory {
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             savedMessagesList?.forget(channels: lost)
-            // The same as `channel:removed`. An archived channel is still listed and keeps its feed.
-            for channelID in lost { dropFeed(channelID.lowercased()) }
+            // An archived channel is still listed and stays as it is.
+            // A missing channel may be back in the next answer, so its feed only waits, with the
+            // draft and the unsent messages. `channel:removed` ends it.
+            for id in lost.map({ $0.lowercased() }) {
+                unavailable.insert(id)
+                feeds[id]?.suspend()
+            }
+            for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
+                unavailable.remove(id)
+                feeds[id]?.resume()
+            }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
             // since has already moved them, so the rows take the merged counts, not the raw ones.
-            for id in unread.keys { publishUnread(id) }
+            for id in unread.keys {
+                feeds[id]?.noteServerCounts()
+                publishUnread(id)
+            }
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -317,22 +332,31 @@ public final class ChannelDirectory {
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
-            saved: savedStore(for: id),
+            saved: savedStore(for: id), clock: clock,
             eventClock: { [weak self] in self?.eventClock ?? 0 },
             onRead: { [weak self] state, requestedAt in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount, requestedAt: requestedAt)
             })
+        // A view that still shows a removed channel asks for a feed again.
+        if unavailable.contains(id) { feed.suspend() }
         feeds[id] = feed
         return feed
     }
 
-    /// The open feeds, for a catch-up after a reconnect (UL-506).
-    public var openFeeds: [MessageFeed] { Array(feeds.values) }
+    /// The open feeds, for a catch-up after a reconnect (UL-506). Ones whose channel is not listed
+    /// are left out: the server refuses them, and they catch up when it returns.
+    public var openFeeds: [MessageFeed] { feeds.values.filter(\.canSend) }
 
-    /// The feed of [channelID] if it is open.
-    public func openFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
+    /// The feed of [channelID] if it is open and its channel available.
+    public func openFeed(_ channelID: String) -> MessageFeed? {
+        feeds[channelID.lowercased()].flatMap { $0.canSend ? $0 : nil }
+    }
+
+    /// The feed of [channelID] even while the lists miss its channel: an edit or a deletion that
+    /// still comes must reach the rows it keeps.
+    func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
     /// The channel's saved-mark store, made once for the workspace and shared by the feed and
     /// the "Saved" screen. Its own queue therefore survives the feed being closed or recreated.
@@ -399,6 +423,7 @@ public final class ChannelDirectory {
             through: lastReadSeq, unreadCount: serverUnread, mentionCount: serverMentions,
             requestedAt: requestedAt) ?? .none
         guard change != .none else { return }
+        feeds[id]?.noteServerCounts()
         publishUnread(id)
         if change == .uncertain { settleCounts() }
     }
@@ -529,7 +554,8 @@ public final class ChannelDirectory {
         }
     }
 
-    /// Channels the user can no longer read (`channel:removed`): their feeds go. The saved-mark
+    /// Channels the user can no longer read (`channel:removed`): their feeds go, with the draft and
+    /// the unsent messages, and a feed made later sends nothing until a list names the channel. The saved-mark
     /// stores stay with the directory: writes the user already chose keep their order across a
     /// recreated feed, and the workspace's retirement still stops them on sign-out.
     public func forget(channels: [String]) {
@@ -539,7 +565,8 @@ public final class ChannelDirectory {
         search?.keepFilters(within: filterChannels)
         for channelID in channels {
             let id = channelID.lowercased()
-            dropFeed(id)
+            unavailable.insert(id)
+            feeds.removeValue(forKey: id)?.retire()
             ledgers[id] = nil
             archivedChannels.remove(id)
         }
@@ -566,15 +593,11 @@ public final class ChannelDirectory {
         loadFailure = nil
     }
 
-    private func dropFeed(_ id: String) {
-        feeds[id]?.retire()
-        feeds[id] = nil
-    }
-
     /// A view can still hold a dropped feed, and its marks can be under way.
     private func retireFeeds() {
         for feed in feeds.values { feed.retire() }
         feeds = [:]
+        unavailable = []
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: after a sign-out or a

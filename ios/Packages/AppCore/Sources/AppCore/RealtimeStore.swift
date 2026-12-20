@@ -370,7 +370,7 @@ public final class RealtimeStore {
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
             directory.savedMessagesList?.applyMessage(feed)
-            if let open = directory.openFeed(message.channelId) {
+            if let open = directory.keptFeed(message.channelId) {
                 open.replace(feed)
                 if event.name == "message:updated" {
                     open.pins.applyMessageUpdated(feed)
