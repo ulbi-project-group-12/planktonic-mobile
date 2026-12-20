@@ -225,6 +225,10 @@ class MessageRepository @Inject constructor(
         return SeqRange(first, end)
     }
 
+    /** The server's newest confirmed seq, without touching Room (the unread bar's end lookup). */
+    suspend fun readNewestSeq(channelId: String): Long? =
+        messagesApi.messagesList(UUID.fromString(channelId), limit = "1").messages.mapNotNull { it.seq.toLongOrNull() }.maxOrNull()
+
     /** The window's first page around [seq], without touching Room. */
     suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
         val page = messagesApi.messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString())

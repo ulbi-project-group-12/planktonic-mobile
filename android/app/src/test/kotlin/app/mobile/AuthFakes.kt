@@ -26,6 +26,7 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onEach
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
@@ -74,7 +75,10 @@ class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
 class FakeCurrentUserDao : CurrentUserDao {
     val user = MutableStateFlow<CurrentUserEntity?>(null)
 
-    override fun observe(): Flow<CurrentUserEntity?> = user
+    /** Test hook for each value read; it may throw as Room does. */
+    var onRead: () -> Unit = {}
+
+    override fun observe(): Flow<CurrentUserEntity?> = user.onEach { onRead() }
 
     override suspend fun upsert(user: CurrentUserEntity) {
         this.user.value = user

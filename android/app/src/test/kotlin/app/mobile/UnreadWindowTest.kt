@@ -6,6 +6,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
+import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
@@ -172,11 +173,14 @@ class UnreadWindowTest {
         releaseAround.complete(Unit)
         advanceUntilIdle()
         assertEquals(emptyList<Pair<java.util.UUID, String>>(), readStateApi.marks)
-        viewModel.noteVisibleSeqs(setOf(198L))
+        viewModel.noteVisibleSeqs((41L..198L).toSet())
         runCurrent()
         advanceTimeBy(1_000)
         runCurrent()
-        assertEquals(listOf(CHANNEL to "198"), readStateApi.marks)
+        // The first frontier goes at once; the catch-up to 198 follows the bounded send pause.
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(listOf(CHANNEL to "41", CHANNEL to "198"), readStateApi.marks)
     }
 
     @Test
@@ -547,6 +551,8 @@ class UnreadWindowTest {
         }
         val viewModel = opened("40", 3)
         collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.refresh()
         runCurrent()
         assertTrue(latestStarted.isCompleted)
 
@@ -575,6 +581,8 @@ class UnreadWindowTest {
         }
         val viewModel = opened("40", 3)
         collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.refresh()
         runCurrent()
         assertTrue(viewModel.refreshing.value)
 
@@ -604,6 +612,8 @@ class UnreadWindowTest {
         }
         val viewModel = opened("40", 3)
         collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.refresh()
         runCurrent()
         assertTrue(viewModel.refreshing.value)
 
@@ -741,7 +751,7 @@ class UnreadWindowTest {
         collectItems(first)
         advanceUntilIdle()
         assertEquals(41L, first.firstUnreadSeq.value)
-        conversationDao.applyRead(channel, 100, serverUnread = 100, serverMentions = 0)
+        conversationDao.writeUnread(channel, ChannelUnread(100, 100, 0))
 
         val recreated = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
         collectItems(recreated)

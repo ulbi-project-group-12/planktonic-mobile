@@ -52,7 +52,7 @@ class FeedVisibilityTest {
                 Box(Modifier.size(400.dp, 600.dp)) {
                     ChannelFeed(
                         FeedUi(items), onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {},
-                        onVisibleSeqs = { seen = it },
+                        onVisibleSeqs = { rows, _ -> seen = rows },
                     )
                 }
             }

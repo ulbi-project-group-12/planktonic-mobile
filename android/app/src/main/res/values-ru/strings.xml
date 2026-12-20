@@ -99,6 +99,18 @@
         <item quantity="many">%1$d новых сообщений</item>
         <item quantity="other">%1$d новых сообщений</item>
     </plurals>
+    <plurals name="feed_unread_above">
+        <item quantity="one">%d непрочитанное выше</item>
+        <item quantity="few">%d непрочитанных выше</item>
+        <item quantity="many">%d непрочитанных выше</item>
+        <item quantity="other">%d непрочитанных выше</item>
+    </plurals>
+    <string name="feed_go_to_first_unread">К первому непрочитанному</string>
+    <string name="feed_mark_all_read">Отметить прочитанными</string>
+    <string name="feed_jumped_to_first_unread">Переход к первому непрочитанному</string>
+    <string name="feed_channel_marked_read">Канал отмечен прочитанным</string>
+    <string name="feed_channel_marked_partly">Отмечено частично. Более новые сообщения не прочитаны.</string>
+    <string name="feed_mark_all_failed">Не удалось отметить канал прочитанным.</string>
     <string name="feed_unknown_author">Бывший участник</string>
     <string name="feed_edited">изменено</string>
     <string name="feed_deleted">Сообщение удалено</string>

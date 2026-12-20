@@ -11,16 +11,20 @@ import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,17 +39,19 @@ class RealtimeSync @Inject constructor(
     private val workspaces: WorkspaceRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) : RealtimeHandler, SignOutHook {
-    /** Whose messages of a channel wait; a null author is anyone but the signed-in user. */
-    private data class Waiting(val channelId: String, val authorId: String?)
+    /** One live position waiting for the profile or for the channel's first list row. */
+    private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
 
     /**
-     * `message:new` events that wait for the profile (is it the user's own?) or for the channel's
-     * list row (UL-779). Counters are seq distances, so the furthest seq says it all: one entry per
-     * channel, however busy a workspace never opened on this device is.
+     * Events that wait for the profile (is it the user's own?), in arrival order: counts are no seq
+     * distances, so every position matters. Once authorship is known the ledger accepts positions
+     * even before the channel's row exists. Past [PENDING_LIMIT] the oldest go, and the list is read
+     * again once the profile is there: its counts have them.
      */
-    private val pendingMessages = mutableMapOf<Waiting, Long>()
+    private val pendingMessages = linkedSetOf<PendingMessage>()
+    private var pendingDropped = false
 
-    private data class WaitingRead(val seq: Long, val mentionCount: Int?)
+    private data class WaitingRead(val seq: Long, val unreadCount: Int?, val mentionCount: Int?)
 
     /** `read:updated` events that wait for the channel's list row, the furthest of each channel. */
     private val pendingReads = mutableMapOf<String, WaitingRead>()
@@ -54,6 +60,15 @@ class RealtimeSync @Inject constructor(
     /** Asks for the current list once more; requests made while one is being read become one. */
     private val listReloads = Channel<Unit>(Channel.CONFLATED)
 
+    /** Doubtful counts and failed list reads, see [settleCounts]. */
+    private val settlements = Channel<Unit>(Channel.CONFLATED)
+
+    /** List reads in the order they started. */
+    private val listReads = AtomicLong()
+
+    /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
+    private val owedLists = ConcurrentHashMap<String, Long>()
+
     @Volatile
     private var currentUserId: String? = null
 
@@ -61,35 +76,65 @@ class RealtimeSync @Inject constructor(
         // Beside the connection, not in it: a slow list must hold up neither the next event nor the
         // answer to a ping, and a burst of edits is one reload.
         scope.launch {
-            for (request in listReloads) refreshCurrentList()
+            var pause = FIRST_SETTLE_PAUSE_MS
+            for (request in listReloads) {
+                pause = try {
+                    refreshCurrentList()
+                    FIRST_SETTLE_PAUSE_MS
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Room failed around the list read, whose own failure is owed already.
+                    listReloads.trySend(Unit)
+                    delay(pause)
+                    minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+                }
+            }
         }
+        scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
+        scope.launch { settleCounts() }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
-            workspaces.current.collectLatest { workspace ->
-                if (workspace != null) conversations.observe(workspace.slug).collect { flushPendingMessages() }
+            keepCollecting {
+                workspaces.current.collectLatest { workspace ->
+                    if (workspace == null) return@collectLatest
+                    // Its debt could not be paid while another workspace was open.
+                    if (owesList(workspace.slug)) settlements.trySend(Unit)
+                    conversations.observe(workspace.slug).collect { flushPendingMessages() }
+                }
             }
         }
         scope.launch {
-            messages.observeCurrentUserId().collect { userId ->
-                currentUserId = userId
-                pendingLock.withLock {
-                    // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
-                    if (userId != null) flushPendingLocked(userId)
+            keepCollecting {
+                messages.observeCurrentUserId().collect { userId ->
+                    currentUserId = userId
+                    pendingLock.withLock {
+                        // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
+                        if (userId != null) replayPending(userId)
+                    }
                 }
+            }
+        }
+    }
+
+    /** Each collector is launched once, so a Room read that fails must not be its end. */
+    private suspend fun keepCollecting(collect: suspend () -> Unit) {
+        var pause = FIRST_SETTLE_PAUSE_MS
+        while (true) {
+            try {
+                return collect()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                delay(pause)
+                pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
             }
         }
     }
 
     override suspend fun onConnected() {
         // Channel lists may have changed while away (joined, left, renamed): read the current one.
-        currentSlug()?.let { slug ->
-            try {
-                conversations.refresh(slug)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-            }
-        }
+        currentSlug()?.let { readList(it) }
         messages.catchUpAll()
         flushPendingMessages()
     }
@@ -104,30 +149,32 @@ class RealtimeSync @Inject constructor(
                 messages.receiveLive(LiveMessageKind.NEW, message)
             }
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
-                data["message"]?.let {
-                    val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
-                    messages.receiveLive(kind, decodeMessage(it))
-                }
                 // An edit can remove a mention and a deletion always does: the list has the count.
                 listReloads.trySend(Unit)
+                data["message"]?.let {
+                    val message = decodeMessage(it)
+                    val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
+                    val seq = message.seq.toLongOrNull()
+                    if (kind == LiveMessageKind.DELETED && seq != null) conversations.applyDeleted(message.channelId.toString(), seq)
+                    messages.receiveLive(kind, message)
+                }
             }
             READ_UPDATED -> {
                 val channelId = text(data, "channelId") ?: return
                 val seq = text(data, "lastReadSeq")?.toLongOrNull() ?: return
-                applyReadCounter(channelId, WaitingRead(seq, number(data, "mentionCount")))
+                applyReadCounter(channelId, WaitingRead(seq, number(data, "unreadCount"), number(data, "mentionCount")))
             }
             MENTION_NEW -> {
                 val channelId = text(data, "channelId") ?: return
                 val seq = text(data, "seq")?.toLongOrNull() ?: return
-                conversations.applyMention(channelId, seq)
-                listReloads.trySend(Unit)
+                applyMentionCounter(channelId, seq, text(data, "authorId").orEmpty())
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 messages.removeChannels(ids)
                 conversations.removeChannels(ids)
                 pendingLock.withLock {
-                    pendingMessages.keys.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
+                    pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
                     pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
@@ -143,15 +190,62 @@ class RealtimeSync @Inject constructor(
 
     private suspend fun currentSlug(): String? = workspaces.current.first()?.slug
 
+    /**
+     * One list reload for a doubtful count or a failed read, after a pause that collects what else comes. The pause
+     * starts at once and never restarts, so steady traffic cannot postpone the reload; it doubles
+     * while doubts keep coming, so a busy channel is no request loop.
+     */
+    private suspend fun settleCounts() {
+        var pause = FIRST_SETTLE_PAUSE_MS
+        var asked = false
+        while (true) {
+            if (!asked) settlements.receive()
+            delay(pause)
+            settlements.tryReceive()
+            // Any other reload may have settled it meanwhile.
+            try {
+                val slug = currentSlug()
+                if (slug != null && owesList(slug)) listReloads.trySend(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room could not say: the question stays, after the next and longer pause.
+                settlements.trySend(Unit)
+            }
+            asked = withTimeoutOrNull(SETTLE_BACKOFF_WINDOW_MS) { settlements.receive() } != null
+            pause = if (asked) minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS) else FIRST_SETTLE_PAUSE_MS
+        }
+    }
+
+    /** A failed read or a doubtful count waits for a list of [slug]. */
+    private suspend fun owesList(slug: String): Boolean = owedLists.containsKey(slug) || conversations.needsSettling(slug)
+
     private suspend fun refreshCurrentList() {
         val slug = currentSlug() ?: return
-        try {
+        if (readList(slug)) flushPendingMessages()
+    }
+
+    /**
+     * A read that fails is owed: nobody else may ask again, since the connection can outlive a
+     * timeout. [settleCounts] repeats it, with the same growing pause whatever the failure was.
+     */
+    private suspend fun readList(slug: String): Boolean {
+        val read = listReads.incrementAndGet()
+        return try {
             conversations.refresh(slug)
-            flushPendingMessages()
+            owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
+            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            oweList(slug, read)
+            false
         }
+    }
+
+    private fun oweList(slug: String, read: Long) {
+        owedLists.merge(slug, read, ::maxOf)
+        settlements.trySend(Unit)
     }
 
     /**
@@ -162,13 +256,31 @@ class RealtimeSync @Inject constructor(
         pendingLock.withLock {
             val userId = userId()
             val own = authorId.equals(userId, ignoreCase = true)
-            if (userId != null && conversations.observeUnread(channelId).first() != null) {
+            if (userId != null) {
                 conversations.applyMessage(channelId, seq, own)
                 return
             }
-            val waiting = Waiting(channelId, if (userId == null || own) authorId else null)
-            val furthest = pendingMessages[waiting]
-            if (furthest != null || pendingMessages.size < PENDING_LIMIT) pendingMessages[waiting] = maxOf(seq, furthest ?: 0)
+            wait(PendingMessage(channelId, seq, authorId))
+        }
+    }
+
+    /** A mention implies its foreign message; both facts are replayed together once the row exists. */
+    private suspend fun applyMentionCounter(channelId: String, seq: Long, authorId: String) {
+        pendingLock.withLock {
+            if (userId() != null) {
+                conversations.applyMention(channelId, seq)
+                return
+            }
+            wait(PendingMessage(channelId, seq, authorId, mention = true))
+        }
+    }
+
+    /** Under [pendingLock]. */
+    private fun wait(message: PendingMessage) {
+        pendingMessages += message
+        if (pendingMessages.size > PENDING_LIMIT) {
+            pendingMessages.remove(pendingMessages.first())
+            pendingDropped = true
         }
     }
 
@@ -176,7 +288,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun applyReadCounter(channelId: String, read: WaitingRead) {
         pendingLock.withLock {
             if (conversations.observeUnread(channelId).first() != null) {
-                conversations.applyRead(channelId, read.seq, read.mentionCount)
+                conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
                 return
             }
             val furthest = pendingReads[channelId]
@@ -191,27 +303,50 @@ class RealtimeSync @Inject constructor(
 
     private suspend fun flushPendingMessages() {
         pendingLock.withLock {
-            if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { flushPendingLocked(it) }
+            if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { replayPending(it) }
+        }
+    }
+
+    /**
+     * Under [pendingLock]. A replay that fails keeps what is waiting, which may be applied twice, and
+     * must not end the caller: those are the only readers of their signals. The next list read tries again.
+     */
+    private suspend fun replayPending(userId: String) {
+        try {
+            flushPendingLocked(userId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentSlug()?.let { oweList(it, listReads.get()) }
         }
     }
 
     private suspend fun flushPendingLocked(userId: String) {
+        if (pendingDropped) {
+            pendingDropped = false
+            listReloads.trySend(Unit)
+        }
         if (pendingMessages.isEmpty() && pendingReads.isEmpty()) return
         val counted = conversations.countedChannels()
-        val ready = pendingMessages.filterKeys { it.channelId in counted }
-        for ((waiting, seq) in ready) {
-            conversations.applyMessage(waiting.channelId, seq, own = userId.equals(waiting.authorId, ignoreCase = true))
+        for (waiting in pendingMessages) {
+            if (waiting.mention) {
+                conversations.applyMention(waiting.channelId, waiting.seq)
+            } else {
+                conversations.applyMessage(waiting.channelId, waiting.seq, own = userId.equals(waiting.authorId, ignoreCase = true))
+            }
         }
-        pendingMessages.keys.removeAll(ready.keys)
+        pendingMessages.clear()
         val reads = pendingReads.filterKeys { it in counted }
-        for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.mentionCount)
+        for ((channelId, read) in reads) conversations.applyRead(channelId, read.seq, read.unreadCount, read.mentionCount)
         pendingReads.keys.removeAll(reads.keys)
     }
 
     override suspend fun onSignOut() {
         currentUserId = null
+        owedLists.clear()
         pendingLock.withLock {
             pendingMessages.clear()
+            pendingDropped = false
             pendingReads.clear()
         }
     }
@@ -227,6 +362,12 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         private const val PENDING_LIMIT = 500
+
+        internal const val FIRST_SETTLE_PAUSE_MS = 2_000L
+        internal const val LONGEST_SETTLE_PAUSE_MS = 60_000L
+
+        /** Doubts again within this time after a settling reload double the pause before the next one. */
+        private const val SETTLE_BACKOFF_WINDOW_MS = 120_000L
 
         private fun text(data: JsonObject, key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
 

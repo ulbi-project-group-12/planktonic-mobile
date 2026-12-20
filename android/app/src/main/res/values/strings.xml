@@ -95,6 +95,16 @@
         <item quantity="one">%1$d new message</item>
         <item quantity="other">%1$d new messages</item>
     </plurals>
+    <plurals name="feed_unread_above">
+        <item quantity="one">%d unread above</item>
+        <item quantity="other">%d unread above</item>
+    </plurals>
+    <string name="feed_go_to_first_unread">Go to first unread</string>
+    <string name="feed_mark_all_read">Mark all read</string>
+    <string name="feed_jumped_to_first_unread">Jumped to the first unread message</string>
+    <string name="feed_channel_marked_read">Channel marked as read</string>
+    <string name="feed_channel_marked_partly">Marked as read in part. Newer messages are still unread.</string>
+    <string name="feed_mark_all_failed">Could not mark the channel read.</string>
     <string name="feed_unknown_author">Former member</string>
     <string name="feed_edited">edited</string>
     <string name="feed_deleted">Message deleted</string>

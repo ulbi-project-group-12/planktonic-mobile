@@ -66,6 +66,14 @@ class FakeConversationDao : ConversationDao() {
     /** Test hook at the start of a read-state write, inside the real caller's account lock. */
     var beforeApplyRead: suspend () -> Unit = {}
 
+    /** Test hooks inside the transaction that replaces a list, and before everything is cleared. */
+    var beforeReplace: suspend (String) -> Unit = {}
+    var beforeClear: suspend () -> Unit = {}
+    var beforeDelete: suspend () -> Unit = {}
+
+    /** Test hook when a workspace's rows are read once, not observed. */
+    var beforeRows: suspend () -> Unit = {}
+
     /** Workspaces still joined; null: every workspace is (no pruning). */
     var joined: Set<String>? = null
 
@@ -75,7 +83,10 @@ class FakeConversationDao : ConversationDao() {
     override fun observeChannel(channelId: String): Flow<ConversationEntity?> =
         rows.map { list -> list.firstOrNull { it.id == channelId } }
 
-    override suspend fun workspaceRows(slug: String): List<ConversationEntity> = rows.value.filter { it.workspaceSlug == slug }
+    override suspend fun workspaceRows(slug: String): List<ConversationEntity> {
+        beforeRows()
+        return rows.value.filter { it.workspaceSlug == slug }
+    }
 
     override suspend fun channelRows(channelId: String): List<ConversationEntity> = rows.value.filter { it.id == channelId }
 
@@ -93,16 +104,23 @@ class FakeConversationDao : ConversationDao() {
     }
 
     override suspend fun clear() {
+        beforeClear()
         rows.value = emptyList()
     }
 
+    override suspend fun replaceWorkspace(slug: String, conversations: List<ConversationEntity>) {
+        beforeReplace(slug)
+        super.replaceWorkspace(slug, conversations)
+    }
+
     override suspend fun deleteIds(ids: List<String>) {
+        beforeDelete()
         rows.value = rows.value.filterNot { it.id in ids }
     }
 
-    override suspend fun applyRead(channelId: String, lastReadSeq: Long, serverUnread: Int?, serverMentions: Int?) {
+    override suspend fun writeUnread(channelId: String, state: app.mobile.data.local.ChannelUnread) {
         beforeApplyRead()
-        super.applyRead(channelId, lastReadSeq, serverUnread, serverMentions)
+        super.writeUnread(channelId, state)
     }
 
     override suspend fun insert(conversations: List<ConversationEntity>) {

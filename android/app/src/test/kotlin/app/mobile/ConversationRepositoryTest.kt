@@ -121,7 +121,7 @@ class ConversationRepositoryTest {
 
         val reload = async { repository.refresh("team") }
         entered.await()
-        repository.applyRead(idOf("general").toString(), 5)
+        repository.applyRead(idOf("general").toString(), 5, unreadCount = 0, mentionCount = 0)
         release.complete(Unit)
         reload.await()
 
@@ -285,5 +285,81 @@ class ConversationRepositoryTest {
 
         assertTrue(dao.rows.value.isEmpty())
         assertEquals(null, repository.observeUnread(id).first())
+    }
+
+    private fun lists(lastReadSeq: String, unreadCount: Int) {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount)) }
+    }
+
+    @Test
+    fun aListThatCouldNotBeStoredDoesNotSupersedeAnOlderAnswer() = runTest {
+        lists("9", 3)
+        val held = CompletableDeferred<Unit>()
+        var asked = 0
+        val answer = channelsApi.channels
+        channelsApi.channels = { key -> answer(key).also { if (asked++ == 0) held.await() } }
+        val older = async { repository.refresh("team") }
+        runCurrent()
+        dao.beforeReplace = { throw IOException("disk full") }
+        assertTrue(runCatching { repository.refresh("team") }.isFailure)
+        assertTrue(dao.rows.value.isEmpty())
+
+        dao.beforeReplace = {}
+        held.complete(Unit)
+        older.await()
+
+        assertEquals(ChannelUnread(9, 3, 0), repository.observeUnread(CHANNEL.toString()).first())
+    }
+
+    @Test
+    fun aReadThatCouldNotBeStoredIsStoredByTheNextTry() = runTest {
+        lists("9", 3)
+        repository.refresh("team")
+        dao.beforeApplyRead = { throw IOException("disk full") }
+        assertTrue(runCatching { repository.applyRead(CHANNEL.toString(), 10, unreadCount = 2, mentionCount = 0) }.isFailure)
+        assertTrue(runCatching { repository.applyMessage(CHANNEL.toString(), 13, own = false) }.isFailure)
+        assertTrue("the list may be the only one to tell it again", repository.needsSettling("team"))
+
+        dao.beforeApplyRead = {}
+        repository.applyRead(CHANNEL.toString(), 10, unreadCount = 2, mentionCount = 0)
+        assertEquals(ChannelUnread(10, 2, 0), repository.observeUnread(CHANNEL.toString()).first())
+        repository.applyMessage(CHANNEL.toString(), 13, own = false)
+        assertEquals(ChannelUnread(10, 3, 0), repository.observeUnread(CHANNEL.toString()).first())
+    }
+
+    @Test
+    fun aReadWaitingThroughASignOutDoesNotBringTheLastAccountsPointerBack() = runTest {
+        lists("50", 0)
+        repository.refresh("team")
+        val clearing = CompletableDeferred<Unit>()
+        dao.beforeClear = { clearing.await() }
+        val signOut = async { repository.onSignOut() }
+        runCurrent()
+        val read = async { repository.applyRead(CHANNEL.toString(), 51) }
+        runCurrent()
+        clearing.complete(Unit)
+        signOut.await()
+        read.await()
+
+        // The next account has read less of the same channel.
+        lists("9", 3)
+        repository.refresh("team")
+        assertEquals(ChannelUnread(9, 3, 0), repository.observeUnread(CHANNEL.toString()).first())
+    }
+
+    @Test
+    fun aChannelWhoseRemovalCouldNotBeStoredStillTakesReads() = runTest {
+        lists("9", 3)
+        repository.refresh("team")
+        dao.beforeDelete = { throw IOException("disk full") }
+        assertTrue(runCatching { repository.removeChannels(listOf(CHANNEL.toString())) }.isFailure)
+
+        repository.applyRead(CHANNEL.toString(), 10, unreadCount = 2, mentionCount = 0)
+        assertEquals(ChannelUnread(10, 2, 0), repository.observeUnread(CHANNEL.toString()).first())
+
+        dao.beforeDelete = {}
+        repository.removeChannels(listOf(CHANNEL.toString()))
+        assertTrue(dao.rows.value.isEmpty())
     }
 }

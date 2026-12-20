@@ -76,9 +76,12 @@ class UnreadMarkTest {
         advanceTimeBy(1)
         runCurrent()
 
-        // The lower row's pause posts nothing: reading the highest one covers it.
-        assertEquals(listOf("12"), marks())
-        assertEquals(ChannelUnread(12, 3, 0), conversations.observeUnread(channel).first())
+        // The contiguous frontier may first prove 11; the pause between marks holds 12 briefly.
+        assertEquals(listOf("11"), marks())
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(listOf("11", "12"), marks())
+        assertEquals(ChannelUnread(12, 0, 0), conversations.observeUnread(channel).first())
     }
 
     @Test
@@ -123,6 +126,32 @@ class UnreadMarkTest {
 
         viewModel.setReadingActive(true)
         runCurrent()
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(emptyList<String>(), marks())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+    }
+
+    @Test
+    fun aCoveredFeedReadsNothingAndTheSecondStartsAgainAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(11L))
+        advanceTimeBy(900)
+
+        viewModel.setFeedCovered(true)
+        advanceTimeBy(60_000)
+        // A return to the app under the same dialog uncovers nothing.
+        viewModel.setReadingActive(false)
+        viewModel.setReadingActive(true)
+        advanceTimeBy(60_000)
+        assertEquals(emptyList<String>(), marks())
+
+        viewModel.setFeedCovered(false)
         advanceTimeBy(999)
         runCurrent()
         assertEquals(emptyList<String>(), marks())
@@ -184,7 +213,7 @@ class UnreadMarkTest {
     }
 
     @Test
-    fun aRowThatWaitedItsSecondBelowANewerOneIsMarkedWhenThatOneLeaves() = runTest {
+    fun aRowWhoseSecondFinishedStaysReadWhenANewerRowLeaves() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()
         viewModel.setReadingActive(true)
@@ -195,16 +224,16 @@ class UnreadMarkTest {
         viewModel.noteVisibleSeqs(setOf(11L, 12L))
         advanceTimeBy(200)
         runCurrent()
-        assertEquals(emptyList<String>(), marks())
 
+        // 11 was continuously visible for its whole second: leaving the screen cannot unsee it.
+        assertEquals(listOf("11"), marks())
         viewModel.noteVisibleSeqs(setOf(11L))
         runCurrent()
-
         assertEquals(listOf("11"), marks())
     }
 
     @Test
-    fun aRowThatLeftTheScreenNeedsAWholeSecondAgain() = runTest {
+    fun aRowThatLeftBeforeItsSecondNeedsAWholeSecondAgain() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened()
         viewModel.setReadingActive(true)
@@ -212,11 +241,9 @@ class UnreadMarkTest {
         viewModel.noteVisibleSeqs(setOf(11L))
         runCurrent()
         advanceTimeBy(900)
-        viewModel.noteVisibleSeqs(setOf(11L, 12L))
-        advanceTimeBy(200)
         runCurrent()
 
-        viewModel.noteVisibleSeqs(setOf(12L))
+        viewModel.noteVisibleSeqs(emptySet())
         viewModel.noteVisibleSeqs(setOf(11L))
         advanceTimeBy(999)
         runCurrent()
@@ -227,37 +254,34 @@ class UnreadMarkTest {
     }
 
     @Test
-    fun aFailedMarkIsTriedAgainWhenAnOlderRowScrollsIn() = runTest {
+    fun aRowSeenBeyondAGapIsSentOnlyWhenTheStretchReachesIt() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        readStateApi.answer = { _, _ -> throw IOException("offline") }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
         viewModel.noteVisibleSeqs(setOf(12L))
         advanceTimeBy(1_000)
         runCurrent()
-        assertEquals(listOf("12"), marks())
+        assertEquals(emptyList<String>(), marks())
 
+        // 12 is already seen. Once contiguous 11 finishes its pause, 12 needs no new one.
         viewModel.noteVisibleSeqs(setOf(11L, 12L))
         advanceTimeBy(1_000)
         runCurrent()
 
-        assertEquals(listOf("12", "12"), marks())
+        assertEquals(listOf("12"), marks())
     }
 
     @Test
-    fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = noBurst((20L downTo 11L).toList())
-
-    @Test
-    fun norWhenTheOlderRowsFinishedTheirSecondFirst() = noBurst((11L..20L).toList())
-
-    private fun noBurst(visible: List<Long>) = runTest {
+    fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         readStateApi.answer = { _, _ -> throw IOException("offline") }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
-        viewModel.noteVisibleSeqs(visible)
+        // Descending insertion completes the higher rows first; when 11 finishes the whole
+        // contiguous stretch is already proven and one frontier mark fails.
+        viewModel.noteVisibleSeqs((20L downTo 11L).toList())
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf("20"), marks())
@@ -267,11 +291,37 @@ class UnreadMarkTest {
             advanceTimeBy(50)
             runCurrent()
         }
+        advanceTimeBy(5_000)
+        runCurrent()
         assertEquals(listOf("20"), marks())
 
+        realtime.state.value = ConnectionState.RECONNECTING
+        runCurrent()
+        realtime.state.value = ConnectionState.CONNECTED
+        runCurrent()
+        assertEquals(listOf("20", "20"), marks())
+    }
+
+    @Test
+    fun lowerRowsMayMarkTheFrontierBeforeTheRememberedTop() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        readStateApi.answer = { _, _ -> throw IOException("offline") }
+        val viewModel = opened()
+        viewModel.setReadingActive(true)
+        advanceUntilIdle()
+        // Ascending completion is the opposite order: 11 is a valid contiguous frontier already.
+        // It fails once; when the stretch reaches 20, that newer frontier is one new request, not a loop.
+        viewModel.noteVisibleSeqs((11L..20L).toList())
         advanceTimeBy(1_000)
         runCurrent()
-        assertEquals(listOf("20", "12"), marks())
+        assertEquals(listOf("11"), marks())
+
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(listOf("11", "20"), marks())
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf("11", "20"), marks())
     }
 
     @Test
@@ -311,11 +361,6 @@ class UnreadMarkTest {
         realtime.state.value = ConnectionState.RECONNECTING
         runCurrent()
         realtime.state.value = ConnectionState.CONNECTED
-        runCurrent()
-        advanceTimeBy(999)
-        runCurrent()
-        assertEquals(listOf("11"), marks())
-        advanceTimeBy(1)
         runCurrent()
         assertEquals(listOf("11", "11"), marks())
     }
