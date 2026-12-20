@@ -119,6 +119,7 @@ class PasswordResetViewModel @Inject constructor(
         val token = asked.token ?: return
         if (formState.value.busy || newPasswordProblem(password, confirmation) != null) return
         formState.value = FormState(busy = true)
+        asked.busy.value = true
         val signIn = repository.signIn
         viewModelScope.launch {
             val result = repository.confirm(token, password, confirmation)
@@ -140,7 +141,7 @@ class PasswordResetViewModel @Inject constructor(
                 AuthResult.LinkExpired -> finish(asked, ResetStep.InvalidLink)
                 else -> formState.value = FormState(result = result)
             }
-        }
+        }.invokeOnCompletion { asked.busy.value = false }
     }
 
     private fun finish(link: ResetLink, step: ResetStep) {

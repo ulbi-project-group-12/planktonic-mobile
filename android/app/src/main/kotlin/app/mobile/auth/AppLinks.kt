@@ -18,6 +18,9 @@ class ResetLink(token: String?) {
     var token: String? = token
         private set
 
+    /** A new password is on its way with the token: only the answer says whether the link still works. */
+    val busy = MutableStateFlow(false)
+
     fun forgetToken() {
         token = null
     }

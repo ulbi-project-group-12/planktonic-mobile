@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcel
@@ -49,6 +50,8 @@ import app.mobile.auth.AuthResult
 import app.mobile.auth.PasswordResetRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
+import app.mobile.ui.AppRoot
+import app.mobile.ui.AppState
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.NewPasswordProblem
 import app.mobile.ui.auth.PasswordResetViewModel
@@ -57,6 +60,8 @@ import app.mobile.ui.auth.ResetStep
 import app.mobile.ui.auth.SessionRoot
 import app.mobile.ui.auth.newPasswordProblem
 import app.mobile.ui.theme.AppTheme
+import app.mobile.version.AppVersion
+import app.mobile.version.UpdateRequirement
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -75,6 +80,8 @@ import org.robolectric.shadows.ShadowLog
 
 private const val PASSWORD = "correct horse battery"
 private val NEWER_TOKEN = "n".repeat(43)
+
+private val UPDATE = AppState.UpdateRequired(UpdateRequirement(AppVersion(9, 0, 0), null))
 
 /** What a browser declares. */
 private val WEB_PAGES = IntentFilter(Intent.ACTION_VIEW).apply {
@@ -283,7 +290,7 @@ class PasswordResetTest {
         appLinks.offer(link())
         show()
         type("New password", "😀".repeat(65))
-        sees("The password must be at most 128 characters long. An emoji counts as two or more.")
+        sees("The password must be at most 128 characters long. Most emoji count as two or more.")
     }
 
     @Test
@@ -795,28 +802,147 @@ class PasswordResetTest {
         assertNull(started())
     }
 
-    @Test
-    fun aBrowserThatDoesNotOpenLeavesTheLinkToTheNextOneAndToTheNextReturn() {
-        installBrowser("org.first")
-        installBrowser("org.second")
+    /** The update screen as [MainActivity] shows it, on a device that asks when there is no default browser. */
+    private fun showUpdateScreen(refuses: (String?) -> RuntimeException? = { null }): List<String?> {
+        packages.setShouldShowActivityChooser(true)
         val asked = mutableListOf<String?>()
         val context = object : ContextWrapper(compose.activity) {
             override fun startActivity(intent: Intent, options: Bundle?) {
                 asked += intent.`package`
-                if (asked.size == 1) throw ActivityNotFoundException()
-                if (asked.size < 4) throw SecurityException()
+                refuses(intent.`package`)?.let { throw it }
+                super.startActivity(intent, options)
             }
         }
-        appLinks.offer(link())
-        compose.setContent { CompositionLocalProvider(LocalContext provides context) { ResetLinkInBrowser(appLinks) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides context) {
+                AppTheme { AppRoot(UPDATE) { ResetLinkInBrowser(appLinks) } }
+            }
+        }
         compose.waitForIdle()
-        assertEquals(setOf<String?>("org.first", "org.second"), asked.toSet())
-        assertEquals(2, asked.size)
+        return asked
+    }
+
+    private fun makeDefault(browser: String) {
+        @Suppress("DEPRECATION")
+        compose.activity.packageManager.addPreferredActivity(WEB_PAGES, IntentFilter.MATCH_CATEGORY_SCHEME, null, ComponentName(browser, "$browser.Main"))
+    }
+
+    private fun preinstall(browser: String) {
+        installBrowser(browser)
+        packages.getInternalMutablePackageInfo(browser).applicationInfo!!.apply { flags = flags or ApplicationInfo.FLAG_SYSTEM }
+    }
+
+    /** Not a browser, but it claims every host. */
+    private fun installAppForEveryHost(name: String) {
+        val filter = IntentFilter(WEB_PAGES).apply { addDataAuthority("*", null) }
+        ComponentName(name, "$name.Main").let { packages.addActivityIfNotPresent(it); packages.addIntentFilterForActivity(it, filter) }
+    }
+
+    @Test
+    fun aBrowserThatDoesNotOpenIsTriedAgainAndNoOtherGetsTheLinkUnasked() {
+        installBrowser("org.default")
+        installBrowser("org.other")
+        makeDefault("org.default")
+        appLinks.offer(link())
+        val failures = ArrayDeque(listOf(ActivityNotFoundException(), SecurityException()))
+        val asked = showUpdateScreen { failures.removeFirstOrNull() }
+        assertEquals(listOf<String?>("org.default"), asked)
+        sees("Open in org.default")
         assertEquals("the link waits", LINK_TOKEN, appLinks.resetLink.value?.token)
 
         comeBack()
-        assertEquals(4, asked.size)
+        assertEquals(listOf<String?>("org.default", "org.default"), asked)
+        tap("Open in org.other")
+        assertEquals("org.other", asked.last())
         assertNull(appLinks.resetLink.value)
+        seesNo("Open in")
+    }
+
+    @Test
+    fun withoutADefaultBrowserThePersonPicksOne() {
+        installBrowser("org.one")
+        installBrowser("org.two")
+        installBrowser(compose.activity.packageName)
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        comeBack()
+        assertEquals("nobody gets it unasked", emptyList<String?>(), asked)
+        seesNo("Open in ${compose.activity.packageName}")
+
+        sees("To reset your password, open the link from the email in a browser.")
+        tap("Open in org.two")
+        val started = checkNotNull(started())
+        assertEquals("org.two" to link(), started.`package` to started.dataString)
+        assertNull(appLinks.resetLink.value)
+        seesNo("Open in")
+        comeBack()
+        assertEquals(1, asked.size)
+    }
+
+    @Test
+    fun withoutADefaultTheOnlyPreinstalledBrowserIsTrusted() {
+        installBrowser("org.another")
+        preinstall("org.preinstalled")
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        assertEquals(listOf<String?>("org.preinstalled"), asked)
+
+        preinstall("org.second")
+        open(NEWER_TOKEN)
+        compose.waitForIdle()
+        assertEquals("two of them: the person picks", 1, asked.size)
+        sees("Open in org.second")
+    }
+
+    @Test
+    fun anAppForEveryHostIsNoBrowser() {
+        installAppForEveryHost("org.claims.all")
+        installBrowser("org.plain")
+        appLinks.offer(link())
+        val asked = showUpdateScreen()
+        assertEquals(listOf<String?>("org.plain"), asked)
+    }
+
+    @Test
+    fun anAppForEveryHostIsNotOfferedBesideTheDefaultBrowser() {
+        installAppForEveryHost("org.claims.all")
+        installBrowser("org.plain")
+        makeDefault("org.plain")
+        appLinks.offer(link())
+        val asked = showUpdateScreen { SecurityException() }
+        assertEquals(listOf<String?>("org.plain"), asked)
+        sees("Open in org.plain")
+        seesNo("Open in org.claims.all")
+    }
+
+    @Test
+    fun aPasswordOnItsWayIsWaitedForAndASpentLinkIsNotOpened() {
+        installBrowser("org.plain")
+        var updateRequired by mutableStateOf(false)
+        val authViewModel = authViewModel(auth, store, appLinks)
+        compose.setContent {
+            AppTheme { if (updateRequired) ResetLinkInBrowser(appLinks) else SessionRoot(authViewModel, viewModel) { _, _ -> } }
+        }
+        for ((error, opens) in listOf(null to false, httpError(410) to false, httpError(429) to true)) {
+            val answer = CompletableDeferred<Unit>()
+            api.confirmAnswer = {
+                answer.await()
+                error?.let { throw it }
+            }
+            open()
+            compose.waitForIdle()
+            typePasswords()
+            tap("Reset password")
+            updateRequired = true
+            compose.waitForIdle()
+            assertNull("$error: not before the answer", started())
+            answer.complete(Unit)
+            compose.waitForIdle()
+            assertEquals("$error", if (opens) link() else null, started()?.dataString)
+            updateRequired = false
+            compose.runOnIdle(viewModel::close)
+            compose.waitForIdle()
+        }
     }
 
     @Test

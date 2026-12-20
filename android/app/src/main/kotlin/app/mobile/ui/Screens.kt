@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,14 +30,17 @@ import app.mobile.ui.auth.SessionRoot
 import app.mobile.version.AppVersion
 import app.mobile.version.UpdateRequirement
 
-/** The root: one screen per [AppState]; a ready app continues into the session ([SessionRoot]). */
+/**
+ * The root: one screen per [AppState]; a ready app continues into the session ([SessionRoot]).
+ * [resetLink] is what the update screen does with an open password reset link.
+ */
 @Composable
-fun AppRoot(state: AppState) {
+fun AppRoot(state: AppState, resetLink: @Composable () -> Unit = {}) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (state) {
             AppState.Loading -> Unit
             is AppState.ConfigurationError -> ConfigurationErrorScreen(state.environment)
-            is AppState.UpdateRequired -> UpdateRequiredScreen(state.requirement)
+            is AppState.UpdateRequired -> UpdateRequiredScreen(state.requirement, resetLink)
             is AppState.Ready -> Box(Modifier.fillMaxSize()) {
                 SessionRoot()
                 EnvironmentBadge(state.configuration, state.version, Modifier.align(Alignment.TopEnd))
@@ -47,7 +52,7 @@ fun AppRoot(state: AppState) {
 @Composable
 private fun CenteredColumn(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -83,7 +88,7 @@ fun EnvironmentBadge(configuration: AppConfiguration.Ready, version: AppVersion,
 }
 
 @Composable
-fun UpdateRequiredScreen(requirement: UpdateRequirement) {
+fun UpdateRequiredScreen(requirement: UpdateRequirement, resetLink: @Composable () -> Unit = {}) {
     val uriHandler = LocalUriHandler.current
     CenteredColumn {
         Text(stringResource(R.string.update_title), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
@@ -104,6 +109,7 @@ fun UpdateRequiredScreen(requirement: UpdateRequirement) {
                 textAlign = TextAlign.Center,
             )
         }
+        resetLink()
     }
 }
 
