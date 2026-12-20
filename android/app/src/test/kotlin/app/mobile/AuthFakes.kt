@@ -129,10 +129,9 @@ class FakeEmailVerificationApi : EmailVerificationApi {
 class FakeLogoutApi(var answer: suspend () -> Unit = {}) : LogoutApi {
     val sent = mutableListOf<String?>()
 
-    override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest): Any {
+    override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest) {
         sent += authLogoutRequest.refreshToken
         answer()
-        return Unit
     }
 }
 
@@ -166,7 +165,7 @@ class FakeTwoFactorApi(
         return answer(authTwoFactorLoginRequest)
     }
 
-    override suspend fun authTwoFactorDisable(authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest): Any =
+    override suspend fun authTwoFactorDisable(authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest): Unit =
         throw UnsupportedOperationException()
 
     override suspend fun authTwoFactorRecoveryCodes(

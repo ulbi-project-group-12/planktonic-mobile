@@ -22,9 +22,9 @@ interface LogoutApi {
      *  - 503: Logout is unavailable
      *
      * @param authLogoutRequest A native app (&#x60;X-Client: ios|android&#x60;) sends &#x60;{ refreshToken }&#x60; of the session to end. The web may send no body or &#x60;{}&#x60;: its token is the httpOnly cookie.
-     * @return [kotlin.Any]
+     * @return [Unit]
      */
     @POST("api/auth/logout")
-    suspend fun authLogout(@Body authLogoutRequest: AuthLogoutRequest): kotlin.Any
+    suspend fun authLogout(@Body authLogoutRequest: AuthLogoutRequest)
 
 }

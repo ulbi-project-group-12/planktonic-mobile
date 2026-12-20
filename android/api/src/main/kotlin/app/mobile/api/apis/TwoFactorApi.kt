@@ -39,10 +39,10 @@ interface TwoFactorApi {
      *  - 429: Too many authentication code attempts
      *
      * @param authTwoFactorDisableRequest 
-     * @return [kotlin.Any]
+     * @return [Unit]
      */
     @POST("api/auth/two-factor/disable")
-    suspend fun authTwoFactorDisable(@Body authTwoFactorDisableRequest: AuthTwoFactorDisableRequest): kotlin.Any
+    suspend fun authTwoFactorDisable(@Body authTwoFactorDisableRequest: AuthTwoFactorDisableRequest)
 
     /**
      * POST api/auth/login/two-factor

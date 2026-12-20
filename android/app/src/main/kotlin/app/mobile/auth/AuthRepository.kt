@@ -1,5 +1,7 @@
 package app.mobile.auth
 
+import android.util.Log
+import app.mobile.BuildConfig
 import app.mobile.api.apis.EmailLinkApi
 import app.mobile.api.apis.EmailVerificationApi
 import app.mobile.api.apis.LoginApi
@@ -460,7 +462,11 @@ class AuthRepository @Inject constructor(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (_: IOException) {
+                // Offline, or the sign-in is over.
+            } catch (error: Exception) {
+                // The local sign-out goes on, but a logout that can never work must not stay unseen (UL-815).
+                if (BuildConfig.DEBUG) Log.w("AuthRepository", "logout: ${error::class.simpleName}: ${error.message}")
             }
         }
         return signInWork.change {

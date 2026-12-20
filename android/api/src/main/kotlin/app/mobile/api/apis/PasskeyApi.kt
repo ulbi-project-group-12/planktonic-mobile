@@ -37,10 +37,10 @@ interface PasskeyApi {
      *
      * @param id 
      * @param authPasskeyRegistrationOptionsRequest 
-     * @return [kotlin.Any]
+     * @return [Unit]
      */
     @POST("api/auth/passkeys/{id}/delete")
-    suspend fun authPasskeyDelete(@Path("id") id: java.util.UUID, @Body authPasskeyRegistrationOptionsRequest: AuthPasskeyRegistrationOptionsRequest): kotlin.Any
+    suspend fun authPasskeyDelete(@Path("id") id: java.util.UUID, @Body authPasskeyRegistrationOptionsRequest: AuthPasskeyRegistrationOptionsRequest)
 
     /**
      * GET api/auth/passkeys
