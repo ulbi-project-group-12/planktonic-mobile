@@ -151,11 +151,12 @@ public final class MessageFeed {
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
-    /// The channel came back and what was posted meanwhile could not be fetched yet.
+    /// Events went past this feed, and no page has made up for them yet.
     private var behind = false
     private var answeredQuestion: EndQuestion?
     private var endCheck: Task<Void, Never>?
     private var endPause = MessageFeed.firstEndPause
+    private var endAskedAt: ContinuousClock.Instant?
     private var openTarget: Int64?
     private let readPause: Duration
     private let clock: any PauseClock
@@ -265,6 +266,8 @@ public final class MessageFeed {
     /// that the first foreign unread is somewhere else does the feed jump back to it. The unread
     /// count is never treated as a seq distance.
     public func beginVisit(unread: ChannelUnread?, target: Int64? = nil) async {
+        // The screen was gone before its task started: nobody would end this visit.
+        guard !Task.isCancelled else { return }
         visits += 1
         // A channel opens at its newest row; a window says otherwise below.
         followsEnd = true
@@ -519,29 +522,42 @@ public final class MessageFeed {
     /// What makes the feed doubt that it shows the newest message. One answer settles one question,
     /// since a count that is too high would otherwise ask for ever.
     private struct EndQuestion: Equatable {
-        let end: Int64
         let pointer: Int64?
-        let unread: Int
-        let provenEnd: Int64
-        let behind: Bool
+        /// Unread messages that are not among the rows. They are above the first row, or past the
+        /// last one, or the count is too high: only the server can tell.
+        var unexplained: Int
+        /// A proven position past the last row.
+        var missingEnd: Int64?
+        /// Where the rows have a hole.
+        var brokenAt: Int64?
+        var behind: Bool
     }
 
     /// The first pause lets a live message that is already counted arrive by itself.
     private static let firstEndPause: Duration = .seconds(1)
     private static let longestEndPause: Duration = .seconds(60)
 
-    /// Set when a feed on screen that counts as live must miss a message: its rows have a hole, a
-    /// position past its end is proven, or more is unread than the positions up to its end can hold.
+    /// On screen and taken for live: the only state in which the end is watched.
+    private var watchesEnd: Bool { visits > 0 && canSend && loadedOnce && !hasNewer }
+
+    /// Set when the rows do not account for everything that is known. A live message raises the
+    /// count and adds a row, so it changes nothing here; a lost one only raises the count.
     private var endQuestion: EndQuestion? {
-        guard visits > 0, canSend, loadedOnce, !hasNewer else { return nil }
+        guard watchesEnd else { return nil }
         let end = messages.last?.seq ?? 0
-        let pointer = lastReadSeq ?? end
-        let own = messages.reversed().prefix { ($0.seq ?? 0) > pointer }
-            .count { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
-        let room = max(0, end - pointer) - Int64(own)
-        guard behind || (contiguousEnd ?? 0) < end || provenEnd > end || Int64(unreadCount) > room else { return nil }
-        return EndQuestion(
-            end: end, pointer: lastReadSeq, unread: unreadCount, provenEnd: provenEnd, behind: behind)
+        let question = EndQuestion(
+            pointer: lastReadSeq, unexplained: max(0, unreadCount - foreignRows(after: lastReadSeq ?? end)),
+            missingEnd: provenEnd > end ? provenEnd : nil,
+            brokenAt: contiguousEnd.flatMap { $0 < end ? $0 : nil }, behind: behind)
+        guard question.unexplained > 0 || question.missingEnd != nil || question.brokenAt != nil || behind
+        else { return nil }
+        return question
+    }
+
+    /// Loaded messages of other people after [seq]; deleted ones count, as they do on the server.
+    private func foreignRows(after seq: Int64) -> Int {
+        messages.reversed().prefix { ($0.seq ?? 0) > seq }
+            .count { $0.authorId.caseInsensitiveCompare(authorID) != .orderedSame }
     }
 
     /// Runs after everything the question depends on: the read state, the rows, the end of a load.
@@ -551,7 +567,11 @@ public final class MessageFeed {
             endCheck?.cancel()
             endCheck = nil
             answeredQuestion = nil
-            endPause = Self.firstEndPause
+            // A count that is too high again and again keeps its long pause until a minute passes
+            // without a request.
+            if !watchesEnd || endAskedAt.map({ clock.now - $0 >= Self.longestEndPause }) ?? true {
+                endPause = Self.firstEndPause
+            }
             return
         }
         guard question != answeredQuestion, endCheck == nil else { return }
@@ -569,22 +589,31 @@ public final class MessageFeed {
             endCheck = nil
             return
         }
-        let rows = messages.count
+        endAskedAt = clock.now
+        let basis = question.pointer ?? messages.last?.seq ?? 0
+        let (end, foreign) = (messages.last?.seq ?? 0, foreignRows(after: basis))
         let answered = await fetchPastEnd()
         endCheck = nil
-        if answered { answeredQuestion = question }
+        if answered {
+            // What the rows gained meanwhile is explained now. What the count gained is not: the page
+            // may have been read before it.
+            var settled = question
+            settled.unexplained = max(0, question.unexplained - (foreignRows(after: basis) - foreign))
+            let newEnd = messages.last?.seq ?? 0
+            if let missing = question.missingEnd, missing <= newEnd { settled.missingEnd = nil }
+            if contiguousEnd == messages.last?.seq { settled.brokenAt = nil }
+            settled.behind = false
+            answeredQuestion = settled
+        }
         // A request that failed or brought nothing makes the next one wait longer.
-        let found = answered && messages.count > rows
+        let found = answered && (messages.last?.seq ?? 0) > end
         endPause = found ? Self.firstEndPause : min(endPause * 2, Self.longestEndPause)
         checkEnd()
     }
 
-    /// False when the server did not answer.
+    /// False when the server did not answer, or the answer came too late for these rows.
     private func fetchPastEnd() async -> Bool {
-        if behind {
-            behind = !(await catchUp())
-            return !behind
-        }
+        if behind { return await catchUp() && !behind }
         guard let end = catchUpEnd else { return await loadLatest() }
         endLoads += 1
         defer { endLoads -= 1 }
@@ -593,7 +622,7 @@ public final class MessageFeed {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(end))
             ).ok.body.json
-            guard started == historyGeneration, !hasNewer, !retired else { return true }
+            guard started == historyGeneration, !hasNewer, !retired else { return false }
             // Too far behind, as in `catchUp`: the newest page takes over.
             if page.hasMore { return await loadLatest() }
             merge(page.messages.compactMap(Self.message))
@@ -669,9 +698,10 @@ public final class MessageFeed {
         guard visits > 0 else { return }
         pins.refetch()
         saved.refetch()
-        behind = true
         Task {
-            if await catchUp() { behind = false }
+            // Set together with the catch-up, so that no page from before the return clears it.
+            behind = true
+            await catchUp()
             retryVisibleReads()
             checkEnd()
         }
@@ -924,7 +954,10 @@ public final class MessageFeed {
             }
             // The reconciliation await may have cost this load the navigation; only the owner
             // may clear a failure a newer opening reported.
-            if ownership == historyGeneration { loadFailure = nil }
+            if ownership == historyGeneration {
+                loadFailure = nil
+                if !hasNewer { behind = false }
+            }
             fetched = true
         } catch {
             if ownership == historyGeneration, !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
@@ -1035,7 +1068,11 @@ public final class MessageFeed {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(end))
             ).ok.body.json
-            guard started == historyGeneration else { return true }
+            guard started == historyGeneration else {
+                // The navigation that took over may fail and leave these rows as they are.
+                behind = true
+                return true
+            }
             if !page.hasMore { merge(page.messages.compactMap(Self.message)) }
             return await loadLatest()
         } catch {
@@ -1054,7 +1091,13 @@ public final class MessageFeed {
                 path: .init(channelId: channelID), query: .init(beforeSeq: String(first))
             ).ok.body.json
             guard started == historyGeneration else { return }
+            let basis = lastReadSeq ?? messages.last?.seq ?? 0
+            let foreign = foreignRows(after: basis)
             merge(page.messages.compactMap(Self.message))
+            // These rows explain a part of the count, and say nothing about the end.
+            if let answer = answeredQuestion {
+                answeredQuestion?.unexplained = max(0, answer.unexplained - (foreignRows(after: basis) - foreign))
+            }
             hasOlder = page.hasMore
             olderFailed = false
         } catch {
@@ -1128,7 +1171,6 @@ public final class MessageFeed {
             if hasNewer {
                 // An own send belongs to the live end: writing leaves the history window. Keep the
                 // stored copy even if that fetch fails, rather than losing it with the outbox row.
-                beginNavigation()
                 messages = []
                 hasOlder = true
                 merge([message])

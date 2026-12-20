@@ -38,8 +38,13 @@ private actor ChannelServer {
         for _ in 0..<count {
             let seq = newest + 1
             rows.append(Row(seq: seq, author: author, key: "key-\(seq)"))
+            ownMoves()
         }
         return newest
+    }
+    /// An own message is read at once, unless a foreign one before it is still unread (UL-787).
+    private func ownMoves() {
+        if rows.last?.author == ada, unread == 0 { pointer = newest }
     }
     func delete(_ seq: Int) { rows[seq - 1].deleted = true }
     func read(through seq: Int) { pointer = max(pointer, seq) }
@@ -105,7 +110,10 @@ private actor ChannelServer {
             guard listed else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
             let key = body.firstMatch(of: /"clientMsgId"\s*:\s*"([0-9a-f-]+)"/).map { String($0.output.1) } ?? ""
             let row = rows.first { $0.key == key } ?? Row(seq: newest + 1, author: ada, key: key)
-            if row.seq > newest { rows.append(row) }
+            if row.seq > newest {
+                rows.append(row)
+                ownMoves()
+            }
             return (201, wire(row))
         }
         if path.contains("/messages") {
@@ -240,7 +248,7 @@ struct FeedCompletenessTests {
 
     /// The first fetch after the return fails, and no count says that the feed is behind.
     @Test func aReturnWhoseFetchFailsIsMadeUpFor() async {
-        let feed = await open()
+        let feed = await open(3, read: 2)
         await server.list(false)
         await directory.load(workspace: "team")
         await server.post(by: ada)
@@ -449,6 +457,107 @@ struct FeedCompletenessTests {
         #expect(await server.pages == pages)
     }
 
+    enum Beside: CaseIterable { case nothing, tooHigh, pointerMoves, deletion, olderPage }
+
+    /// 101 was never read, so the pointer stays at 100 while the reader writes. Those rows are not
+    /// loaded at the end, and a count alone cannot tell them from a lost message.
+    private func openBelowUnread(own: Int) async -> MessageFeed {
+        await server.post(101)
+        await server.read(through: 100)
+        await server.post(own, by: ada)
+        let feed = await open(100, read: 100)
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.first?.seq == Int64(152 + own))
+        return feed
+    }
+
+    @Test(arguments: [0, 1, 20], Beside.allCases)
+    func aLostMessageIsFoundBelowUnreadOnesNotLoaded(own: Int, beside: Beside) async {
+        if beside == .tooHigh { await server.count(tooHighBy: 2) }
+        let feed = await openBelowUnread(own: own)
+        await pass(seconds: 10)
+        let before = await server.pages
+        let newest = await server.post()
+        switch beside {
+        case .nothing, .tooHigh, .olderPage: break
+        case .pointerMoves: await server.read(through: newest - 5)
+        case .deletion: await server.delete(newest - 3)
+        }
+        await directory.load(workspace: "team")
+        // Older rows explain a part of the count, not the lost message.
+        if beside == .olderPage { await feed.loadOlder() }
+        #expect(await pass(upTo: 61) { feed.messages.last?.seq == Int64(newest) })
+        #expect(await feed.unreadCount == server.unread + (beside == .tooHigh ? 2 : 0))
+        // Finding it settles the rest of the count too.
+        if beside == .nothing { #expect(await server.pages == before + 1) }
+        let pages = await server.pages
+        await pass(seconds: 200)
+        #expect(await server.pages <= pages + (beside == .nothing ? 0 : 1))
+    }
+
+    @Test func olderPagesAskNothingAboutTheEnd() async throws {
+        let feed = await openBelowUnread(own: 20)
+        await pass(seconds: 10)
+        let pages = await server.pages
+        await feed.loadOlder()
+        // The same counts again, as after a mark: the feed looks at them once more.
+        feed.updateReadState(try #require(feed.unreadState))
+        await pass(seconds: 100)
+        #expect(feed.messages.first?.seq == 122)
+        #expect(await server.pages == pages + 1)
+    }
+
+    /// Ten minutes of live messages, below unread ones and with a count that is too high.
+    @Test(arguments: [false, true]) func aBusyChannelIsNotAskedAllTheTime(gap: Bool) async {
+        let feed = gap ? await openBelowUnread(own: 20) : await open(60)
+        await server.count(tooHighBy: 1)
+        let pages = await server.pages
+        for message in 0..<120 {
+            await arrive(server.post())
+            // The list says one too many; without the gap, the next marks put it right again.
+            if message.isMultiple(of: 3) { await directory.load(workspace: "team") }
+            await pass(seconds: 2)
+            if let row = feed.messages.last { feed.noteRow(row, shown: true) }
+            await pass(seconds: 3)
+        }
+        #expect(await feed.messages.last?.seq == Int64(server.newest))
+        // At most three a minute; a pause that starts over each time would make it eight.
+        #expect(await server.pages - pages <= 30)
+    }
+
+    /// The reader taps a pin while the check or a reconnect is fetching, and the jump fails: the old
+    /// rows stay, and the late answer was dropped.
+    @Test(arguments: [false, true]) func aFailedJumpDoesNotHideALostMessage(reconnect: Bool) async {
+        let feed = await open(5, read: 4)
+        // The reader's own, from another device: no count tells.
+        await server.post(by: reconnect ? ada : grace)
+        let held = await server.hold("afterSeq")
+        let fetching = Task {
+            if reconnect { await store.connected() } else { await directory.load(workspace: "team") }
+        }
+        #expect(await pass(upTo: 3) { await held.reached.raised == 1 })
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 2) == .failed)
+        await held.release.raise()
+        await fetching.value
+        #expect(await pass(upTo: 10) { seqs(feed) == Array(1...6) })
+    }
+
+    /// SwiftUI cancels the task of a screen that is gone, and may still start it.
+    @Test func aVisitCancelledBeforeItStartsDoesNotCount() async {
+        let feed = await open()
+        feed.endVisit()
+        feed.endVisit()
+        let late = Task { await feed.beginVisit(unread: nil) }
+        late.cancel()
+        await late.value
+        let pages = await server.pages
+        await server.post()
+        await directory.load(workspace: "team")
+        await pass(seconds: 30)
+        #expect(await server.pages == pages)
+    }
+
     // MARK: 3. a drop in the middle of a navigation
 
     enum Navigation: CaseIterable { case window, forwardPage, latest }
@@ -456,7 +565,7 @@ struct FeedCompletenessTests {
     /// The page was read before the drop, 101 was posted during it, and the answer comes after the
     /// reconnect. No count tells: 101 is the reader's own, from another device.
     @Test(arguments: Navigation.allCases) func aPageFromBeforeTheDropIsNotTheLiveEnd(_ kind: Navigation) async {
-        let feed = await open(100)
+        let feed = await open(100, read: 99)
         #expect(await feed.jumpTo(seq: kind == .forwardPage ? 60 : 30))
         #expect(feed.hasNewer)
         let held = await server.hold("/messages")
@@ -492,6 +601,26 @@ struct FeedCompletenessTests {
         await paging.value
         #expect(seqs(feed) == Array(15...64))
         #expect(feed.hasNewer)
+    }
+
+    /// More than a page was posted while the newest one was on its way.
+    @Test(arguments: [120, 260]) func backToTheEndGoesOnPastOnePage(posted: Int) async {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 30))
+        let held = await server.hold("/messages")
+        let returning = Task { await feed.jumpToLatest() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await arrive(server.post(posted))
+        await held.release.raise()
+        #expect(await returning.value)
+        if posted > 250 {
+            // Five pages at a time; the reader is offered the rest.
+            #expect(feed.messages.last?.seq == 450)
+            #expect(feed.hasNewer && feed.newerFailed && !feed.loadingNewer)
+            await feed.loadNewer()
+        }
+        #expect(feed.messages.last?.seq == Int64(200 + posted))
+        #expect(!feed.hasNewer && !feed.newerFailed)
     }
 
     // MARK: 4. following at the end
@@ -625,14 +754,16 @@ struct FeedCompletenessTests {
     /// more list answer and some time bring the feed and the count to the server's real state, and
     /// no mark ever covers a foreign message that was never shown.
     @Test(arguments: 0..<60) func anyOrderEndsAtTheServersState(seed: UInt64) async {
-        var random = SeededRandom(state: seed &* 0x9E37_79B9_7F4A_7C15 &+ 1)
+        var random = SeededRandom(mixing: seed)
         let feed = await open(60, read: 55)
         var shown: Set<Int> = []
         for _ in 0..<40 {
-            switch Int.random(in: 0..<14, using: &random) {
+            switch Int.random(in: 0..<16, using: &random) {
             case 0, 1, 2: await arrive(server.post())
             case 3: await server.post(Int.random(in: 1...3, using: &random))
             case 4: await server.post(by: ada)
+            case 14: await server.post(Int.random(in: 1...30, using: &random), by: ada)
+            case 15: await server.post(Int.random(in: 40...70, using: &random))
             case 5: await directory.load(workspace: "team")
             case 6: await store.connected()
             case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
@@ -667,15 +798,24 @@ struct FeedCompletenessTests {
         #expect(loaded == Array((loaded.first ?? 0)...newest))
         let unread = await server.unread
         #expect(await pass(upTo: 130) { feed.unreadCount == unread })
-        // And then it is quiet.
+        // And then it is quiet, after the last mark and the last look at the end.
+        await pass(seconds: 130)
         let asked = await server.asked.count
         await pass(seconds: 130)
-        #expect(await server.asked.count <= asked + 2)
+        #expect(await server.asked.count == asked)
     }
 }
 
 private struct SeededRandom: RandomNumberGenerator {
-    var state: UInt64
+    private var state: UInt64
+
+    /// The state goes on by a constant, so near seeds are mixed first: otherwise they would give one
+    /// sequence, shifted.
+    init(mixing seed: UInt64) {
+        state = seed &* 0xD134_2543_DE82_EF95
+        state = next() ^ (next() << 1)
+    }
+
     mutating func next() -> UInt64 {
         state &+= 0x9E37_79B9_7F4A_7C15
         var z = state
