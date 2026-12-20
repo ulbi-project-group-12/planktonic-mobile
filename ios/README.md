@@ -146,7 +146,10 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - A failed message stays in the outbox with Retry and Delete.
   - Retry sends the same `clientMsgId` (a UUIDv7 made once per message), so the server never stores the message twice.
 - **Lifetime.** The outbox and the draft live in memory per channel, for as long as the workspace stays open. There is no local database yet.
-- **Live updates.** UL-506 will add live updates. Until then the feed reloads when the app returns to the foreground.
+  - A channel missing from a list answer keeps both, but nothing can be sent there until a list names it again (UL-806). `channel:removed`, a sign-out and another workspace drop them.
+- **The live end** (UL-806). A feed on screen that must miss a message, because more is unread than its rows can hold or a later position is proven, asks for what follows its last row.
+  - It waits a second first, so a live message can arrive by itself. Each state of the count is asked about once; a request that fails or brings nothing doubles the pause, up to a minute.
+  - A page requested before a reconnect is never taken for the live end.
 - **Reading** (UL-769). A message is read after a second on screen in the active app, and the mark moves only along an unbroken stretch from the first unread one (`ChannelReadTracker`).
   - A jump moves neither the mark nor the counter. What was seen past a gap counts once the stretch reaches it.
   - While skipped messages lie above the screen, a bar shows how many, with "Go to first unread" and "Mark all read".
