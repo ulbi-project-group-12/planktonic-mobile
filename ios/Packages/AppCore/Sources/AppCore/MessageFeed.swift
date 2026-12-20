@@ -137,7 +137,8 @@ public final class MessageFeed {
     private var openTarget: Int64?
     private let readPause: Duration
     private let clock: any PauseClock
-    private let onRead: @MainActor (ChannelUnread) -> Void
+    private let eventClock: @MainActor () -> Int
+    private let onRead: @MainActor (ChannelUnread, _ requestedAt: Int) -> Void
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
@@ -146,7 +147,8 @@ public final class MessageFeed {
         saved: ChannelSavedMessages? = nil,
         readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
-        onRead: @escaping @MainActor (ChannelUnread) -> Void = { _ in }
+        eventClock: @escaping @MainActor () -> Int = { 0 },
+        onRead: @escaping @MainActor (ChannelUnread, _ requestedAt: Int) -> Void = { _, _ in }
     ) {
         self.client = client
         self.workspaceSlug = workspaceSlug
@@ -169,6 +171,7 @@ public final class MessageFeed {
         self.provenEnd = provenEnd ?? unread.map { $0.lastReadSeq + Int64($0.unreadCount) } ?? 0
         self.readPause = readPause
         self.clock = clock
+        self.eventClock = eventClock
         self.onRead = onRead
         readTracker = makeReadTracker()
     }
@@ -473,18 +476,19 @@ public final class MessageFeed {
     /// Posts one contiguous read frontier. The server's answer carries the exact counters.
     func postReadMark(_ seq: Int64) async throws {
         guard !retired else { throw CancellationError() }
+        let requestedAt = eventClock()
         let answer = try await client.channelMarkRead(
             path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
         ).ok.body.json
         guard !retired, let pointer = Int64(answer.lastReadSeq) else { return }
         noteProvenEnd(pointer + Int64(answer.unreadCount))
-        // `read:updated` can bring the same pointer first, and messages counted since then are not
-        // in this answer: only a newer pointer replaces the counts.
-        guard lastReadSeq.map({ pointer > $0 }) ?? true else { return }
         let state = ChannelUnread(
             lastReadSeq: pointer, unreadCount: answer.unreadCount, mentionCount: answer.mentionCount)
-        updateReadState(state)
-        onRead(state)
+        // `read:updated` can bring the same pointer first, and messages counted since then are not
+        // in this answer: only a newer pointer replaces the counts here. At a known one the
+        // directory decides whether the answer settles them.
+        if lastReadSeq.map({ pointer > $0 }) ?? true { updateReadState(state) }
+        onRead(state, requestedAt)
     }
 
     /// The marking pause of [seq] finished. Separated from the timer task so a test decides the
@@ -510,9 +514,15 @@ public final class MessageFeed {
     /// the newest message proven to exist at the press: nobody agreed to what came later. In a
     /// history window that end may be old, so the real one is looked up. The answer never raises
     /// this mark; it is remembered, so a second press covers the rest.
+    /// Not async on purpose: call it from the press itself, so that a message handled before the
+    /// work starts is not covered.
     @discardableResult
-    public func markAllRead() async -> MarkAllOutcome {
+    public func markAllRead() -> Task<MarkAllOutcome, Never> {
         let bound = provenEnd
+        return Task { await markRead(through: bound) }
+    }
+
+    private func markRead(through bound: Int64) async -> MarkAllOutcome {
         do {
             var end = bound
             var newest = bound

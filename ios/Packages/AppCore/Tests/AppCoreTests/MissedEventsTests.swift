@@ -15,6 +15,7 @@ private actor LossyServer: ClientTransport {
 
     private(set) var newest = 9
     private(set) var listLoads = 0
+    private var own: Set<Int> = []
     private var failure: Failure?
     private var failuresLeft = 0
     private var held: [Int: Flag] = [:]
@@ -29,6 +30,12 @@ private actor LossyServer: ClientTransport {
         newest += count
         return newest
     }
+    /// The reader's own message from another device; the pointer stays where it is.
+    func postOwn() {
+        newest += 1
+        own.insert(newest)
+    }
+    var unread: Int { newest - 9 - own.count }
     func fail(_ failure: Failure, times: Int) {
         self.failure = failure
         failuresLeft = times
@@ -56,7 +63,7 @@ private actor LossyServer: ClientTransport {
                 if failure == .timeout { throw URLError(.timedOut) }
                 (status, answer) = (503, #"{"code":"unavailable"}"#)
             } else {
-                answer = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":\#(newest - 9),"mentionCount":0}]"#
+                answer = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":\#(unread),"mentionCount":0}]"#
                 if let flag = held[listLoads] { _ = await eventually { await flag.raised > 0 } }
             }
         } else if let after = path.firstMatch(of: /afterSeq=(\d+)/).flatMap({ Int($0.output.1) }) {
@@ -163,15 +170,55 @@ struct MissedEventsTests {
         #expect(directory.totalUnreadCount == 1)
         #expect(await advance(upTo: 5) { directory.totalUnreadCount == 3 })
         #expect(await server.listLoads == 2)
-        // The answer covers the hole: what follows in order asks for nothing, for as long as it comes.
+        // The answer covers the hole. 10 and 11 stay unknown, so the list may have counted each later
+        // message already: that is checked, but not once per message.
         clock.advance(by: .seconds(60))
         for _ in 0..<20 {
             directory.applyMessage(channelID: channel, seq: Int64(await server.post()), own: false)
             clock.advance(by: .seconds(30))
             await quiet(rounds: 2)
         }
-        #expect(await server.listLoads == 2)
+        #expect(await server.listLoads < 16)
         #expect(directory.totalUnreadCount == 23)
+    }
+
+    /// 10 is the reader's own and unknown here; the list has counted 11 and 12 long before the event
+    /// for 12 comes (UL-805).
+    @Test func anEventLongAfterTheListThatCountedItIsSettled() async {
+        await server.postOwn()
+        _ = await server.post(2)
+        let directory = await directory()
+        #expect(directory.totalUnreadCount == 2)
+        directory.applyMessage(channelID: channel, seq: 12, own: false)
+        #expect(directory.totalUnreadCount == 3)
+        #expect(await advance(upTo: 5) { directory.totalUnreadCount == 2 })
+        #expect(await server.listLoads == 2)
+        // Nothing more arrives: nothing more is asked.
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == 2)
+    }
+
+    /// Every message is in doubt, because 10 is unknown for as long as nobody reads: one request a
+    /// minute at most, after the first few, and the count is the server's at the end.
+    @Test func tenMinutesOfDoubtfulTrafficMakeNoStorm() async {
+        await server.postOwn()
+        _ = await server.post()
+        let directory = await directory()
+        for _ in 1...600 {
+            directory.applyMessage(channelID: channel, seq: Int64(await server.post()), own: false)
+            clock.advance(by: .seconds(1))
+            await quiet(rounds: 1)
+        }
+        let loads = await server.listLoads
+        #expect(loads > 5)
+        #expect(loads <= 18)
+        let unread = await server.unread
+        #expect(await advance(upTo: 61) { await server.listLoads == loads + 1 })
+        #expect(await eventually { await directory.totalUnreadCount == unread })
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == loads + 1)
     }
 
     @Test func aHoleBelowAnOwnMessageIsFilledToo() async {
