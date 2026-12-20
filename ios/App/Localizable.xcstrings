@@ -581,12 +581,12 @@
         }
       }
     },
-    "It stays unsent. Free up some storage and try again.": {
+    "It stays here and is not sent unless you tap Retry. Free up some storage and try again.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Оно не отправится. Освободите место и попробуйте ещё раз."
+            "value": "Оно останется здесь и не отправится, пока вы не нажмёте «Повторить». Освободите место и попробуйте ещё раз."
           }
         }
       }

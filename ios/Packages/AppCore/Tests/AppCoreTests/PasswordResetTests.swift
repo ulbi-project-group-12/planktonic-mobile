@@ -56,7 +56,7 @@ private final class CountingStorage: OutboxStorage, @unchecked Sendable {
     func load() -> [StoredMessage] { [] }
     func save(_ message: StoredMessage) throws {}
     func delete(_ clientMsgId: String) throws {}
-    func loadRevoked() -> RevokedMessages? { nil }
+    func loadRevoked() throws -> RevokedMessages? { nil }
     func saveRevoked(_ revoked: RevokedMessages) throws {}
     func wipe() throws { wipes += 1 }
 }

@@ -18,6 +18,12 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     let createdAt: Date
     /// False: to be sent, or sent without the answer having been handled.
     let failed: Bool
+    /// A failed one the app sends again by itself at this time (UL-822); nil: only the user does.
+    var retryAt: Date? = nil
+    /// The failed attempts in a row of its channel, with `retryAt`.
+    var attempts: Int? = nil
+    /// With `retryAt`: the time is the server's, which a Retry does not go before.
+    var serverWait: Bool? = nil
 }
 
 /// Messages of one sign-in that must never be sent, whatever their records say (UL-822): removed by
@@ -37,8 +43,8 @@ public protocol OutboxStorage: Sendable {
     func save(_ message: StoredMessage) throws
     /// Succeeds also when there is no such record.
     func delete(_ clientMsgId: String) throws
-    /// Nil when there are none, or none that can be read.
-    func loadRevoked() -> RevokedMessages?
+    /// Nil when there are none; throws when they are there and cannot be read.
+    func loadRevoked() throws -> RevokedMessages?
     func saveRevoked(_ revoked: RevokedMessages) throws
     /// Records and marks alike.
     func wipe() throws
@@ -92,8 +98,14 @@ public struct OutboxFiles: OutboxStorage {
     /// Not `.json`: `load` never reads it as a message.
     private var revokedFile: URL { directory.appending(path: "revoked.marks", directoryHint: .notDirectory) }
 
-    public func loadRevoked() -> RevokedMessages? {
-        (try? Data(contentsOf: revokedFile)).flatMap { try? JSONDecoder().decode(RevokedMessages.self, from: $0) }
+    public func loadRevoked() throws -> RevokedMessages? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: revokedFile)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+        return try JSONDecoder().decode(RevokedMessages.self, from: data)
     }
 
     public func saveRevoked(_ revoked: RevokedMessages) throws {

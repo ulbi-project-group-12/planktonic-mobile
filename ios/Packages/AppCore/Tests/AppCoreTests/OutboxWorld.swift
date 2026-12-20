@@ -50,6 +50,8 @@ final class DeviceStorage: OutboxStorage {
         var wipe = false
         /// The marks of messages never to send.
         var revoke = false
+        /// No record can be read for now.
+        var hide = false
     }
 
     let files: OutboxFiles
@@ -61,7 +63,7 @@ final class DeviceStorage: OutboxStorage {
         self.life = life
     }
 
-    func load() -> [StoredMessage] { files.load() }
+    func load() -> [StoredMessage] { faults.withLock { $0.hide } ? [] : files.load() }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
         guard life.step(), !faults.save else { throw Broken() }
@@ -76,7 +78,7 @@ final class DeviceStorage: OutboxStorage {
         guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
         try files.wipe()
     }
-    func loadRevoked() -> RevokedMessages? { files.loadRevoked() }
+    func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
     func saveRevoked(_ revoked: RevokedMessages) throws {
         guard life.step(), !faults.withLock({ $0.revoke }) else { throw Broken() }
         try files.saveRevoked(revoked)
@@ -130,6 +132,9 @@ actor OutboxServer {
     private(set) var posts: [(author: String, channel: String, key: String, body: String)] = []
     private(set) var mostAtOnce = 0
     private var atOnce = 0
+    /// The most message requests of one channel out at once.
+    private(set) var mostAtOnceInAChannel = 0
+    private var atOnceIn: [String: Int] = [:]
     /// Channels the user cannot read, lists do not name and nobody can write to.
     private(set) var closed: Set<String> = []
     private var faults: [Fault] = []
@@ -234,7 +239,12 @@ actor OutboxServer {
         posts.append((author, channel, request.clientMsgId, request.body))
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)
-        defer { atOnce -= 1 }
+        atOnceIn[channel, default: 0] += 1
+        mostAtOnceInAChannel = max(mostAtOnceInAChannel, atOnceIn[channel]!)
+        defer {
+            atOnce -= 1
+            atOnceIn[channel]! -= 1
+        }
         // Long enough for another request to overlap, if there is one.
         try? await Task.sleep(for: .microseconds(200))
         let fault: Fault? =
@@ -357,7 +367,8 @@ final class Device {
         return device
     }
 
-    private func open(_ workspace: String) async {
+    /// As a start does once online.
+    func open(_ workspace: String = "team") async {
         await app.session.refreshProfile()
         await app.directory.load(workspace: workspace)
     }

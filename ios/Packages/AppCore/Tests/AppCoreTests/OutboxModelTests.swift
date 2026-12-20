@@ -146,7 +146,7 @@ private final class Model {
             let there = Set(app.unsent(channel).map(\.clientMsgId))
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
             // A record that stayed is never sent if its mark was written (UL-822).
-            let marks = app.storage.loadRevoked()
+            let marks = try? app.storage.loadRevoked()
             let marked = marks?.signIn == app.tokens.session?.key ? marks?.clientMsgIds ?? [] : []
             let left = Set(device.files.map(\.clientMsgId)).subtracting(marked)
             gone.formUnion(there.subtracting(left))

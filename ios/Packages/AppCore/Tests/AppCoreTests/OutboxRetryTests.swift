@@ -4,25 +4,28 @@ import Testing
 @testable import AppCore
 
 /// UL-822: what is left of the outbox after UL-809. The app sends again by itself, as Android does,
-/// waits as long as the server says and gives up after a bounded number of tries; nothing goes to a
-/// channel taken away or from another sign-in.
+/// waits at least as long as the server says and gives up after a bounded number of tries; nothing
+/// goes to a channel taken away or from another sign-in.
+///
+/// Time moves only by `ManualClock.advance`, so whatever is not due cannot happen; what is due is
+/// waited for as a state, never for a fixed time.
 @MainActor
 struct OutboxRetryTests {
     // MARK: the send limit
 
-    /// A short wait is waited out with the message still on its way.
-    @Test func aShortLimitWaitsAsLongAsTheServerSays() async throws {
+    /// A short wait is waited out with the message still on its way: the server's 7 s or the first
+    /// backoff of 10 s, whichever is longer.
+    @Test func aShortLimitIsWaitedOutInPlace() async throws {
         let device = await Device.started()
         await device.server.limit(body: #","retryAfterMs":7000"#, header: "7")
         await device.server.fail([.limited], in: World.general)
         let id = try #require(device.app.feed().send("limited").id)
         #expect(await until { device.clock.waiting == 1 })
         #expect(device.app.feed().outbox.map(\.delivery) == [.sending])
-        device.clock.advance(by: .milliseconds(6_999))
-        await quiet(rounds: 5)
+        device.clock.advance(by: .milliseconds(9_999))
         #expect(await device.server.posts.count == 1)
         device.clock.advance(by: .milliseconds(1))
-        #expect(await eventually { await device.server.rows.map(\.key) == [id] })
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
     /// A long one shows the message failed, so the user may retry or remove it, and the app sends it
@@ -32,13 +35,12 @@ struct OutboxRetryTests {
         await device.server.limit(body: #","retryAfterMs":60000"#, header: "60")
         await device.server.fail([.limited], in: World.general)
         let id = try #require(device.app.feed().send("limited").id)
-        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
         device.clock.advance(by: .seconds(59))
-        await quiet(rounds: 5)
         #expect(await device.server.posts.count == 1)
         device.clock.advance(by: .seconds(1))
-        #expect(await eventually { await device.server.rows.map(\.key) == [id] })
-        #expect(device.app.feed().outbox.isEmpty)
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+        #expect(await until { device.app.feed().outbox.isEmpty })
     }
 
     /// Only the header names the wait.
@@ -47,13 +49,12 @@ struct OutboxRetryTests {
         await device.server.limit(body: "", header: "30")
         await device.server.fail([.limited], in: World.general)
         let id = try #require(device.app.feed().send("limited").id)
-        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
         // Not the backoff of 10 s.
         device.clock.advance(by: .seconds(29))
-        await quiet(rounds: 5)
         #expect(await device.server.posts.count == 1)
         device.clock.advance(by: .seconds(1))
-        #expect(await eventually { await device.server.rows.map(\.key) == [id] })
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
     /// Longer than a day: no timer, the user decides.
@@ -65,29 +66,43 @@ struct OutboxRetryTests {
         #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
         #expect(device.clock.waiting == 0)
         device.clock.advance(by: .seconds(3 * 86_400))
-        await quiet(rounds: 5)
         #expect(await device.server.posts.count == 1)
         device.app.feed().retry(id)
-        #expect(await eventually { await device.server.rows.map(\.key) == [id] })
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
     /// A limit that never lifts is asked eight times, then the user decides.
     @Test func theLimitIsAskedABoundedNumberOfTimes() async throws {
         let device = await Device.started()
-        await device.server.limit(body: #","retryAfterMs":5000"#, header: "5")
         await device.server.allow(0)
         let id = try #require(device.app.feed().send("never").id)
-        for _ in 0..<20 {
-            if device.app.feed().outbox.first?.delivery == .failed, device.clock.waiting == 0 { break }
-            _ = await until { device.clock.waiting > 0 || device.app.feed().outbox.first?.delivery == .failed }
-            device.clock.advance(by: .seconds(5))
-            await quiet(rounds: 2)
+        for attempt in 1...Outbox.maxAttempts {
+            #expect(await until { await device.server.posts.count == attempt })
+            if attempt < Outbox.maxAttempts {
+                #expect(await until { device.clock.waiting == 1 })
+                device.clock.advance(by: .seconds(10 << (attempt - 1)))
+            }
         }
-        #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        #expect(device.clock.waiting == 0)
+        device.clock.advance(by: .seconds(86_400))
         #expect(await device.server.posts.count == Outbox.maxAttempts)
         await device.server.allow(5)
         device.app.feed().retry(id)
-        #expect(await eventually { await device.server.rows.map(\.key) == [id] })
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// The limit is per user: a channel that writes while another waits for it waits too.
+    @Test func aLimitHoldsEveryChannel() async throws {
+        let device = await Device.started()
+        await device.server.fail([.limited], in: World.general)
+        let first = try #require(device.app.feed().send("first").id)
+        #expect(await until { device.clock.waiting == 1 })
+        let other = try #require(device.app.feed(World.random).send("other").id)
+        #expect(await until { device.clock.waiting == 2 })
+        #expect(await device.server.posts.count == 1)
+        device.clock.advance(by: .seconds(10))
+        #expect(await until { await Set(device.server.rows.map(\.key)) == [first, other] })
     }
 
     // MARK: retried without the user
@@ -99,18 +114,17 @@ struct OutboxRetryTests {
         await device.server.fail([fault, fault], in: World.general)
         let first = try #require(device.app.feed().send("first").id)
         let second = try #require(device.app.feed().send("second").id)
-        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed, .failed] })
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed, .failed] && device.clock.waiting == 1 })
         #expect(await device.server.posts.count == 1)
         device.clock.advance(by: .seconds(10))
-        #expect(await eventually { await device.server.posts.count == 2 })
-        #expect(await until { device.clock.waiting == 1 })
+        #expect(await until { await device.server.posts.count == 2 })
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed, .failed] && device.clock.waiting == 1 })
         // Twice as long the second time.
         device.clock.advance(by: .seconds(19))
-        await quiet(rounds: 5)
         #expect(await device.server.posts.count == 2)
         device.clock.advance(by: .seconds(1))
-        #expect(await eventually { await device.server.rows.map(\.key) == [first, second] })
-        #expect(device.app.feed().outbox.isEmpty && device.files.isEmpty)
+        #expect(await until { await device.server.rows.map(\.key) == [first, second] })
+        #expect(await until { device.app.feed().outbox.isEmpty && device.files.isEmpty })
     }
 
     /// Eight tries in about twenty minutes, then the message stays failed until the user retries.
@@ -118,25 +132,128 @@ struct OutboxRetryTests {
         let device = await Device.started()
         await device.server.fail(Array(repeating: .unavailable, count: 20), in: World.general)
         _ = try #require(device.app.feed().send("down").id)
-        var waited: Duration = .zero
-        for _ in 0..<200 {
-            guard await until({ device.clock.waiting > 0 }) else { break }
-            device.clock.advance(by: .seconds(10))
-            waited += .seconds(10)
-            await quiet(rounds: 2)
+        var waited = 0
+        for attempt in 1...Outbox.maxAttempts {
+            #expect(await until { await device.server.posts.count == attempt })
+            #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+            if attempt < Outbox.maxAttempts {
+                #expect(await until { device.clock.waiting == 1 })
+                device.clock.advance(by: .seconds(10 << (attempt - 1)))
+                waited += 10 << (attempt - 1)
+            }
         }
+        #expect(device.clock.waiting == 0)
+        device.clock.advance(by: .seconds(86_400))
         #expect(await device.server.posts.count == Outbox.maxAttempts)
-        #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
-        #expect(waited >= .seconds(1_270) && waited <= .seconds(1_300))
+        #expect(waited == 1_270)
     }
 
-    /// A refusal is about the message: the app does not send it again by itself.
+    /// A refusal is about the message: the app does not send it again by itself, also when another
+    /// message of its channel is retried.
     @Test func aRefusedMessageIsNotRetriedByItself() async throws {
+        let device = await Device.started()
+        await device.server.fail([.refused, .unavailable], in: World.general)
+        let refused = try #require(device.app.feed().send("refused").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        let other = try #require(device.app.feed().send("other").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed, .failed] && device.clock.waiting == 1 })
+        device.clock.advance(by: .seconds(10))
+        #expect(await until { await device.server.rows.map(\.key) == [other] })
+        #expect(await until { device.app.feed().outbox.map(\.clientMsgId) == [refused] })
+        #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
+        // Other pauses of the clock (a feed's reading) may run by now: only the outbox's count.
+        #expect(device.app.session.outbox?.pausedChannels.isEmpty == true)
+    }
+
+    /// While a channel waits, what is written there later waits behind it, under one pause.
+    @Test func aMessageWrittenDuringAWaitStaysBehind() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":60000"#, header: "60")
+        await device.server.fail([.limited], in: World.general)
+        let first = try #require(device.app.feed().send("first").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
+        let second = try #require(device.app.feed().send("second").id)
+        #expect(device.app.feed().outbox.map(\.delivery) == [.failed, .sending])
+        #expect(device.clock.waiting == 1)
+        device.clock.advance(by: .seconds(59))
+        #expect(await device.server.posts.count == 1)
+        device.clock.advance(by: .seconds(1))
+        #expect(await until { await device.server.rows.map(\.key) == [first, second] })
+    }
+
+    /// The server's wait holds against a Retry too; the app's own pause does not.
+    @Test func aRetryGoesNoSoonerThanTheServerSaid() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":60000"#, header: "60")
+        await device.server.fail([.limited], in: World.general)
+        let id = try #require(device.app.feed().send("limited").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
+        device.app.feed().retry(id)
+        #expect(device.app.feed().outbox.map(\.delivery) == [.sending])
+        device.clock.advance(by: .seconds(59))
+        #expect(await device.server.posts.count == 1)
+        device.clock.advance(by: .seconds(1))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+
+        await device.server.fail([.offline], in: World.general)
+        let offline = try #require(device.app.feed().send("offline").id)
+        #expect(await until {
+            device.app.feed().outbox.map(\.delivery) == [.failed]
+                && device.app.session.outbox?.pausedChannels == [World.general]
+        })
+        device.app.feed().retry(offline)
+        #expect(await until { await device.server.rows.map(\.key) == [id, offline] })
+    }
+
+    // MARK: after a restart
+
+    /// The wait goes on after a restart, for what is left of it.
+    @Test func aWaitingMessageIsSentByItselfAfterARestart() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":60000"#, header: "60")
+        await device.server.fail([.limited], in: World.general)
+        let id = try #require(device.app.feed().send("limited").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
+        await device.restart()
+        #expect(device.app.unsent().map(\.delivery) == [.failed])
+        #expect(await until { device.clock.waiting >= 1 })
+        device.clock.advance(by: .seconds(61))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+        #expect(await device.server.posts.count == 2)
+    }
+
+    /// A refused message and one whose tries ran out stay for the user after a restart.
+    @Test func aRefusedOrGivenUpMessageStaysManualAfterARestart() async throws {
         let device = await Device.started()
         await device.server.fail([.refused], in: World.general)
         _ = try #require(device.app.feed().send("refused").id)
-        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
-        #expect(device.clock.waiting == 0)
+        await device.server.fail(Array(repeating: .unavailable, count: Outbox.maxAttempts), in: World.random)
+        _ = try #require(device.app.feed(World.random).send("given up").id)
+        for attempt in 1..<Outbox.maxAttempts {
+            #expect(await until { await device.server.posts.count == attempt + 1 && device.clock.waiting == 1 })
+            device.clock.advance(by: .seconds(10 << (attempt - 1)))
+        }
+        #expect(await until { await device.server.posts.count == Outbox.maxAttempts + 1 })
+        #expect(await until { device.app.unsent(World.random).map(\.delivery) == [.failed] && device.clock.waiting == 0 })
+        await device.restart()
+        device.clock.advance(by: .seconds(86_400))
+        await quiet(rounds: 5)
+        #expect(await device.server.posts.count == Outbox.maxAttempts + 1)
+        #expect(device.app.unsent().map(\.delivery) == [.failed])
+        #expect(device.app.unsent(World.random).map(\.delivery) == [.failed])
+    }
+
+    /// A refresh rotates the pair within the sign-in: its key, and so its messages, stay.
+    @Test func aTokenRefreshKeepsTheSignInAcrossARestart() async throws {
+        let device = await Device.started()
+        let key = device.app.tokens.session?.key
+        let id = try #require(device.app.feed().enqueue("kept"))
+        let refresh = try #require(device.app.tokens.tokens?.refreshToken)
+        #expect(device.app.tokens.rotate(from: refresh, to: SessionTokens(accessToken: "a2", refreshToken: "a-r2")))
+        await device.restart()
+        #expect(device.app.tokens.session?.key == key)
+        await device.settle()
+        #expect(await device.server.rows.map(\.key) == [id])
     }
 
     // MARK: channels
@@ -148,7 +265,7 @@ struct OutboxRetryTests {
         _ = try #require(device.app.feed().send("here").id)
         #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
         let there = try #require(device.app.feed(World.random).send("there").id)
-        #expect(await eventually { await device.server.rows(in: World.random).map(\.key) == [there] })
+        #expect(await until { await device.server.rows(in: World.random).map(\.key) == [there] })
         #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
     }
 
@@ -170,11 +287,11 @@ struct OutboxRetryTests {
         let other = try #require(device.app.feed(World.random).enqueue("other"))
         await device.server.hold(only: World.general)
         await device.restart()
-        #expect(await eventually { await device.server.rows(in: World.random).map(\.key) == [other] })
+        #expect(await until { await device.server.rows(in: World.random).map(\.key) == [other] })
         #expect(await device.server.isHolding)
         await device.server.release()
         await device.settle()
-        #expect(await device.server.bodies() == ["slow"])
+        #expect(await until { await device.server.bodies() == ["slow"] })
     }
 
     /// The channel went and came back while the request was out: its late failure is not about the
@@ -184,7 +301,7 @@ struct OutboxRetryTests {
         await device.server.fail([.answerLost], in: World.general)
         await device.server.hold()
         _ = try #require(device.app.feed().send("old").id)
-        #expect(await eventually { await device.server.isHolding })
+        #expect(await until { await device.server.isHolding })
         await device.server.close(World.general)
         await device.app.realtime.handle(
             SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
@@ -192,8 +309,8 @@ struct OutboxRetryTests {
         await device.app.directory.load(workspace: "team")
         let new = try #require(device.app.feed().send("new").id)
         await device.server.release()
-        #expect(await eventually { await device.server.rows.map(\.key).contains(new) })
-        #expect(device.app.feed().outbox.isEmpty)
+        #expect(await until { await device.server.rows.map(\.key).contains(new) })
+        #expect(await until { device.app.feed().outbox.isEmpty })
     }
 
     // MARK: revoked channels and other sign-ins
@@ -213,6 +330,55 @@ struct OutboxRetryTests {
         #expect(device.app.feed().outbox.isEmpty)
         #expect(device.files.isEmpty)
         #expect(await device.server.posts.isEmpty)
+    }
+
+    /// A start that could not read the record, nor delete it, keeps its mark for the next one.
+    @Test func aMarkStaysWhileItsRecordCouldNotBeRead() async throws {
+        let device = await Device.started()
+        _ = try #require(device.app.feed().enqueue("gone"))
+        device.app.storage.faults.withLock { $0.delete = true }
+        await device.server.close(World.general)
+        await device.app.realtime.handle(
+            SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
+        await device.server.open(World.general)
+        await device.restart(online: false)
+        device.app.storage.faults.withLock { $0.hide = true; $0.delete = true }
+        await device.open()
+        await device.restart()
+        await device.settle()
+        #expect(device.app.feed().outbox.isEmpty)
+        #expect(device.files.isEmpty)
+        #expect(await device.server.posts.isEmpty)
+    }
+
+    /// Marks that cannot be read may name anything: nothing restored goes out without the user.
+    @Test func unreadableMarksSendNothingRestored() async throws {
+        let device = await Device.started()
+        let id = try #require(device.app.feed().enqueue("unsure"))
+        try Data("{".utf8).write(to: device.directory.appending(path: "revoked.marks"))
+        await device.restart()
+        await device.settle()
+        #expect(await device.server.posts.isEmpty)
+        #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
+        // Written since, it goes.
+        let new = try #require(device.app.feed().send("new").id)
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+        device.app.feed().retry(id)
+        #expect(await until { await device.server.rows.map(\.key) == [new, id] })
+    }
+
+    /// The user asked for it to go: a Delete that failed also stops the automatic retry.
+    @Test func aFailedDeleteStopsTheAutomaticRetry() async throws {
+        let device = await Device.started()
+        await device.server.fail([.offline], in: World.general)
+        let id = try #require(device.app.feed().send("unwanted").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
+        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        #expect(!device.app.feed().discard(id))
+        device.clock.advance(by: .seconds(10))
+        await quiet(rounds: 5)
+        #expect(await device.server.posts.count == 1)
+        #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
     }
 
     /// No wipe worked, at the sign-out nor at the next sign-in of the same account: what the old
@@ -244,7 +410,7 @@ struct OutboxRetryTests {
                 failed: false))
         await device.restart()
         await device.settle()
-        #expect(await device.server.rows.map(\.key) == [id])
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
     }
 
     @Test func the429WaitComesFromTheBodyElseTheHeader() {
@@ -263,12 +429,16 @@ struct OutboxRetryTests {
         #expect(wait("{}", nil).retryAfter == nil)
     }
 
-    @Test func theAppWaitsWhatTheServerAsksOrTheBackoff() {
+    @Test func theAppWaitsTheLongerOfTheServersWaitAndTheBackoff() {
+        func limited(_ milliseconds: String) -> APIError {
+            APIError(status: 429, body: Data(#"{"retryAfterMs":\#(milliseconds)}"#.utf8))
+        }
         #expect(Outbox.wait(after: URLError(.notConnectedToInternet), attempt: 1) == .seconds(10))
         #expect(Outbox.wait(after: URLError(.notConnectedToInternet), attempt: 7) == .seconds(640))
-        #expect(Outbox.wait(after: APIError(status: 429, body: Data(#"{"retryAfterMs":1}"#.utf8)), attempt: 3) == .seconds(1))
-        #expect(Outbox.wait(after: APIError(status: 429, body: Data(#"{"retryAfterMs":86400000}"#.utf8)), attempt: 1) == .seconds(86_400))
-        #expect(Outbox.wait(after: APIError(status: 429, body: Data(#"{"retryAfterMs":86400001}"#.utf8)), attempt: 1) == nil)
+        #expect(Outbox.wait(after: limited("1"), attempt: 3) == .seconds(40))
+        #expect(Outbox.wait(after: limited("90000"), attempt: 1) == .seconds(90))
+        #expect(Outbox.wait(after: limited("86400000"), attempt: 1) == .seconds(86_400))
+        #expect(Outbox.wait(after: limited("86400001"), attempt: 1) == nil)
         #expect(Outbox.wait(after: APIError(status: 429, body: Data(#"{"retryAfterSeconds":1e300}"#.utf8)), attempt: 1) == nil)
     }
 
@@ -277,6 +447,7 @@ struct OutboxRetryTests {
     @Test func deletingAMissingRecordSucceeds() throws {
         let files = OutboxFiles(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         try files.delete(ClientMessageID.make())
+        #expect(try files.loadRevoked() == nil)
         try files.wipe()
     }
 
@@ -298,10 +469,11 @@ struct OutboxRetryTests {
     }
 }
 
-/// Polls [condition] on the main actor for up to two seconds.
-@MainActor private func until(_ condition: @MainActor () -> Bool) async -> Bool {
-    for _ in 0..<400 {
-        if condition() { return true }
+/// Polls [condition] on the main actor until it holds, for up to ten seconds: CI is slow and runs
+/// suites side by side.
+@MainActor func until(_ condition: @MainActor () async -> Bool) async -> Bool {
+    for _ in 0..<2_000 {
+        if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(5))
     }
     return false

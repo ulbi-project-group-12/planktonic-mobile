@@ -61,6 +61,7 @@ struct StoredOutboxTests {
         #expect(await device.server.bodies(in: World.random) == ["1", "3", "5", "7", "9", "11"])
         #expect(await device.server.bodies(in: World.side) == ["elsewhere"])
         #expect(await Set(device.server.rows.map(\.key)) == Set(ids))
+        #expect(await device.server.mostAtOnceInAChannel == 1)
         #expect(await device.server.mostAtOnce <= 3)
         #expect(device.files.isEmpty)
     }
@@ -231,7 +232,7 @@ struct StoredOutboxTests {
         #expect(device.app.unsent().isEmpty)
         #expect(device.files.isEmpty)
         #expect(await device.server.rows.isEmpty)
-        #expect(device.app.storage.loadRevoked()?.clientMsgIds == [])
+        #expect((try? device.app.storage.loadRevoked())??.clientMsgIds == [])
     }
 
     // MARK: workspaces, channels, accounts

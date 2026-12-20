@@ -92,7 +92,7 @@ private struct FeedContent: View {
         .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("It stays unsent. Free up some storage and try again.")
+            Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
         }
         .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
             Button("OK", role: .cancel) { pinAlert = nil }
