@@ -132,15 +132,19 @@ public final class WorkspaceStore {
     /// An invitation link opened (or returned by a sign-in) and not answered yet.
     public var pendingInvite: PendingInvite?
 
-    private let client: Client
+    private let sessionClient: SessionClient
+    /// Of the sign-in at the moment of the call.
+    private var client: Client { sessionClient.current }
     private let defaults: UserDefaults
     private let storageKey: String
     /// Bumped by every load and reset: an answer to an older one is dropped (a list of the user
     /// before a sign-out, or one from before an invitation was accepted).
     private var generation = 0
+    /// Bumped by reset only: a workspace created or joined before a sign-out is not the next user's.
+    private var scope = 0
 
-    public init(client: Client, defaults: UserDefaults = .standard, storageKey: String = "workspace.current") {
-        self.client = client
+    public init(client: SessionClient, defaults: UserDefaults = .standard, storageKey: String = "workspace.current") {
+        sessionClient = client
         self.defaults = defaults
         self.storageKey = storageKey
         currentSlug = defaults.string(forKey: storageKey)
@@ -175,10 +179,12 @@ public final class WorkspaceStore {
     }
 
     public func create(name: String, slug: String) async -> WorkspaceFailure? {
+        let started = scope
         do {
             let created = try await client.workspaceCreate(
                 body: .json(.init(name: name.trimmingCharacters(in: .whitespacesAndNewlines), slug: slug))
             ).created.body.json
+            guard started == scope else { return nil }
             let workspace = Workspace(id: created.id, name: created.name, slug: created.slug)
             workspaces.append(workspace)
             setCurrent(workspace.slug)
@@ -202,9 +208,11 @@ public final class WorkspaceStore {
 
     /// Joins (or finds the user already in) the invitation's workspace and makes it current.
     public func accept(_ invite: PendingInvite) async -> WorkspaceFailure? {
+        let started = scope
         do {
             let answer = try await client.inviteAccept(body: .json(.init(token: invite.token))).ok.body.json
             if pendingInvite == invite { pendingInvite = nil }
+            guard started == scope else { return nil }
             // Current even if the reload fails; a later list settles it if the slug is missing.
             setCurrent(answer.workspaceSlug)
             await load()
@@ -218,6 +226,7 @@ public final class WorkspaceStore {
     /// answered after the next sign-in.
     public func reset() {
         generation += 1
+        scope += 1
         workspaces = []
         loaded = false
         loadFailure = nil

@@ -97,10 +97,16 @@ let configuration = AppConfiguration(
 let meBody = #"{"id":"00000000-0000-4000-8000-000000000001","email":"ada@example.com","name":"Ada","emailVerified":false,"locale":"en","tz":"UTC"}"#
 private let unauthorized = #"{"statusCode":401,"message":"Unauthorized","error":"Unauthorized"}"#
 
-func client(_ transport: any ClientTransport, _ tokens: any TokenStore, ended: Flag = Flag()) -> Client {
+func client(_ transport: any ClientTransport, _ tokens: any TokenStore, ended: Flag = Flag()) -> SessionClient {
     APIFactory.authenticatedClient(
         configuration: configuration, transport: transport, tokens: tokens,
         onSessionEnded: { await ended.raise() }, onUpdateRequired: { _ in })
+}
+
+/// The same for a store of one sign-in, or a request made directly: of the sign-in in [tokens] now.
+func client(_ transport: any ClientTransport, _ tokens: any TokenStore, ended: Flag = Flag()) -> Client {
+    let session: SessionClient = client(transport, tokens, ended: ended)
+    return session.current
 }
 
 struct AuthMiddlewareTests {
@@ -109,7 +115,7 @@ struct AuthMiddlewareTests {
             path == "/api/auth/me" ? (200, meBody) : (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let api = client(transport, tokens)
+        let api: Client = client(transport, tokens)
 
         _ = try await api.authMe().ok
         _ = try await api.authLogin(body: .json(.init(email: "ada@example.com", password: "pw"))).ok
@@ -151,7 +157,7 @@ struct AuthMiddlewareTests {
             return authorization == "Bearer a2" ? (200, meBody) : (401, unauthorized)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let api = client(transport, tokens)
+        let api: Client = client(transport, tokens)
 
         try await withThrowingTaskGroup(of: String.self) { group in
             for _ in 0..<5 {
@@ -209,7 +215,7 @@ struct AuthMiddlewareTests {
             return (401, unauthorized)
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
-        let api = client(transport, tokens)
+        let api: Client = client(transport, tokens)
 
         let ending = Task { try await api.authRevokeOtherSessions().ok }
         while !(await gate.isHolding) { await Task.yield() }
@@ -237,14 +243,14 @@ struct AuthMiddlewareTests {
         }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let ended = Flag()
-        let api = client(transport, tokens, ended: ended)
+        let api: SessionClient = client(transport, tokens, ended: ended)
 
-        let old = Task { try await api.authMe().ok }
+        let old = Task { try await api.current.authMe().ok }
         while !(await gate.isHolding) { await Task.yield() }
         tokens.save(nil)
         tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
         // The new sign-in refreshes on its own while the old refresh is still out.
-        _ = try await api.authMe().ok
+        _ = try await api.current.authMe().ok
         await gate.release()
 
         await #expect(throws: (any Error).self) { try await old.value }

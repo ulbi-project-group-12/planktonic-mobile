@@ -193,8 +193,8 @@ public final class MessageSearch {
     /// Channels the user lost during this search, lowercased: a page read before the loss must not
     /// bring them back. A new search starts afresh, since the access may have been given back.
     @ObservationIgnored private var forgottenChannels: Set<String> = []
-    /// Set when the session or workspace that owns this search ends. The client is shared and
-    /// signs with the tokens current then, so a queued request must never go out afterwards.
+    /// Set when the session or workspace that owns this search ends: a queued request must never go
+    /// out afterwards.
     @ObservationIgnored public private(set) var retired = false
 
     public init(client: Client, workspaceSlug: String) {
@@ -294,8 +294,7 @@ public final class MessageSearch {
     }
 
     /// Ends the search with its session or workspace: cancel everything, clear it, and never
-    /// send another request or apply another answer (the shared client would sign as whoever
-    /// uses it next).
+    /// send another request or apply another answer.
     public func retire() {
         retired = true
         generation += 1

@@ -133,7 +133,9 @@ public final class SessionStore {
     /// screen takes it.
     public private(set) var incomingLinkToken: String?
 
-    private let client: Client
+    private let sessionClient: SessionClient
+    /// Of the sign-in at the moment of the call.
+    private var client: Client { sessionClient.current }
     private let tokens: any TokenStore
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
@@ -143,8 +145,8 @@ public final class SessionStore {
     /// Explicit saves in flight right now; the automatic language backfill yields to them.
     private var explicitWritesInFlight = 0
 
-    public init(client: Client, tokens: any TokenStore) {
-        self.client = client
+    public init(client: SessionClient, tokens: any TokenStore) {
+        sessionClient = client
         self.tokens = tokens
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
     }

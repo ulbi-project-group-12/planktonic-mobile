@@ -51,8 +51,7 @@ public final class DeviceSessions {
     private let client: Client
     /// An answer read before a newer load started never replaces what the newer one fetched.
     private var loadGeneration = 0
-    /// Set when the session that owns this store ends. The client is shared and signs each request
-    /// with the tokens current when it goes out, so a retired store must send nothing at all.
+    /// Set when the session that owns this store ends: a retired store sends nothing at all.
     @ObservationIgnored public private(set) var retired = false
 
     public init(client: Client, accountID: String) {

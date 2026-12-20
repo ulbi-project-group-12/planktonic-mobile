@@ -30,13 +30,16 @@ public enum APIFactory {
     /// retry on 401. The refresh itself goes through a client without the auth middleware, so a
     /// refresh can never start another one. [onSessionEnded] runs when the server rejects the
     /// refresh token: the pair is already gone from [tokens] by then.
+    ///
+    /// The result sends nothing by itself: `SessionClient.current` hands out a client that belongs to
+    /// one sign-in (UL-781).
     public static func authenticatedClient(
         configuration: AppConfiguration,
         transport: any ClientTransport = URLSessionTransport(),
         tokens: any TokenStore,
         onSessionEnded: @escaping @Sendable () async -> Void,
         onUpdateRequired: @escaping @Sendable (UpdateRequirement) async -> Void
-    ) -> Client {
+    ) -> SessionClient {
         let headers = AppHeadersMiddleware(
             appVersion: configuration.appVersion, onUpdateRequired: onUpdateRequired)
         let refreshClient = Client(
@@ -59,12 +62,17 @@ public enum APIFactory {
             },
             onSessionEnded: onSessionEnded
         )
-        return Client(
-            serverURL: configuration.apiBaseURL,
-            configuration: serverConfiguration,
-            transport: transport,
-            middlewares: [headers, APIErrorMiddleware(), AuthMiddleware(tokens: tokens, refresher: refresher)]
-        )
+        return SessionClient(tokens: tokens) { signIn in
+            Client(
+                serverURL: configuration.apiBaseURL,
+                configuration: serverConfiguration,
+                transport: transport,
+                middlewares: [
+                    headers, APIErrorMiddleware(),
+                    AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
+                ]
+            )
+        }
     }
 
     /// The iOS rule of `GET /api/config/mobile`, for `UpdateGate`.
