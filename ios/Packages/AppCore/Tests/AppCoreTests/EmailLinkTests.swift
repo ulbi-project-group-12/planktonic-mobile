@@ -12,6 +12,14 @@ struct EmailLinkTests {
         #expect(EmailLink.token(from: URL(string: "https://APP.example.com:443/login/link#\(token)")!, expectedHost: "app.example.com") == token)
     }
 
+    @Test func takesAPercentEncodedToken() {
+        let encoded = URL(string: "https://app.example.com/login/link#%41\(token.dropFirst())")!
+        #expect(EmailLink.token(from: encoded, expectedHost: "app.example.com") == token)
+        // Decoded once only.
+        let twice = URL(string: "https://app.example.com/login/link#%2541\(token.dropFirst())")!
+        #expect(EmailLink.token(from: twice, expectedHost: "app.example.com") == nil)
+    }
+
     @Test func ignoresEverythingElse() {
         let rejected = [
             "http://app.example.com/login/link#\(token)",

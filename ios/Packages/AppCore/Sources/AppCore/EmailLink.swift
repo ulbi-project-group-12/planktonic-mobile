@@ -24,9 +24,9 @@ public enum EmailLink {
         return components.path == path
     }
 
-    /// The fragment of [url] when it is a token.
+    /// The fragment of [url] when it is a token, percent-encoded or not.
     static func token(in url: URL) -> String? {
-        url.fragment().flatMap { isToken($0) ? $0 : nil }
+        url.fragment(percentEncoded: false).flatMap { isToken($0) ? $0 : nil }
     }
 
     /// 32 random bytes as unpadded base64url (EMAIL_LINK_TOKEN_PATTERN, PASSWORD_RESET_TOKEN_PATTERN).

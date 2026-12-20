@@ -36,6 +36,8 @@ struct ForgotPasswordForm: View {
                     .autocorrectionDisabled()
                     .onSubmit(send)
                     .onChange(of: email) { failure = nil }
+                    // The answer is about the address that was sent.
+                    .disabled(busy)
                 if case .invalid? = failure {
                     FieldError("Enter a valid email.")
                 } else {
@@ -170,6 +172,8 @@ private struct NewPasswordForm: View {
             }
             SecureField("New password", text: $password)
                 .textContentType(.newPassword)
+                .onChange(of: password) { reset.passwordEdited() }
+                .disabled(reset.busy)
             if problem == .tooLong {
                 FieldError("Use at most \(NewPassword.maxLength) characters.")
             } else {
@@ -181,6 +185,8 @@ private struct NewPasswordForm: View {
             SecureField("Repeat the new password", text: $confirmation)
                 .textContentType(.newPassword)
                 .onSubmit(submit)
+                .onChange(of: confirmation) { reset.passwordEdited() }
+                .disabled(reset.busy)
             if problem == .mismatch, !confirmation.isEmpty {
                 FieldError("The passwords do not match.")
             }

@@ -23,6 +23,8 @@ private final class App {
     let tokens: InMemoryTokenStore
     let ended = Flag()
     let storage = CountingStorage()
+    /// The minimum version the api answers with; this app is 1.0.0.
+    let gate = UpdateGate(appVersion: configuration.appVersion) { MobilePlatformRule(minVersion: "2.0.0", storeURL: nil) }
     private(set) var session: SessionStore!
 
     init(_ pair: SessionTokens? = nil, _ handler: @escaping ScriptedTransport.Handler) {
@@ -34,7 +36,7 @@ private final class App {
             onSessionEnded: { [ended] in
                 await ended.raise()
                 await reference.session?.sessionEnded()
-            }, onUpdateRequired: { _ in })
+            }, onUpdateRequired: { [gate] in await gate.require($0) })
         session = SessionStore(client: authenticated, tokens: tokens, outboxStorage: storage)
         reference.session = session
     }
@@ -225,6 +227,21 @@ struct PasswordResetConfirmTests {
         #expect(reset.step == .done(signedInAs: nil))
     }
 
+    /// The refusal was about the last password; a limit or an outage is not about any.
+    @Test(arguments: [
+        (400, #"{"statusCode":400,"code":"validation.failed","issues":[{"path":"password","code":"auth.password_compromised"}]}"#, true),
+        (429, #"{"statusCode":429,"code":"auth.too_many_password_reset_attempts","message":"x","retryAfterSeconds":60}"#, false),
+        (503, #"{"statusCode":503,"code":"service.unavailable","message":"x"}"#, false),
+    ])
+    func typingAnotherPasswordClearsItsRefusal(_ status: Int, _ body: String, _ clears: Bool) async throws {
+        let app = App { _, _, _ in (status, body) }
+        let reset = try app.open(link("#\(resetToken)"))
+        await reset.submit(password: password, confirmation: password)
+        #expect(reset.failure != nil)
+        reset.passwordEdited()
+        #expect((reset.failure == nil) == clears)
+    }
+
     @Test func aSpentLinkOffersANewOne() async throws {
         let app = App { _, _, _ in (410, gone) }
         let reset = try app.open(link("#\(resetToken)"))
@@ -300,6 +317,34 @@ struct PasswordResetSignedInTests {
         #expect(app.tokens.tokens == first)
     }
 
+    /// The answer names the account of a sign-in that is over: not the one that stands now.
+    @Test func anAnswerAboutAnEarlierSignInNamesNobody() async throws {
+        let asked = Flag()
+        let answered = Flag()
+        let app = App(first) { path, authorization, _ in
+            switch path {
+            case "/api/auth/password-reset/confirm": return (200, confirmed)
+            case "/api/auth/login": return (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+            case "/api/auth/me" where authorization == "Bearer a1":
+                await asked.raise()
+                await answered.untilRaised()
+                return (200, meBody)
+            case "/api/auth/me": return (200, meBody.replacingOccurrences(of: "ada@", with: "grace@"))
+            default: return (200, "{}")
+            }
+        }
+        let screen = try app.open(link("#\(resetToken)"))
+        let submit = Task { await screen.submit(password: password, confirmation: password) }
+        await asked.untilRaised()
+        await app.session.signOut()
+        #expect(await app.session.signIn(email: "grace@example.com", password: password) == nil)
+        await answered.raise()
+        await submit.value
+
+        #expect(app.session.user?.email == "grace@example.com")
+        #expect(screen.step == .done(signedInAs: nil))
+    }
+
     /// Both operations are public: no token, and a sign-in that changes meanwhile does not stop them.
     @Test func theRequestsCarryNoTokenAndOutliveTheSignIn() async throws {
         let asked = Flag()
@@ -323,6 +368,243 @@ struct PasswordResetSignedInTests {
         let sent = await app.transport.sent.filter { $0.path.hasPrefix("/api/auth/password-reset") }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.authorization == nil })
+    }
+}
+
+/// A version that must be updated first leaves the link to the browser (UL-820).
+@MainActor
+struct PasswordResetUpdateTests {
+    private nonisolated static let tooOld = #"{"statusCode":426,"code":"app.update_required","message":"x","error":"Upgrade Required","platform":"ios","minVersion":"2.0.0","storeUrl":null}"#
+
+    /// The browser: it keeps what it was given.
+    @MainActor private final class Browser {
+        var opens = true
+        private(set) var links: [URL] = []
+        func open(_ url: URL) async -> Bool {
+            links.append(url)
+            return opens
+        }
+    }
+
+    @Test func aCheckThatAnswersAfterTheLinkSendsItToTheBrowser() async throws {
+        let app = App { _, _, _ in (200, "{}") }
+        let browser = Browser()
+        let reset = try app.open(link("#\(resetToken)"))
+        await app.gate.check()
+        #expect(app.gate.isUpdateRequired)
+        #expect(app.session.resetLinkForBrowser != nil)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+
+        #expect(browser.links == [link("#\(resetToken)")])
+        #expect(app.session.passwordReset == nil)
+        #expect(!reset.holds(resetToken))
+        // Once: nothing is left to open again.
+        #expect(app.session.resetLinkForBrowser == nil)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(browser.links.count == 1)
+    }
+
+    @Test func aRefusedPasswordLeavesTheLinkToTheBrowser() async throws {
+        let app = App { _, _, _ in (426, Self.tooOld) }
+        let browser = Browser()
+        let reset = try app.open(link("#\(resetToken)"))
+        #expect(!app.gate.isUpdateRequired)
+        await reset.submit(password: password, confirmation: password)
+        #expect(app.gate.isUpdateRequired)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(browser.links == [link("#\(resetToken)")])
+    }
+
+    @Test func theSameLinkTappedAgainOpensAgain() async throws {
+        let app = App { _, _, _ in (200, "{}") }
+        let browser = Browser()
+        _ = try app.open(link("#\(resetToken)"))
+        let first = try #require(app.session.resetLinkForBrowser)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        _ = try app.open(link("#\(resetToken)"))
+        #expect(try #require(app.session.resetLinkForBrowser) != first)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(browser.links.count == 2)
+    }
+
+    @Test func aLinkTheBrowserDidNotTakeStays() async throws {
+        let app = App { _, _, _ in (200, "{}") }
+        let browser = Browser()
+        browser.opens = false
+        let reset = try app.open(link("#\(resetToken)"))
+        let first = app.session.resetLinkForBrowser
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(app.session.passwordReset === reset)
+        #expect(reset.holds(resetToken))
+        // The screen sees a tap on the same link, too.
+        _ = try app.open(link("#\(resetToken)"))
+        #expect(app.session.resetLinkForBrowser != first)
+        browser.opens = true
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(browser.links.count == 2)
+        #expect(app.session.passwordReset == nil)
+    }
+
+    /// Two windows show the update screen at once.
+    @Test func twoScreensOpenTheBrowserOnce() async throws {
+        let app = App { _, _, _ in (200, "{}") }
+        let browser = Browser()
+        _ = try app.open(link("#\(resetToken)"))
+        await app.session.leaveResetLinkToBrowser { url in
+            await app.session.leaveResetLinkToBrowser(browser.open)
+            return await browser.open(url)
+        }
+        #expect(browser.links.count == 1)
+    }
+
+    @Test func aNewerLinkOutlivesTheHandover() async throws {
+        let app = App { _, _, _ in (200, "{}") }
+        _ = try app.open(link("#\(resetToken)"))
+        await app.session.leaveResetLinkToBrowser { _ in app.session.open(link("#\(newerToken)"), host: host) }
+        #expect(app.session.passwordReset?.holds(newerToken) == true)
+        #expect(app.session.resetLinkForBrowser != nil)
+    }
+
+    /// A link that has just been spent would only look broken in the browser.
+    @Test func aPasswordOnItsWayIsAnsweredFirst() async throws {
+        let asked = Flag()
+        let answered = Flag()
+        let app = App { _, _, _ in
+            await asked.raise()
+            await answered.untilRaised()
+            return (200, confirmed)
+        }
+        let browser = Browser()
+        let reset = try app.open(link("#\(resetToken)"))
+        let submit = Task { await reset.submit(password: password, confirmation: password) }
+        await asked.untilRaised()
+        #expect(app.session.resetLinkForBrowser == nil)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        await answered.raise()
+        await submit.value
+        #expect(app.session.resetLinkForBrowser == nil)
+        await app.session.leaveResetLinkToBrowser(browser.open)
+        #expect(browser.links.isEmpty)
+        #expect(reset.step == .done(signedInAs: nil))
+    }
+
+    /// The browser page reads the token as it is written; a link without one explains itself there.
+    @Test func theBrowserGetsTheLinkTheAppUnderstood() async throws {
+        for (opened, expected) in [("#%41\(resetToken.dropFirst())", "#\(resetToken)"), ("#short", "#short")] {
+            let app = App { _, _, _ in (200, "{}") }
+            let browser = Browser()
+            _ = try app.open(link(opened))
+            await app.session.leaveResetLinkToBrowser(browser.open)
+            #expect(browser.links == [link(expected)])
+        }
+    }
+}
+
+/// A reset link interrupts a sign-in that waits for its 2FA code (UL-820).
+@MainActor
+struct PasswordResetTwoFactorTests {
+    @Test func aCancelledResetKeepsTheSignIn() throws {
+        let app = App { _, _, _ in (200, confirmed) }
+        app.session.waitForTwoFactor(ticket: "t1")
+        _ = try app.open(link("#\(resetToken)"))
+        app.session.closePasswordReset()
+        #expect(app.session.twoFactorTicket == "t1")
+    }
+
+    /// The server has dropped the ticket, and the result asks for a sign-in with the new password.
+    @Test func aFinishedResetEndsTheSignIn() async throws {
+        let app = App { _, _, _ in (200, confirmed) }
+        app.session.waitForTwoFactor(ticket: "t1")
+        try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
+        #expect(app.session.twoFactorTicket == nil)
+    }
+
+    @Test func aRefusedResetKeepsTheSignIn() async throws {
+        let app = App { _, _, _ in (410, gone) }
+        app.session.waitForTwoFactor(ticket: "t1")
+        try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
+        #expect(app.session.twoFactorTicket == "t1")
+    }
+
+    @Test func aSignInSpendsTheTicket() async {
+        let app = App { path, _, _ in
+            path == "/api/auth/me" ? (200, meBody) : (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+        }
+        app.session.waitForTwoFactor(ticket: "t1")
+        #expect(await app.session.completeTwoFactor(ticket: "t1", code: "123456") == nil)
+        #expect(app.session.twoFactorTicket == nil)
+    }
+}
+
+/// The code step belongs to one sign-in, and only while nobody is signed in (UL-820).
+@MainActor
+struct TwoFactorTicketTests {
+    @Test func aLateAnswerOpensNoCodeStepWhileSignedIn() {
+        let app = App(first) { _, _, _ in (200, "{}") }
+        app.session.waitForTwoFactor(ticket: "t1")
+        #expect(app.session.twoFactorTicket == nil)
+    }
+
+    /// The pair can be gone a moment before the session is over here.
+    @Test func everyEndOfASessionDropsTheTicket() async {
+        let ended = App(first) { _, _, _ in (200, "{}") }
+        ended.tokens.save(nil)
+        ended.session.waitForTwoFactor(ticket: "t1")
+        ended.session.sessionEnded()
+        #expect(ended.session.twoFactorTicket == nil)
+
+        let signedOut = App(first) { _, _, _ in (200, "{}") }
+        signedOut.tokens.save(nil)
+        signedOut.session.waitForTwoFactor(ticket: "t1")
+        await signedOut.session.signOut()
+        #expect(signedOut.session.twoFactorTicket == nil)
+    }
+
+    @Test func anOldFormLeavesTheNewerTicketAlone() {
+        let app = App { _, _, _ in (200, "{}") }
+        app.session.waitForTwoFactor(ticket: "t1")
+        app.session.waitForTwoFactor(ticket: "t2")
+        #expect(!app.session.leaveTwoFactor(ticket: "t1"))
+        #expect(app.session.twoFactorTicket == "t2")
+        #expect(app.session.leaveTwoFactor(ticket: "t2"))
+        #expect(app.session.twoFactorTicket == nil)
+    }
+}
+
+/// What only the screens do, read from their source: the app target has no tests.
+struct PasswordResetScreenTests {
+    private static func source(_ name: String) throws -> String {
+        let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: ios.appending(path: "App/Screens/\(name).swift"), encoding: .utf8)
+    }
+
+    @Test func theUpdateScreenLeavesTheLinkToTheBrowser() throws {
+        let root = try Self.source("RootView")
+        let start = try #require(root.range(of: "UpdateRequiredView(requirement: requirement)"))
+        let end = try #require(root.range(of: "} else if let reset = session.passwordReset"))
+        let update = root[start.upperBound..<end.lowerBound]
+        #expect(update.contains("scenePhase == .active ? session.resetLinkForBrowser : nil, initial: true"))
+        #expect(update.contains("session.leaveResetLinkToBrowser"))
+    }
+
+    @Test func theSignInScreenKeepsNoTicketOfItsOwn() throws {
+        #expect(try !Self.source("AuthFlowView").contains("var twoFactorTicket"))
+    }
+
+    /// An answer is about what was sent: the fields wait for it.
+    @Test func theFieldsWaitForTheAnswer() throws {
+        let screens = try Self.source("PasswordResetViews")
+        for (field, rule) in [
+            ("TextField(\"Email\"", ".disabled(busy)"), ("SecureField(\"New password\"", ".disabled(reset.busy)"),
+            ("SecureField(\"Repeat the new password\"", ".disabled(reset.busy)"),
+        ] {
+            let start = try #require(screens.range(of: field))
+            let modifiers = screens[start.upperBound...].split(separator: "\n").dropFirst()
+                .map { $0.trimmingCharacters(in: .whitespaces) }.prefix { $0.hasPrefix(".") || $0.hasPrefix("//") }
+            #expect(modifiers.contains(rule), "\(field)")
+            if rule.contains("reset") { #expect(modifiers.contains { $0.contains("reset.passwordEdited()") }, "\(field)") }
+        }
     }
 }
 
