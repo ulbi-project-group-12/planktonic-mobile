@@ -29,14 +29,15 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param status
+ * @param email Email address. Leading and trailing whitespace is trimmed.
  */
 @Serializable
 
-data class AuthConfirmEmailVerification200Response (
+data class AuthRequestPasswordResetRequest (
 
-    @SerialName(value = "status")
-    val status: kotlin.String
+    /* Email address. Leading and trailing whitespace is trimmed. */
+    @SerialName(value = "email")
+    val email: kotlin.String
 
 ) {
 

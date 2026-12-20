@@ -6,7 +6,7 @@ import app.mobile.api.apis.LogoutApi
 import app.mobile.api.apis.MeApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
-import app.mobile.api.models.AuthConfirmEmailVerification200Response
+import app.mobile.api.models.AuthConfirmPasswordReset200Response
 import app.mobile.api.models.AuthLoginRequest
 import app.mobile.api.models.AuthLogoutRequest
 import app.mobile.api.models.AuthMe200Response
@@ -116,10 +116,10 @@ class FakeEmailVerificationApi : EmailVerificationApi {
     val confirmed = mutableListOf<String>()
     var confirmAnswer: () -> Unit = {}
 
-    override suspend fun authConfirmEmailVerification(authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmEmailVerification200Response {
+    override suspend fun authConfirmEmailVerification(authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmPasswordReset200Response {
         confirmAnswer()
         confirmed += authVerifyEmailLinkRequestAnyOf.token
-        return AuthConfirmEmailVerification200Response("confirmed")
+        return AuthConfirmPasswordReset200Response("confirmed")
     }
 
     override suspend fun authResendEmailVerification(): AuthResendEmailVerification202Response =

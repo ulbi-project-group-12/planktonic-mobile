@@ -1,0 +1,83 @@
+import Foundation
+
+/// An unsent message as the device keeps it (UL-809): what its request and its row need, no more.
+public struct StoredMessage: Codable, Equatable, Sendable {
+    /// A record of another version is neither shown nor deleted: the app that wrote it can read it
+    /// again after a downgrade is undone. A sign-out deletes it with the rest.
+    static let currentVersion = 1
+
+    private(set) var version = Self.currentVersion
+    let clientMsgId: String
+    let channelId: String
+    let authorId: String
+    /// As the request sends it: mentions are already encoded.
+    let body: String
+    /// Also the order written: `Outbox` never gives two messages the same time.
+    let createdAt: Date
+    /// False: to be sent, or sent without the answer having been handled.
+    let failed: Bool
+}
+
+/// Where unsent messages are kept. Every call finishes before it returns: what comes next may rely
+/// on it, and nothing can be written after a sign-out has wiped the rest.
+public protocol OutboxStorage: Sendable {
+    /// Every record that can be read. One that cannot never hides the others.
+    func load() -> [StoredMessage]
+    func save(_ message: StoredMessage) throws
+    /// Succeeds also when there is no such record.
+    func delete(_ clientMsgId: String) throws
+    func wipe() throws
+}
+
+/// One small JSON file per message, replaced atomically. Encrypted by the system until the first
+/// unlock after a start, like the session in the Keychain: an answer may come while the device is
+/// locked again. Never in a backup.
+public struct OutboxFiles: OutboxStorage {
+    private let directory: URL
+
+    public init(directory: URL = .applicationSupportDirectory.appending(path: "outbox", directoryHint: .isDirectory)) {
+        self.directory = directory
+    }
+
+    private func file(_ clientMsgId: String) -> URL {
+        directory.appending(path: "\(clientMsgId).json", directoryHint: .notDirectory)
+    }
+
+    public func load() -> [StoredMessage] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { file in
+            guard let data = try? Data(contentsOf: file),
+                let message = try? JSONDecoder().decode(StoredMessage.self, from: data),
+                message.version == StoredMessage.currentVersion,
+                // Under another name it could never be deleted.
+                message.clientMsgId == file.deletingPathExtension().lastPathComponent
+            else { return nil }
+            return message
+        }
+    }
+
+    public func save(_ message: StoredMessage) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Every time: the app can end between making the directory and marking it.
+        var marked = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try marked.setResourceValues(values)
+        try JSONEncoder().encode(message).write(
+            to: file(message.clientMsgId), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    public func delete(_ clientMsgId: String) throws {
+        try remove(file(clientMsgId))
+    }
+
+    public func wipe() throws {
+        try remove(directory)
+    }
+
+    private func remove(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {}
+    }
+}

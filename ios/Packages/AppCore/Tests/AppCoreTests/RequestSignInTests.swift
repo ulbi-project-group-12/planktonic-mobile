@@ -78,7 +78,8 @@ private struct App {
         session = SessionStore(client: authenticated, tokens: tokens)
         workspaces = WorkspaceStore(
             client: authenticated, defaults: UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!)
-        directory = ChannelDirectory(client: authenticated)
+        let session = session
+        directory = ChannelDirectory(client: authenticated, outbox: { session.outbox })
     }
 }
 
