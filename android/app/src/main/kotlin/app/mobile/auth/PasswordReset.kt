@@ -43,8 +43,6 @@ class PasswordResetRepository @Inject constructor(
             meApi { authMe() }.email
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (ended: SignInChangedException) {
-            throw ended
         } catch (_: Exception) {
             null
         }
