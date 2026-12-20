@@ -350,8 +350,11 @@ class ConversationRepository @Inject constructor(
     suspend fun removeChannels(ids: List<String>) {
         if (ids.isEmpty()) return
         unreadLock.withLock {
-            ids.forEach { unlist(it) }
-            dao.deleteIds(ids)
+            withContext(NonCancellable) {
+                // First the rows: a deletion that fails leaves the channels listed and counted.
+                dao.deleteIds(ids)
+                ids.forEach { unlist(it) }
+            }
         }
     }
 

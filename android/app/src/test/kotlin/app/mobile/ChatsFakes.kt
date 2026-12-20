@@ -69,6 +69,10 @@ class FakeConversationDao : ConversationDao() {
     /** Test hooks inside the transaction that replaces a list, and before everything is cleared. */
     var beforeReplace: suspend (String) -> Unit = {}
     var beforeClear: suspend () -> Unit = {}
+    var beforeDelete: suspend () -> Unit = {}
+
+    /** Test hook when a workspace's rows are read once, not observed. */
+    var beforeRows: suspend () -> Unit = {}
 
     /** Workspaces still joined; null: every workspace is (no pruning). */
     var joined: Set<String>? = null
@@ -79,7 +83,10 @@ class FakeConversationDao : ConversationDao() {
     override fun observeChannel(channelId: String): Flow<ConversationEntity?> =
         rows.map { list -> list.firstOrNull { it.id == channelId } }
 
-    override suspend fun workspaceRows(slug: String): List<ConversationEntity> = rows.value.filter { it.workspaceSlug == slug }
+    override suspend fun workspaceRows(slug: String): List<ConversationEntity> {
+        beforeRows()
+        return rows.value.filter { it.workspaceSlug == slug }
+    }
 
     override suspend fun channelRows(channelId: String): List<ConversationEntity> = rows.value.filter { it.id == channelId }
 
@@ -107,6 +114,7 @@ class FakeConversationDao : ConversationDao() {
     }
 
     override suspend fun deleteIds(ids: List<String>) {
+        beforeDelete()
         rows.value = rows.value.filterNot { it.id in ids }
     }
 

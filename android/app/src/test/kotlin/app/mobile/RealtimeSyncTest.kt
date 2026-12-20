@@ -719,4 +719,87 @@ class RealtimeSyncTest {
         assertEquals(2, otherReads)
         assertEquals(ChannelUnread(5, 4, 0), conversations.observeUnread(elsewhere.toString()).first())
     }
+
+    @Test
+    fun aRoomFailureDoesNotEndTheSettling() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
+        runCurrent()
+        var asked = 0
+        var broken = true
+        conversationDao.beforeRows = { if (broken) { asked++; throw IllegalStateException("disk full") } }
+        sync.onEvent("message:new", json(serverMessage(15)))
+        advanceTimeBy(600_000)
+        assertEquals(0, reads())
+        assertTrue("asked $asked times", asked in 5..20)
+
+        broken = false
+        advanceTimeBy(RealtimeSync.LONGEST_SETTLE_PAUSE_MS + 1)
+        assertEquals(1, reads())
+        assertEquals(ChannelUnread(9, 3, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aProfileThatCouldNotBeReadIsReadAgain() = runSyncTest { sync ->
+        val me = users.user.value
+        users.user.value = null
+        listed()
+        var failures = 2
+        sync.onEvent("message:new", json(serverMessage(10)))
+        users.onRead = { if (failures-- > 0) throw IllegalStateException("disk full") }
+        runCurrent()
+        advanceTimeBy(60_000)
+        users.user.value = me
+        runCurrent()
+
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun aReloadGoesOnAfterRoomFailedAroundIt() = runSyncTest { sync ->
+        val me = users.user.value
+        users.user.value = null
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        sync.onEvent("message:new", json(serverMessage(10)))
+        val changed = buildJsonObject { put("workspaceSlug", "team"); put("channelId", channel) }
+        var failures = 1
+        users.onRead = { if (failures-- > 0) throw IllegalStateException("disk full") }
+        sync.onEvent("channel:changed", changed)
+        runCurrent()
+        assertEquals(1, reads())
+        advanceTimeBy(60_000)
+        assertEquals("the reload is done again, once", 2, reads())
+
+        users.user.value = me
+        sync.onEvent("channel:changed", changed)
+        runCurrent()
+        assertEquals(3, reads())
+    }
+
+    @Test
+    fun aListOwedByAWorkspaceIsReadWhenTheReaderComesBackToIt() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        val answer = channelsApi.channels
+        channelsApi.channels = { key -> answer(key); throw IOException("timeout") }
+        sync.onConnected()
+        assertEquals(1, reads())
+        workspaceApi.projects = { slug -> if (slug == "team") listOf(project("CORE")) else emptyList() }
+        workspaces.switchTo("other")
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 20) } }
+        advanceTimeBy(600_000)
+        assertEquals("another workspace is open", 1, reads())
+
+        workspaces.switchTo("team")
+        advanceTimeBy(RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+        assertEquals(2, reads())
+        assertEquals(ChannelUnread(9, 20, 0), conversations.observeUnread(channel).first())
+
+        // Nothing is owed any more.
+        workspaces.switchTo("other")
+        advanceTimeBy(600_000)
+        workspaces.switchTo("team")
+        advanceTimeBy(600_000)
+        assertEquals(2, reads())
+    }
 }

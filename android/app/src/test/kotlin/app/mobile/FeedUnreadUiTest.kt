@@ -88,6 +88,9 @@ class FeedUnreadUiTest {
     private var windowFocused by mutableStateOf(true)
     private var feedShown by mutableStateOf(true)
 
+    /** What the view model would do with the oldest row on screen. */
+    private var onFirst: (Long?) -> Unit = {}
+
     private fun message(seq: Long, body: String = "msg $seq", own: Boolean = false) = FeedItem(
         authorId = if (own) "me" else "ada",
         clientMsgId = "m$seq",
@@ -142,7 +145,10 @@ class FeedUnreadUiTest {
                         },
                         onSend = { true },
                         onRetry = {},
-                        onVisibleSeqs = { seen = it },
+                        onVisibleSeqs = { rows, first ->
+                            seen = rows
+                            onFirst(first)
+                        },
                         onJumpToFirstUnread = {
                             firstUnreadCalls++
                             ui = ui.copy(jumpSeq = 1, jumpToken = ui.jumpToken + 1, firstUnreadToken = ui.jumpToken + 1)
@@ -1068,5 +1074,31 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         compose.onNode(isFocused()).fetchSemanticsNode()
         compose.onNodeWithContentDescription("Channel marked as read").assertDoesNotExist()
+    }
+
+    @Test
+    fun theBarDoesNotDecideAboutItselfByHidingRows() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        var changes = 0
+        // As the view model: a bar for as long as some row is the oldest one on screen.
+        onFirst = { first ->
+            if ((first != null) != (ui.unreadAbove != null)) {
+                changes++
+                ui = ui.copy(unreadAbove = first?.let { UnreadAboveUi(3) })
+            }
+        }
+        show(rows, FeedUi(rows, hasMoreBefore = false))
+        var hidden = 0
+        compose.mainClock.autoAdvance = false
+        repeat(60) { step ->
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 20f) }
+            compose.mainClock.advanceTimeBy(500)
+            changes = 0
+            compose.mainClock.advanceTimeBy(1_000)
+            assertEquals("the bar comes and goes at step $step", 0, changes)
+            if (seen.isEmpty() && ui.unreadAbove != null) hidden++
+        }
+        assertTrue("some place leaves no row readable under the bar", hidden > 0)
     }
 }

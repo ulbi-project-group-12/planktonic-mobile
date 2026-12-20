@@ -645,4 +645,24 @@ class FeedUnreadAboveTest {
         }
         assertTrue("pressed $pressed times", pressed > 150)
     }
+
+    @Test
+    fun aBarThatHidesEveryRowStaysAndAnEmptyScreenHasNone() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        val shown = viewModel.unreadAbove.value?.count
+
+        viewModel.noteVisibleSeqs(emptySet(), first = 100)
+        viewModel.setReadingActive(true)
+        advanceTimeBy(5_000)
+        assertEquals(shown, viewModel.unreadAbove.value?.count)
+        assertTrue("a hidden row is not read", readStateApi.marks.isEmpty())
+
+        viewModel.noteVisibleSeqs(emptySet())
+        runCurrent()
+        assertNull(viewModel.unreadAbove.value)
+    }
 }

@@ -347,4 +347,19 @@ class ConversationRepositoryTest {
         repository.refresh("team")
         assertEquals(ChannelUnread(9, 3, 0), repository.observeUnread(CHANNEL.toString()).first())
     }
+
+    @Test
+    fun aChannelWhoseRemovalCouldNotBeStoredStillTakesReads() = runTest {
+        lists("9", 3)
+        repository.refresh("team")
+        dao.beforeDelete = { throw IOException("disk full") }
+        assertTrue(runCatching { repository.removeChannels(listOf(CHANNEL.toString())) }.isFailure)
+
+        repository.applyRead(CHANNEL.toString(), 10, unreadCount = 2, mentionCount = 0)
+        assertEquals(ChannelUnread(10, 2, 0), repository.observeUnread(CHANNEL.toString()).first())
+
+        dao.beforeDelete = {}
+        repository.removeChannels(listOf(CHANNEL.toString()))
+        assertTrue(dao.rows.value.isEmpty())
+    }
 }

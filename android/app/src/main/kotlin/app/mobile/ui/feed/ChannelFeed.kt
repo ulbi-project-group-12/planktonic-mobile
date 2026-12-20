@@ -211,7 +211,7 @@ fun ChannelFeed(
     onLoadNewer: () -> Boolean = { false },
     onJumpToLatest: () -> Unit = {},
     onClearNewBelow: (Long) -> Unit = {},
-    onVisibleSeqs: (Set<Long>) -> Unit = {},
+    onVisibleSeqs: (seen: Set<Long>, first: Long?) -> Unit = { _, _ -> },
     onJumpToFirstUnread: () -> Unit = {},
     onMarkAllRead: () -> Unit = {},
     onFeedCovered: (Boolean) -> Unit = {},
@@ -306,6 +306,8 @@ private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int
 
 private data class VisibleFeedState(
     val seen: Set<Long>,
+    /** The oldest row on screen, the unread bar left aside. */
+    val firstSeq: Long?,
     val endVisible: Boolean,
     val newestSeq: Long?,
     val newestOwn: Boolean,
@@ -406,7 +408,7 @@ private fun MessageList(
     onJumpToLatest: () -> Unit,
     onClearNewBelow: (Long) -> Unit,
     onRetry: (FeedItem) -> Unit,
-    onVisibleSeqs: (Set<Long>) -> Unit,
+    onVisibleSeqs: (seen: Set<Long>, first: Long?) -> Unit,
     onJumpToFirstUnread: () -> Unit,
     onMarkAllRead: () -> Unit,
     onEdit: (FeedItem) -> Unit,
@@ -532,11 +534,14 @@ private fun MessageList(
             val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
             // The bar floats over the visual top, where the reversed list ends.
             val coveredEnd = if (currentState.value.unreadAbove != null) unreadBarHeight else 0
-            val seen = listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, coveredEnd).mapNotNull { info ->
-                (info.key as? String)?.let(seqsByKey.value::get)
-            }.toSet()
+            val seqsOf = { rows: List<LazyListItemInfo> -> rows.mapNotNull { info -> (info.key as? String)?.let(seqsByKey.value::get) }.toSet() }
+            val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, coveredEnd))
+            // It decides whether there is a bar, so the bar's own height must not change it: the bar
+            // would go and come back for ever, and no row would ever be on screen for a second.
+            val firstSeq = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight)).minOrNull()
             VisibleFeedState(
                 seen,
+                firstSeq,
                 endVisible,
                 newest?.seq,
                 newest?.own == true,
@@ -588,7 +593,7 @@ private fun MessageList(
                 if (visible.newBelowCount > 0) visible.seen.maxOrNull()?.let(onClearNewBelow)
             }
             // Nor did they ask for rows that a finger holds on screen until the jump can be placed.
-            onVisibleSeqs(if (visible.jumpSettled) visible.seen else emptySet())
+            if (visible.jumpSettled) onVisibleSeqs(visible.seen, visible.firstSeq) else onVisibleSeqs(emptySet(), null)
         }
     }
 

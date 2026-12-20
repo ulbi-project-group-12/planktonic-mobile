@@ -86,7 +86,7 @@ class UnreadWindowEndToEndTest {
     private val channel = CHANNEL.toString()
 
     @Composable
-    private fun RealFeed(viewModel: FeedViewModel, onVisibleSeqs: (Set<Long>) -> Unit) {
+    private fun RealFeed(viewModel: FeedViewModel, onVisibleSeqs: (Set<Long>, Long?) -> Unit) {
         val items by viewModel.items.collectAsState()
         val hasMoreBefore by viewModel.hasMoreBefore.collectAsState()
         val loadingOlder by viewModel.loadingOlder.collectAsState()
@@ -193,7 +193,7 @@ class UnreadWindowEndToEndTest {
         compose.setContent {
             AppTheme {
                 Box(Modifier.size(400.dp, 600.dp)) {
-                    RealFeed(viewModel) { seqs ->
+                    RealFeed(viewModel) { seqs, _ ->
                         seenOnScreen = seqs
                         viewModel.noteVisibleSeqs(seqs)
                     }

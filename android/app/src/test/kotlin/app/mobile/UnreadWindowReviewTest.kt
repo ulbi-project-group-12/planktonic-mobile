@@ -1526,4 +1526,165 @@ class UnreadWindowReviewTest {
 
         assertEquals(201L, viewModel.items.value?.last()?.seq)
     }
+
+    /** Opens a read channel at 200 and tells about 201 only through its read state, while the opening is out. */
+    private suspend fun TestScope.missedWhileOpening(reads: MutableList<Unit>): FeedViewModel {
+        api.seed(200)
+        val page = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, _ ->
+            reads += Unit
+            check(reads.size < 20) { "a request loop" }
+        }
+        api.afterList = { page.await() }
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        conversations.applyRead(channel, 200, unreadCount = 0, mentionCount = 0)
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 1)) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        assertTrue(viewModel.navigationLoading.value)
+        api.afterList = null
+        page.complete(Unit)
+        return viewModel
+    }
+
+    @Test
+    fun aMessageMissedDuringAnOpeningIsReadAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val reads = mutableListOf<Unit>()
+        val viewModel = missedWhileOpening(reads)
+        api.server += serverMessage(201)
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
+        assertEquals("the opening and one more", 2, reads.size)
+    }
+
+    @Test
+    fun aCountThatNoMessageExplainsAsksOnlyOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val reads = mutableListOf<Unit>()
+        val viewModel = missedWhileOpening(reads)
+        advanceUntilIdle()
+        // Rows come again without a new one, and the reader asks by hand.
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals("the opening, one more and the refresh", 3, reads.size)
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+
+        // Another state is another question.
+        api.server += (201L..202L).map { serverMessage(it) }
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 2)) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        assertEquals(202L, viewModel.items.value?.last()?.seq)
+        assertEquals(4, reads.size)
+    }
+
+    @Test
+    fun aMessageMissedWhileTheMissedEndIsReadIsNotForgotten() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        suspend fun told(unread: Int) {
+            channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = unread)) }
+            conversations.refresh("team")
+            advanceUntilIdle()
+        }
+        val page = CompletableDeferred<Unit>()
+        api.afterList = { page.await() }
+        told(1)
+        api.server += (201L..202L).map { serverMessage(it) }
+        told(2)
+        api.afterList = null
+        page.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(202L, viewModel.items.value?.last()?.seq)
+    }
+
+    /** [read] asks for the newest page; 201 comes after its answer, so it changes no row and only the count knows. */
+    private suspend fun TestScope.missedBehindAnAnswer(before: () -> Unit, read: (FeedViewModel) -> Unit) {
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        before()
+        runCurrent()
+        val page = CompletableDeferred<Unit>()
+        api.afterList = { page.await() }
+        read(viewModel)
+        runCurrent()
+        api.server += serverMessage(201)
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 1)) }
+        conversations.refresh("team")
+        runCurrent()
+        api.afterList = null
+        page.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun aMessageMissedDuringAWayToTheEndIsReadAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        missedBehindAnAnswer(before = {}) { it.jumpToLatest() }
+    }
+
+    @Test
+    fun aMessageMissedDuringARefreshIsReadAfterIt() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        // After a drop the feed is not known to be current until the refresh answers.
+        missedBehindAnAnswer(before = { realtime.state.value = ConnectionState.OFFLINE }) {
+            realtime.state.value = ConnectionState.CONNECTED
+            it.refresh()
+        }
+    }
+
+    @Test
+    fun aMissedMessageThatARefreshBringsIsNotAskedForAgain() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        realtime.state.value = ConnectionState.OFFLINE
+        runCurrent()
+        realtime.state.value = ConnectionState.CONNECTED
+        api.server += serverMessage(201)
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 1)) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        var reads = 0
+        api.beforeList = { _, _, _ -> reads++ }
+
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun aRoomFailureWhileLookingForAMissedMessageIsNoCrash() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.server += (201L..202L).map { serverMessage(it) }
+        for (unread in 1..2) {
+            dao.beforeSeqs = { if (unread == 1) throw IllegalStateException("disk full") }
+            channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = unread)) }
+            conversations.refresh("team")
+            advanceUntilIdle()
+        }
+
+        assertEquals(202L, viewModel.items.value?.last()?.seq)
+    }
 }

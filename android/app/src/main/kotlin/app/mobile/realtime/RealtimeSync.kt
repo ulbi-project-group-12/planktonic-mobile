@@ -76,23 +76,58 @@ class RealtimeSync @Inject constructor(
         // Beside the connection, not in it: a slow list must hold up neither the next event nor the
         // answer to a ping, and a burst of edits is one reload.
         scope.launch {
-            for (request in listReloads) refreshCurrentList()
+            var pause = FIRST_SETTLE_PAUSE_MS
+            for (request in listReloads) {
+                pause = try {
+                    refreshCurrentList()
+                    FIRST_SETTLE_PAUSE_MS
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Room failed around the list read, whose own failure is owed already.
+                    listReloads.trySend(Unit)
+                    delay(pause)
+                    minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+                }
+            }
         }
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { settleCounts() }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
-            workspaces.current.collectLatest { workspace ->
-                if (workspace != null) conversations.observe(workspace.slug).collect { flushPendingMessages() }
+            keepCollecting {
+                workspaces.current.collectLatest { workspace ->
+                    if (workspace == null) return@collectLatest
+                    // Its debt could not be paid while another workspace was open.
+                    if (owesList(workspace.slug)) settlements.trySend(Unit)
+                    conversations.observe(workspace.slug).collect { flushPendingMessages() }
+                }
             }
         }
         scope.launch {
-            messages.observeCurrentUserId().collect { userId ->
-                currentUserId = userId
-                pendingLock.withLock {
-                    // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
-                    if (userId != null) replayPending(userId)
+            keepCollecting {
+                messages.observeCurrentUserId().collect { userId ->
+                    currentUserId = userId
+                    pendingLock.withLock {
+                        // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
+                        if (userId != null) replayPending(userId)
+                    }
                 }
+            }
+        }
+    }
+
+    /** Each collector is launched once, so a Room read that fails must not be its end. */
+    private suspend fun keepCollecting(collect: suspend () -> Unit) {
+        var pause = FIRST_SETTLE_PAUSE_MS
+        while (true) {
+            try {
+                return collect()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                delay(pause)
+                pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
             }
         }
     }
@@ -168,12 +203,22 @@ class RealtimeSync @Inject constructor(
             delay(pause)
             settlements.tryReceive()
             // Any other reload may have settled it meanwhile.
-            val slug = currentSlug()
-            if (slug != null && (owedLists.containsKey(slug) || conversations.needsSettling(slug))) listReloads.trySend(Unit)
+            try {
+                val slug = currentSlug()
+                if (slug != null && owesList(slug)) listReloads.trySend(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room could not say: the question stays, after the next and longer pause.
+                settlements.trySend(Unit)
+            }
             asked = withTimeoutOrNull(SETTLE_BACKOFF_WINDOW_MS) { settlements.receive() } != null
             pause = if (asked) minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS) else FIRST_SETTLE_PAUSE_MS
         }
     }
+
+    /** A failed read or a doubtful count waits for a list of [slug]. */
+    private suspend fun owesList(slug: String): Boolean = owedLists.containsKey(slug) || conversations.needsSettling(slug)
 
     private suspend fun refreshCurrentList() {
         val slug = currentSlug() ?: return
