@@ -92,6 +92,8 @@ class AuthRepositoryTest {
     fun theWaitOfA429IsReadFromEitherFieldAndOnlyWhenBelievable() {
         fun wait(fields: String) = AuthRepository.errorResult(429, """{"code":"x",$fields}""")
         assertEquals(AuthResult.RateLimited(90), wait(""""retryAfterSeconds":90"""))
+        // Rounded up: as "unknown" it would hold the sign-in form for a minute.
+        assertEquals(AuthResult.RateLimited(1), wait(""""retryAfterMs":999"""))
         assertEquals(AuthResult.RateLimited(2), wait(""""retryAfterMs":1001"""))
         assertEquals(AuthResult.RateLimited(86_400), wait(""""retryAfterMs":86400000"""))
         for (absurd in listOf("0", "-5", "86401", "1e300", "null", "{}", "\"soon\"", "\"NaN\"")) {

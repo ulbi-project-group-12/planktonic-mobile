@@ -49,6 +49,7 @@ class AppLinks @Inject constructor(configuration: AppConfiguration) {
     fun offer(url: String?): Boolean {
         val resetLink = EmailLink.resetLink(url, host)
         if (resetLink != null) {
+            token.value = null
             if (resetLink.token == null || resetLink.token != reset.value?.token) replaceReset(resetLink)
             return true
         }
@@ -75,8 +76,11 @@ class AppLinks @Inject constructor(configuration: AppConfiguration) {
         reset.compareAndSet(link, null)
     }
 
-    /** [link] as the browser takes it; null without a token. */
-    fun resetUrl(link: ResetLink): String? = link.token?.let { "https://$host${EmailLink.RESET_PATH}#$it" }
+    /** [link] as the browser takes it, without what was [malformed][ResetLink.malformed]; null once its token is gone. */
+    fun resetUrl(link: ResetLink): String? {
+        val page = "https://$host${EmailLink.RESET_PATH}"
+        return if (link.malformed) page else link.token?.let { "$page#$it" }
+    }
 
     private fun replaceReset(link: ResetLink?) {
         reset.value?.forgetToken()

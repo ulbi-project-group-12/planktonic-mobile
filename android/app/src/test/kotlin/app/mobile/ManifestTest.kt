@@ -2,6 +2,7 @@ package app.mobile
 
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import java.io.File
@@ -25,5 +26,22 @@ class ManifestTest {
             assertNull(node.getAttributeNodeNS(android, "screenOrientation"))
             assertNotEquals("false", node.getAttributeNS(android, "resizeableActivity"))
         }
+    }
+
+    /** Without it Android 11+ hides the browsers a reset link is handed to (UL-819). */
+    @Test
+    fun everyBrowserIsVisible() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val document = factory.newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val intents = (document.getElementsByTagName("queries").item(0) as Element).getElementsByTagName("intent")
+        fun Element.values(tag: String, attribute: String) =
+            getElementsByTagName(tag).let { nodes -> (0 until nodes.length).map { (nodes.item(it) as Element).getAttributeNS(android, attribute) } }
+        assertTrue(
+            (0 until intents.length).map { intents.item(it) as Element }.any {
+                it.values("action", "name") == listOf("android.intent.action.VIEW") &&
+                    it.values("category", "name") == listOf("android.intent.category.BROWSABLE") &&
+                    it.values("data", "scheme") == listOf("https")
+            },
+        )
     }
 }

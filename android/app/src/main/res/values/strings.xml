@@ -51,7 +51,7 @@
     <string name="reset_done_other_account">You’re still signed in here as %1$s: that is another account.</string>
     <string name="error_password_reset_unavailable">Password reset isn’t available right now. Try another way to sign in or contact support.</string>
     <string name="error_email_invalid">Enter a valid email.</string>
-    <string name="error_password_too_long">The password must be at most %1$d characters long.</string>
+    <string name="error_password_too_long">The password must be at most %1$d characters long. An emoji counts as two or more.</string>
     <string name="error_rate_limited">Too many attempts. Try again later.</string>
     <string name="error_rate_limited_minutes">Too many attempts. Try again in %1$d min.</string>
 

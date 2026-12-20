@@ -33,6 +33,9 @@ class PasswordResetRepository @Inject constructor(
         AuthResult.Success
     }
 
+    /** The app's own sign-in of this moment; null when signed out. */
+    val signIn: Int? get() = signIns.current
+
     /**
      * Asks the server about this app's own session: its account's address while it stands. Null says
      * nothing by itself (signed out, offline); a session the server has ended is signed out by its

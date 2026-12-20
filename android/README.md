@@ -89,7 +89,8 @@ Versions without a path in their filter leave its links to the browser.
 - The link does not say whose it is. After a success the app asks `GET /api/auth/me`. If the server has ended
   the session, its rejected refresh signs the app out, as at any other request; if it stands, it is another
   account's, and the screen names it. The app never signs out by itself here.
-- A version that must be updated first hands the link to the browser (`ResetLinkInBrowser`).
+- A version that must be updated first hands the link to a browser by its package name, the default one
+  first (`ResetLinkInBrowser`). If none takes it, the app tries again each time it comes to the front.
 
 ## Architecture
 

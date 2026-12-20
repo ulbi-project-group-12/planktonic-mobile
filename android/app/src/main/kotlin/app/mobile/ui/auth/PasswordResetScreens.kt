@@ -1,10 +1,12 @@
 package app.mobile.ui.auth
 
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.R
 import app.mobile.auth.AppLinks
@@ -203,21 +206,42 @@ private fun ResetResult(result: AuthResult?) {
 
 /**
  * A version that may only show the update screen leaves the reset link to the browser: whoever lost their
- * password must not have to update first. Without a browser for it the link waits.
+ * password must not have to update first. A link that no browser took waits for the next return to the app.
  */
 @Composable
 fun ResetLinkInBrowser(appLinks: AppLinks) {
     val context = LocalContext.current
     val link by appLinks.resetLink.collectAsStateWithLifecycle()
-    LaunchedEffect(link) {
-        val waiting = link ?: return@LaunchedEffect
-        val url = appLinks.resetUrl(waiting) ?: return@LaunchedEffect
-        // Named, or the system would bring this app's own link back here.
-        val browser = CustomTabsClient.getPackageName(context, null) ?: return@LaunchedEffect
-        try {
-            CustomTabsIntent.Builder().build().apply { intent.setPackage(browser) }.launchUrl(context, Uri.parse(url))
-            appLinks.closeReset(waiting)
-        } catch (_: ActivityNotFoundException) {
-        }
+    LifecycleResumeEffect(link) {
+        val waiting = link
+        val url = waiting?.let(appLinks::resetUrl)
+        if (url != null && openInBrowser(context, url)) appLinks.closeReset(waiting)
+        onPauseOrDispose {}
     }
+}
+
+/**
+ * Opens [url] in the first browser that takes it, the default one first. The package is always named, or
+ * the system would bring this app's own link back here. Without Custom Tabs it opens as an ordinary page.
+ */
+private fun openInBrowser(context: Context, url: String): Boolean {
+    // No host: only browsers match, not the apps that open some site's links.
+    val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://")).addCategory(Intent.CATEGORY_BROWSABLE)
+    val packages = context.packageManager
+    val default = packages.resolveActivity(web, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    return packages.queryIntentActivities(web, PackageManager.MATCH_ALL or PackageManager.MATCH_DEFAULT_ONLY)
+        .map { it.activityInfo.packageName }
+        .filter { it != context.packageName }
+        .distinct()
+        .sortedByDescending { it == default }
+        .any { browser ->
+            try {
+                CustomTabsIntent.Builder().build().apply { intent.setPackage(browser) }.launchUrl(context, Uri.parse(url))
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
 }
