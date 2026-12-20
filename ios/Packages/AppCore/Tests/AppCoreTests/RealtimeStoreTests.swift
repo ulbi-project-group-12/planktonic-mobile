@@ -444,24 +444,25 @@ struct RealtimeStoreTests {
         #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
 
         // Another device read message 10: the counter drops and an older event cannot bring it back.
-        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"10","mentionCount":0}"#))
+        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"10","unreadCount":0,"mentionCount":0}"#))
         #expect(directory.unread(for: channel)?.lastReadSeq == 10)
         #expect(directory.unread(for: channel)?.unreadCount == 0)
         await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"8","mentionCount":0}"#))
         #expect(directory.unread(for: channel)?.lastReadSeq == 10)
 
-        // Somebody else's message raises the count by the gap from the pointer, idempotently.
+        // Somebody else's message adds exactly one, idempotently.
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11))}"#))
         #expect(directory.unread(for: channel)?.unreadCount == 1)
         #expect(directory.projects[0].channels[0].unreadCount == 1)
 
-        // The author's own message is already read, as it is on the server.
+        // The author's own message does not clear foreign 11: it lies between the pointer and the
+        // own send, so the server cannot have moved the pointer in the send transaction either.
         let own = wireMessage(seq: 12).replacingOccurrences(of: grace, with: ada)
         await store.handle(event("message:new", #"{"message":\#(own)}"#))
-        #expect(directory.unread(for: channel)?.lastReadSeq == 12)
-        #expect(directory.unread(for: channel)?.unreadCount == 0)
-        #expect(directory.totalUnreadCount == 0)
+        #expect(directory.unread(for: channel)?.lastReadSeq == 10)
+        #expect(directory.unread(for: channel)?.unreadCount == 1)
+        #expect(directory.totalUnreadCount == 1)
     }
 
     @Test func messageEventsWaitForTheUserIdAndFlushInOrder() async {
@@ -481,12 +482,13 @@ struct RealtimeStoreTests {
         await store.handle(event("message:new", #"{"message":\#(own)}"#))
         #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
 
-        // Once the user is named, the next event flushes the buffer in order: the own message
-        // marks read, the foreign one after it raises the counter again.
+        // Once the user is named, the next event flushes the buffer in order. Position 10 is not
+        // known locally, so own 11 cannot prove its interval and stays conservative; foreign 12
+        // still adds exactly one. The reload the uncertain own message triggers keeps the server state.
         userID = ada
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 12))}"#))
-        #expect(directory.unread(for: channel)?.lastReadSeq == 11)
-        #expect(directory.unread(for: channel)?.unreadCount == 1)
+        #expect(directory.unread(for: channel)?.lastReadSeq == 9)
+        #expect(directory.unread(for: channel)?.unreadCount == 2)
     }
 
     @Test func aRemovedChannelLosesItsFeed() async {
@@ -520,7 +522,7 @@ struct RealtimeStoreTests {
         let (store, _, feed) = await openChannel(serverWithUnreadChannel())
         #expect(feed.lastReadSeq == 9)
 
-        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"11","mentionCount":0}"#))
+        await store.handle(event("read:updated", #"{"channelId":"\#(channel)","lastReadSeq":"11","unreadCount":0,"mentionCount":0}"#))
         #expect(feed.lastReadSeq == 11)
     }
 
@@ -545,11 +547,73 @@ struct RealtimeStoreTests {
         box.value = ada
         #expect(await eventually {
             let state = await directory.unread(for: channel)
-            return state?.lastReadSeq == 10 && state?.unreadCount == 0
+            return state?.lastReadSeq == 10 && state?.unreadCount == 1
         })
         await store.reset()
     }
 
+
+    @Test func anUncertainOwnMessageHoldsUpNeitherItselfNorTheNextEvents() async {
+        let base = serverWithUnreadChannel()
+        let armed = Flag()
+        let asked = Flag()
+        let release = Flag()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects", await armed.raised > 0 {
+                await asked.raise()
+                // Longer than the test waits for the next event below, and still bounded.
+                for _ in 0..<3 where await release.raised == 0 { _ = await eventually { await release.raised > 0 } }
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        await feed.loadLatest()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        await armed.raise()
+
+        // Foreign 10 came with the page, not as an event, so own 11 needs the server's word.
+        let own = event("message:new", #"{"message":\#(wireMessage(seq: 11, author: ada))}"#)
+        let next = event("message:new", #"{"message":\#(wireMessage(seq: 12))}"#)
+        let handling = Task {
+            await store.handle(own)
+            await store.handle(next)
+        }
+        #expect(await eventually { await asked.raised > 0 })
+        #expect(await eventually { await MainActor.run { feed.messages.last?.seq == 12 } })
+        #expect(feed.messages.contains { $0.seq == 11 })
+        #expect(await release.raised == 0)
+        await release.raise()
+        await handling.value
+    }
+
+    @Test func aBufferedUncertainOwnMessageReloadsTheServerState() async {
+        final class UserBox: @unchecked Sendable {
+            var value: String?
+        }
+        let box = UserBox()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let transport = serverWithUnreadChannel()
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let channelsPath = "/api/workspaces/team/projects/BE/channels"
+        let reads = await transport.count(channelsPath)
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            currentUserID: { box.value }, token: { "a1" }, refreshToken: {})
+        await store.start()
+
+        // Positions 10 and 11 are unknown while the profile is still loading, so buffered own 12
+        // cannot prove its interval. Once the user is named, the server state is reloaded.
+        await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 12, author: ada))}"#))
+        box.value = ada
+        #expect(await eventually { await transport.count(channelsPath) > reads })
+        await store.reset()
+    }
 
     @Test func aRemovedChannelDropsItsBufferedEvents() async {
         final class UserBox: @unchecked Sendable {

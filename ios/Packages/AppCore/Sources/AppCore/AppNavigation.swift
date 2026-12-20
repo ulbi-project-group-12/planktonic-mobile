@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 /// The app's top-level sections: tabs on iPhone, the sidebar on iPad (UL-535).
@@ -78,6 +79,15 @@ public final class AppNavigation {
         }
         messageTarget = nil
         return target.seq
+    }
+
+    /// Sheets covering the app right now. Messages behind one are not on screen (UL-769).
+    private var covers: Set<UUID> = []
+    public var feedIsCovered: Bool { !covers.isEmpty }
+
+    /// A sheet appeared or went away; each passes its own id, so a repeated call changes nothing.
+    public func cover(_ id: UUID, shown: Bool) {
+        if shown { covers.insert(id) } else { covers.remove(id) }
     }
 
     /// Another workspace: its channels are different ones.

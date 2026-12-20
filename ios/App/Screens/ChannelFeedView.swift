@@ -1,5 +1,8 @@
 import AppCore
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// A channel's feed (UL-505): history loads upwards, a message shows at once and is marked
 /// "sending" until the server stores it, a failed one offers to retry with the same key.
@@ -24,6 +27,10 @@ struct ChannelFeedView: View {
         .navigationTitle(directory.title(for: channelID) ?? "")
         .navigationBarTitleDisplayMode(.inline)
     }
+}
+
+private enum FeedAccessibilityFocus: Hashable {
+    case message(String)
 }
 
 private struct FeedContent: View {
@@ -55,9 +62,21 @@ private struct FeedContent: View {
     @State private var saveFailed = false
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
+    @State private var markingAllRead = false
+    @State private var markAllFailed = false
+    /// The last "Mark all read" left something unread: the bar stays until that is read too, even
+    /// when it lies below the window shown.
+    @State private var markAllLeftSome = false
+    /// The scroll view between its bars, in global coordinates; nil until it is laid out.
+    @State private var feedFrame: CGRect?
+    /// The unread bar's height, measured on a hidden copy so it is known before the bar shows.
+    @State private var unreadBarHeight: CGFloat = 0
+    /// False once the reader left: a late answer must not speak or move the focus elsewhere.
+    @State private var onScreen = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     @FocusState private var composing: Bool
+    @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -85,6 +104,14 @@ private struct FeedContent: View {
         .scrollPosition(id: $anchor, anchor: .top)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
+        // The layout frame leaves out the safe area: the navigation bar, the banner, the composer.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { feedFrame = $0 }
+        .background(alignment: .top) {
+            unreadBar(using: proxy)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { unreadBarHeight = $0 }
+                .hidden()
+                .accessibilityHidden(true)
+        }
         .overlay {
             if !feed.loadedOnce {
                 if feed.loadFailure != nil {
@@ -98,6 +125,12 @@ private struct FeedContent: View {
                 }
             } else if feed.timeline.isEmpty {
                 ContentUnavailableView("No messages yet", systemImage: "text.bubble")
+            }
+        }
+        .overlay(alignment: .top) {
+            if unreadBarCount > 0 {
+                unreadBar(using: proxy)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .overlay(alignment: .bottom) {
@@ -164,6 +197,7 @@ private struct FeedContent: View {
             seenJumpToken = feed.jumpToken
             newestSeenSeq = feed.timeline.last?.seq
             unseenBelow = 0
+            followOnlyFromTheEnd()
             scrollToJump(using: proxy)
         }
         // A saved message of this channel chosen while it is already open (the iPad columns).
@@ -173,8 +207,24 @@ private struct FeedContent: View {
         .onChange(of: feed.timeline.last?.seq, initial: true) { old, new in
             newestChanged(from: old, to: new, using: proxy)
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            feed.setReadingActive(phase == .active)
+        // A sheet over the feed hides it as much as leaving the app does.
+        .onChange(
+            of: scenePhase == .active && !navigation.feedIsCovered, initial: true
+        ) { _, reading in
+            feed.setReadingActive(reading)
+        }
+        .onAppear { onScreen = true }
+        .onDisappear {
+            onScreen = false
+            feed.endVisit()
+        }
+        .onChange(of: feed.unreadCount) { _, count in
+            if count == 0 { markAllLeftSome = false }
+        }
+        .onChange(of: unreadBarCount) { _, count in
+            // A failure belongs to the bar instance it was shown in; once nothing is skipped the
+            // next appearance starts with the plain action again.
+            if count == 0 { markAllFailed = false }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -193,13 +243,31 @@ private struct FeedContent: View {
                         unknownUserLabel: String(
                             localized: "unknown user", comment: "A mention of a user the client does not know"))
                 },
-                onJump: jumpToMessage)
+                onJump: { seq in jumpToMessage(seq) })
+                .coversFeed(navigation)
+        }
+    }
+
+    private func unreadBar(using proxy: ScrollViewProxy) -> some View {
+        UnreadAboveBar(
+            count: unreadBarCount, above: unreadAboveCount > 0, failed: markAllFailed, working: markingAllRead,
+            onGo: { goToFirstUnread(using: proxy) }, onMarkAll: markWholeChannelRead)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+    }
+
+    /// Where a row counts as shown: rows under the unread bar do not.
+    private var viewport: FeedViewport? {
+        feedFrame.map {
+            FeedViewport(
+                top: $0.minY, bottom: $0.maxY, coveredTop: unreadBarCount > 0 ? unreadBarHeight : 0)
         }
     }
 
     /// The loaded history with its paging controls at both ends.
     private var history: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        let viewport = viewport
+        return LazyVStack(alignment: .leading, spacing: 12) {
             if feed.hasOlder, settled {
                 if feed.olderFailed {
                     Button("Load earlier messages", systemImage: "arrow.clockwise") { loadOlder() }
@@ -211,7 +279,7 @@ private struct FeedContent: View {
                 }
             }
             ForEach(feed.timeline) { message in
-                row(for: message)
+                row(for: message, in: viewport)
             }
             if feed.hasNewer, settled {
                 if feed.newerFailed {
@@ -227,10 +295,13 @@ private struct FeedContent: View {
     .scrollTargetLayout()
     .padding(.horizontal)
     .padding(.vertical, 8)
+    // Room for the floating unread bar above the very first message, or that row could never be
+    // scrolled out from under it. Always there, so the bar's coming and going moves nothing.
+    .padding(.top, unreadBarHeight)
     }
 
     /// One message, with the «New» divider above the first unread one and its menu.
-    private func row(for message: FeedMessage) -> some View {
+    private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if message.id == dividerMessageID {
                 NewMessagesDivider()
@@ -246,22 +317,23 @@ private struct FeedContent: View {
                 }
         }
         .id(message.id)
+        .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
+        .modifier(ShownRow(viewport: viewport) { shown in
+            guard let seq = message.seq else { return }
+            if shown { feed.noteVisible(seq: seq) } else { feed.noteHidden(seq: seq) }
+        })
         .onAppear { rowVisible(message) }
         .onDisappear { rowHidden(message) }
     }
 
-    /// The row above which the frozen «New» divider stands. It is shown only once the boundary is
-    /// inside the loaded history, never above a page that merely starts later.
+    /// The row above which the frozen «New» divider stands. Own rows immediately after the
+    /// pointer were never unread; contiguous loaded rows may advance the divider over them.
     private var dividerMessageID: String? {
-        guard let boundary = feed.firstUnreadSeq else { return nil }
-        var olderLoaded = false
-        for message in feed.messages {
-            guard let seq = message.seq else { continue }
-            if seq == boundary { return message.id }
-            if seq > boundary { return olderLoaded || !feed.hasOlder ? message.id : nil }
-            olderLoaded = true
-        }
-        return nil
+        guard let seq = newDividerSeq(
+            messages: feed.seqAuthorships, firstUnreadSeq: feed.firstUnreadSeq,
+            hasOlder: feed.hasOlder, currentUserID: userID)
+        else { return nil }
+        return feed.messages.first { $0.seq == seq }?.id
     }
 
     /// Names mention tokens resolve against: the roster, plus the reader (a conversation's list
@@ -297,6 +369,88 @@ private struct FeedContent: View {
             let outcome = await feed.jump(to: seq)
             if outcome == .failed, generation == pinJumpGeneration { failedJumpSeq = seq }
         }
+    }
+
+    /// Skipped unread positions above the first row on screen. The pure counter gets the feed's
+    /// loaded authorship facts; it never treats the server's count as a seq distance.
+    private var unreadAboveCount: Int {
+        UnreadAboveCounter(
+            unread: feed.unreadState, messages: feed.seqAuthorships, currentUserID: userID,
+            liveReachesEnd: feed.loadedOnce && !feed.hasNewer
+        ).count(firstVisibleSeq: feed.firstVisibleSeq, readThroughSeq: feed.readThroughSeq)
+    }
+
+    /// What the bar shows: the messages skipped above, or what "Mark all read" left.
+    private var unreadBarCount: Int {
+        let above = unreadAboveCount
+        return above > 0 || !markAllLeftSome ? above : feed.unreadCount
+    }
+
+    /// Opens the first foreign unread position. Rows this visit has already read count through
+    /// the local frontier before the server confirms them. Already loaded rows are scrolled to in
+    /// place; only a position outside the shown history opens a window, so live arrivals keep
+    /// joining the live feed whenever possible.
+    private func goToFirstUnread(using proxy: ScrollViewProxy) {
+        failedJumpSeq = nil
+        pinJumpGeneration += 1
+        let generation = pinJumpGeneration
+        Task {
+            switch await feed.goToFirstUnread() {
+            case .shown(let landing):
+                // The middle, as for every jump: at the top the bar would cover it.
+                withAnimation { proxy.scrollTo(landing.id, anchor: .center) }
+                await focusFirstUnread(landing, after: .milliseconds(100))
+            case .opened(let landing?):
+                // The window's rows are laid out after the jump token's programmatic scroll.
+                await focusFirstUnread(landing, after: .milliseconds(300))
+            case .failed(let seq):
+                if generation == pinJumpGeneration { failedJumpSeq = seq }
+            case .opened(nil), .superseded, .nothing:
+                break
+            }
+        }
+    }
+
+    /// Nothing is focused or announced once another jump has replaced the rows.
+    private func focusFirstUnread(_ landing: MessageFeed.Landing, after pause: Duration) async {
+        try? await Task.sleep(for: pause)
+        guard onScreen, feed.isCurrent(landing) else { return }
+        voiceOverFocus = .message(landing.id)
+        announce(String(localized: "Jumped to the first unread message."))
+    }
+
+    /// The bar's explicit escape: mark through the channel's newest message. A failure keeps the
+    /// bar and turns the action into its retry.
+    private func markWholeChannelRead() {
+        guard !markingAllRead else { return }
+        markingAllRead = true
+        markAllFailed = false
+        Task {
+            let outcome = await feed.markAllRead()
+            markingAllRead = false
+            markAllFailed = outcome == .failed
+            if outcome != .failed { markAllLeftSome = outcome == .partly && feed.unreadCount > 0 }
+            if outcome == .partly, onScreen {
+                // The bar stays, and the focus with it.
+                announce(String(localized: "Some messages are still unread."))
+            }
+            if outcome == .all, onScreen {
+                // The pressed button goes away with the bar. The focus stays where the reader is:
+                // the newest message may be far from here.
+                if let seq = feed.firstVisibleSeq, let row = feed.messages.first(where: { $0.seq == seq }) {
+                    voiceOverFocus = .message(row.id)
+                }
+                announce(String(localized: "Channel marked as read."))
+            }
+        }
+    }
+
+    /// Announcements are action results only, not every count change while scrolling: they must
+    /// not chatter over VoiceOver.
+    private func announce(_ text: String) {
+        #if os(iOS)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        #endif
     }
 
     private var pinAlertPresented: Binding<Bool> {
@@ -376,7 +530,6 @@ private struct FeedContent: View {
     }
 
     private func rowVisible(_ message: FeedMessage) {
-        if let seq = message.seq { feed.noteVisible(seq: seq) }
         if message.id == feed.timeline.last?.id {
             atBottom = true
             if !feed.hasNewer {
@@ -387,7 +540,6 @@ private struct FeedContent: View {
     }
 
     private func rowHidden(_ message: FeedMessage) {
-        if let seq = message.seq { feed.noteHidden(seq: seq) }
         if message.id == feed.timeline.last?.id { atBottom = false }
     }
 
@@ -424,6 +576,13 @@ private struct FeedContent: View {
         }
     }
 
+    /// Another page took the place of the newest row. The old row's disappearance no longer counts,
+    /// so without this the feed would still think the reader is at the end and pull them there with
+    /// the next arrival.
+    private func followOnlyFromTheEnd() {
+        atBottom = feed.messages.last?.seq.map(feed.visibleSeqs.contains) ?? true
+    }
+
     private func scrollToNewest(using proxy: ScrollViewProxy) {
         guard let id = feed.timeline.last?.id else { return }
         atBottom = true
@@ -454,6 +613,7 @@ private struct FeedContent: View {
         Task {
             await feed.loadNewer()
             newestSeenSeq = feed.timeline.last?.seq
+            followOnlyFromTheEnd()
             if !feed.hasNewer, feed.newBelowCount > 0 {
                 unseenBelow += feed.newBelowCount
                 feed.clearNewBelow()
@@ -631,6 +791,115 @@ private struct NewMessagesDivider: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("New messages")
+    }
+}
+
+/// Reports when a row is really shown, and when it no longer is. A lazy stack also calls `onAppear`
+/// for rows it only prepares outside the screen; those must not count as read (UL-769).
+private struct ShownRow: ViewModifier {
+    let viewport: FeedViewport?
+    let onChange: (Bool) -> Void
+    @State private var laidOut = false
+    @State private var inViewport = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool.self) { [viewport] row in
+                let frame = row.frame(in: .global)
+                return viewport?.shows(rowTop: frame.minY, rowBottom: frame.maxY) ?? false
+            } action: { shown in
+                inViewport = shown
+                onChange(laidOut && shown)
+            }
+            .onAppear {
+                laidOut = true
+                onChange(inViewport)
+            }
+            .onDisappear {
+                laidOut = false
+                onChange(false)
+            }
+    }
+}
+
+/// The escape for messages a jump skipped (UL-769): go to the first unread, or explicitly mark
+/// the whole channel read. It is an overlay rather than an inset, so it never steals feed height
+/// and pushes the newest row off screen.
+private struct UnreadAboveBar: View {
+    let count: Int
+    /// False when they lie below what is shown.
+    let above: Bool
+    let failed: Bool
+    let working: Bool
+    let onGo: () -> Void
+    let onMarkAll: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            content(vertical: false)
+            content(vertical: true)
+        }
+        .padding(8)
+        .background(.bar, in: .rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).stroke(.separator, lineWidth: 0.5)
+        }
+        .shadow(radius: 4, y: 1)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func content(vertical: Bool) -> some View {
+        if vertical {
+            VStack(alignment: .leading, spacing: 7) { label; actions }
+        } else {
+            HStack(spacing: 10) { label; Spacer(minLength: 4); actions }
+        }
+    }
+
+    private var label: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(above ? "\(count) unread above" : "\(count) still unread")
+                .font(.caption.weight(.semibold))
+            if failed {
+                Text("Couldn't mark the channel read.")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var actions: some View {
+        // A narrow phone or large Dynamic Type first turns the bar vertical, then stacks the
+        // actions themselves rather than truncating their labels.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { goButton; markButton }
+            VStack(alignment: .leading, spacing: 7) { goButton; markButton }
+        }
+    }
+
+    private var goButton: some View {
+        Button(action: onGo) {
+            Label("Go to first unread", systemImage: "arrow.up")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityHint("Opens the first unread message")
+    }
+
+    private var markButton: some View {
+        Button(action: onMarkAll) {
+            if working {
+                ProgressView().controlSize(.mini)
+            } else {
+                Label(failed ? "Try again" : "Mark all read", systemImage: "checkmark")
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled(working)
+        .accessibilityLabel(failed ? "Try again" : "Mark all read")
+        .accessibilityHint("Marks every message in this channel read")
     }
 }
 

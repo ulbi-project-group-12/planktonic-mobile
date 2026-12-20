@@ -76,13 +76,13 @@ struct MainShell: View {
             Task { await AppBadgeUpdater.shared.set(count) }
         }
         .sheet(isPresented: $showsCreate) {
-            CreateWorkspaceSheet(workspaces: workspaces)
+            CreateWorkspaceSheet(workspaces: workspaces).coversFeed(navigation)
         }
         .sheet(item: Bindable(workspaces).pendingInvite) { invite in
-            InviteSheet(workspaces: workspaces, invite: invite)
+            InviteSheet(workspaces: workspaces, invite: invite).coversFeed(navigation)
         }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
-            ChannelSwitcherSheet(directory: directory, navigation: navigation)
+            ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
         }
     }
 
@@ -265,7 +265,7 @@ private struct ChannelListColumn: View {
         }
         .navigationTitle(workspaces.current?.name ?? String(localized: "Chats"))
         .sheet(isPresented: $showsSaved) {
-            SavedMessagesSheet(directory: directory, navigation: navigation, user: user)
+            SavedMessagesSheet(directory: directory, navigation: navigation, user: user).coversFeed(navigation)
         }
         .refreshable {
             await workspaces.load()
@@ -485,4 +485,20 @@ private struct MainShellPreview: View {
 
 #Preview("iPad", traits: .landscapeLeft) {
     MainShellPreview().environment(\.horizontalSizeClass, .regular)
+}
+
+/// Every sheet that can open over a channel carries this: what lies behind it is not being read.
+private struct CoversFeed: ViewModifier {
+    let navigation: AppNavigation
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { navigation.cover(id, shown: true) }
+            .onDisappear { navigation.cover(id, shown: false) }
+    }
+}
+
+extension View {
+    func coversFeed(_ navigation: AppNavigation) -> some View { modifier(CoversFeed(navigation: navigation)) }
 }
