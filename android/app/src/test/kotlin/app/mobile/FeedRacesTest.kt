@@ -257,7 +257,144 @@ class FeedRacesTest {
         assertEquals("accepted", texts.last())
     }
 
+    /** Two requests for the same change, of which only the first goes out until it ends with [failure]. */
+    private suspend fun TestScope.sameChangeTwice(
+        failure: Throwable?,
+        window: suspend (MessageEntity) -> Unit,
+        room: suspend (MessageEntity) -> ChangeResult,
+        cancelFirst: Boolean = false,
+    ): ChangeResult? {
+        val mine = ownMessage()
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            failure
+        }
+        val first = launch { window(mine) }
+        runCurrent()
+        var second: ChangeResult? = null
+        launch { second = room(mine) }
+        runCurrent()
+        assertNull("the first one is not answered yet", second)
+        assertEquals(1, api.updates.size + api.deletes.size)
+        if (cancelFirst) first.cancel()
+        answer.complete(Unit)
+        advanceUntilIdle()
+        return second
+    }
+
+    private val editInWindow: suspend (MessageEntity) -> Unit = { messages.editWindow(it, "edited") }
+    private val editInRoom: suspend (MessageEntity) -> ChangeResult = { messages.edit(it.authorId, it.clientMsgId, "edited") }
+    private val deleteInWindow: suspend (MessageEntity) -> Unit = { messages.deleteWindow(it) }
+    private val deleteInRoom: suspend (MessageEntity) -> ChangeResult = { messages.delete(it.authorId, it.clientMsgId) }
+
+    @Test
+    fun theSameEditAgainEndsAsTheOneThatIsOut() = runTest {
+        assertEquals(ChangeResult.Offline, sameChangeTwice(IOException("offline"), editInWindow, editInRoom))
+        assertEquals("confirmed", shown(1).body)
+        assertEquals(1, api.updates.size)
+    }
+
+    @Test
+    fun theSameEditAgainIsDoneOnceTheFirstIs() = runTest {
+        assertEquals(ChangeResult.Done, sameChangeTwice(null, editInWindow, editInRoom))
+        assertEquals("edited" to 2, shown(1).body to shown(1).version)
+        assertEquals(1, api.updates.size)
+    }
+
+    @Test
+    fun theSameEditAgainGoesOutWhenTheFirstWasGivenUp() = runTest {
+        assertEquals(ChangeResult.Done, sameChangeTwice(null, editInWindow, editInRoom, cancelFirst = true))
+        assertEquals("edited" to 2, shown(1).body to shown(1).version)
+    }
+
+    @Test
+    fun theSameDeleteAgainEndsAsTheOneThatIsOut() = runTest {
+        assertEquals(ChangeResult.Forbidden, sameChangeTwice(httpError(403), deleteInWindow, deleteInRoom))
+        assertFalse(shown(1).deleted)
+        assertEquals(1, api.deletes.size)
+    }
+
+    @Test
+    fun anEditOfAMessageBeingDeletedWaitsForTheAnswer() = runTest {
+        assertEquals(ChangeResult.Gone, sameChangeTwice(null, deleteInWindow, editInRoom))
+        assertTrue(api.updates.isEmpty())
+    }
+
+    @Test
+    fun aConflictWhoseLatestTextCannotBeReadDoesNotPromiseIt() = runTest {
+        val mine = ownMessage()
+        api.server[0] = api.server[0].copy(body = "elsewhere", version = 2)
+        api.listFailure = { IOException("timeout") }
+        assertEquals(ChangeResult.Unavailable, messages.edit(mine.authorId, mine.clientMsgId, "here"))
+        api.listFailure = null
+        assertEquals(ChangeResult.Conflict, messages.edit(mine.authorId, mine.clientMsgId, "here"))
+        assertEquals("elsewhere", shown(1).body)
+    }
+
     // 4: live events during the first load.
+
+    /** Opens a channel that is still empty, and confirms an own message before the empty page arrives. */
+    private suspend fun TestScope.openedEmptyWhileSending(others: Int) {
+        val answer = holdAnswer()
+        val load = launch { messages.refreshLatest(channel) }
+        runCurrent()
+        api.seed(others)
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        answer.complete(Unit)
+        load.join()
+    }
+
+    @Test
+    fun anEmptyFirstPageBesideAnOwnMessageStillLoadsTheChannel() = runTest {
+        openedEmptyWhileSending(others = 0)
+        assertFalse(messages.observeHasMoreBefore(channel).first())
+        api.server += serverMessage(2)
+        live(serverMessage(2))
+        assertEquals(listOf(1L, 2L), seqs())
+        api.server += listOf(serverMessage(3), serverMessage(4))
+        messages.refreshLatest(channel)
+        assertEquals((1L..4L).toList(), seqs())
+    }
+
+    @Test
+    fun anOwnMessageInAnEmptyChannelKnowsOfTheOnesMissedBeforeIt() = runTest {
+        messages.refreshLatest(channel)
+        api.seed(2)
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+        messages.loadOlder(channel)
+        assertEquals(listOf(1L, 2L, 3L), seqs())
+    }
+
+    @Test
+    fun anOwnMessageTakesLiveChangesBeforeTheChannelIsLoaded() = runTest {
+        val answer = holdAnswer()
+        val load = launch { messages.refreshLatest(channel) }
+        runCurrent()
+        // Others before it, so the page does not join it.
+        api.seed(2)
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        val edited = api.server.last().copy(body = "elsewhere", version = 2)
+        api.server[2] = edited
+        live(edited, LiveMessageKind.UPDATED)
+        answer.complete(Unit)
+        load.join()
+        assertEquals("elsewhere", shown(3).body)
+    }
+
+    @Test
+    fun anEmptyFirstPageKnowsOfMessagesBeforeTheOwnOne() = runTest {
+        openedEmptyWhileSending(others = 2)
+        assertEquals(listOf(3L), seqs())
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+        messages.loadOlder(channel)
+        assertEquals(listOf(1L, 2L, 3L), seqs())
+        assertFalse(messages.observeHasMoreBefore(channel).first())
+    }
 
     @Test
     fun anOwnMessageConfirmedDuringTheFirstLoadDoesNotKeepTheFeedOut() = withSync {
@@ -437,6 +574,57 @@ class FeedRacesTest {
         }
     }
 
+    /** A catch-up whose refusal is on its way until the returned gate opens. */
+    private fun TestScope.refusedLate(): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, _ ->
+            api.beforeList = null
+            gate.await()
+            throw httpError(403)
+        }
+        launch { runCatching { messages.catchUpAll() } }
+        runCurrent()
+        return gate
+    }
+
+    @Test
+    fun aRefusalFromBeforeTheChannelWasListedAgainDoesNotStopItsRepair() = withSync {
+        api.seed(3)
+        messages.refreshLatest(channel)
+        api.server += serverMessage(4)
+        val late = refusedLate()
+        messages.retryRefused(setOf(channel))
+        late.complete(Unit)
+        advanceTimeBy(60_000)
+        assertEquals((1L..4L).toList(), seqs())
+    }
+
+    /** The channel is read while a refusal is on its way, and then lacks messages; whether it is still repaired. */
+    private suspend fun TestScope.repairedAfterLateRefusal(removed: Boolean): Boolean {
+        api.seed(3)
+        messages.refreshLatest(channel)
+        val late = refusedLate()
+        if (removed) messages.removeChannels(listOf(channel))
+        messages.refreshLatest(channel)
+        api.server += listOf(serverMessage(4), serverMessage(5))
+        api.listFailure = { IOException("timeout") }
+        runCatching { live(serverMessage(5)) }
+        assertEquals(setOf(channel), messages.behind.value)
+        late.complete(Unit)
+        advanceUntilIdle()
+        return channel in messages.behind.value
+    }
+
+    @Test
+    fun aRefusalFromBeforeALaterReadDoesNotStopTheRepair() = runTest {
+        assertTrue(repairedAfterLateRefusal(removed = false))
+    }
+
+    @Test
+    fun aRefusalOfARemovedChannelSaysNothingAboutTheOneOpenedAgain() = runTest {
+        assertTrue(repairedAfterLateRefusal(removed = true))
+    }
+
     @Test
     fun otherErrorsAreRetriedAndFeedsThatFailTogetherDoNotAskTogether() = withSync {
         val others = (1..20).map { idOf("other:$it") }
@@ -565,12 +753,24 @@ class FeedRacesTest {
      * refused and cancelled changes, reads that fail. Compared with the server's own rows.
      */
     private fun raceAtRandom(random: Random) = withSync {
-        fun newest() = api.server.maxOf { it.seq.toLong() }
+        fun newest() = api.server.maxOfOrNull { it.seq.toLong() } ?: 0
         val changes = mutableListOf<Job>()
-        api.seed(30)
-        repeat(30) { if (random.nextInt(3) == 0) api.server[it] = serverMessage(it + 1L, author = ME) }
+        val seeded = if (random.nextInt(3) == 0) 0 else 30
+        api.seed(seeded)
+        repeat(seeded) { if (random.nextInt(3) == 0) api.server[it] = serverMessage(it + 1L, author = ME) }
         var down = false
-        api.beforeList = { _, _, _ -> delay(random.nextLong(300)) }
+        var access = true
+        suspend fun listedAgain() {
+            access = true
+            messages.retryRefused(setOf(channel))
+        }
+        api.beforeList = { _, _, _ ->
+            delay(random.nextLong(300))
+            if (!access) {
+                delay(random.nextLong(300))
+                throw httpError(403)
+            }
+        }
         api.afterList = { delay(random.nextLong(300)) }
         api.listFailureFor = { _, _, _ -> IOException("timeout").takeIf { down && random.nextBoolean() } }
         api.changeFailure = {
@@ -578,7 +778,7 @@ class FeedRacesTest {
             listOf(null, IOException("offline"), httpError(403), httpError(500))[random.nextInt(4)]
         }
         fun serverChange(deletes: Boolean) {
-            val index = random.nextInt(api.server.size)
+            val index = if (api.server.isEmpty()) return else random.nextInt(api.server.size)
             val old = api.server[index]
             if (old.deletedAt != null) return
             val next = if (deletes) {
@@ -592,17 +792,28 @@ class FeedRacesTest {
                 live(next, if (deletes) LiveMessageKind.DELETED else LiveMessageKind.UPDATED)
             }
         }
-        launch { runCatching { messages.refreshLatest(channel) } }
+        var read = false
+        suspend fun refresh() {
+            if (runCatching { messages.refreshLatest(channel) }.isSuccess) read = true
+        }
+        launch { refresh() }
         repeat(60) {
             down = random.nextInt(3) == 0
-            when (random.nextInt(10)) {
+            when (random.nextInt(13)) {
                 0, 1 -> serverMessage(newest() + 1).let { message ->
                     api.server += message
                     if (random.nextInt(3) > 0) backgroundScope.launch { live(message) }
                 }
                 2 -> serverChange(deletes = false)
                 3 -> serverChange(deletes = true)
-                4 -> launch { runCatching { messages.refreshLatest(channel) } }
+                4 -> launch { refresh() }
+                10, 11 -> {
+                    messages.send(channel, "own $it")
+                    messages.drain(channel)
+                    val own = api.server.last()
+                    if (random.nextBoolean()) backgroundScope.launch { live(own) }
+                }
+                12 -> if (access) access = false else listedAgain()
                 5 -> launch { runCatching { messages.loadOlder(channel) } }
                 9 -> launch { runCatching { messages.catchUpAll() } }
                 6, 7 -> stored().filter { it.authorId == ME.toString() && !it.deleted }.randomOrNull(random)?.let { mine ->
@@ -614,11 +825,23 @@ class FeedRacesTest {
             }
             advanceTimeBy(random.nextLong(200))
             val confirmed = seqs().filterNotNull()
-            confirmed.zipWithNext().forEach { (a, b) -> assertEquals("no hole in $confirmed", a + 1, b) }
+            // Only the user's own may stand above a hole: it is sent, and the hole is known.
+            val end = MessageRepository.syncedSeq(confirmed) ?: 0
+            assertTrue("no hole in $confirmed", stored().none { row -> row.authorId != ME.toString() && (row.seq ?: 0) > end })
         }
         down = false
-        if (dao.history(channel) == null) messages.refreshLatest(channel)
-        if (random.nextBoolean()) {
+        listedAgain()
+        if (!read) messages.refreshLatest(channel)
+        assertTrue("a channel that was read takes live messages", dao.history(channel) != null)
+        val ending = random.nextInt(3)
+        if (ending == 2) {
+            // One more is lost, and the refusal of its read arrives after the channel is listed again.
+            api.server += serverMessage(newest() + 1)
+            access = false
+            launch { runCatching { messages.catchUpAll() } }
+            advanceTimeBy(random.nextLong(600))
+            listedAgain()
+        } else if (ending == 1) {
             // One message whose event arrives shows everything lost before it.
             api.server += serverMessage(newest() + 1)
             live(api.server.last())
@@ -637,6 +860,8 @@ class FeedRacesTest {
         changes.forEach { it.join() }
         advanceTimeBy(200_000)
         assertEquals("the end arrives by itself", newest(), seqs().last())
+        assertEquals("in one run", newest(), MessageRepository.syncedSeq(seqs().filterNotNull()))
+        if (seqs().first()!! > 1) assertTrue("older ones are known of", messages.observeHasMoreBefore(channel).first())
         val server = api.server.associateBy { it.seq.toLong() }
         for (row in stored()) {
             assertEquals("message ${row.seq}", messages.entityFromWire(server.getValue(row.seq!!)), row)

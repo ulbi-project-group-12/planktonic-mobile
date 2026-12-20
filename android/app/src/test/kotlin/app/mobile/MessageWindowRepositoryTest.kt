@@ -380,7 +380,7 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
-    fun aChangeCancelledWhileItGoesBackLeavesTheLastConfirmedCopy() = runTest {
+    fun aChangeCancelledAsItIsRefusedLeavesTheLastConfirmedCopy() = runTest {
         val mine = serverMessage(5, author = ME)
         val key = mine.clientMsgId.toString()
         val changes = listOf<suspend () -> Unit>(
@@ -390,18 +390,25 @@ class MessageWindowRepositoryTest {
         api.server += mine
         messages.refreshLatest(channel)
         for (change in changes) {
-            lateinit var changing: Job
-            api.changeFailure = {
-                dao.afterFind = {
+            for (duringTheConflictRead in listOf(false, true)) {
+                lateinit var changing: Job
+                var reached = false
+                suspend fun cancel(suspending: Boolean) {
+                    reached = true
                     changing.cancel()
-                    yield()
+                    if (suspending) yield()
                 }
-                java.io.IOException("offline")
+                api.changeFailure = {
+                    if (!duringTheConflictRead) cancel(suspending = false)
+                    if (duringTheConflictRead) httpError(409) else java.io.IOException("offline")
+                }
+                api.beforeList = { _, _, _ -> cancel(suspending = true) }
+                changing = launch { change() }
+                changing.join()
+                assertTrue(reached && changing.isCancelled)
+                assertEquals(messages.entityFromWire(mine), messages.observe(channel).first().single())
+                assertNull("nothing is left over it", messages.ownChanges.value.showing(messages.entityFromWire(mine)))
             }
-            changing = launch { change() }
-            changing.join()
-            dao.afterFind = {}
-            assertEquals("m5", messages.observe(channel).first().single().body)
         }
     }
 

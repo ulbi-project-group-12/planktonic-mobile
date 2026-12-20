@@ -14,6 +14,7 @@ import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -99,7 +100,10 @@ sealed interface WindowChangeResult {
 }
 
 /** A change of the user's own without an answer yet: a new text, or a deletion when [body] is null. */
-internal class PendingChange(val version: Int, val body: String?, val editedAt: Long)
+internal class PendingChange(val version: Int, val body: String?, val editedAt: Long) {
+    /** How it ended; null when it was given up before the server's answer. */
+    val result = CompletableDeferred<WindowChangeResult?>()
+}
 
 /**
  * The user's own edits and deletions as the feed shows them. Room and the history windows hold only
@@ -116,15 +120,22 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
     fun confirmed(row: MessageEntity): MessageEntity =
         byMessage[keyOf(row)]?.answer?.takeUnless { MessageRepository.isStaleCopy(row, it) } ?: row
 
-    /** What to show for [row]. */
+    /** What to show for [row], in the place [row] has: a window gives no seq to a message beyond its end. */
     fun over(row: MessageEntity): MessageEntity {
-        val pending = byMessage[keyOf(row)]?.pending ?: return row
+        if (keyOf(row) !in byMessage) return row
+        val confirmed = confirmed(row).copy(seq = row.seq)
+        val change = showing(row) ?: return confirmed
+        if (change.body == null) return confirmed.copy(body = "", deleted = true)
+        return confirmed.copy(body = change.body, editedAt = change.editedAt)
+    }
+
+    /** The change without an answer that [row] shows, or null when it shows a confirmed copy. */
+    internal fun showing(row: MessageEntity): PendingChange? {
+        val pending = byMessage[keyOf(row)]?.pending ?: return null
         val confirmed = confirmed(row)
-        if (confirmed.deleted) return confirmed
-        if (pending.any { it.body == null }) return confirmed.copy(body = "", deleted = true)
+        if (confirmed.deleted) return null
         // The server takes an edit only of the version it was made on: past it, the newer copy shows.
-        val edit = pending.lastOrNull { it.version >= confirmed.version } ?: return confirmed
-        return confirmed.copy(body = edit.body.orEmpty(), editedAt = edit.editedAt)
+        return pending.firstOrNull { it.body == null } ?: pending.lastOrNull { it.version >= confirmed.version }
     }
 
     private fun with(row: MessageEntity, entry: Entry?): OwnChanges =
@@ -222,6 +233,9 @@ class MessageRepository @Inject constructor(
 
     /** Under [runMutex]: channels the server refuses to read (403, 404), see [retryRefused]. */
     private val refused = mutableSetOf<String>()
+
+    /** Under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
+    private val accessProofs = mutableMapOf<String, Int>()
 
     /** Loaded channels whose run may lack messages the server has; [repair] reads them. */
     val behind: StateFlow<Set<String>> = behindState.asStateFlow()
@@ -323,11 +337,15 @@ class MessageRepository @Inject constructor(
         val loaded = dao.history(channelId) != null
         when {
             first == null || top == null -> {
-                if (stored.isEmpty()) dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore))
+                // An own message may have been confirmed since, with others before it.
+                if (stored.isEmpty() || !loaded) {
+                    dao.upsertHistory(ChannelHistoryEntity(channelId, hasMoreBefore || (runFirst ?: 1) > 1))
+                }
             }
             runFirst == null || runEnd == null || first > runEnd + 1 || (!loaded && top + 1 < runFirst) -> {
-                // First load, also below an own message sent meanwhile, or a page that does not reach the run: start from it. Live messages newer
-                // than the page stay, and so do newer copies of its own messages.
+                // First load, also below an own message sent meanwhile, or a page that does not reach
+                // the run: start from it. Live messages newer than the page stay, and so do newer
+                // copies of its own messages.
                 val newest = rows.map { newerStored(it) ?: it }
                 dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
@@ -338,6 +356,7 @@ class MessageRepository @Inject constructor(
                 store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null)
             }
         }
+        accessProofs.merge(channelId, 1, Int::plus)
         // Only such a page can tell that nothing is missing any more.
         if (!noteBehind(channelId) && failures == (failedCatchUps[channelId] ?: 0)) {
             behindState.update { it - channelId }
@@ -510,8 +529,11 @@ class MessageRepository @Inject constructor(
             ChangeResult.Done
         }
         is WindowChangeResult.Conflict -> {
-            result.current?.let { storeAnswer(it) }
-            ChangeResult.Conflict
+            // The conflict notice promises the latest text, so it needs that copy.
+            result.current?.let {
+                storeAnswer(it)
+                ChangeResult.Conflict
+            } ?: ChangeResult.Unavailable
         }
         WindowChangeResult.Invalid -> ChangeResult.Invalid
         WindowChangeResult.Forbidden -> ChangeResult.Forbidden
@@ -552,9 +574,20 @@ class MessageRepository @Inject constructor(
     suspend fun editWindow(before: MessageEntity, body: String): WindowChangeResult {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return WindowChangeResult.Invalid
         val id = before.id ?: return WindowChangeResult.Invalid
-        val shown = ownChanges.value.over(before)
-        if (shown.deleted) return WindowChangeResult.Gone
-        if (shown.body == body) return WindowChangeResult.Done(null)
+        while (true) {
+            val out = ownChanges.value.showing(before)
+            if (out == null) {
+                val confirmed = ownChanges.value.confirmed(before)
+                if (confirmed.deleted) return WindowChangeResult.Gone
+                if (confirmed.body == body) return WindowChangeResult.Done(null)
+                break
+            }
+            if (out.body != null && out.body != body) break
+            // Already asked for, perhaps from another screen of the feed: it ends as that request does.
+            val result = out.result.await() ?: continue
+            if (out.body != null) return result
+            if (result is WindowChangeResult.Done) return WindowChangeResult.Gone
+        }
         val version = ownChanges.value.confirmed(before).version
         return change(before, PendingChange(version, body, clock.now())) {
             messagesApi.messagesUpdate(UUID.fromString(before.channelId), UUID.fromString(id), MessagesUpdateRequest(body = body, version = version))
@@ -575,7 +608,12 @@ class MessageRepository @Inject constructor(
 
     /** Deletes a message shown from [before]; the answer is the caller's to store. */
     suspend fun deleteWindow(before: MessageEntity): WindowChangeResult {
-        if (ownChanges.value.over(before).deleted) return WindowChangeResult.Done(null)
+        while (true) {
+            val out = ownChanges.value.showing(before)
+            if (out == null && ownChanges.value.confirmed(before).deleted) return WindowChangeResult.Done(null)
+            if (out == null || out.body != null) break
+            out.result.await()?.let { return it }
+        }
         val id = before.id ?: return WindowChangeResult.Invalid
         return change(before, PendingChange(before.version, body = null, editedAt = clock.now())) {
             messagesApi.messagesDelete(UUID.fromString(before.channelId), UUID.fromString(id))
@@ -590,6 +628,11 @@ class MessageRepository @Inject constructor(
         runMutex.withLock {
             if (dao.find(answer.authorId, answer.clientMsgId) == null) return
             store(listOf(answer))
+            // An own message may be the first one here while others came before it unseen.
+            val first = dao.seqs(answer.channelId).minOrNull() ?: 1
+            if (first > 1 && dao.history(answer.channelId)?.hasMoreBefore == false) {
+                dao.upsertHistory(ChannelHistoryEntity(answer.channelId, hasMoreBefore = true))
+            }
             // A sent message is stored as such at once, also when others before it are still missing.
             noteBehind(answer.channelId)
         }
@@ -601,23 +644,32 @@ class MessageRepository @Inject constructor(
         change: PendingChange,
         request: suspend () -> MessagesList200ResponseMessagesInner,
     ): WindowChangeResult {
-        var answer: MessageEntity? = null
+        var result: WindowChangeResult? = null
         ownChangesState.update { it.started(before, change) }
         try {
-            return WindowChangeResult.Done(request().toEntity().also { answer = it })
-        } catch (error: HttpException) {
-            return when (error.code()) {
-                403 -> WindowChangeResult.Forbidden
-                404 -> WindowChangeResult.Gone
-                // The newer copy, so the next attempt starts from it.
-                409 -> WindowChangeResult.Conflict(readMessage(before).also { answer = it })
-                else -> WindowChangeResult.Unavailable
+            result = try {
+                WindowChangeResult.Done(request().toEntity())
+            } catch (error: HttpException) {
+                when (error.code()) {
+                    403 -> WindowChangeResult.Forbidden
+                    404 -> WindowChangeResult.Gone
+                    // The newer copy, so the next attempt starts from it.
+                    409 -> WindowChangeResult.Conflict(readMessage(before))
+                    else -> WindowChangeResult.Unavailable
+                }
+            } catch (_: IOException) {
+                WindowChangeResult.Offline
             }
-        } catch (_: IOException) {
-            return WindowChangeResult.Offline
+            return result
         } finally {
+            val answer = when (result) {
+                is WindowChangeResult.Done -> result.message
+                is WindowChangeResult.Conflict -> result.current
+                else -> null
+            }
             // Nothing here suspends, so a cancelled caller cannot leave its change on screen.
             ownChangesState.update { it.ended(before, change, answer) }
+            change.result.complete(result)
         }
     }
 
@@ -635,9 +687,12 @@ class MessageRepository @Inject constructor(
             val id = message.id.toString()
             if (readsOut > 0 && liveDuringReads[id]?.let { isStaleCopy(it, row) } != true) liveDuringReads[id] = row
             newestLive.merge(channelId, seq, ::maxOf)
+            val known = storedCopy(row) != null
+            // Before the first load only an own message can be here: its changes count already.
+            if (known) store(listOf(row))
             if (dao.history(channelId) == null) return
             val end = syncedSeq(dao.seqs(channelId)) ?: 0
-            if (seq == end + 1 || storedCopy(row) != null) store(listOf(row))
+            if (!known && seq == end + 1) store(listOf(row))
             end
         }
         if (seq > end + 1) catchUp(channelId)
@@ -650,17 +705,27 @@ class MessageRepository @Inject constructor(
      * request fails, and leaves the channel [behind], or aside when the server refuses it.
      */
     suspend fun catchUp(channelId: String) {
+        val removals = removals(channelId)
+        val proofs = runMutex.withLock { accessProofs[channelId] ?: 0 }
         try {
             readMissed(channelId)
         } catch (error: Throwable) {
-            withContext(NonCancellable) { noteFailedCatchUp(channelId, (error as? HttpException)?.code() in REFUSALS) }
+            withContext(NonCancellable) {
+                runMutex.withLock {
+                    // Removed meanwhile, even if it is here again: this read was about the old rows.
+                    if (removals == removals(channelId) && dao.history(channelId) != null) {
+                        // A refusal from before the channel could be read again is only a failed read.
+                        val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == (accessProofs[channelId] ?: 0)
+                        noteFailedCatchUp(channelId, refusal)
+                    }
+                }
+            }
             throw error
         }
     }
 
-    private suspend fun noteFailedCatchUp(channelId: String, refusal: Boolean) = runMutex.withLock {
-        // Removed meanwhile: nothing of it is here to complete.
-        if (dao.history(channelId) == null) return
+    /** Under [runMutex]. */
+    private fun noteFailedCatchUp(channelId: String, refusal: Boolean) {
         failedCatchUps.merge(channelId, 1, Int::plus)
         if (refusal) refused += channelId
         behindState.update { if (refusal) it - channelId else it + channelId }
@@ -668,6 +733,7 @@ class MessageRepository @Inject constructor(
 
     /** The conversation list has these channels: one that was refused is worth another read. */
     suspend fun retryRefused(listed: Set<String>) = runMutex.withLock {
+        listed.forEach { accessProofs.merge(it, 1, Int::plus) }
         val again = refused.filterTo(mutableSetOf()) { it in listed }
         refused -= again
         behindState.update { it + again }
@@ -721,6 +787,7 @@ class MessageRepository @Inject constructor(
                 newestLive -= id.lowercase()
                 failedCatchUps -= id.lowercase()
                 refused -= id.lowercase()
+                accessProofs -= id.lowercase()
             }
             liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
             behindState.update { channels -> channels.filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } } }
@@ -758,6 +825,7 @@ class MessageRepository @Inject constructor(
             newestLive.clear()
             failedCatchUps.clear()
             refused.clear()
+            accessProofs.clear()
             liveDuringReads.clear()
             behindState.value = emptySet()
             ownChangesState.value = OwnChanges()
