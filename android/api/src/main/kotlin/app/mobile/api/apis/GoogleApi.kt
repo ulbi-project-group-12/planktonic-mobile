@@ -9,12 +9,12 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AuthAppleSignIn200Response
 import app.mobile.api.models.AuthAppleSignIn401Response
 import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthGoogleNonce200Response
 import app.mobile.api.models.AuthGoogleSignInRequest
+import app.mobile.api.models.TokenPair
 
 interface GoogleApi {
     /**
@@ -44,9 +44,9 @@ interface GoogleApi {
      *  - 503: Sign-in with Google is unavailable
      *
      * @param authGoogleSignInRequest 
-     * @return [AuthAppleSignIn200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/google")
-    suspend fun authGoogleSignIn(@Body authGoogleSignInRequest: AuthGoogleSignInRequest): AuthAppleSignIn200Response
+    suspend fun authGoogleSignIn(@Body authGoogleSignInRequest: AuthGoogleSignInRequest): TokenPair
 
 }

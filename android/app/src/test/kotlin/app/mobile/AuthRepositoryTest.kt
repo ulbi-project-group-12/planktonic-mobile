@@ -276,7 +276,7 @@ class AuthRepositoryTest {
     @Test
     fun anEmailLinkTokenStartsASessionAndReportsWhereToContinue() = runTest {
         emailLinkSignIn.answer = {
-            app.mobile.api.models.AuthVerifyEmailLink200Response("alink", next = "/channel-invite/team/c1/i1", refreshToken = "rlink")
+            app.mobile.api.models.TokenPair("alink", next = "/channel-invite/team/c1/i1", refreshToken = "rlink")
         }
         var destination: app.mobile.auth.AppDestination? = null
 

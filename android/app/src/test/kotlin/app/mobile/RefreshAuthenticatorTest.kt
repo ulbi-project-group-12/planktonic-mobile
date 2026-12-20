@@ -9,7 +9,7 @@ import app.mobile.auth.AccountLock
 import app.mobile.api.apis.UsersApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.infrastructure.Serializer
-import app.mobile.api.models.AuthRefresh200Response
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.BearerTokenInterceptor
 import app.mobile.auth.RefreshAuthenticator
 import app.mobile.auth.TokenRefresher
@@ -140,7 +140,7 @@ class RefreshAuthenticatorTest {
     @Test
     fun anExpiredTokenIsRefreshedOnceAndTheRequestRetried() {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
-        val api = FakeRefreshApi { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+        val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
 
         assertEquals(200, get(client(store, api)))
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
@@ -152,7 +152,7 @@ class RefreshAuthenticatorTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val api = FakeRefreshApi {
             Thread.sleep(100) // keep the refresh in flight while the others get their 401
-            AuthRefresh200Response(accessToken = "a2", refreshToken = "r2")
+            TokenPair(accessToken = "a2", refreshToken = "r2")
         }
         val client = client(store, api)
         val pool = Executors.newFixedThreadPool(4)
@@ -177,7 +177,7 @@ class RefreshAuthenticatorTest {
     fun aRefreshThatDoesNotHelpIsNotRetriedAgain() {
         validToken = "never"
         val store = MemoryTokenStore(Tokens("a1", "r1"))
-        val api = FakeRefreshApi { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+        val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
 
         assertEquals(401, get(client(store, api)))
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())

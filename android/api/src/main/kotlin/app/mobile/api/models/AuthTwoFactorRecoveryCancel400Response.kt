@@ -30,40 +30,77 @@ import app.mobile.api.models.AuthGithubComplete400ResponseAnyOf1
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param code
- * @param issues
- * @param message
- * @param statusCode
- * @param error
- * @param params Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`.
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AuthTwoFactorRecoveryCancel400ResponseSerializer::class)
 
-data class AuthTwoFactorRecoveryCancel400Response (
+sealed interface AuthTwoFactorRecoveryCancel400Response {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AuthTwoFactorRecoveryCancel400Response
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @JvmInline
+    value class AuthGithubComplete400ResponseAnyOf1Value(val value: AuthGithubComplete400ResponseAnyOf1) : AuthTwoFactorRecoveryCancel400Response
 
-    @SerialName(value = "issues")
-    val issues: kotlin.collections.List<AdminAudit400ResponseIssuesInner>,
+    @JvmInline
+    value class AdminAudit403ResponseValue(val value: AdminAudit403Response) : AuthTwoFactorRecoveryCancel400Response
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+}
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+object AuthTwoFactorRecoveryCancel400ResponseSerializer : KSerializer<AuthTwoFactorRecoveryCancel400Response> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AuthTwoFactorRecoveryCancel400Response")
 
-    @SerialName(value = "error")
-    val error: kotlin.String,
+    override fun serialize(encoder: Encoder, value: AuthTwoFactorRecoveryCancel400Response) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AuthTwoFactorRecoveryCancel400Response can only be serialized with Json")
 
-    /* Values for the placeholders of the translated text, e.g. `{ \"minimum\": 8 }`. */
-    @Contextual @SerialName(value = "params")
-    val params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonPrimitive>? = null
+        when (value) {
+            is AuthTwoFactorRecoveryCancel400Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AuthTwoFactorRecoveryCancel400Response.AuthGithubComplete400ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthGithubComplete400ResponseAnyOf1.serializer(), value.value)
+            is AuthTwoFactorRecoveryCancel400Response.AdminAudit403ResponseValue -> jsonEncoder.encodeSerializableValue(AdminAudit403Response.serializer(), value.value)
+        }
+    }
 
-) {
+    override fun deserialize(decoder: Decoder): AuthTwoFactorRecoveryCancel400Response {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AuthTwoFactorRecoveryCancel400Response can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
 
+        val errorMessages = mutableListOf<String>()
 
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthGithubComplete400ResponseAnyOf1>(jsonElement)
+                return AuthTwoFactorRecoveryCancel400Response.AuthGithubComplete400ResponseAnyOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthGithubComplete400ResponseAnyOf1: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AdminAudit403Response>(jsonElement)
+                return AuthTwoFactorRecoveryCancel400Response.AdminAudit403ResponseValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AdminAudit403Response: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AuthTwoFactorRecoveryCancel400Response.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AuthTwoFactorRecoveryCancel400Response. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

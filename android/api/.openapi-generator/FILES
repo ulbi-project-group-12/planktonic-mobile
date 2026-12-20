@@ -103,7 +103,6 @@ src/main/kotlin/app/mobile/api/models/AuthAppleAndroidCompleteRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleAndroidStart200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleAndroidStartRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleNonce200Response.kt
-src/main/kotlin/app/mobile/api/models/AuthAppleSignIn200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleSignIn401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleSignIn401ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleSignIn401ResponseAnyOf1.kt
@@ -113,14 +112,12 @@ src/main/kotlin/app/mobile/api/models/AuthAppleSignInRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthAppleSignInRequestName.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
-src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNativeRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthConfirmEmailVerification200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonation200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonationRequest.kt
-src/main/kotlin/app/mobile/api/models/AuthGithubComplete200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400ResponseAnyOf1.kt
@@ -152,7 +149,6 @@ src/main/kotlin/app/mobile/api/models/AuthReauth200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthReauthRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthReauthSendCode200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthReauthStatus200Response.kt
-src/main/kotlin/app/mobile/api/models/AuthRefresh200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRegister201Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRegister409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRegisterRequest.kt
@@ -176,7 +172,6 @@ src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirm200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupConfirmRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorSetupStart200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthTwoFactorStatus200Response.kt
-src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf.kt
@@ -247,6 +242,7 @@ src/main/kotlin/app/mobile/api/models/MessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatform.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatformConfig.kt
+src/main/kotlin/app/mobile/api/models/NativeTokenPair.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200Response.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerActor.kt
@@ -290,7 +286,6 @@ src/main/kotlin/app/mobile/api/models/ScheduledMessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerFragmentsInner.kt
-src/main/kotlin/app/mobile/api/models/SearchMessagesChannelIdsParameter.kt
 src/main/kotlin/app/mobile/api/models/StandupChannel.kt
 src/main/kotlin/app/mobile/api/models/StandupConfig.kt
 src/main/kotlin/app/mobile/api/models/StandupConfigQuestionsInner.kt
@@ -322,6 +317,7 @@ src/main/kotlin/app/mobile/api/models/TelegramLinkStartResponse.kt
 src/main/kotlin/app/mobile/api/models/TelegramLinkStatus.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200Response.kt
 src/main/kotlin/app/mobile/api/models/ThreadsList200ResponseRepliesInner.kt
+src/main/kotlin/app/mobile/api/models/TokenPair.kt
 src/main/kotlin/app/mobile/api/models/UsersUpdateMeRequest.kt
 src/main/kotlin/app/mobile/api/models/VoiceTokenResponse.kt
 src/main/kotlin/app/mobile/api/models/WorkHoursGet200Response.kt

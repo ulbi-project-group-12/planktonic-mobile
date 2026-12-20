@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.api.models.AuthRefresh200Response
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.Tokens
@@ -21,7 +21,7 @@ class TokenRefresherTest {
     @Test
     fun rotatesThePairAndReturnsTheNewAccessToken() = runTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
-        val api = FakeRefreshApi { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+        val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
 
         assertEquals("a2", TokenRefresher(store, api).refresh(store.current))
         assertEquals(listOf<String?>("r1"), api.sent)
@@ -34,7 +34,7 @@ class TokenRefresherTest {
         val gate = CompletableDeferred<Unit>()
         val api = FakeRefreshApi {
             gate.await()
-            AuthRefresh200Response(accessToken = "a2", refreshToken = "r2")
+            TokenPair(accessToken = "a2", refreshToken = "r2")
         }
         val refresher = TokenRefresher(store, api)
         val signed = store.current
@@ -67,7 +67,7 @@ class TokenRefresherTest {
         assertEquals(Tokens("a1", "r1"), store.tokens.value)
 
         // A call that comes later tries again.
-        api.answer = { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+        api.answer = { TokenPair(accessToken = "a2", refreshToken = "r2") }
         assertEquals("a2", refresher.refresh(signed))
     }
 
@@ -123,9 +123,9 @@ class TokenRefresherTest {
 
     @Test
     fun aRefreshThatEndsAfterANewSignInChangesNothing() = runTest {
-        val outcomes = listOf<() -> AuthRefresh200Response>(
-            { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") },
-            { AuthRefresh200Response(accessToken = "a2", refreshToken = null) },
+        val outcomes = listOf<() -> TokenPair>(
+            { TokenPair(accessToken = "a2", refreshToken = "r2") },
+            { TokenPair(accessToken = "a2", refreshToken = null) },
             { throw httpError(401) },
             { throw httpError(400) },
         )
@@ -146,7 +146,7 @@ class TokenRefresherTest {
         val store = MemoryTokenStore(Tokens("a1", "r1"))
         val api = FakeRefreshApi {
             store.save(null)
-            AuthRefresh200Response(accessToken = "a2", refreshToken = "r2")
+            TokenPair(accessToken = "a2", refreshToken = "r2")
         }
 
         assertNull(TokenRefresher(store, api).refresh(store.current))
@@ -159,7 +159,7 @@ class TokenRefresherTest {
         val gate = CompletableDeferred<Unit>()
         val api = FakeRefreshApi { sent ->
             if (sent == "r1") gate.await()
-            AuthRefresh200Response(accessToken = "new-$sent", refreshToken = "next-$sent")
+            TokenPair(accessToken = "new-$sent", refreshToken = "next-$sent")
         }
         val refresher = TokenRefresher(store, api)
         val old = store.current

@@ -1,8 +1,8 @@
 package app.mobile.auth
 
-import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
+import app.mobile.api.models.TokenPair
 import retrofit2.http.Body
 import retrofit2.http.POST
 
@@ -14,8 +14,8 @@ import retrofit2.http.POST
  */
 interface EmailLinkSignInApi {
     @POST("api/auth/email-link/verify")
-    suspend fun verifyToken(@Body body: AuthVerifyEmailLinkRequestAnyOf): AuthVerifyEmailLink200Response
+    suspend fun verifyToken(@Body body: AuthVerifyEmailLinkRequestAnyOf): TokenPair
 
     @POST("api/auth/email-link/verify")
-    suspend fun verifyCode(@Body body: AuthVerifyEmailLinkRequestAnyOf1): AuthVerifyEmailLink200Response
+    suspend fun verifyCode(@Body body: AuthVerifyEmailLinkRequestAnyOf1): TokenPair
 }

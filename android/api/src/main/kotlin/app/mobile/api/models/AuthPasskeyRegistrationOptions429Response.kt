@@ -30,45 +30,76 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
- * @param code
- * @param message
- * @param retryAfterSeconds
- * @param statusCode
- * @param error
+ * 
+ *
  */
-@Serializable
+@Serializable(with = AuthPasskeyRegistrationOptions429ResponseSerializer::class)
 
-data class AuthPasskeyRegistrationOptions429Response (
+sealed interface AuthPasskeyRegistrationOptions429Response {
+    /** An object none of the variants below reads: one added to the API after this build. */
+    @JvmInline
+    value class Unknown(val value: JsonElement) : AuthPasskeyRegistrationOptions429Response
 
-    @SerialName(value = "code")
-    val code: AuthPasskeyRegistrationOptions429Response.Code,
+    @JvmInline
+    value class AuthPasskeyRegistrationOptions429ResponseAnyOfValue(val value: AuthPasskeyRegistrationOptions429ResponseAnyOf) : AuthPasskeyRegistrationOptions429Response
 
-    @SerialName(value = "message")
-    val message: kotlin.String,
+    @JvmInline
+    value class AuthPasskeyRegistrationOptions429ResponseAnyOf1Value(val value: AuthPasskeyRegistrationOptions429ResponseAnyOf1) : AuthPasskeyRegistrationOptions429Response
 
-    @SerialName(value = "retryAfterSeconds")
-    val retryAfterSeconds: kotlin.Int,
+}
 
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int,
+object AuthPasskeyRegistrationOptions429ResponseSerializer : KSerializer<AuthPasskeyRegistrationOptions429Response> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AuthPasskeyRegistrationOptions429Response")
 
-    @SerialName(value = "error")
-    val error: kotlin.String
+    override fun serialize(encoder: Encoder, value: AuthPasskeyRegistrationOptions429Response) {
+        val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("AuthPasskeyRegistrationOptions429Response can only be serialized with Json")
 
-) {
-
-    /**
-     * Values: AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS
-     */
-    @Serializable
-    enum class Code(val value: kotlin.String) {
-        @SerialName(value = "auth.too_many_two_factor_attempts") AUTH_PERIOD_TOO_MANY_TWO_FACTOR_ATTEMPTS("auth.too_many_two_factor_attempts");
+        when (value) {
+            is AuthPasskeyRegistrationOptions429Response.Unknown -> jsonEncoder.encodeJsonElement(value.value)
+            is AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOfValue -> jsonEncoder.encodeSerializableValue(AuthPasskeyRegistrationOptions429ResponseAnyOf.serializer(), value.value)
+            is AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOf1Value -> jsonEncoder.encodeSerializableValue(AuthPasskeyRegistrationOptions429ResponseAnyOf1.serializer(), value.value)
+        }
     }
 
+    override fun deserialize(decoder: Decoder): AuthPasskeyRegistrationOptions429Response {
+        val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("AuthPasskeyRegistrationOptions429Response can only be deserialized with Json")
+        val jsonElement = jsonDecoder.decodeJsonElement()
+
+        val errorMessages = mutableListOf<String>()
+
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthPasskeyRegistrationOptions429ResponseAnyOf>(jsonElement)
+                return AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOfValue(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthPasskeyRegistrationOptions429ResponseAnyOf: ${e.message}")
+            }
+        }
+        if (jsonElement !is JsonPrimitive) {
+            try {
+                val instance = jsonDecoder.json.decodeFromJsonElement<AuthPasskeyRegistrationOptions429ResponseAnyOf1>(jsonElement)
+                return AuthPasskeyRegistrationOptions429Response.AuthPasskeyRegistrationOptions429ResponseAnyOf1Value(instance)
+            } catch (e: Exception) {
+                errorMessages.add("Failed to deserialize as AuthPasskeyRegistrationOptions429ResponseAnyOf1: ${e.message}")
+            }
+        }
+
+        if (jsonElement is kotlinx.serialization.json.JsonObject) return AuthPasskeyRegistrationOptions429Response.Unknown(jsonElement)
+        throw SerializationException("Cannot deserialize AuthPasskeyRegistrationOptions429Response. Tried: ${errorMessages.joinToString(", ")}")
+    }
 }
 

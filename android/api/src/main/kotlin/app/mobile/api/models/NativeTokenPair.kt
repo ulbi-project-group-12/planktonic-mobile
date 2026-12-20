@@ -34,14 +34,14 @@ import kotlinx.serialization.Contextual
  */
 @Serializable
 
-data class AuthRefresh200Response (
+data class NativeTokenPair (
 
     @SerialName(value = "accessToken")
     val accessToken: kotlin.String,
 
     /* Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it. */
     @SerialName(value = "refreshToken")
-    val refreshToken: kotlin.String? = null
+    val refreshToken: kotlin.String
 
 ) {
 

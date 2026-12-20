@@ -7460,46 +7460,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/apple/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthAppleSignIn.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthAppleSignIn.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -8373,46 +8340,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/apple/android/complete/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthAppleAndroidComplete.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthAppleAndroidComplete.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -10699,46 +10633,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path the sign-in was requested from, if any (`/invite/abc`).
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path the sign-in was requested from, if any (`/invite/abc`).
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/email-link/verify/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthVerifyEmailLink.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthVerifyEmailLink.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -11378,38 +11279,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/github/complete/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/github/complete/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/github/complete/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path the sign-in was requested from, if any (`/invite/abc`).
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/github/complete/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path the sign-in was requested from, if any (`/invite/abc`).
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/github/complete/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthGithubComplete.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthGithubComplete.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -13503,38 +13379,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            refreshToken: Swift.String
-                        ) {
-                            self.accessToken = accessToken
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/github/native/complete/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthCompleteGithubNative.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.NativeTokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthCompleteGithubNative.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.NativeTokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -16769,46 +16620,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/google/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthGoogleSignIn.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthGoogleSignIn.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -19688,46 +19506,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/login/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthLogin.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthLogin.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -20367,46 +20152,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/login/passkey/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthPasskeyLogin.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthPasskeyLogin.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -21316,46 +21068,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/next`.
-                        public var next: Swift.String?
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - next: The in-app path kept with the sign-in challenge, returned only after every required factor.
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            next: Swift.String? = nil,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.next = next
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case next
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/login/two-factor/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthTwoFactorLogin.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthTwoFactorLogin.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
@@ -27833,38 +27552,13 @@ public enum Operations {
             public struct Ok: Sendable, Hashable {
                 /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content`.
                 @frozen public enum Body: Sendable, Hashable {
-                    /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/json`.
-                    public struct JsonPayload: Codable, Hashable, Sendable {
-                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/json/accessToken`.
-                        public var accessToken: Swift.String
-                        /// Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        ///
-                        /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/json/refreshToken`.
-                        public var refreshToken: Swift.String?
-                        /// Creates a new `JsonPayload`.
-                        ///
-                        /// - Parameters:
-                        ///   - accessToken:
-                        ///   - refreshToken: Native apps only (`X-Client: ios|android`): the new refresh token. The web gets it as the httpOnly cookie instead. Each refresh replaces it.
-                        public init(
-                            accessToken: Swift.String,
-                            refreshToken: Swift.String? = nil
-                        ) {
-                            self.accessToken = accessToken
-                            self.refreshToken = refreshToken
-                        }
-                        public enum CodingKeys: String, CodingKey {
-                            case accessToken
-                            case refreshToken
-                        }
-                    }
                     /// - Remark: Generated from `#/paths/api/auth/refresh/POST/responses/200/content/application\/json`.
-                    case json(Operations.AuthRefresh.Output.Ok.Body.JsonPayload)
+                    case json(Components.Schemas.TokenPair)
                     /// The associated value of the enum case if `self` is `.json`.
                     ///
                     /// - Throws: An error if `self` is not `.json`.
                     /// - SeeAlso: `.json`.
-                    public var json: Operations.AuthRefresh.Output.Ok.Body.JsonPayload {
+                    public var json: Components.Schemas.TokenPair {
                         get throws {
                             switch self {
                             case let .json(body):
