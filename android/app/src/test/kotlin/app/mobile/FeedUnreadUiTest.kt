@@ -935,6 +935,17 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun awayFromTheEndWithoutAnyConfirmedRowThePillPromisesNoNewMessage() {
+        val tall = (1..80).joinToString("\n") { "line $it" }
+        val rows = listOf("first", "second", "third").map { unsent("$tall $it").copy(clientMsgId = it) }
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.waitForIdle()
+        compose.onNodeWithText("Back to latest").assertIsDisplayed()
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+    }
+
+    @Test
     fun aCountWithoutAnyConfirmedRowShowsNoPill() {
         val rows = listOf(unsent("mine"))
         show(rows, FeedUi(items = rows, newBelowCount = 1))

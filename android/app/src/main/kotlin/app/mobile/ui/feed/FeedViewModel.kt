@@ -1089,8 +1089,7 @@ class FeedViewModel @Inject constructor(
     }
 
     /** The shown rows reach the newest message the server has. */
-    private fun showsLiveEnd(): Boolean =
-        runIsCurrent && windowState.value?.joined != false && channel.value !in messages.behind.value
+    private fun showsLiveEnd(): Boolean = runIsCurrent && windowState.value?.joined != false
 
     /** The bar's first action: the first unread message itself, never a later loaded row. */
     fun jumpToFirstUnread() {

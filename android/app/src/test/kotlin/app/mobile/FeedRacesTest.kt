@@ -6,6 +6,7 @@ import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.WindowChangeResult
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageEntity
@@ -25,6 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -36,12 +39,16 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private const val SEEDS = 400
 
 /** Live events, refused changes and failed reads that meet each other in one feed (UL-795). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -208,7 +215,66 @@ class FeedRacesTest {
         assertEquals("by a moderator", shown(1).body)
     }
 
+    @Test
+    fun anAccountNeverSeesTheChangesOfTheOneBefore() = runTest {
+        val mine = ownMessage()
+        // Accepted by the server, but not stored anywhere: the copy of a window.
+        messages.editWindow(mine, "accepted")
+        api.changeFailure = { awaitCancellation() }
+        val out = launch { messages.delete(mine.authorId, mine.clientMsgId) }
+        runCurrent()
+        assertTrue(shown(1).deleted)
+
+        messages.onSignOut()
+        dao.upsert(listOf(mine))
+        assertEquals(mine, shown(1))
+        assertEquals("confirmed", messages.ownChanges.value.confirmed(mine).body)
+        out.cancelAndJoin()
+        assertEquals(mine, shown(1))
+    }
+
+    @Test
+    fun anotherEditFromAnOlderCopyStartsFromTheAcceptedOne() = runTest {
+        val mine = ownMessage()
+        assertTrue(messages.editWindow(mine, "first") is WindowChangeResult.Done)
+        assertEquals("first", shown(1).body)
+        assertTrue(messages.editWindow(mine, "second") is WindowChangeResult.Done)
+        assertEquals(listOf(1, 2), api.updates.map { it.version })
+        assertEquals("second", shown(1).body)
+    }
+
+    @Test
+    fun anAnswerIsForgottenOnceRoomHasIt() = runTest {
+        val mine = ownMessage()
+        val texts = mutableListOf<String>()
+        backgroundScope.launch { messages.observe(channel).collect { rows -> texts += rows.single().body } }
+        runCurrent()
+        assertEquals(ChangeResult.Done, messages.edit(mine.authorId, mine.clientMsgId, "accepted"))
+        runCurrent()
+        assertEquals("the old copy shows as it is: nothing is laid over it", "confirmed", messages.ownChanges.value.over(mine).body)
+        assertEquals("accepted", shown(1).body)
+        assertEquals("never the old text in between", listOf("confirmed", "accepted"), texts.distinct())
+        assertEquals("accepted", texts.last())
+    }
+
     // 4: live events during the first load.
+
+    @Test
+    fun anOwnMessageConfirmedDuringTheFirstLoadDoesNotKeepTheFeedOut() = withSync {
+        api.seed(5)
+        val answer = holdAnswer()
+        val load = launch { messages.refreshLatest(channel) }
+        runCurrent()
+        // Nobody said that there is a 6.
+        api.server += serverMessage(6)
+        messages.send(channel, "mine")
+        messages.drain(channel)
+        answer.complete(Unit)
+        load.join()
+        runCurrent()
+        assertEquals(listOf(3L, 4L, 5L, 6L, 7L), seqs())
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+    }
 
     @Test
     fun aMessageThatComesDuringTheFirstLoadIsInTheFeed() = runTest {
@@ -310,6 +376,88 @@ class FeedRacesTest {
         api.listFailure = null
         advanceTimeBy(60_000)
         assertEquals((1L..4L).toList(), seqs())
+    }
+
+    @Test
+    fun aReadFromBeforeAFailedCatchUpDoesNotEndTheRepair() = withSync {
+        api.seed(3)
+        messages.refreshLatest(channel)
+        val answer = holdAnswer()
+        val early = launch { messages.refreshLatest(channel) }
+        runCurrent()
+        // Missed while away, and the catch-up of the reconnect fails.
+        api.server += serverMessage(4)
+        api.listFailure = { IOException("timeout") }
+        runCatching { messages.catchUpAll() }
+        answer.complete(Unit)
+        early.join()
+        runCurrent()
+        api.listFailure = null
+        advanceTimeBy(60_000)
+        assertEquals((1L..4L).toList(), seqs())
+    }
+
+    @Test
+    fun aRefusedChannelIsAskedForAgainOnlyOnceItIsListedOpenedOrReconnected() = runTest {
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        try {
+            workspaces.refresh()
+            workspaceApi.projects = { listOf(project("CORE")) }
+            var listed = false
+            channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)).filter { listed } }
+            api.seed(3)
+            for (code in listOf(403, 404)) {
+                for (again in listOf<suspend () -> Unit>(
+                    { sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") }) },
+                    { messages.refreshLatest(channel) },
+                    { sync.onConnected() },
+                )) {
+                    messages.refreshLatest(channel)
+                    api.server += serverMessage(api.server.size + 1L)
+                    var reads = 0
+                    api.listFailure = { reads++; httpError(code) }
+                    runCatching { messages.catchUpAll() }
+                    advanceTimeBy(3_600_000)
+                    assertEquals("no read after the refusal", 1, reads)
+                    listed = false
+                    sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
+                    advanceTimeBy(60_000)
+                    assertEquals("nor for a list without it", 1, reads)
+
+                    api.listFailure = null
+                    listed = true
+                    again()
+                    advanceTimeBy(60_000)
+                    assertEquals(api.server.size.toLong(), seqs().last())
+                }
+            }
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun otherErrorsAreRetriedAndFeedsThatFailTogetherDoNotAskTogether() = withSync {
+        val others = (1..20).map { idOf("other:$it") }
+        for (id in others) {
+            api.server += serverMessage(1).copy(channelId = id, id = idOf("first of $id"), clientMsgId = idOf("client of $id"))
+            messages.refreshLatest("$id")
+        }
+        val asked = mutableListOf<Long>()
+        for (code in listOf(408, 429, 500, 503)) {
+            api.listFailure = { httpError(code) }
+            runCatching { messages.catchUpAll() }
+            runCurrent()
+            asked.clear()
+            api.beforeList = { _, _, _ -> asked += testScheduler.currentTime }
+            advanceTimeBy(RealtimeSync.FIRST_SETTLE_PAUSE_MS + 1)
+            assertTrue("$code is retried: ${asked.size}", asked.size >= others.size)
+            assertTrue("spread out: $asked", asked.distinct().size > others.size / 2)
+            api.listFailure = null
+            advanceTimeBy(60_000)
+            assertTrue(messages.behind.value.isEmpty())
+        }
     }
 
     @Test
@@ -447,7 +595,7 @@ class FeedRacesTest {
         launch { runCatching { messages.refreshLatest(channel) } }
         repeat(60) {
             down = random.nextInt(3) == 0
-            when (random.nextInt(9)) {
+            when (random.nextInt(10)) {
                 0, 1 -> serverMessage(newest() + 1).let { message ->
                     api.server += message
                     if (random.nextInt(3) > 0) backgroundScope.launch { live(message) }
@@ -456,6 +604,7 @@ class FeedRacesTest {
                 3 -> serverChange(deletes = true)
                 4 -> launch { runCatching { messages.refreshLatest(channel) } }
                 5 -> launch { runCatching { messages.loadOlder(channel) } }
+                9 -> launch { runCatching { messages.catchUpAll() } }
                 6, 7 -> stored().filter { it.authorId == ME.toString() && !it.deleted }.randomOrNull(random)?.let { mine ->
                     changes += launch {
                         if (random.nextBoolean()) messages.edit(mine.authorId, mine.clientMsgId, "mine $it") else messages.delete(mine.authorId, mine.clientMsgId)
@@ -468,9 +617,23 @@ class FeedRacesTest {
             confirmed.zipWithNext().forEach { (a, b) -> assertEquals("no hole in $confirmed", a + 1, b) }
         }
         down = false
-        // One message whose event arrives shows everything lost before it.
-        api.server += serverMessage(newest() + 1)
-        live(api.server.last())
+        if (dao.history(channel) == null) messages.refreshLatest(channel)
+        if (random.nextBoolean()) {
+            // One message whose event arrives shows everything lost before it.
+            api.server += serverMessage(newest() + 1)
+            live(api.server.last())
+        } else {
+            // One more is lost, and the catch-up of the reconnect fails beside a read from before it.
+            repeat(random.nextInt(3)) { launch { runCatching { messages.refreshLatest(channel) } } }
+            advanceTimeBy(random.nextLong(500))
+            api.server += serverMessage(newest() + 1)
+            val failure = api.listFailureFor
+            api.listFailureFor = { after, _, _ -> IOException("timeout").takeIf { after != null } }
+            runCatching { messages.catchUpAll() }
+            // Until those reads have ended, so that none of them is followed by a repair at once.
+            advanceTimeBy(700)
+            api.listFailureFor = failure
+        }
         changes.forEach { it.join() }
         advanceTimeBy(200_000)
         assertEquals("the end arrives by itself", newest(), seqs().last())
@@ -482,7 +645,7 @@ class FeedRacesTest {
 
     @Test
     fun whateverRacesTheFeedEndsAsTheServerHasIt() {
-        for (seed in 1..400) {
+        for (seed in 1..SEEDS) {
             try {
                 FeedRacesTest().raceAtRandom(Random(seed))
             } catch (failure: Throwable) {

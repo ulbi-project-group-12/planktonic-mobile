@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.random.Random
 
 /**
  * What the app does with the realtime connection (UL-518): events of packages/contracts/src/realtime.ts
@@ -123,7 +124,8 @@ class RealtimeSync @Inject constructor(
     /**
      * A feed that lacks messages reads them, at once and then with a growing pause: the connection can
      * outlive a failed read, and nothing else would ask again. One coroutine per channel, so one that
-     * cannot be read holds up no other; it waits while nothing is missing.
+     * cannot be read holds up no other; it waits while nothing is missing. The pauses vary, so feeds
+     * that failed together do not all ask together.
      */
     private suspend fun repairFeeds() {
         val watched = mutableSetOf<String>()
@@ -134,7 +136,7 @@ class RealtimeSync @Inject constructor(
                         var pause = FIRST_SETTLE_PAUSE_MS
                         while (behind) {
                             if (messages.repair(channelId)) pause = FIRST_SETTLE_PAUSE_MS
-                            delay(pause)
+                            delay(Random.nextLong(pause * 3 / 4, pause + 1))
                             pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
                         }
                     }
@@ -259,6 +261,7 @@ class RealtimeSync @Inject constructor(
         val read = listReads.incrementAndGet()
         return try {
             conversations.refresh(slug)
+            messages.retryRefused(conversations.countedChannels())
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
             true
         } catch (cancelled: CancellationException) {
