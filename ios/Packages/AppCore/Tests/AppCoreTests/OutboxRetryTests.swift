@@ -125,6 +125,48 @@ struct OutboxRetryTests {
         #expect(await device.server.rows(in: World.general).isEmpty)
     }
 
+    /// The server's wait holds a Retry too, also when the app no longer retries by itself: here a
+    /// wait longer than a day, held for a day.
+    @Test func aRetryWaitsForTheServerEvenWhenTheAppGaveUp() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":172800000"#, header: "172800")
+        await device.server.fail([.limited], in: World.general)
+        let id = try #require(device.app.feed().send("limited").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        device.app.feed().retry(id)
+        #expect(await until { device.clock.waiting == 1 })
+        device.clock.advance(by: .seconds(86_399))
+        #expect(await device.server.posts.count == 1)
+        device.clock.advance(by: .seconds(1))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// The count of tries is stored with a message sent again by itself, and goes on after a
+    /// restart: a restart cannot buy more than eight.
+    @Test func theCountOfTriesSurvivesARestart() async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable], in: World.general)
+        await device.server.hold(only: World.general)
+        _ = try #require(device.app.feed().send("counted").id)
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        device.clock.advance(by: .seconds(10))
+        #expect(await until { await device.server.isHolding })
+        #expect(device.files.map(\.attempts) == [1])
+        #expect(device.files.map(\.failed) == [false])
+        await device.server.release()
+
+        let id = ClientMessageID.make()
+        try device.app.storage.save(
+            StoredMessage(
+                clientMsgId: id, channelId: World.random, authorId: World.ada, signIn: device.app.tokens.session?.key,
+                body: "seventh", createdAt: .now, failed: false, attempts: Outbox.maxAttempts - 1))
+        await device.server.fail([.unavailable, .unavailable], in: World.random)
+        await device.restart()
+        #expect(await until { device.app.unsent(World.random).map(\.delivery) == [.failed] })
+        #expect(await device.server.posts.filter { $0.key == id }.count == 1)
+        #expect(device.app.session.outbox?.pausedChannels.contains(World.random) == false)
+    }
+
     // MARK: retried without the user
 
     /// As on Android: offline or a 5xx, the app tries again with a growing pause, in order.
@@ -308,7 +350,7 @@ struct OutboxRetryTests {
         await device.server.hold(only: World.general)
         await device.restart()
         #expect(await until { await device.server.rows(in: World.random).map(\.key) == [other] })
-        #expect(await device.server.isHolding)
+        #expect(await until { await device.server.isHolding })
         await device.server.release()
         await device.settle()
         #expect(await until { await device.server.bodies() == ["slow"] })

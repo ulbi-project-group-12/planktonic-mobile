@@ -21,7 +21,8 @@ public final class Outbox {
         /// Failed for the network or the server, not refused: the app sends it again by itself at
         /// this time. Stored, so a restart goes on with it (UL-822).
         var retryAt: Date? = nil
-        /// The failed attempts in a row of its channel when it failed.
+        /// The failed attempts in a row of its channel when it failed, kept when the app sends it again
+        /// by itself; 0 after a Retry.
         var attempts = 0
         /// `retryAt` is the server's: a Retry does not go before it.
         var serverWait = false
@@ -109,9 +110,12 @@ public final class Outbox {
                 // It may have been removed: the user decides.
                 entry.message.delivery = .failed
                 try? save(entry)
-            } else if record.failed, let retryAt = record.retryAt {
-                (entry.retryAt, entry.attempts, entry.serverWait) =
-                    (retryAt, record.attempts ?? 0, record.serverWait ?? false)
+            } else {
+                // The count goes on after a restart, also for one already "sending" again.
+                entry.attempts = record.attempts ?? 0
+                if record.failed, let retryAt = record.retryAt {
+                    (entry.retryAt, entry.serverWait) = (retryAt, record.serverWait ?? false)
+                }
             }
             entries.append(entry)
         }
@@ -163,7 +167,7 @@ public final class Outbox {
                 clientMsgId: entry.message.clientMsgId, channelId: entry.channelID, authorId: accountID,
                 signIn: signIn, body: entry.message.body, createdAt: entry.message.createdAt,
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
-                attempts: entry.retryAt == nil ? nil : entry.attempts,
+                attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : entry.serverWait))
     }
 
@@ -184,6 +188,7 @@ public final class Outbox {
         entries[index].message.delivery = .sending
         entries[index].restored = false
         entries[index].retryAt = nil
+        entries[index].attempts = 0
         // Not stored, it is only shown as failed again after a restart.
         try? save(entries[index])
         return true
@@ -229,7 +234,8 @@ public final class Outbox {
     }
 
     /// Channels the user was removed from: nothing written there comes back, even with the access,
-    /// even if its record stays.
+    /// even if its record stays. Not if both the mark and the delete fail: such a record comes back
+    /// after a restart (UL-823).
     func forget(channels: Set<String>) {
         for channelID in channels {
             waits.removeValue(forKey: channelID)?.task.cancel()
@@ -257,8 +263,9 @@ public final class Outbox {
         }
         for channelID in channels {
             let waiting = entries.filter { $0.channelID == channelID && $0.retryAt != nil }
+            let counted = entries.filter { $0.channelID == channelID }.map(\.attempts).max() ?? 0
+            if counted > 0 { attempts[channelID] = counted }
             if let retryAt = waiting.compactMap(\.retryAt).max() {
-                attempts[channelID] = waiting.map(\.attempts).max()
                 let left = min(max(0, retryAt.timeIntervalSinceNow), Self.seconds(Self.longestWait))
                 pause(channelID, for: .milliseconds((left * 1000).rounded(.up)), server: waiting.contains(where: \.serverWait))
             } else {
@@ -319,8 +326,10 @@ public final class Outbox {
                 let server = error.apiError?.retryAfter != nil
                 let wait = tries < Self.maxAttempts ? Self.wait(after: error, attempt: tries) : nil
                 // Only the server's own wait: this channel's backoff is no reason for the others to wait.
-                if wait != nil, error.apiError?.status == 429, let asked = error.apiError?.retryAfter {
-                    let until = clock.now + .milliseconds((min(asked, 1e9) * 1000).rounded(.up))
+                // Also when the app gives up or the wait is too long to retry by itself: a Retry waits
+                // for it too, up to a day.
+                if error.apiError?.status == 429, let asked = error.apiError?.retryAfter {
+                    let until = clock.now + min(.milliseconds((min(asked, 1e9) * 1000).rounded(.up)), Self.longestWait)
                     limitedUntil = max(limitedUntil ?? until, until)
                 }
                 if let wait, error.apiError?.status == 429, wait <= Self.waitInPlace {
