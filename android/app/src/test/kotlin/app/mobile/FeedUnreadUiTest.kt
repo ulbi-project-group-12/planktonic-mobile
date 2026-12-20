@@ -53,6 +53,9 @@ import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.ui.test.performTextInput
+import app.mobile.ui.feed.MessageActions
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -242,6 +245,26 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         assertEquals(before, compose.onNodeWithText("msg 35").getBoundsInRoot())
+    }
+
+    @Test
+    fun textThatCouldNotBeStoredIsBackInTheComposerBeforeWhatWasTypedSince() {
+        var current by mutableStateOf(FeedUi(items = listOf(message(1))))
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.size(400.dp, 600.dp)) {
+                    ChannelFeed(
+                        current, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {},
+                        actions = MessageActions(onUnsentTextTaken = { current = current.copy(unsentText = null) }),
+                    )
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("typed since")
+        current = current.copy(unsentText = "lost")
+        compose.waitForIdle()
+        compose.onNodeWithText("lost\ntyped since").assertIsDisplayed()
+        assertNull(current.unsentText)
     }
 
     @Test
@@ -912,6 +935,52 @@ class FeedUnreadUiTest {
         compose.onNodeWithText("1 new message").performClick()
         compose.waitForIdle()
         assertTrue("the pill leads to it: $seen", 201L in seen)
+    }
+
+    @Test
+    fun thePillGoesOnceTheNewMessageIsSeenAboveTwoTallUnsentOnes() {
+        val tall = (1..80).joinToString("\n") { "line $it" }
+        val rows = (198L..201L).map(::message) + unsent(tall) + unsent("$tall 2").copy(clientMsgId = "second")
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        assertEquals(0, clearCountCalls)
+
+        compose.onNodeWithText("1 new message").performClick()
+        compose.waitForIdle()
+
+        assertTrue("the pill leads to it: $seen", 201L in seen)
+        assertEquals(201L, clearedThrough)
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+        // It stays so: neither the pill nor the count comes back by itself.
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals(1, clearCountCalls)
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+    }
+
+    @Test
+    fun awayFromTheEndWithoutAnyConfirmedRowThePillPromisesNoNewMessage() {
+        val tall = (1..80).joinToString("\n") { "line $it" }
+        val rows = listOf("first", "second", "third").map { unsent("$tall $it").copy(clientMsgId = it) }
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.waitForIdle()
+        compose.onNodeWithText("Back to latest").assertIsDisplayed()
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+    }
+
+    @Test
+    fun aCountWithoutAnyConfirmedRowShowsNoPill() {
+        val rows = listOf(unsent("mine"))
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+
+        items = listOf(message(1, body = (1..80).joinToString("\n") { "line $it" })) + unsent((1..80).joinToString("\n") { "mine $it" })
+        compose.waitForIdle()
+        compose.onNodeWithText("1 new message").performClick()
+        compose.waitForIdle()
+        assertTrue("it leads to the row once that is here: $seen", 1L in seen)
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
     }
 
     @Test

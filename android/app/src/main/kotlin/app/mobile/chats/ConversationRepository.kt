@@ -22,6 +22,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -102,6 +103,11 @@ class ConversationRepository @Inject constructor(
      */
     val countSettlementRequests: Flow<Unit> = settlements.asSharedFlow()
 
+    private val storedListsFlow = MutableSharedFlow<Set<String>>(extraBufferCapacity = 64)
+
+    /** The conversations of every list that was stored, whoever asked for it. */
+    val storedLists: SharedFlow<Set<String>> = storedListsFlow.asSharedFlow()
+
     /** Whether a list answer of [slug] could still correct a doubtful count. */
     suspend fun needsSettling(slug: String): Boolean = unreadLock.withLock { hasUnsettled(slug) }
 
@@ -181,7 +187,10 @@ class ConversationRepository @Inject constructor(
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
-                withContext(NonCancellable) { store(slug, rows, request, requestedAt) }
+                withContext(NonCancellable) {
+                    store(slug, rows, request, requestedAt)
+                    storedListsFlow.emit(rows.mapTo(mutableSetOf()) { it.id })
+                }
             }
         }
     }

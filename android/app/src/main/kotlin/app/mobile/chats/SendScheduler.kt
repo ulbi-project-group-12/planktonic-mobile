@@ -22,6 +22,9 @@ import javax.inject.Singleton
 interface SendScheduler {
     fun schedule(channelId: String)
 
+    /** For messages that may have no worker: one that is there already is left as it is. */
+    fun resume(channelId: String)
+
     fun cancelAll()
 }
 
@@ -35,14 +38,19 @@ interface SendScheduler {
  */
 @Singleton
 class WorkManagerSendScheduler @Inject constructor(@ApplicationContext private val context: Context) : SendScheduler {
-    override fun schedule(channelId: String) {
+    override fun schedule(channelId: String) = enqueue(channelId, ExistingWorkPolicy.APPEND_OR_REPLACE)
+
+    // Reconnects would only lengthen a chain that waits for its next attempt.
+    override fun resume(channelId: String) = enqueue(channelId, ExistingWorkPolicy.KEEP)
+
+    private fun enqueue(channelId: String, policy: ExistingWorkPolicy) {
         val request = OneTimeWorkRequestBuilder<SendMessagesWorker>()
             .setInputData(workDataOf(SendMessagesWorker.CHANNEL_ID to channelId))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_SECONDS, TimeUnit.SECONDS)
             .addTag(TAG)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("send:$channelId", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork("send:$channelId", policy, request)
     }
 
     override fun cancelAll() {

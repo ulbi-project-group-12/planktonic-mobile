@@ -19,6 +19,7 @@ import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -1186,8 +1187,8 @@ class UnreadWindowReviewTest {
     fun anOpeningOvertakenByAJumpDoesNotClearItsCount() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(205)
-        // Reads: the newest page's, the known end's, then the one that puts the reader there.
-        val end = holdSeqsRead(3)
+        // Reads: the newest page's two, the known end's, then the one that puts the reader there.
+        val end = holdSeqsRead(4)
         val viewModel = opened("200", 0)
         collectItems(viewModel)
         advanceUntilIdle()
@@ -1208,8 +1209,8 @@ class UnreadWindowReviewTest {
         val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        // Reads: the newest page's, then the one that puts the reader at the end.
-        val end = holdSeqsRead(2)
+        // Reads: the newest page's two, then the one that puts the reader at the end.
+        val end = holdSeqsRead(3)
         viewModel.jumpToLatest()
         advanceUntilIdle()
         viewModel.jumpTo(60)
@@ -1287,6 +1288,43 @@ class UnreadWindowReviewTest {
         viewModel.jumpToLatest()
         advanceUntilIdle()
         assertEquals(listOf(301L), viewModel.items.value?.filter { it.body == "mine" }?.map { it.seq })
+    }
+
+    @Test
+    fun aMessageBelowAWindowIsNoRowToReadWhileItsChangesAreAnswered() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        val viewModel = opened("40", 260)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        api.listFailure = { IOException("offline") }
+        viewModel.send("mine")
+        advanceUntilIdle()
+        api.listFailure = null
+        messages.drain(channel)
+        advanceUntilIdle()
+        fun mine() = viewModel.items.value?.last() ?: error("nothing is shown")
+        val first = CompletableDeferred<Unit>()
+        api.changeFailure = { first.await(); null }
+        viewModel.startEdit(mine())
+        viewModel.saveEdit("first")
+        runCurrent()
+        for (delete in listOf(false, true)) {
+            api.changeFailure = { awaitCancellation() }
+            if (delete) {
+                viewModel.delete(mine())
+            } else {
+                viewModel.startEdit(mine())
+                viewModel.saveEdit("second")
+            }
+            runCurrent()
+            first.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("edited on the server", 2, api.server.last().version)
+            assertTrue(viewModel.windowActive.value)
+            assertEquals(delete, mine().deleted)
+            assertNull("not a row that can be read", mine().seq)
+        }
     }
 
     @Test

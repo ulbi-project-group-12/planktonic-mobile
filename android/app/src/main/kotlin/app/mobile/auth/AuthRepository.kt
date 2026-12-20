@@ -262,8 +262,9 @@ class AuthRepository @Inject constructor(
      */
     suspend fun beginSession(tokens: Tokens) {
         accountLock.withLock {
-            signOutHooks.forEach { it.onSignOut() }
+            // The profile first, as in [signOut]: a message being written must not find it after the hooks.
             users.clear()
+            signOutHooks.forEach { it.onSignOut() }
             store.save(tokens)
         }
         refreshProfile()

@@ -126,6 +126,8 @@ data class FeedUi(
     /** The [jumpToken] that leads to the first unread message because the reader asked for it. */
     val firstUnreadToken: Int = 0,
     val markAllOutcome: MarkAllOutcome? = null,
+    /** Text that could not be stored: back into the composer. */
+    val unsentText: String? = null,
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -135,6 +137,7 @@ data class MessageActions(
     val onSaveEdit: (String) -> Boolean = { false },
     val onCancelEdit: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
+    val onUnsentTextTaken: () -> Unit = {},
 )
 
 /** The feed of [channelId] wired to its [FeedViewModel]. */
@@ -172,12 +175,13 @@ fun ChannelFeedRoute(channelId: String) {
     val markAllOutcome by viewModel.markAllOutcome.collectAsStateWithLifecycle()
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
     val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
+    val unsentText by viewModel.unsentText.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
-            firstUnreadToken, markAllOutcome,
+            firstUnreadToken, markAllOutcome, unsentText,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -196,6 +200,7 @@ fun ChannelFeedRoute(channelId: String) {
             onSaveEdit = viewModel::saveEdit,
             onCancelEdit = viewModel::cancelEdit,
             onDismissNotice = viewModel::consumeNotice,
+            onUnsentTextTaken = viewModel::consumeUnsentText,
         ),
     )
 }
@@ -285,7 +290,7 @@ fun ChannelFeed(
                 TextButton(onClick = actions.onDismissNotice) { Text(stringResource(R.string.action_close)) }
             }
         }
-        Composer(onSend, state.editing, actions)
+        Composer(onSend, state.editing, state.unsentText, actions)
     }
 }
 
@@ -311,6 +316,8 @@ private data class VisibleFeedState(
     val endVisible: Boolean,
     val newestSeq: Long?,
     val newestOwn: Boolean,
+    /** The newest message the server has confirmed; unsent ones may stand below it. */
+    val newestConfirmedSeq: Long?,
     val newerVisible: Boolean,
     val navigationLoading: Boolean,
     val hasMoreAfter: Boolean,
@@ -431,6 +438,8 @@ private fun MessageList(
     var newerReached by remember { mutableStateOf(false) }
     /** At the list's end a tall unsent message covers messages still to be seen. */
     var newestCovered by remember { mutableStateOf(false) }
+    /** The newest confirmed message is on screen, whatever the user has not sent yet below it. */
+    var newestSeen by remember { mutableStateOf(false) }
     var pillHeight by remember { mutableIntStateOf(0) }
     var unreadBarHeight by remember { mutableIntStateOf(0) }
     val jumpedToFirstUnreadText = stringResource(R.string.feed_jumped_to_first_unread)
@@ -545,6 +554,7 @@ private fun MessageList(
                 endVisible,
                 newest?.seq,
                 newest?.own == true,
+                newestFirstState.value.firstNotNullOfOrNull { it.seq },
                 newerVisible,
                 currentState.value.navigationLoading,
                 currentState.value.hasMoreAfter,
@@ -585,9 +595,11 @@ private fun MessageList(
             ) {
                 if (onLoadNewer()) newerReached = true
             }
-            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty()
+            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty() &&
+                visible.newestConfirmedSeq != null
+            newestSeen = visible.newestConfirmedSeq != null && visible.newestConfirmedSeq in visible.seen
             // Before the opening jump is placed the screen shows stored rows the reader never asked for.
-            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
+            if ((visible.endVisible || newestSeen) && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
                 // A tall unsent message may fill the list, so only confirmed rows on screen count.
                 if (visible.newBelowCount > 0) visible.seen.maxOrNull()?.let(onClearNewBelow)
@@ -656,8 +668,9 @@ private fun MessageList(
                 }
             }
         }
-        val pillCount = state.newBelowCount
-        if (!atBottom || newestCovered || state.hasMoreAfter || state.windowActive) {
+        // A live message is counted before its row is here: without any row the count leads nowhere.
+        val pillCount = if (newestFirst.any { it.seq != null }) state.newBelowCount else 0
+        if ((!atBottom && !newestSeen) || newestCovered || state.hasMoreAfter || state.windowActive) {
             NewMessagesPill(
                 count = pillCount,
                 backOnly = pillCount == 0,
@@ -881,7 +894,7 @@ private fun MessageView(item: FeedItem, onRetry: (FeedItem) -> Unit, onEdit: (Fe
 }
 
 @Composable
-private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, actions: MessageActions) {
+private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, unsent: String?, actions: MessageActions) {
     var text by rememberSaveable { mutableStateOf("") }
     // Entering edit mode puts the message's text in the field; leaving it clears the field.
     var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -889,6 +902,13 @@ private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, actions: M
         if (editing?.key != editingKey) {
             text = editing?.body.orEmpty()
             editingKey = editing?.key
+        }
+    }
+    // Before what was typed since; an edit has the field to itself until it ends.
+    LaunchedEffect(unsent, editing?.key) {
+        if (unsent != null && editing == null) {
+            text = if (text.isBlank()) unsent else "$unsent\n$text"
+            actions.onUnsentTextTaken()
         }
     }
     val canSend = FeedViewModel.canSend(text)
