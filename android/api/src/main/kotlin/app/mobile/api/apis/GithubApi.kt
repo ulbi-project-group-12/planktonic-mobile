@@ -12,16 +12,16 @@ import app.mobile.api.models.AuthAppleSignIn403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
-import app.mobile.api.models.AuthCompleteGithubNative200Response
 import app.mobile.api.models.AuthCompleteGithubNative400Response
 import app.mobile.api.models.AuthCompleteGithubNativeRequest
-import app.mobile.api.models.AuthGithubComplete200Response
 import app.mobile.api.models.AuthGithubComplete400Response
 import app.mobile.api.models.AuthGithubComplete401Response
 import app.mobile.api.models.AuthGithubCompleteRequest
 import app.mobile.api.models.AuthStartGithubLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLinkRequest
+import app.mobile.api.models.NativeTokenPair
+import app.mobile.api.models.TokenPair
 
 interface GithubApi {
     /**
@@ -56,10 +56,10 @@ interface GithubApi {
      *  - 503: Sign-in with GitHub is unavailable
      *
      * @param authCompleteGithubNativeRequest 
-     * @return [AuthCompleteGithubNative200Response]
+     * @return [NativeTokenPair]
      */
     @POST("api/auth/github/native/complete")
-    suspend fun authCompleteGithubNative(@Body authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest): AuthCompleteGithubNative200Response
+    suspend fun authCompleteGithubNative(@Body authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest): NativeTokenPair
 
     /**
      * POST api/auth/github/native/link/complete
@@ -105,10 +105,10 @@ interface GithubApi {
      *  - 503: Sign-in is unavailable
      *
      * @param authGithubCompleteRequest 
-     * @return [AuthGithubComplete200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/github/complete")
-    suspend fun authGithubComplete(@Body authGithubCompleteRequest: AuthGithubCompleteRequest): AuthGithubComplete200Response
+    suspend fun authGithubComplete(@Body authGithubCompleteRequest: AuthGithubCompleteRequest): TokenPair
 
     /**
      * GET api/auth/github

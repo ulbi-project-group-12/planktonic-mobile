@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.api.models.AuthRefresh200Response
+import app.mobile.api.models.TokenPair
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.Tokens
 import app.mobile.realtime.TokenRealtimeAuth
@@ -11,7 +11,7 @@ import org.junit.Test
 
 class TokenRealtimeAuthTest {
     private val store = MemoryTokenStore(Tokens("a1", "r1"))
-    private val api = FakeRefreshApi { AuthRefresh200Response(accessToken = "a2", refreshToken = "r2") }
+    private val api = FakeRefreshApi { TokenPair(accessToken = "a2", refreshToken = "r2") }
     private val auth = TokenRealtimeAuth(store, TokenRefresher(store, api))
 
     @Test

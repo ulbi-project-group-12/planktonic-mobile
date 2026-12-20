@@ -15,9 +15,9 @@ import app.mobile.api.models.AuthMe200Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
-import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
+import app.mobile.api.models.TokenPair
 import app.mobile.api.models.UsersUpdateMeRequest
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
@@ -243,7 +243,7 @@ class AuthRepository @Inject constructor(
         emailLinkSession(emailLinkSignInApi.verifyCode(AuthVerifyEmailLinkRequestAnyOf1(code = code.trim(), email = email.trim())), onNext)
     }
 
-    private suspend fun emailLinkSession(answer: AuthVerifyEmailLink200Response, onNext: (AppDestination) -> Unit): AuthResult {
+    private suspend fun emailLinkSession(answer: TokenPair, onNext: (AppDestination) -> Unit): AuthResult {
         val result = startSession(answer.accessToken, answer.refreshToken)
         if (result == AuthResult.Success) onNext(AppDestination.parse(answer.next))
         return result

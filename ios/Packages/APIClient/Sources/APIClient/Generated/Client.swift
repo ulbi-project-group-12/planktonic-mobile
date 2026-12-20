@@ -1979,7 +1979,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthAppleSignIn.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -2160,7 +2160,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthAppleAndroidComplete.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -2721,7 +2721,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthVerifyEmailLink.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -2956,7 +2956,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthGithubComplete.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -3424,7 +3424,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthCompleteGithubNative.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.NativeTokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -4126,7 +4126,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthGoogleSignIn.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -4920,7 +4920,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthLogin.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -5079,7 +5079,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthPasskeyLogin.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -5342,7 +5342,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthTwoFactorLogin.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -7044,7 +7044,7 @@ public struct Client: APIProtocol {
                     switch chosenContentType {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
-                            Operations.AuthRefresh.Output.Ok.Body.JsonPayload.self,
+                            Components.Schemas.TokenPair.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)

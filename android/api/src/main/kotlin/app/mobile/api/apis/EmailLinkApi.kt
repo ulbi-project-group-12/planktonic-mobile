@@ -12,9 +12,9 @@ import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthRequestEmailLink202Response
 import app.mobile.api.models.AuthRequestEmailLinkRequest
-import app.mobile.api.models.AuthVerifyEmailLink200Response
 import app.mobile.api.models.AuthVerifyEmailLink401Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequest
+import app.mobile.api.models.TokenPair
 
 interface EmailLinkApi {
     /**
@@ -45,9 +45,9 @@ interface EmailLinkApi {
      *  - 503: Sign-in is unavailable
      *
      * @param authVerifyEmailLinkRequest 
-     * @return [AuthVerifyEmailLink200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/email-link/verify")
-    suspend fun authVerifyEmailLink(@Body authVerifyEmailLinkRequest: AuthVerifyEmailLinkRequest): AuthVerifyEmailLink200Response
+    suspend fun authVerifyEmailLink(@Body authVerifyEmailLinkRequest: AuthVerifyEmailLinkRequest): TokenPair
 
 }

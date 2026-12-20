@@ -11,7 +11,6 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit401Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AdminEnterMode429Response
-import app.mobile.api.models.AuthAppleSignIn200Response
 import app.mobile.api.models.AuthAppleSignIn429Response
 import app.mobile.api.models.AuthTwoFactorDisableRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
@@ -24,6 +23,7 @@ import app.mobile.api.models.AuthTwoFactorSetupConfirm200Response
 import app.mobile.api.models.AuthTwoFactorSetupConfirmRequest
 import app.mobile.api.models.AuthTwoFactorSetupStart200Response
 import app.mobile.api.models.AuthTwoFactorStatus200Response
+import app.mobile.api.models.TokenPair
 
 interface TwoFactorApi {
     /**
@@ -55,10 +55,10 @@ interface TwoFactorApi {
      *  - 429: Too many login attempts
      *
      * @param authTwoFactorLoginRequest 
-     * @return [AuthAppleSignIn200Response]
+     * @return [TokenPair]
      */
     @POST("api/auth/login/two-factor")
-    suspend fun authTwoFactorLogin(@Body authTwoFactorLoginRequest: AuthTwoFactorLoginRequest): AuthAppleSignIn200Response
+    suspend fun authTwoFactorLogin(@Body authTwoFactorLoginRequest: AuthTwoFactorLoginRequest): TokenPair
 
     /**
      * POST api/auth/login/two-factor/recovery/cancel
