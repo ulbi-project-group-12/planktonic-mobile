@@ -1,0 +1,219 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+/// Any order of events against one rule: every message the user sent and did not remove is either on
+/// the server exactly once or visible to its author, and to nobody else (UL-809).
+@MainActor
+struct OutboxModelTests {
+    /// More with `OUTBOX_SEEDS=2000 swift test --filter OutboxModel`.
+    nonisolated static let seeds = ProcessInfo.processInfo.environment["OUTBOX_SEEDS"].flatMap(UInt64.init) ?? 60
+
+    @Test(arguments: 0..<seeds) func everyMessageIsOnTheServerOrInSight(seed: UInt64) async {
+        let model = Model(seed: seed, device: await Device.started())
+        for _ in 0..<40 { await model.step() }
+        await model.finish()
+    }
+}
+
+@MainActor
+private final class Model {
+    struct Written { let key, author, channel, body: String; let signIn: Int }
+
+    let seed: UInt64
+    let device: Device
+    var random: SeededRandom
+    var written: [Written] = []
+    var signIn = 0
+    var workspace = "team"
+    /// Removed by the user, by the loss of the channel or by the sign-out: never seen again.
+    var gone: Set<String> = []
+    /// The disk failed, and the user or the model knows it: may be lost, may come back.
+    var unsure: Set<String> = []
+    /// Sent again on request, so no longer in the order written.
+    var failed: Set<String> = []
+    var log: [String] = []
+
+    init(seed: UInt64, device: Device) {
+        (self.seed, self.device) = (seed, device)
+        random = SeededRandom(mixing: seed)
+    }
+
+    var app: Device.Run { device.app }
+    func chance(_ percent: Int) -> Bool { Int.random(in: 0..<100, using: &random) < percent }
+    var channels: [String] { World.channels.filter { $0.value == workspace }.keys.sorted() }
+    func allUnsent() -> [(channel: String, message: FeedMessage)] {
+        World.channels.keys.sorted().flatMap { channel in app.unsent(channel).map { (channel, $0) } }
+    }
+    /// A failed message on a screen of the open workspace.
+    func failedRow() -> (feed: MessageFeed, id: String)? {
+        allUnsent().filter { $0.message.delivery == .failed && channels.contains($0.channel) }
+            .randomElement(using: &random).map { (app.feed($0.channel), $0.message.clientMsgId) }
+    }
+
+    func step() async {
+        if app.life.over {
+            log.append("restart")
+            await check()
+            loseUnstored()
+            await device.restart(workspace: workspace)
+            // It ended on the way in.
+            if app.session.user == nil { await enter() }
+        }
+        await act()
+        if chance(50) { await device.settle() }
+        await check()
+    }
+
+    /// What was sent without being stored ends with the app.
+    private func loseUnstored() {
+        let stored = Set(device.files.map(\.clientMsgId))
+        unsure.formUnion(allUnsent().map(\.message.clientMsgId).filter { !stored.contains($0) })
+    }
+
+    private func act() async {
+        let channel = channels.randomElement(using: &random)!
+        let action = Int.random(in: 0..<24, using: &random)
+        log.append("\(action)")
+        switch action {
+        case 0...6:
+            let body = "message \(written.count) <@\(World.grace)>"
+            if let key = app.feed(channel).send(body, evenIfNotStored: chance(30)).id {
+                written.append(
+                    Written(key: key, author: app.session.user!.id, channel: channel, body: body, signIn: signIn))
+            }
+        case 7, 8:
+            // It can have failed since the last check.
+            noteFailed()
+            if let row = failedRow() { row.feed.retry(row.id) }
+        case 9:
+            guard let row = failedRow() else { return }
+            row.feed.discard(row.id)
+            if !row.feed.outbox.contains(where: { $0.clientMsgId == row.id }) { gone.insert(row.id) }
+        case 10, 11: await device.server.fail([OutboxServer.Fault.allCases.randomElement(using: &random)!])
+        case 12: await device.server.hold()
+        case 13: await device.server.release()
+        case 14:
+            if let row = await device.server.rows.randomElement(using: &random) {
+                await app.realtime.handle(device.server.event(row))
+            }
+        case 15: await app.feed(channel).loadLatest()
+        case 16:
+            workspace = workspace == "team" ? "side" : "team"
+            await app.directory.load(workspace: workspace)
+        case 17: await end()
+        case 18:
+            let faults = DeviceStorage.Faults(save: chance(40), delete: chance(40))
+            app.storage.faults.withLock { $0 = faults }
+        case 19: app.storage.faults.withLock { $0 = .init() }
+        case 20: app.life.end()
+        case 21: app.life.end(after: Int.random(in: 1...8, using: &random))
+        case 22: await lose(channel)
+        default: await device.server.allow(Int.random(in: 0...2, using: &random))
+        }
+    }
+
+    private func end() async {
+        let wipeFails = chance(30)
+        app.storage.faults.withLock { $0.wipe = wipeFails }
+        if chance(50) { await app.signOut() } else { await app.forceOut() }
+        #expect(allUnsent().isEmpty)
+        // The app may have ended on the way out, or may end now.
+        if app.life.over || chance(30) {
+            await device.restart(workspace: workspace)
+            // It ended before the sign-out did: nothing has happened.
+            if app.session.user != nil { return }
+        }
+        app.storage.faults.withLock { $0.wipe = false }
+        gone.formUnion(written.filter { $0.signIn == signIn }.map(\.key))
+        signIn += 1
+        await enter()
+    }
+
+    private func enter() async {
+        await app.signIn(chance(50) ? "ada" : "grace")
+        await app.directory.load(workspace: workspace)
+    }
+
+    /// The channel goes, for good (the event) or from one list only, and is there again later.
+    private func lose(_ channel: String) async {
+        await device.server.close(channel)
+        if chance(50) {
+            let there = Set(app.unsent(channel).map(\.clientMsgId))
+            await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
+            let left = Set(device.files.map(\.clientMsgId))
+            gone.formUnion(there.subtracting(left))
+            unsure.formUnion(there.intersection(left))
+        } else {
+            await app.directory.load(workspace: workspace)
+        }
+        if chance(50) { await device.settle() }
+        noteFailed()
+        await device.server.open(channel)
+        await app.directory.load(workspace: workspace)
+    }
+
+    private func noteFailed() {
+        failed.formUnion(allUnsent().filter { $0.message.delivery == .failed }.map(\.message.clientMsgId))
+    }
+
+    private func check() async {
+        noteFailed()
+        let context = Comment(rawValue: "seed \(seed): \(log.joined(separator: " "))")
+        let unsent = allUnsent()
+        let inSight = Set(unsent.map(\.message.clientMsgId))
+        let rows = await device.server.rows
+        let stored = Set(rows.map(\.key))
+        let byKey = Dictionary(uniqueKeysWithValues: written.map { ($0.key, $0) })
+        // Once, as its author, in its channel, with its text.
+        #expect(stored.count == rows.count, context)
+        for post in await device.server.posts {
+            let message = byKey[post.key]
+            #expect(message?.author == post.author && message?.channel == post.channel && message?.body == post.body, context)
+        }
+        // In sight once, where it was written, and only within its sign-in.
+        #expect(inSight.count == unsent.count, context)
+        for (channel, message) in unsent {
+            let known = byKey[message.clientMsgId]
+            #expect(known?.signIn == signIn && known?.channel == channel && known?.body == message.body, context)
+        }
+        #expect(inSight.isDisjoint(with: gone), context)
+        if app.session.user != nil {
+            for channel in channels {
+                let shown = app.feed(channel).timeline.map(\.clientMsgId)
+                #expect(Set(shown).count == shown.count, context)
+            }
+            let expected = written.map(\.key).filter { !gone.contains($0) && !unsure.contains($0) }
+            #expect(expected.allSatisfy { stored.contains($0) || inSight.contains($0) }, context)
+        }
+        // In the order written, unless the user was told that it had failed.
+        for channel in World.channels.keys {
+            for number in 0...signIn {
+                let order = written.filter { $0.channel == channel && $0.signIn == number }.map(\.key)
+                    .filter { !failed.contains($0) && !unsure.contains($0) }
+                #expect(rows.map(\.key).filter(Set(order).contains) == order.filter(stored.contains), context)
+            }
+        }
+    }
+
+    /// Everything works again: what is left reaches the server, and nothing stays behind.
+    func finish() async {
+        log.append("finish")
+        await device.server.heal()
+        await device.server.release()
+        await check()
+        loseUnstored()
+        await device.restart(workspace: workspace)
+        await device.settle()
+        await check()
+        for _ in 0..<2 {
+            workspace = workspace == "team" ? "side" : "team"
+            await app.directory.load(workspace: workspace)
+            while let row = failedRow() { row.feed.retry(row.id) }
+            await device.settle()
+        }
+        await check()
+        #expect(allUnsent().isEmpty && device.files.isEmpty, "seed \(seed)")
+    }
+}

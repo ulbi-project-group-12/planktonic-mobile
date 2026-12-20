@@ -1037,6 +1037,8 @@ private struct Composer: View {
     let focused: FocusState<Bool>.Binding
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
+    /// The device could not store the message: the text stays, and the user decides.
+    @State private var notStored = false
 
     /// SwiftUI's field does not expose its caret; its composer edits at the end in practice for
     /// the trigger popup, so the mention logic still takes a caret but the view passes the end.
@@ -1091,7 +1093,9 @@ private struct Composer: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
-                Button(action: send) {
+                Button {
+                    send(evenIfNotStored: false)
+                } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
                 .disabled(!feed.canSend || !MessageFeed.fits(encodedDraft))
@@ -1114,6 +1118,12 @@ private struct Composer: View {
         .onChange(of: feed.draft) { _, _ in
             feed.pruneMentionPicks()
         }
+        .alert("Couldn't save the message on this device.", isPresented: $notStored) {
+            Button("Send anyway") { send(evenIfNotStored: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("If you send it anyway and the app closes before it goes out, the message is lost.")
+        }
     }
 
     private func pick(_ option: MentionCandidate) {
@@ -1125,12 +1135,15 @@ private struct Composer: View {
         focused.wrappedValue = true
     }
 
-    private func send() {
-        let body = feed.prepareDraftForSend()
-        guard feed.send(body) else { return }
-        feed.draft = ""
-        feed.mentionPicks = []
-        if let sent = feed.outbox.last?.id { onSent(sent) }
+    private func send(evenIfNotStored: Bool) {
+        switch feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored) {
+        case .queued(let id):
+            feed.draft = ""
+            feed.mentionPicks = []
+            onSent(id)
+        case .notStored: notStored = true
+        case .refused: break
+        }
     }
 }
 

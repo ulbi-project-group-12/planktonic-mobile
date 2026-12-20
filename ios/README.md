@@ -145,8 +145,13 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
 - **Sending.** It sends optimistically. A message shows at once as "sending" and becomes "sent" only once the server's `201` arrives with its `seq`.
   - A failed message stays in the outbox with Retry and Delete.
   - Retry sends the same `clientMsgId` (a UUIDv7 made once per message), so the server never stores the message twice.
-- **Lifetime.** The outbox and the draft live in memory per channel, for as long as the workspace stays open. There is no local database yet.
-  - A channel missing from a list answer keeps both, but nothing can be sent there until a list names it again (UL-806). `channel:removed`, a sign-out and another workspace drop them.
+- **Unsent messages** (UL-809). `Outbox` (AppCore) holds those of one sign-in in all its workspaces; a feed shows its channel's part. Each is a small JSON file in Application Support (`OutboxFiles`), encrypted until the first unlock and left out of backups.
+  - The file is written before the request goes out and deleted once the server's copy has come, so the app may end at any point. The next start sends what is left as soon as the profile names the user: one request at a time, in the order written.
+  - The composer is cleared only after the write. If it fails, the text stays and the user can send it anyway, without the copy.
+  - A channel sends one message after another. A 429 waits. A refusal fails that message only; any other error fails those behind it too, so nothing overtakes.
+  - Another workspace changes nothing. A sign-out, a sign-in and `channel:removed` delete. A file that cannot be read, or is of another version, is skipped and stays until the sign-out.
+- **Lifetime.** The draft and the loaded messages live in memory per channel, for as long as the workspace stays open.
+  - A channel missing from a list answer keeps its draft and its unsent messages, but nothing can be sent there until a list names it again (UL-806). `channel:removed`, a sign-out and another workspace drop the draft.
   - Its loaded messages stay as well. After the return they are fetched again, since edits and deletions may have been missed.
 - **The live end** (UL-806). A feed on screen asks for what follows its last row when its rows do not account for what is known: more is unread than the loaded messages of other people explain, a later position is proven, or the rows have a hole.
   - Unread messages above the loaded rows look the same as lost ones, so the server is asked once. A live message raises the count and adds a row, which asks nothing; a lost one only raises the count.

@@ -57,15 +57,16 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
 /// server answers; a failed one stays in the outbox and is retried with the same `clientMsgId`,
 /// so the server never stores it twice (the POST is idempotent on it).
 ///
-/// The outbox and the draft live in memory, per channel, until the sign-out, another workspace or
-/// the channel's removal (`ChannelDirectory` keeps the feeds).
+/// The outbox is this channel's part of the sign-in's `Outbox`, which stores and sends it (UL-809).
+/// The draft lives in memory, until the sign-out, another workspace or the channel's removal
+/// (`ChannelDirectory` keeps the feeds).
 @MainActor
 @Observable
 public final class MessageFeed {
     /// Stored messages, oldest first, by `seq`.
     public private(set) var messages: [FeedMessage] = []
     /// The outbox, in the order written.
-    public private(set) var outbox: [FeedMessage] = []
+    public var outbox: [FeedMessage] { retired ? [] : unsent.messages(in: channelID) }
     /// Older messages exist before the first one shown.
     public private(set) var hasOlder = false
     /// The feed is a window in the middle of the history: newer messages exist after its last one.
@@ -113,6 +114,10 @@ public final class MessageFeed {
     public let pins: ChannelPins
     /// The user's own saved marks for this channel (UL-250).
     public let saved: ChannelSavedMessages
+    /// The unsent messages of the sign-in, this channel's among them.
+    let unsent: Outbox
+    /// The load that a stored message of this device asked for.
+    @ObservationIgnored private(set) var followUp: Task<Void, Never>?
     private let authorID: String
     private let workspaceSlug: String
     private let client: Client
@@ -173,7 +178,7 @@ public final class MessageFeed {
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
         conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
         conversationIsGroup: Bool = false, unread: ChannelUnread? = nil, provenEnd: Int64? = nil,
-        saved: ChannelSavedMessages? = nil,
+        saved: ChannelSavedMessages? = nil, outbox: Outbox? = nil,
         readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
         eventClock: @escaping @MainActor () -> Int = { 0 },
@@ -185,6 +190,7 @@ public final class MessageFeed {
         self.authorID = authorID
         pins = ChannelPins(client: client, channelID: channelID)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
+        unsent = outbox ?? Outbox(client: client, accountID: authorID)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -203,6 +209,7 @@ public final class MessageFeed {
         self.eventClock = eventClock
         self.onRead = onRead
         readTracker = makeReadTracker()
+        unsent.attach(self)
     }
 
     /// Everything to show, oldest first: the stored messages, then the outbox.
@@ -774,12 +781,13 @@ public final class MessageFeed {
     }
 
     /// The directory dropped this feed (sign-out, another workspace, the channel removed). No late
-    /// mark or message goes out, and a late answer says nothing about the next user's lists.
+    /// mark goes out, and a late answer says nothing about the next user's lists. The unsent messages
+    /// are the `Outbox`'s: another workspace does not stop them.
     func retire() {
         retired = true
+        unsent.detach(self)
         draft = ""
         mentionPicks = []
-        outbox = []
         endCheck?.cancel()
         endCheck = nil
         verification?.cancel()
@@ -1173,47 +1181,48 @@ public final class MessageFeed {
         }
     }
 
-    /// Sends [text]: into the outbox at once, then to the server. Returns false for an empty text.
-    @discardableResult
-    public func send(_ text: String) -> Bool {
-        guard let key = enqueue(text) else { return false }
-        Task { await deliver(key) }
-        return true
+    public enum SendOutcome: Equatable, Sendable {
+        /// Stored and on its way.
+        case queued(id: String)
+        /// Nothing to send, too long, or no channel to send to.
+        case refused
+        /// The device could not store it, so it is not sent either: the text has to stay where it is.
+        case notStored
     }
 
-    /// Puts [text] into the outbox as "sending"; returns its `clientMsgId`, or nil for a text that
-    /// cannot be sent. `send` then delivers it.
-    func enqueue(_ text: String) -> String? {
+    /// Sends [text]: onto the device and into the outbox at once, then to the server. With
+    /// [evenIfNotStored] a full disk does not stop it; it is then lost if the app ends first.
+    @discardableResult
+    public func send(_ text: String, evenIfNotStored: Bool = false) -> SendOutcome {
+        let outcome = put(text, evenIfNotStored: evenIfNotStored)
+        if case .queued = outcome { unsent.startSending(in: channelID) }
+        return outcome
+    }
+
+    /// Puts [text] into the outbox as "sending". `send` then delivers it.
+    func put(_ text: String, evenIfNotStored: Bool = false) -> SendOutcome {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, Self.fits(body) else { return nil }
-        let key = ClientMessageID.make()
-        outbox.append(
-            FeedMessage(
-                id: key, clientMsgId: key, seq: nil, authorId: authorID, body: body, createdAt: .now,
-                delivery: .sending))
+        guard canSend, Self.fits(body) else { return .refused }
+        let outcome = unsent.add(body, to: channelID, evenIfNotStored: evenIfNotStored)
         // Writing takes the reader to the end, where the message is.
-        followsEnd = true
-        return key
+        if case .queued = outcome { followsEnd = true }
+        return outcome
     }
 
     /// Sends a failed message again, with its own `clientMsgId`.
     public func retry(_ clientMsgId: String) {
         guard prepareRetry(clientMsgId) else { return }
-        Task { await deliver(clientMsgId) }
+        unsent.startSending(in: channelID)
     }
 
     /// Marks a failed message "sending" again; false when it is not failed (already on its way).
     func prepareRetry(_ clientMsgId: String) -> Bool {
-        guard canSend, let index = outbox.firstIndex(where: { $0.clientMsgId == clientMsgId }),
-            outbox[index].delivery == .failed
-        else { return false }
-        outbox[index].delivery = .sending
-        return true
+        canSend && unsent.prepareRetry(clientMsgId)
     }
 
     /// Drops a failed message from the outbox.
     public func discard(_ clientMsgId: String) {
-        outbox.removeAll { $0.clientMsgId == clientMsgId && $0.delivery == .failed }
+        unsent.discard(clientMsgId)
     }
 
     /// Longest body (MESSAGE_BODY_MAX_LENGTH), counted as the server counts: UTF-16 units.
@@ -1224,38 +1233,29 @@ public final class MessageFeed {
         return !body.isEmpty && body.utf16.count <= maxLength
     }
 
-    func deliver(_ clientMsgId: String) async {
-        guard let pending = outbox.first(where: { $0.clientMsgId == clientMsgId }) else { return }
-        do {
-            // The channel was lost between the press and this task.
-            guard canSend else { throw CancellationError() }
-            let stored = try await client.messagesCreate(
-                path: .init(channelId: channelID),
-                body: .json(.init(body: pending.body, clientMsgId: clientMsgId))
-            ).created.body.json
-            guard !retired else { return }
-            outbox.removeAll { $0.clientMsgId == clientMsgId }
-            guard let message = Self.message(stored), let seq = message.seq else { return }
-            if hasNewer {
-                // An own send belongs to the live end: writing leaves the history window. Keep the
-                // stored copy even if that fetch fails, rather than losing it with the outbox row.
-                messages = []
-                hasOlder = true
-                merge([message])
-                // The window state is cleared only when this return to the live end still owns
-                // the navigation: a jump that superseded it keeps its target and its controls.
-                if await loadLatest() { settleAtEnd() }
-                return
-            }
-            let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
-            merge([message])
-            // Others wrote in between: fetch the newest page so no hole is left above the message.
-            if !joins { await loadLatest() }
-        } catch {
-            if let index = outbox.firstIndex(where: { $0.clientMsgId == clientMsgId }) {
-                outbox[index].delivery = .failed
-            }
+    /// The server stored a message of this outbox. [restored]: from before the app's start, so it must
+    /// not take the reader anywhere.
+    func showStored(_ message: FeedMessage, restored: Bool) {
+        guard !retired, let seq = message.seq else { return }
+        if restored {
+            followUp = Task { await receive(message) }
+            return
         }
+        if hasNewer {
+            // An own send belongs to the live end: writing leaves the history window. Keep the
+            // stored copy even if that fetch fails, rather than losing it with the outbox row.
+            messages = []
+            hasOlder = true
+            merge([message])
+            // The window state is cleared only when this return to the live end still owns
+            // the navigation: a jump that superseded it keeps its target and its controls.
+            followUp = Task { if await loadLatest() { settleAtEnd() } }
+            return
+        }
+        let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
+        merge([message])
+        // Others wrote in between: fetch the newest page so no hole is left above the message.
+        if !joins { followUp = Task { await loadLatest() } }
     }
 
     private func loadNames() async {
@@ -1299,8 +1299,8 @@ public final class MessageFeed {
             readTracker?.update(seq: seq, onScreen: false)
         }
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
-        let stored = Set(incoming.map(\.clientMsgId))
-        outbox.removeAll { stored.contains($0.clientMsgId) }
+        let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
+        unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
     }
 
     private nonisolated static func message(
@@ -1314,7 +1314,7 @@ public final class MessageFeed {
             version: payload.version)
     }
 
-    private nonisolated static func message(
+    nonisolated static func message(
         _ payload: Operations.MessagesCreate.Output.Created.Body.JsonPayload
     ) -> FeedMessage? {
         guard let seq = Int64(payload.seq) else { return nil }

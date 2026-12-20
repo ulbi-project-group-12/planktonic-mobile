@@ -143,13 +143,14 @@ struct MessageFeedTests {
         #expect(!direct.offersHere)
     }
 
-    @Test func aDraftsPickedMentionsEncodeOnceForTheOutboxBody() {
+    @Test func aDraftsPickedMentionsEncodeOnceForTheOutboxBody() throws {
         let feed = feed(historyServer())
         feed.draft = "hi @Grace and @Graceful"
         feed.recordMentionPick(label: "Grace", userId: grace.uppercased())
         let encoded = feed.prepareDraftForSend()
         #expect(encoded == "hi <@\(grace)> and @Graceful")
-        #expect(feed.send(encoded))
+        let id = try #require(feed.enqueue(encoded))
+        #expect(feed.outbox.map(\.id) == [id])
         #expect(feed.outbox.first?.body == encoded)
 
         // Editing the label away forgets the pick; a retry still owns the already encoded body.

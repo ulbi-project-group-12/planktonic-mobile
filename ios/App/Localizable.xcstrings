@@ -311,6 +311,16 @@
         }
       }
     },
+    "Couldn't save the message on this device.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить сообщение на устройстве."
+          }
+        }
+      }
+    },
     "Couldn't unpin the message.": {
       "localizations": {
         "ru": {
@@ -537,6 +547,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Перейти к сообщению (%1$@, %2$@): %3$@"
+          }
+        }
+      }
+    },
+    "If you send it anyway and the app closes before it goes out, the message is lost.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если всё равно отправить его и приложение закроется раньше, чем оно уйдёт, сообщение потеряется."
           }
         }
       }
@@ -1018,6 +1038,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отправить"
+          }
+        }
+      }
+    },
+    "Send anyway": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всё равно отправить"
           }
         }
       }

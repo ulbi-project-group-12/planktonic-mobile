@@ -176,16 +176,21 @@ private struct ServerTransport: ClientTransport {
 struct FeedCompletenessTests {
     private let server = ChannelServer()
     private let clock = ManualClock()
+    /// The unsent messages of who is signed in.
+    private final class SignedIn { var outbox: Outbox? }
+    private let signedIn = SignedIn()
+    private let api: SessionClient
     private let directory: ChannelDirectory
     private let store: RealtimeStore
 
     init() {
         let clock = clock
-        directory = ChannelDirectory(
-            client: client(
-                ServerTransport(server: server),
-                InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-            clock: clock)
+        let signedIn = signedIn
+        api = client(
+            ServerTransport(server: server),
+            InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        signedIn.outbox = Outbox(client: api.current, accountID: ada, clock: clock)
+        directory = ChannelDirectory(client: api, outbox: { signedIn.outbox }, clock: clock)
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([]), currentUserID: { ada }, token: { "a1" }, refreshToken: {})
@@ -237,7 +242,7 @@ struct FeedCompletenessTests {
         #expect(directory.openFeed(channel) == nil)
         #expect(directory.feed(for: channel, authorID: ada) === feed)
         #expect(!feed.canSend)
-        #expect(!feed.send("no way out"))
+        #expect(feed.send("no way out") == .refused)
         #expect(!feed.prepareRetry(key))
         #expect(await server.posts == 1)
         // Nothing is asked in a channel the server refuses.
@@ -284,7 +289,7 @@ struct FeedCompletenessTests {
         #expect(await server.posts == 0)
     }
 
-    enum Ending: CaseIterable { case signOut, otherWorkspace, removed }
+    enum Ending: CaseIterable { case signOut, removed }
 
     @Test(arguments: Ending.allCases, [false, true])
     func aRealEndDropsWhatWasWritten(ending: Ending, missingFirst: Bool) async throws {
@@ -296,8 +301,10 @@ struct FeedCompletenessTests {
             await directory.load(workspace: "team")
         }
         switch ending {
-        case .signOut: directory.reset()
-        case .otherWorkspace: await directory.load(workspace: "side")
+        case .signOut:
+            signedIn.outbox?.retire()
+            signedIn.outbox = nil
+            directory.reset()
         case .removed:
             await server.list(false)
             await store.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
@@ -306,7 +313,7 @@ struct FeedCompletenessTests {
         #expect(feed.outbox.isEmpty)
         #expect(!feed.canSend)
         await feed.deliver(key)
-        #expect(!feed.send("again"))
+        #expect(feed.send("again") == .refused)
         #expect(await server.posts == 0)
 
         if ending == .removed {
@@ -321,7 +328,9 @@ struct FeedCompletenessTests {
         } else {
             await server.list(true)
             await directory.load(workspace: "team")
-            let next = try #require(directory.feed(for: channel, authorID: "somebody else"))
+            #expect(directory.feed(for: channel, authorID: ada) == nil)
+            signedIn.outbox = Outbox(client: api.current, accountID: grace)
+            let next = try #require(directory.feed(for: channel, authorID: grace))
             #expect(next !== feed)
             #expect(next.canSend)
             #expect(next.draft.isEmpty && next.outbox.isEmpty)
@@ -1059,7 +1068,7 @@ struct FeedCompletenessTests {
     }
 }
 
-private struct SeededRandom: RandomNumberGenerator {
+struct SeededRandom: RandomNumberGenerator {
     private var state: UInt64
 
     /// The state goes on by a constant, so near seeds are mixed first: otherwise they would give one

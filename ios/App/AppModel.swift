@@ -36,16 +36,17 @@ enum AppModel {
             onSessionEnded: { await sessionReference.ended() },
             onUpdateRequired: { requirement in await reference.require(requirement) }
         )
-        let session = SessionStore(client: authenticated, tokens: tokens)
+        let session = SessionStore(client: authenticated, tokens: tokens, outboxStorage: OutboxFiles())
         sessionReference.session = session
         // The current workspace is kept per build, like the session (UL-503).
         let workspaces = WorkspaceStore(client: authenticated)
-        let directory = ChannelDirectory(client: authenticated)
+        let directory = ChannelDirectory(client: authenticated, outbox: { session.outbox })
         // Live updates (UL-506): the socket takes the access token of the moment; a refused one
         // is renewed by an authenticated request, whose 401 refreshes through the middleware.
         let realtime = RealtimeStore(
             apiBaseURL: configuration.apiBaseURL, directory: directory,
             currentUserID: { session.user?.id },
+            loadUser: { await session.refreshProfile() },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.current.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)
