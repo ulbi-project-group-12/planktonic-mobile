@@ -151,6 +151,18 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "auth.passwords_mismatch")
     AUTH_PERIOD_PASSWORDS_MISMATCH("auth.passwords_mismatch"),
 
+    @SerialName(value = "auth.password_reset_invalid")
+    AUTH_PERIOD_PASSWORD_RESET_INVALID("auth.password_reset_invalid"),
+
+    @SerialName(value = "auth.password_reset_unavailable")
+    AUTH_PERIOD_PASSWORD_RESET_UNAVAILABLE("auth.password_reset_unavailable"),
+
+    @SerialName(value = "auth.too_many_password_reset_requests")
+    AUTH_PERIOD_TOO_MANY_PASSWORD_RESET_REQUESTS("auth.too_many_password_reset_requests"),
+
+    @SerialName(value = "auth.too_many_password_reset_attempts")
+    AUTH_PERIOD_TOO_MANY_PASSWORD_RESET_ATTEMPTS("auth.too_many_password_reset_attempts"),
+
     @SerialName(value = "auth.email_link_invalid")
     AUTH_PERIOD_EMAIL_LINK_INVALID("auth.email_link_invalid"),
 
