@@ -311,6 +311,8 @@ private data class VisibleFeedState(
     val endVisible: Boolean,
     val newestSeq: Long?,
     val newestOwn: Boolean,
+    /** The newest message the server has confirmed; unsent ones may stand below it. */
+    val newestConfirmedSeq: Long?,
     val newerVisible: Boolean,
     val navigationLoading: Boolean,
     val hasMoreAfter: Boolean,
@@ -431,6 +433,8 @@ private fun MessageList(
     var newerReached by remember { mutableStateOf(false) }
     /** At the list's end a tall unsent message covers messages still to be seen. */
     var newestCovered by remember { mutableStateOf(false) }
+    /** The newest confirmed message is on screen, whatever the user has not sent yet below it. */
+    var newestSeen by remember { mutableStateOf(false) }
     var pillHeight by remember { mutableIntStateOf(0) }
     var unreadBarHeight by remember { mutableIntStateOf(0) }
     val jumpedToFirstUnreadText = stringResource(R.string.feed_jumped_to_first_unread)
@@ -545,6 +549,7 @@ private fun MessageList(
                 endVisible,
                 newest?.seq,
                 newest?.own == true,
+                newestFirstState.value.firstNotNullOfOrNull { it.seq },
                 newerVisible,
                 currentState.value.navigationLoading,
                 currentState.value.hasMoreAfter,
@@ -585,9 +590,11 @@ private fun MessageList(
             ) {
                 if (onLoadNewer()) newerReached = true
             }
-            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty()
+            newestCovered = visible.endVisible && visible.jumpSettled && visible.newBelowCount > 0 && visible.seen.isEmpty() &&
+                visible.newestConfirmedSeq != null
+            newestSeen = visible.newestConfirmedSeq != null && visible.newestConfirmedSeq in visible.seen
             // Before the opening jump is placed the screen shows stored rows the reader never asked for.
-            if (visible.endVisible && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
+            if ((visible.endVisible || newestSeen) && !visible.hasMoreAfter && !visible.windowActive && visible.jumpSettled) {
                 // Reaching the live end by hand clears the pill just as tapping it does.
                 // A tall unsent message may fill the list, so only confirmed rows on screen count.
                 if (visible.newBelowCount > 0) visible.seen.maxOrNull()?.let(onClearNewBelow)
@@ -656,8 +663,9 @@ private fun MessageList(
                 }
             }
         }
-        val pillCount = state.newBelowCount
-        if (!atBottom || newestCovered || state.hasMoreAfter || state.windowActive) {
+        // A live message is counted before its row is here: without any row the count leads nowhere.
+        val pillCount = if (newestFirst.any { it.seq != null }) state.newBelowCount else 0
+        if ((!atBottom && !newestSeen) || newestCovered || state.hasMoreAfter || state.windowActive) {
             NewMessagesPill(
                 count = pillCount,
                 backOnly = pillCount == 0,

@@ -50,14 +50,10 @@ data class HistoryWindow(
         return merged(listOf(message))
     }
 
-    /** An optimistic copy of the user's own edit or deletion of a shown message. */
-    fun replaceLocal(message: MessageEntity): HistoryWindow = replaceChanged(message)
-
-    /** The copy from before a refused optimistic change, unless a newer live one arrived meanwhile. */
-    fun rolledBack(before: MessageEntity): HistoryWindow {
-        val shown = shownMessage(before) ?: return this
-        if (shown.version > before.version) return this
-        return copy(messages = messages.map { if (sameMessage(it, before)) before else it })
+    /** The later copies that Room's [rows] have of messages shown here. */
+    fun following(rows: List<MessageEntity>): HistoryWindow {
+        val stored = rows.associateBy { it.authorId to it.clientMsgId }
+        return merged(messages.mapNotNull { shown -> stored[shown.authorId to shown.clientMsgId]?.takeIf { MessageRepository.isStaleCopy(it, shown) } })
     }
 
     /** The furthest live seq below the window. Repeats and out-of-order events do not move it. */

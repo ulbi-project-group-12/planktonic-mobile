@@ -915,6 +915,41 @@ class FeedUnreadUiTest {
     }
 
     @Test
+    fun thePillGoesOnceTheNewMessageIsSeenAboveTwoTallUnsentOnes() {
+        val tall = (1..80).joinToString("\n") { "line $it" }
+        val rows = (198L..201L).map(::message) + unsent(tall) + unsent("$tall 2").copy(clientMsgId = "second")
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        assertEquals(0, clearCountCalls)
+
+        compose.onNodeWithText("1 new message").performClick()
+        compose.waitForIdle()
+
+        assertTrue("the pill leads to it: $seen", 201L in seen)
+        assertEquals(201L, clearedThrough)
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+        // It stays so: neither the pill nor the count comes back by itself.
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals(1, clearCountCalls)
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+    }
+
+    @Test
+    fun aCountWithoutAnyConfirmedRowShowsNoPill() {
+        val rows = listOf(unsent("mine"))
+        show(rows, FeedUi(items = rows, newBelowCount = 1))
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+        compose.onNodeWithText("Back to latest").assertDoesNotExist()
+
+        items = listOf(message(1, body = (1..80).joinToString("\n") { "line $it" })) + unsent((1..80).joinToString("\n") { "mine $it" })
+        compose.waitForIdle()
+        compose.onNodeWithText("1 new message").performClick()
+        compose.waitForIdle()
+        assertTrue("it leads to the row once that is here: $seen", 1L in seen)
+        compose.onNodeWithText("1 new message").assertDoesNotExist()
+    }
+
+    @Test
     fun theDividerDoesNotCountAsPartOfItsMessage() {
         val rows = (1L..40L).map(::message)
         show(rows, FeedUi(items = rows, firstUnreadSeq = 20, jumpSeq = 20, jumpToken = 1))

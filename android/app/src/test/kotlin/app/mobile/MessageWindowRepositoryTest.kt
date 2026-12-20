@@ -3,7 +3,12 @@ package app.mobile
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import app.mobile.chats.LiveMessageKind
@@ -352,7 +357,30 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
-    fun aChangeCancelledBeforeItsRequestLeavesTheMessageAsItWas() = runTest {
+    fun aCancelledChangeLeavesTheLastConfirmedCopy() = runTest {
+        val mine = serverMessage(5, author = ME)
+        val key = mine.clientMsgId.toString()
+        val changes = listOf<suspend () -> Unit>(
+            { messages.edit(ME.toString(), key, "edited") },
+            { messages.delete(ME.toString(), key) },
+        )
+        api.server += mine
+        messages.refreshLatest(channel)
+        for ((turn, change) in changes.withIndex()) {
+            val before = messages.observe(channel).first().single()
+            api.changeFailure = { awaitCancellation() }
+            val changing = launch { change() }
+            runCurrent()
+            assertTrue(messages.observe(channel).first().single().body != before.body)
+            val live = mine.copy(body = "live $turn", version = before.version + 1)
+            messages.receiveLive(LiveMessageKind.UPDATED, live)
+            changing.cancelAndJoin()
+            assertEquals(messages.entityFromWire(live), messages.observe(channel).first().single())
+        }
+    }
+
+    @Test
+    fun aChangeCancelledWhileItGoesBackLeavesTheLastConfirmedCopy() = runTest {
         val mine = serverMessage(5, author = ME)
         val key = mine.clientMsgId.toString()
         val changes = listOf<suspend () -> Unit>(
@@ -362,18 +390,19 @@ class MessageWindowRepositoryTest {
         api.server += mine
         messages.refreshLatest(channel)
         for (change in changes) {
-            val written = CompletableDeferred<Unit>()
-            dao.afterUpsert = { written.await() }
-            val changing = launch { change() }
-            runCurrent()
-            assertTrue(dao.messages.value.single().body != "m5")
-            changing.cancel()
-            written.complete(Unit)
+            lateinit var changing: Job
+            api.changeFailure = {
+                dao.afterFind = {
+                    changing.cancel()
+                    yield()
+                }
+                java.io.IOException("offline")
+            }
+            changing = launch { change() }
             changing.join()
-            assertEquals("m5", dao.messages.value.single().body)
-            assertFalse(dao.messages.value.single().deleted)
+            dao.afterFind = {}
+            assertEquals("m5", messages.observe(channel).first().single().body)
         }
-        assertTrue("nothing was sent", api.updates.isEmpty() && api.deletes.isEmpty())
     }
 
     @Test
@@ -464,11 +493,8 @@ class MessageWindowRepositoryTest {
         api.server += mine
         messages.refreshLatest(channel)
         api.changeFailure = {
-            dao.afterFind = {
-                dao.afterFind = {}
-                launch { messages.receiveLive(LiveMessageKind.UPDATED, mine.copy(body = "later", version = 3)) }
-                runCurrent()
-            }
+            launch { messages.receiveLive(LiveMessageKind.UPDATED, mine.copy(body = "later", version = 3)) }
+            runCurrent()
             java.io.IOException("offline")
         }
         messages.edit(ME.toString(), mine.clientMsgId.toString(), "edited")

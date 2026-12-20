@@ -160,9 +160,6 @@ class FeedViewModel @Inject constructor(
 
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
-    /** What the user's own changes made in a window look like once Room's rows show instead of it. */
-    private val changedRows = MutableStateFlow<Map<Pair<String, String>, MessageEntity>>(emptyMap())
-
     /** Messages shown below a window while unsent: they stay there once delivered, until the feed has their place. */
     private val unsentInWindow = mutableSetOf<Pair<String, String>>()
 
@@ -172,20 +169,23 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                combine(messages.observe(id), names, messages.observeCurrentUserId(), windowState, changedRows) { rows, authors, me, presented, changed ->
+                combine(messages.observeConfirmed(id), names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { rows, authors, me, window, own ->
+                    // An event the device missed may have reached Room with a page: the window has it too.
+                    val presented = window?.run { copy(window = this.window.following(rows)) }
+                    if (presented != window && windowState.value === window) windowState.value = presented
                     val covered = presented?.joined == true && covers(rows, presented.window)
-                    if (covered && windowState.value === presented) windowState.value = null
+                    if (covered && windowState.value == presented) windowState.value = null
                     if (!covered && presented?.joined == true) dropOutrunJoin(id)
-                    val shown = if (covered || presented == null) {
+                    val confirmed = if (covered || presented == null) {
                         unsentInWindow.clear()
-                        // Room holds only what the server confirmed; a newer copy of its own wins.
-                        rows.map { row -> changed[row.authorId to row.clientMsgId]?.takeIf { it.version >= row.version } ?: row }
+                        rows
                     } else {
                         rows.filter { it.seq == null }.mapTo(unsentInWindow) { it.authorId to it.clientMsgId }
                         // In its place by now: another window must not show it again at its end.
                         presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
                         shownRows(rows, presented, unsentInWindow)
                     }
+                    val shown = confirmed.map(own::over)
                     val tracker = ensureReadTracker()
                     if (tracker != null && me != null) {
                         tracker.notePassable(shown.mapNotNull { row ->
@@ -334,13 +334,6 @@ class FeedViewModel @Inject constructor(
 
     /** A page that was out while the connection dropped says nothing about the messages after it. */
     private var connectionDrops = 0
-
-    /** A message changed from a window: its last confirmed copy and how many answers are still out. */
-    private class WindowChange(var confirmed: MessageEntity) {
-        var out = 0
-    }
-
-    private val windowChanges = mutableMapOf<Pair<String, String>, WindowChange>()
 
     /** A join and the answer to a window change take turns, so neither misses the other's copy. */
     private val joinMutex = Mutex()
@@ -735,15 +728,11 @@ class FeedViewModel @Inject constructor(
         return windowReachesEnd || (runIsCurrent && run.last >= end && run.last >= knownEndSeq)
     }
 
-    /** Called under [joinMutex]. Room takes what the server confirmed, never a choice it may still refuse. */
+    /** Called under [joinMutex]. */
     private suspend fun join(id: String, presented: PresentedWindow): Boolean {
         val window = presented.window
         if (!canJoin(window, messages.seqRange(id))) return false
-        return messages.joinWindow(id, confirmedRows(window), window.hasMoreBefore, presented.removals)
-    }
-
-    private fun confirmedRows(window: HistoryWindow): List<MessageEntity> = window.messages.map { row ->
-        windowChanges[row.authorId to row.clientMsgId]?.confirmed?.takeIf { it.version >= row.version } ?: row
+        return messages.joinWindow(id, window.messages, window.hasMoreBefore, presented.removals)
     }
 
     /**
@@ -771,8 +760,8 @@ class FeedViewModel @Inject constructor(
             }
             // Room ignores live changes to a channel it has not loaded, and the changed window may not
             // be allowed to join any more: what was stored takes the changes now.
-            val stored = confirmedRows(shown.window).toSet()
-            confirmedRows(latest.window).filter { it !in stored }.forEach { messages.storeWindowAnswer(it) }
+            val stored = shown.window.messages.toSet()
+            latest.window.messages.filter { it !in stored }.forEach { messages.storeWindowAnswer(it) }
             shown = latest
         }
     }
@@ -930,7 +919,6 @@ class FeedViewModel @Inject constructor(
         invalidateRefreshing()
         navigationLoadingState.value = false
         windowState.value = null
-        changedRows.value = emptyMap()
         newBelowCountState.value = 0
         knownEndSeq = 0
         readerPositionSeq = 0
@@ -1101,7 +1089,8 @@ class FeedViewModel @Inject constructor(
     }
 
     /** The shown rows reach the newest message the server has. */
-    private fun showsLiveEnd(): Boolean = runIsCurrent && windowState.value?.joined != false
+    private fun showsLiveEnd(): Boolean =
+        runIsCurrent && windowState.value?.joined != false && channel.value !in messages.behind.value
 
     /** The bar's first action: the first unread message itself, never a later loaded row. */
     fun jumpToFirstUnread() {
@@ -1288,10 +1277,6 @@ class FeedViewModel @Inject constructor(
                 if (windowReads > 0 && id != null && changesDuringReads[id]?.let { MessageRepository.isStaleCopy(it, entity) } != true) {
                     changesDuringReads[id] = entity
                 }
-                // A refused change of the user's own goes back to this copy, not to the one before it.
-                windowChanges[entity.authorId to entity.clientMsgId]?.let { change ->
-                    if (!MessageRepository.isStaleCopy(change.confirmed, entity)) change.confirmed = entity
-                }
                 windowState.value?.takeUnless { it.joined }?.let { presented ->
                     windowState.value = presented.copy(window = presented.window.replaceChanged(entity))
                 }
@@ -1336,21 +1321,13 @@ class FeedViewModel @Inject constructor(
         val item = editingState.value ?: return false
         if (!canSend(text)) return false
         editingState.value = null
-        val windowBefore = windowEntity(item)
-        if (windowBefore != null) {
-            if (windowBefore.body == text) return true
-            val after = windowBefore.copy(body = text, editedAt = clock.now())
-            windowState.value = windowState.value?.let { presented ->
-                presented.copy(window = presented.window.replaceLocal(after))
+        val inWindow = windowEntity(item)
+        viewModelScope.launch {
+            if (inWindow != null) {
+                completeWindowChange(messages.editWindow(inWindow, text))
+            } else {
+                report(messages.edit(item.authorId, item.clientMsgId, text))
             }
-            noteWindowChange(windowBefore, after)
-            viewModelScope.launch {
-                completeWindowChange(windowBefore, messages.editWindow(windowBefore, text))
-            }
-        } else {
-            // Room shows this change itself.
-            changedRows.value -= item.authorId to item.clientMsgId
-            viewModelScope.launch { report(messages.edit(item.authorId, item.clientMsgId, text)) }
         }
         return true
     }
@@ -1358,19 +1335,13 @@ class FeedViewModel @Inject constructor(
     fun delete(item: FeedItem) {
         if (!item.canDelete) return
         if (editingState.value?.key == item.key) editingState.value = null
-        val windowBefore = windowEntity(item)
-        if (windowBefore != null) {
-            val after = windowBefore.copy(body = "", deleted = true)
-            windowState.value = windowState.value?.let { presented ->
-                presented.copy(window = presented.window.replaceLocal(after))
+        val inWindow = windowEntity(item)
+        viewModelScope.launch {
+            if (inWindow != null) {
+                completeWindowChange(messages.deleteWindow(inWindow))
+            } else {
+                report(messages.delete(item.authorId, item.clientMsgId))
             }
-            noteWindowChange(windowBefore, after)
-            viewModelScope.launch {
-                completeWindowChange(windowBefore, messages.deleteWindow(windowBefore))
-            }
-        } else {
-            changedRows.value -= item.authorId to item.clientMsgId
-            viewModelScope.launch { report(messages.delete(item.authorId, item.clientMsgId)) }
         }
     }
 
@@ -1379,36 +1350,19 @@ class FeedViewModel @Inject constructor(
             it.authorId == item.authorId && it.clientMsgId == item.clientMsgId
         }
 
-    private fun noteWindowChange(before: MessageEntity, after: MessageEntity) {
-        val key = before.authorId to before.clientMsgId
-        windowChanges.getOrPut(key) { WindowChange(before) }.out += 1
-        changedRows.value += key to after
-    }
-
-    private suspend fun completeWindowChange(before: MessageEntity, result: WindowChangeResult) {
-        joinMutex.withLock {
-            val key = before.authorId to before.clientMsgId
-            val change = windowChanges[key]
-            val answer = when (result) {
-                is WindowChangeResult.Done -> result.message
-                is WindowChangeResult.Conflict -> result.current
-                else -> null
-            }
-            if (answer != null) {
-                change?.confirmed = answer
-                // Kept until Room's own rows have it.
-                changedRows.value += key to answer
+    private suspend fun completeWindowChange(result: WindowChangeResult) {
+        val answer = when (result) {
+            is WindowChangeResult.Done -> result.message
+            is WindowChangeResult.Conflict -> result.current
+            else -> null
+        }
+        if (answer != null) {
+            joinMutex.withLock {
                 windowState.value = windowState.value?.let { presented ->
                     presented.copy(window = presented.window.replaceChanged(answer))
                 }
                 messages.storeWindowAnswer(answer)
-            } else {
-                changedRows.value -= key
-                windowState.value = windowState.value?.let { presented ->
-                    presented.copy(window = presented.window.rolledBack(change?.confirmed ?: before))
-                }
             }
-            if (change != null && --change.out == 0) windowChanges.remove(key)
         }
         reportWindow(result)
     }

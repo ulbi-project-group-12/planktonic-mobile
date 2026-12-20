@@ -13,7 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +95,7 @@ class RealtimeSync @Inject constructor(
         }
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { settleCounts() }
+        scope.launch { repairFeeds() }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
             keepCollecting {
@@ -111,6 +114,29 @@ class RealtimeSync @Inject constructor(
                     pendingLock.withLock {
                         // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
                         if (userId != null) replayPending(userId)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A feed that lacks messages reads them, at once and then with a growing pause: the connection can
+     * outlive a failed read, and nothing else would ask again. One coroutine per channel, so one that
+     * cannot be read holds up no other; it waits while nothing is missing.
+     */
+    private suspend fun repairFeeds() {
+        val watched = mutableSetOf<String>()
+        messages.behind.collect { channels ->
+            for (channelId in channels.filter(watched::add)) {
+                scope.launch {
+                    messages.behind.map { channelId in it }.distinctUntilChanged().collectLatest { behind ->
+                        var pause = FIRST_SETTLE_PAUSE_MS
+                        while (behind) {
+                            if (messages.repair(channelId)) pause = FIRST_SETTLE_PAUSE_MS
+                            delay(pause)
+                            pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+                        }
                     }
                 }
             }

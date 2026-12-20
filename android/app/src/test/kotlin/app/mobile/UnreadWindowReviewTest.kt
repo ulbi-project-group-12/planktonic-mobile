@@ -1186,8 +1186,8 @@ class UnreadWindowReviewTest {
     fun anOpeningOvertakenByAJumpDoesNotClearItsCount() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(205)
-        // Reads: the newest page's, the known end's, then the one that puts the reader there.
-        val end = holdSeqsRead(3)
+        // Reads: the newest page's two, the known end's, then the one that puts the reader there.
+        val end = holdSeqsRead(4)
         val viewModel = opened("200", 0)
         collectItems(viewModel)
         advanceUntilIdle()
@@ -1208,8 +1208,8 @@ class UnreadWindowReviewTest {
         val viewModel = opened("40", 160)
         collectItems(viewModel)
         advanceUntilIdle()
-        // Reads: the newest page's, then the one that puts the reader at the end.
-        val end = holdSeqsRead(2)
+        // Reads: the newest page's two, then the one that puts the reader at the end.
+        val end = holdSeqsRead(3)
         viewModel.jumpToLatest()
         advanceUntilIdle()
         viewModel.jumpTo(60)
