@@ -33,8 +33,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
@@ -44,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.ceil
 
 /**
  * Something cached per account (bound into a set with Hilt). Run on sign-out and before a new
@@ -106,6 +110,9 @@ sealed interface AuthResult {
     data object LinkUsed : AuthResult
 
     data object LinkExpired : AuthResult
+
+    /** The server sends no password reset letters now (UL-813). */
+    data object PasswordResetUnavailable : AuthResult
 
     data object Offline : AuthResult
 
@@ -486,21 +493,28 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    private suspend fun call(block: suspend () -> AuthResult): AuthResult =
-        try {
-            block()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: HttpException) {
-            errorResult(error.code(), error.response()?.errorBody()?.string())
-        } catch (_: IOException) {
-            AuthResult.Offline
-        }
-
     private fun acceptLanguage(): String = if (Locale.getDefault().language == "ru") "ru" else "en"
 
     companion object {
         private const val LOGOUT_TIMEOUT_MS = 10_000L
+
+        /** The longest window of the api's limits; a longer wait is a mistake. */
+        private const val MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60.0
+
+        /** Runs a request; a failure becomes the result that explains it. */
+        internal suspend fun call(block: suspend () -> AuthResult): AuthResult =
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: HttpException) {
+                errorResult(error.code(), error.response()?.errorBody()?.string())
+            } catch (_: IOException) {
+                AuthResult.Offline
+            } catch (_: SerializationException) {
+                // Not the api's answer: a Wi-Fi sign-in page, for instance.
+                AuthResult.Unavailable
+            }
 
         /** Maps an error answer to a result by status and `code` (packages/contracts/src/auth). */
         fun errorResult(status: Int, body: String?): AuthResult {
@@ -519,16 +533,27 @@ class AuthRepository @Inject constructor(
                 status == 401 && code == "auth.two_factor_invalid" -> AuthResult.TwoFactorInvalid
                 status == 401 && code == "auth.two_factor_challenge_invalid" -> AuthResult.TwoFactorExpired
                 status == 401 -> AuthResult.InvalidCredentials
-                status == 429 -> AuthResult.RateLimited(json?.get("retryAfterSeconds")?.jsonPrimitive?.intOrNull)
+                status == 429 -> AuthResult.RateLimited(retryAfterSeconds(json))
                 status == 409 && code == "auth.email_taken" -> AuthResult.EmailTaken
                 status == 409 -> AuthResult.LinkUsed
                 status == 410 -> AuthResult.LinkExpired
+                code == "auth.password_reset_unavailable" -> AuthResult.PasswordResetUnavailable
                 status == 400 -> {
                     val issues = issueList(json)
                     AuthResult.Invalid(issues.firstOrNull()?.code ?: code, issues)
                 }
                 else -> AuthResult.Unavailable
             }
+        }
+
+        /**
+         * The wait of a 429: the routes with limits of their own send `retryAfterSeconds`, the general
+         * limit (`request.rate_limited`) sends `retryAfterMs`. Null without a believable one.
+         */
+        private fun retryAfterSeconds(json: JsonObject?): Int? {
+            fun number(key: String) = (json?.get(key) as? JsonPrimitive)?.doubleOrNull
+            val seconds = number("retryAfterSeconds") ?: number("retryAfterMs")?.div(1_000) ?: return null
+            return ceil(seconds).takeIf { it in 1.0..MAX_RETRY_AFTER_SECONDS }?.toInt()
         }
 
         private fun issueList(json: JsonObject?): List<ApiIssue> =

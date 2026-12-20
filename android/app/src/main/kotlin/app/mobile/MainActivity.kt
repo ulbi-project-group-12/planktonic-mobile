@@ -11,8 +11,10 @@ import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.auth.AppLinks
 import app.mobile.ui.AppRoot
+import app.mobile.ui.AppState
 import app.mobile.ui.AppViewModel
 import app.mobile.settings.ThemeStore
+import app.mobile.ui.auth.ResetLinkInBrowser
 import app.mobile.ui.theme.AppTheme
 import app.mobile.ui.theme.paintWindow
 import app.mobile.push.PendingPushOpen
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
             AppTheme(darkTheme = appearance.dark(isSystemInDarkTheme())) {
                 val state = viewModel.state.collectAsStateWithLifecycle()
                 AppRoot(state.value)
+                if (state.value is AppState.UpdateRequired) ResetLinkInBrowser(appLinks)
             }
         }
     }
@@ -68,16 +71,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun takeIntent(intent: Intent?) {
-        offerLink(intent)
+        appLinks.takeFrom(intent)
         takeInvite(intent)
         takePushOpen(intent)
-    }
-
-    private fun offerLink(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        // Reopened from Recents, the system hands back the original link, whose token is spent.
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        appLinks.offer(intent.dataString)
     }
 
     /** A tapped message notification (UL-520): its conversation opens once the chats are shown. */

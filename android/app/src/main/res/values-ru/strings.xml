@@ -23,6 +23,36 @@
     <string name="sign_in_action">Войти</string>
     <string name="sign_in_to_register">Нет аккаунта? Зарегистрироваться</string>
 
+    <string name="sign_in_forgot_password">Забыли пароль?</string>
+    <string name="reset_request_title">Забыли пароль?</string>
+    <string name="reset_request_hint">Введите email вашего аккаунта — мы отправим ссылку для выбора нового пароля.</string>
+    <string name="reset_request_action">Отправить ссылку</string>
+    <string name="reset_requested_title">Проверьте почту</string>
+    <string name="reset_requested_body">Мы получили запрос. Если адрес %1$s принадлежит аккаунту, скоро на него придёт письмо со ссылкой для сброса пароля. Ссылка срабатывает один раз и действует %2$d мин.</string>
+    <string name="reset_requested_hint">Письма нет несколько минут? Проверьте папку «Спам» и адрес, затем запросите ссылку ещё раз.</string>
+    <string name="reset_back_to_sign_in">Вернуться ко входу</string>
+    <string name="reset_title">Выберите новый пароль</string>
+    <string name="reset_hint">После сброса вы выйдете из аккаунта на всех устройствах.</string>
+    <string name="reset_signed_in_warning">Здесь выполнен вход в аккаунт. Если ссылка от него же, вы выйдете и здесь, а неотправленные сообщения удалятся.</string>
+    <string name="reset_keep_open">Если надолго выйти из приложения, ссылку из письма может понадобиться открыть ещё раз.</string>
+    <string name="reset_password_field">Новый пароль</string>
+    <string name="reset_confirm_field">Повторите новый пароль</string>
+    <string name="reset_action">Сбросить пароль</string>
+    <string name="reset_cancel">Отмена</string>
+    <string name="reset_close">Закрыть</string>
+    <string name="reset_invalid_title">Эта ссылка не работает</string>
+    <string name="reset_invalid_body">Ссылка недействительна, использована или устарела. Запросите новую.</string>
+    <string name="reset_invalid_action">Запросить новую ссылку</string>
+    <string name="reset_done_title">Пароль изменён</string>
+    <string name="reset_done_body">Пароль сброшен, вы вышли из аккаунта на всех устройствах. Войдите с новым паролем.</string>
+    <string name="reset_done_signed_in">Из аккаунта, для которого была ссылка, выполнен выход на всех устройствах. Войдите в него с новым паролем.</string>
+    <string name="reset_done_other_account">Здесь по-прежнему выполнен вход как %1$s: это другой аккаунт.</string>
+    <string name="error_password_reset_unavailable">Сброс пароля сейчас недоступен. Войдите другим способом или обратитесь в поддержку.</string>
+    <string name="error_email_invalid">Введите корректный email.</string>
+    <string name="error_password_too_long">Пароль должен быть не длиннее %1$d символов.</string>
+    <string name="error_rate_limited">Слишком много попыток. Попробуйте позже.</string>
+    <string name="error_rate_limited_minutes">Слишком много попыток. Попробуйте через %1$d мин.</string>
+
     <string name="register_title">Регистрация</string>
     <string name="register_action">Зарегистрироваться</string>
     <string name="register_to_sign_in">Уже есть аккаунт? Войти</string>

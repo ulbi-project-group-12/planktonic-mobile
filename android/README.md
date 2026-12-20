@@ -50,8 +50,9 @@ Plain http is allowed only in the debug build (`src/debug/res/xml/network_securi
 
 ## App Links
 
-The sign-in letter links to `https://<web origin>/login/link#<token>` (UL-513). The activity has an
-`autoVerify` intent filter for that path on the build's own host: `app.<domain>` for release,
+The sign-in letter links to `https://<web origin>/login/link#<token>` (UL-513), the password reset letter
+to `/reset-password#<token>` (UL-813). The activity has an `autoVerify` intent filter for exactly these
+paths on the build's own host: `app.<domain>` for release,
 `staging.<domain>` for staging (from `appDomain`). The debug build and a build without a domain name
 `app-links.invalid`, so no link reaches them; type the code from the letter instead.
 
@@ -68,6 +69,27 @@ adb shell pm get-app-links --user cur app.<slug>.staging
 A link opened while the user is signed in is not spent: the app says so instead of switching accounts.
 A `next` path the link was requested with (an invite) is kept for the signed-in screens as
 `AuthViewModel.destination`.
+
+The paths are the app's own: `assetlinks.json` names the app and its certificates, not paths, so a new
+path needs a new app version and no change on the server. `APP_LINK_PATHS` in planktonic is for iOS only.
+Versions without a path in their filter leave its links to the browser.
+
+### Password reset
+
+- `AppLinks` keeps the open link, `PasswordResetViewModel` its screen, which `SessionRoot` shows in place of
+  the others, signed in or not. A malformed token shows the same "doesn't work" screen as a refused one
+  (410). A newer link replaces the open one, and a late answer about the old one is dropped; the same link
+  tapped again keeps what was typed.
+- The token and the passwords are in memory only: not in saved state, a log or a route. They survive a
+  rotation. After the process dies the person opens the link from the letter again; the form says so. The
+  link is cleared from the activity's intent once read. The system keeps its own copy with the task; the app
+  ignores it when a saved activity is restored or the task is reopened from Recents.
+- No `FLAG_SECURE`: no screen of the app sets it, and the passwords are always masked.
+- Both requests use the public `Retrofit`: no token, and a sign-in that changes meanwhile does not stop them.
+- The link does not say whose it is. After a success the app asks `GET /api/auth/me`. If the server has ended
+  the session, its rejected refresh signs the app out, as at any other request; if it stands, it is another
+  account's, and the screen names it. The app never signs out by itself here.
+- A version that must be updated first hands the link to the browser (`ResetLinkInBrowser`).
 
 ## Architecture
 
