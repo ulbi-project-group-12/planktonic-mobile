@@ -24,6 +24,7 @@ src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
 src/main/kotlin/app/mobile/api/apis/NotificationsApi.kt
 src/main/kotlin/app/mobile/api/apis/PasskeyApi.kt
+src/main/kotlin/app/mobile/api/apis/PasswordResetApi.kt
 src/main/kotlin/app/mobile/api/apis/PinsApi.kt
 src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
@@ -115,7 +116,8 @@ src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNativeRequest.kt
-src/main/kotlin/app/mobile/api/models/AuthConfirmEmailVerification200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthConfirmPasswordReset200Response.kt
+src/main/kotlin/app/mobile/api/models/AuthConfirmPasswordResetRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonation200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonationRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthGithubComplete400Response.kt
@@ -154,6 +156,8 @@ src/main/kotlin/app/mobile/api/models/AuthRegister409Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRegisterRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthRequestEmailLink202Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRequestEmailLinkRequest.kt
+src/main/kotlin/app/mobile/api/models/AuthRequestPasswordReset202Response.kt
+src/main/kotlin/app/mobile/api/models/AuthRequestPasswordResetRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthResendEmailVerification202Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRevokeOtherSessions200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthRevokeSession400Response.kt

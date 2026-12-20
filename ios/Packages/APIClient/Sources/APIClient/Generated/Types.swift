@@ -288,6 +288,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/passkeys/{id}/delete`.
     /// - Remark: Generated from `#/paths//api/auth/passkeys/{id}/delete/post(Auth_passkeyDelete)`.
     func authPasskeyDelete(_ input: Operations.AuthPasskeyDelete.Input) async throws -> Operations.AuthPasskeyDelete.Output
+    /// Reset the password with the emailed token
+    ///
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed.
+    ///
+    /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
+    /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
+    func authConfirmPasswordReset(_ input: Operations.AuthConfirmPasswordReset.Input) async throws -> Operations.AuthConfirmPasswordReset.Output
+    /// Email a password reset link
+    ///
+    /// Always 202 for a well-formed address, registered or not, so the answer reveals nothing.
+    ///
+    /// - Remark: HTTP `POST /api/auth/password-reset/request`.
+    /// - Remark: Generated from `#/paths//api/auth/password-reset/request/post(Auth_requestPasswordReset)`.
+    func authRequestPasswordReset(_ input: Operations.AuthRequestPasswordReset.Input) async throws -> Operations.AuthRequestPasswordReset.Output
     /// How the account re-authenticates, and the current session window
     ///
     /// - Remark: HTTP `GET /api/auth/reauth`.
@@ -1461,6 +1475,36 @@ extension APIProtocol {
     ) async throws -> Operations.AuthPasskeyDelete.Output {
         try await authPasskeyDelete(Operations.AuthPasskeyDelete.Input(
             path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Reset the password with the emailed token
+    ///
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed.
+    ///
+    /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
+    /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
+    public func authConfirmPasswordReset(
+        headers: Operations.AuthConfirmPasswordReset.Input.Headers = .init(),
+        body: Operations.AuthConfirmPasswordReset.Input.Body
+    ) async throws -> Operations.AuthConfirmPasswordReset.Output {
+        try await authConfirmPasswordReset(Operations.AuthConfirmPasswordReset.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Email a password reset link
+    ///
+    /// Always 202 for a well-formed address, registered or not, so the answer reveals nothing.
+    ///
+    /// - Remark: HTTP `POST /api/auth/password-reset/request`.
+    /// - Remark: Generated from `#/paths//api/auth/password-reset/request/post(Auth_requestPasswordReset)`.
+    public func authRequestPasswordReset(
+        headers: Operations.AuthRequestPasswordReset.Input.Headers = .init(),
+        body: Operations.AuthRequestPasswordReset.Input.Body
+    ) async throws -> Operations.AuthRequestPasswordReset.Output {
+        try await authRequestPasswordReset(Operations.AuthRequestPasswordReset.Input(
             headers: headers,
             body: body
         ))

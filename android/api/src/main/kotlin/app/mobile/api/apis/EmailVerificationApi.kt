@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
-import app.mobile.api.models.AuthConfirmEmailVerification200Response
+import app.mobile.api.models.AuthConfirmPasswordReset200Response
 import app.mobile.api.models.AuthMe401Response
 import app.mobile.api.models.AuthResendEmailVerification202Response
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
@@ -27,10 +27,10 @@ interface EmailVerificationApi {
      *  - 410: Token expired, superseded or unknown
      *
      * @param authVerifyEmailLinkRequestAnyOf 
-     * @return [AuthConfirmEmailVerification200Response]
+     * @return [AuthConfirmPasswordReset200Response]
      */
     @POST("api/auth/verify-email")
-    suspend fun authConfirmEmailVerification(@Body authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmEmailVerification200Response
+    suspend fun authConfirmEmailVerification(@Body authVerifyEmailLinkRequestAnyOf: AuthVerifyEmailLinkRequestAnyOf): AuthConfirmPasswordReset200Response
 
     /**
      * POST api/auth/verify-email/resend
