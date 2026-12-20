@@ -71,6 +71,8 @@ public enum AuthFailure: Error, Equatable, Sendable {
     case linkExpired
     /// The sign-in letter's link or code is wrong, used, expired or replaced by a newer letter.
     case emailLinkInvalid
+    /// The server sends no password reset letters now (503).
+    case passwordResetUnavailable
     case offline
     case unavailable
     /// GitHub (UL-502): the flow's state is unknown, spent or expired, or the redirect did not
@@ -135,6 +137,9 @@ public final class SessionStore {
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
     /// screen takes it.
     public private(set) var incomingLinkToken: String?
+    /// The new-password screen a reset link opened (UL-812), signed in or not; it stays over a
+    /// sign-out, until `closePasswordReset`.
+    public private(set) var passwordReset: PasswordReset?
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
@@ -258,14 +263,24 @@ public final class SessionStore {
         }
     }
 
-    /// A Universal Link opened the app. A sign-in link to [host] is kept for the sign-in screen
-    /// while signed out; returns false for any other URL, or when someone is already signed in
-    /// (the letter's link must not replace the current session).
+    /// A Universal Link opened the app. A password reset link to [host] opens its screen. A sign-in
+    /// link is kept for the sign-in screen while signed out; returns false for any other URL, or
+    /// when someone is already signed in (the letter's link must not replace the current session).
     @discardableResult
     public func open(_ url: URL, host: String) -> Bool {
+        if EmailLink.isLink(url, to: PasswordReset.path, expectedHost: host) {
+            let token = EmailLink.token(in: url)
+            // The same link tapped again keeps what was typed; another one replaces it.
+            if let token, passwordReset?.holds(token) == true { return true }
+            closePasswordReset()
+            passwordReset = PasswordReset(token: token, session: self)
+            return true
+        }
         guard let token = EmailLink.token(from: url, expectedHost: host), tokens.tokens == nil else {
             return false
         }
+        // The last link tapped wins: the sign-in screen takes this one.
+        closePasswordReset()
         incomingLinkToken = token
         return true
     }
@@ -279,6 +294,43 @@ public final class SessionStore {
     public func consumeDestination() -> AppDestination? {
         defer { destination = nil }
         return destination
+    }
+
+    /// Closes the new-password screen and forgets its token.
+    public func closePasswordReset() {
+        passwordReset?.forgetToken()
+        passwordReset = nil
+    }
+
+    /// Asks for a password reset letter. The api answers the same whether or not the address has an
+    /// account; the value is how many minutes a link works.
+    public func requestPasswordReset(email: String) async -> Result<Int, AuthFailure> {
+        do {
+            let answer = try await client.authRequestPasswordReset(
+                body: .json(.init(email: Self.trimmed(email)))
+            ).accepted.body.json
+            return .success(Int(answer.expiresInMinutes))
+        } catch {
+            return .failure(error.apiError?.status == 503 ? .passwordResetUnavailable : AuthFailure(error))
+        }
+    }
+
+    /// Spends the reset link's token. The api ends every session of the link's account and starts none.
+    func confirmPasswordReset(token: String, password: String, confirmation: String) async -> AuthFailure? {
+        await perform {
+            _ = try await self.client.authConfirmPasswordReset(
+                body: .json(.init(confirmPassword: confirmation, password: password, token: token))
+            ).ok
+        }
+    }
+
+    /// Asks the server whether this app's session still stands: its account's address if so. An ended
+    /// one is rejected with its refresh token, which signs the app out (`sessionEnded`).
+    func liveSessionEmail() async -> String? {
+        guard tokens.tokens != nil else { return nil }
+        let session = sessionGeneration
+        guard let me = try? await client.authMe().ok.body.json, sessionGeneration == session else { return nil }
+        return me.email
     }
 
     /// Asks for the sign-in letter (link and code). The api answers 202 whether or not the

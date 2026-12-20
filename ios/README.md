@@ -200,6 +200,22 @@ no association file.
   Apple's CDN caches the association file, so a fresh change can take a while to reach devices.
   Developer mode (`applinks:<host>?mode=developer`) skips the CDN, but it is not set here.
 
+### Password reset
+
+The reset letter links to `https://<host>/reset-password#<token>` (UL-812). It opens the app once the
+host lists the path (`APP_LINK_PATHS` in planktonic). Versions without this screen hand the link to the
+browser (`MobileApp`, the last branch of `onOpenURL`), and so does one that must be updated first.
+
+- `SessionStore.open` makes one `PasswordReset` per link; `RootView` shows its screen in place of the
+  others. A malformed token shows the same "doesn't work" screen as a refused one (410). A newer link
+  replaces the open one; the same link tapped again keeps what was typed.
+- The token is only in that object: never in a log, `SceneStorage` or a URL. It is forgotten once spent,
+  refused or dismissed. The passwords live in the form view.
+- The link works signed in too, and the token does not say whose it is. After a success the app asks
+  `GET /api/auth/me`. If the session has ended, the rejected refresh signs the app out as any forced
+  sign-out does, unsent messages included. If it still stands, it is another account's and stays.
+- Nobody is signed in by a reset: the next sign-in asks for the new password and for the second factor.
+
 ## Theme and language
 
 The theme follows the system unless the user picks Light or Dark in Settings. The brand colour is the

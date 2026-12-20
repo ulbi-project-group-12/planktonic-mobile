@@ -2,9 +2,6 @@ import AuthenticationServices
 import AppCore
 import SwiftUI
 
-/// Minimum password length (PASSWORD_MIN_LENGTH in packages/contracts/src/auth/register.ts).
-let passwordMinLength = 15
-
 /// Signed out (UL-499): the sign-in form, registration, or sign-in by a letter (UL-501). One
 /// request at a time; the last failure is explained under the form. An account with two-factor
 /// authentication continues to the code step (UL-500), which hands back to the password when its
@@ -43,10 +40,18 @@ struct AuthFlowView: View {
                                 session: session, email: $email, sentTo: $emailLinkSentTo,
                                 onTwoFactor: { twoFactorTicket = $0 },
                                 onBack: { screen = .signIn })
+                        case .forgotPassword:
+                            ForgotPasswordForm(session: session, email: $email, back: "Back to sign-in") {
+                                screen = .signIn
+                            }
                         case .signIn:
                             SignInForm(
                                 session: session, email: $email, failure: $signInFailure,
                                 onTwoFactor: { twoFactorTicket = $0 },
+                                onForgotPassword: {
+                                    signInFailure = nil
+                                    screen = .forgotPassword
+                                },
                                 onEmailLink: {
                                     signInFailure = nil
                                     screen = .emailLink
@@ -119,7 +124,7 @@ struct AuthFlowView: View {
 }
 
 enum AuthScreen: String {
-    case signIn, register, emailLink
+    case signIn, register, emailLink, forgotPassword
 }
 
 private struct SignInForm: View {
@@ -127,6 +132,7 @@ private struct SignInForm: View {
     @Binding var email: String
     @Binding var failure: AuthFailure?
     let onTwoFactor: (String) -> Void
+    let onForgotPassword: () -> Void
     let onEmailLink: () -> Void
     let onRegister: () -> Void
     @State private var password = ""
@@ -161,6 +167,8 @@ private struct SignInForm: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || email.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            Button("Forgot password?", action: onForgotPassword)
+                .disabled(busy)
             Button(action: signInWithGitHub) {
                 Label("Continue with GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
                     .frame(maxWidth: .infinity)
@@ -420,7 +428,7 @@ private struct RegisterForm: View {
     @State private var busy = false
     @State private var failure: AuthFailure?
 
-    private var tooShort: Bool { !password.isEmpty && password.unicodeScalars.count < passwordMinLength }
+    private var tooShort: Bool { !password.isEmpty && password.unicodeScalars.count < NewPassword.minLength }
     private var mismatch: Bool { !confirmPassword.isEmpty && confirmPassword != password }
 
     var body: some View {
@@ -435,7 +443,7 @@ private struct RegisterForm: View {
                 .autocorrectionDisabled()
             SecureField("Password", text: $password)
                 .textContentType(.newPassword)
-            Text("At least \(passwordMinLength) characters.")
+            Text("At least \(NewPassword.minLength) characters.")
                 .font(.footnote)
                 .foregroundStyle(tooShort ? Color.red : Color.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -516,6 +524,8 @@ struct FailureText: View {
             return "This link has already been used: your email is confirmed."
         case .linkExpired:
             return "This link is invalid or has expired. Send a new letter."
+        case .passwordResetUnavailable:
+            return "Password reset isn’t available right now. Try another way to sign in or contact support."
         case .offline:
             return "No connection. Check the network and try again."
         case .unavailable:

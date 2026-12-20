@@ -80,6 +80,8 @@ struct AuthMiddleware: ClientMiddleware {
         Operations.AuthTwoFactorLogin.id,
         Operations.AuthRequestEmailLink.id,
         Operations.AuthVerifyEmailLink.id,
+        Operations.AuthRequestPasswordReset.id,
+        Operations.AuthConfirmPasswordReset.id,
         Operations.AuthStartGithubNative.id,
         Operations.AuthCompleteGithubNative.id,
         Operations.ConfigMobile.id,

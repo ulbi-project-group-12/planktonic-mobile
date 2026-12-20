@@ -10,7 +10,8 @@ public struct APIError: Error, Equatable, Sendable {
     public let code: String?
     /// `code` of the first validation issue of a 400, e.g. `auth.password_too_short`.
     public let issueCode: String?
-    /// Seconds to wait after a 429.
+    /// Seconds to wait after a 429. The routes with their own limits send `retryAfterSeconds`, the
+    /// general limit (`request.rate_limited`) sends `retryAfterMs`.
     public let retryAfterSeconds: Int?
     /// The second-factor ticket of `auth.two_factor_required`.
     public let twoFactorTicket: String?
@@ -35,7 +36,8 @@ public struct APIError: Error, Equatable, Sendable {
             status: status,
             code: json["code"] as? String,
             issueCode: issues?.first?["code"] as? String,
-            retryAfterSeconds: (json["retryAfterSeconds"] as? NSNumber)?.intValue,
+            retryAfterSeconds: (json["retryAfterSeconds"] as? NSNumber)?.intValue
+                ?? (json["retryAfterMs"] as? NSNumber).flatMap { Int(exactly: ($0.doubleValue / 1000).rounded(.up)) },
             twoFactorTicket: json["twoFactorTicket"] as? String)
     }
 }
