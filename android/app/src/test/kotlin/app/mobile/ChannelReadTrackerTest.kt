@@ -1,13 +1,14 @@
 package app.mobile
 
 import app.mobile.chats.ChannelReadTracker
+import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.io.IOException
 
 /** The per-visit contiguous reading frontier: pauses, gaps, own rows and failure retries (UL-789). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -221,4 +222,21 @@ class ChannelReadTrackerTest {
         assertEquals(listOf(11L), exitSent)
     }
 
+    @Test
+    fun aReconnectWhileTheMarkIsOutSendsItAgainWhenItFails() = runTest {
+        val sent = mutableListOf<Long>()
+        val tracker = ChannelReadTracker(true, 10, 1_000, 1_000, backgroundScope, {
+            sent += it
+            if (sent.size == 1) {
+                delay(5_000)
+                throw IOException("the old connection")
+            }
+        })
+        tracker.notePassable(11)
+        advanceTimeBy(3_000)
+        tracker.retryFailed()
+        advanceTimeBy(10_000)
+
+        assertEquals(listOf(11L, 11L), sent)
+    }
 }

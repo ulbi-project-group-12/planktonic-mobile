@@ -433,6 +433,7 @@ private fun MessageList(
     var unreadBarHeight by remember { mutableIntStateOf(0) }
     val jumpedToFirstUnreadText = stringResource(R.string.feed_jumped_to_first_unread)
     val markedReadText = stringResource(R.string.feed_channel_marked_read)
+    val markedPartlyText = stringResource(R.string.feed_channel_marked_partly)
     val markAllFailedText = stringResource(R.string.feed_mark_all_failed)
     var focusKey by remember { mutableStateOf<String?>(null) }
     /** Focus moves once, and only while the action that asked for it is the newest one. */
@@ -502,13 +503,16 @@ private fun MessageList(
     LaunchedEffect(state.markAllOutcome) {
         val outcome = state.markAllOutcome?.takeIf { it.token != announcedMarkAll } ?: return@LaunchedEffect
         announcedMarkAll = outcome.token
-        if (outcome.ok) {
+        if (outcome.ok && !outcome.all && state.unreadAbove != null) {
+            // The bar stays for the rest, and so does the focus.
+            announceAction(markedPartlyText)
+        } else if (outcome.ok) {
             // The bar and its focused button go; the row at the top takes the focus.
             focusKey = listState.layoutInfo.visibleItemsInfo
                 .mapNotNull { info -> (info.key as? String)?.takeIf(seqsByKey.value::containsKey)?.let { it to info.offset } }
                 .maxByOrNull { it.second }?.first
             focusWanted = true
-            announceAction(markedReadText)
+            announceAction(if (outcome.all) markedReadText else markedPartlyText)
         } else {
             announceAction(markAllFailedText)
         }

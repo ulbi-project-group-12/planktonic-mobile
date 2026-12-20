@@ -119,7 +119,8 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   Where the order cannot be known, a message the device heard of is never left out; the count may be too
   high, or miss messages whose events were lost, until the list is read again to settle it: after two
   seconds, once for a burst, and less and less often while doubts or failed reads keep coming.
-  An edit or a deletion reads the list for its mention count, beside the connection.
+  An edit or a deletion reads the list for its mention count, beside the connection. A change counts only
+  once Room has it; a failed list read is owed by its workspace until a read that started later succeeds.
 - **Reading** (UL-789): the read pointer moves only through an unbroken stretch
   (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row
   on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);
@@ -128,8 +129,10 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   twice a second; a failed one waits for the next message, the return to the app or a reconnect. Each
   carries its channel and sign-in, and its answer is checked and written under `AccountLock`.
 - **Unread above** (UL-789): when unread messages were skipped above the screen a bar shows how many,
-  with "Go to first unread" and "Mark all read". The second one reaches the newest message known at
-  the press, never one that came after it. The list shows the exact unread number (iOS does not cap
+  with "Go to first unread" and "Mark all read". The second one never passes the newest position proven
+  to exist at the press: a message this visit has seen or heard of, or the pointer plus count of the server's
+  own last answer (not the count on screen, which may be too high for a moment). It may stop short of the end;
+  TalkBack then says so, and the next press goes on from the end looked up meanwhile. The list shows the exact unread number (iOS does not cap
   it) and a `@count` mention pill, both hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),
   centred on the first unread message under a "New" divider frozen where the channel opened (none when

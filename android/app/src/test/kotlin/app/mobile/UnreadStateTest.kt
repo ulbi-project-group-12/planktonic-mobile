@@ -393,4 +393,25 @@ class UnreadStateTest {
         }
     }
 
+    @Test
+    fun aMentionAddedAfterTheListWasAskedForIsKeptAndDoubted() {
+        val ledger = ledger(pointer = 9)
+        ledger.message(10, at = 1)
+        // The list is asked for at 2; an edit adds the mention before its answer comes.
+        ledger.message(10, mentionsReader = true, at = 3)
+
+        assertEquals(UnreadChange.UNCERTAIN, ledger.loaded(ChannelReadPosition(9, 1, 0), requestedAt = 2))
+        assertEquals(ChannelReadPosition(9, 1, 1), ledger.state)
+        assertEquals(UnreadChange.EXACT, ledger.loaded(ChannelReadPosition(9, 1, 1), requestedAt = 4))
+        assertEquals(ChannelReadPosition(9, 1, 1), ledger.state)
+    }
+
+    @Test
+    fun anOwnPositionAlreadyReadProvesNothingAboutALaterOne() {
+        val ledger = ledger(pointer = 10, unread = 2)
+        assertEquals(OwnMessageEffect.BLOCKED, ledger.ownMessage(10))
+
+        // 11 and 12 were missed: nobody here knows that 11 was one of the two.
+        assertEquals(UnreadChange.UNCERTAIN, ledger.read(11, unreadCount = null, mentionCount = null))
+    }
 }

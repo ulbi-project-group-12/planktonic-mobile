@@ -1049,4 +1049,24 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
         assertEquals(before, top(40))
     }
+
+    @Test
+    fun aMarkThatLeavesMessagesUnreadDoesNotSayTheChannelIsRead() {
+        val rows = (1L..12L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+
+        compose.runOnIdle { ui = ui.copy(markAllOutcome = MarkAllOutcome(1, ok = true, all = false)) }
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Marked as read in part. Newer messages are still unread.").assertIsDisplayed()
+        compose.onNodeWithText("3 unread above").assertIsDisplayed()
+        compose.onNode(isFocused()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Channel marked as read").assertDoesNotExist()
+
+        // What is left may also be below the screen, without a bar.
+        compose.runOnIdle { ui = ui.copy(unreadAbove = null, markAllOutcome = MarkAllOutcome(2, ok = true, all = false)) }
+        compose.waitForIdle()
+        compose.onNode(isFocused()).fetchSemanticsNode()
+        compose.onNodeWithContentDescription("Channel marked as read").assertDoesNotExist()
+    }
 }

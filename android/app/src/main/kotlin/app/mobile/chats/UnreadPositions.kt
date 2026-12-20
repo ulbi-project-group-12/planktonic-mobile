@@ -147,13 +147,14 @@ fun newDividerSeq(
 
 /**
  * Visibility for reading: at least half of the row, or half of the viewport for a taller row. Positions
- * grow from [viewportStart]; the last [coveredEnd] of them lie under the floating unread bar.
+ * grow from [viewportStart]; the last [coveredEnd] of them lie under the floating unread bar, which
+ * hides a part of the row but makes no row count sooner.
  */
 fun qualifiesForReading(rowStart: Int, rowEnd: Int, viewportStart: Int, viewportEnd: Int, coveredEnd: Int = 0): Boolean {
-    val end = viewportEnd - coveredEnd
-    val height = end - viewportStart
+    val height = viewportEnd - viewportStart
     val rowHeight = rowEnd - rowStart
     if (height <= 0 || rowHeight <= 0) return false
-    val shown = minOf(rowEnd, end) - maxOf(rowStart, viewportStart)
-    return shown > 0 && shown * 2 >= minOf(rowHeight, height)
+    val shown = minOf(rowEnd, viewportEnd - coveredEnd) - maxOf(rowStart, viewportStart)
+    // In a very low viewport the bar may leave less than half: a row that fills the rest shows all it can.
+    return shown > 0 && (shown * 2 >= minOf(rowHeight, height) || shown == height - coveredEnd)
 }

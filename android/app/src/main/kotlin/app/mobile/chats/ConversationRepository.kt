@@ -15,6 +15,7 @@ import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserDao
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
@@ -90,6 +92,7 @@ class ConversationRepository @Inject constructor(
     private val unsettled = mutableMapOf<String, Long>()
 
     private val newestForeign = ConcurrentHashMap<String, Long>()
+    private val provenSeqs = ConcurrentHashMap<String, Long>()
 
     private val settlements = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -107,6 +110,9 @@ class ConversationRepository @Inject constructor(
 
     /** The newest message from somebody else that came live above the read pointer. */
     fun newestLiveForeign(channelId: String): Long? = newestForeign[channelId]
+
+    /** The newest position known to exist: a live message, or the server's last pointer and count. */
+    fun provenThrough(channelId: String): Long = provenSeqs[channelId] ?: 0
 
     /** The loaded messages contradict the channel's count: the list has to say it again. */
     suspend fun doubtCount(channelId: String) {
@@ -174,31 +180,41 @@ class ConversationRepository @Inject constructor(
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
-                answeredRequests[slug] = request
-                val before = dao.workspaceRows(slug).map { it.id }.toSet()
-                val listed = rows.map { it.id }.toSet()
-                val merged = rows.map { loaded ->
-                    val answer = loaded.unread
-                    if (answer == null) {
-                        loaded
-                    } else {
-                        val ledger = ledgerFor(loaded.id)
-                        val change = ledger.loaded(answer.toPosition(), requestedAt)
-                        if (change == UnreadChange.UNCERTAIN) {
-                            unsettled[loaded.id] = eventClock
-                        } else if (change == UnreadChange.EXACT && (unsettled[loaded.id] ?: 0) <= requestedAt) {
-                            unsettled -= loaded.id
-                        }
-                        noteNewest(loaded.id, ledger)
-                        val state = ledger.state
-                        loaded.copy(lastReadSeq = state?.lastReadSeq, unreadCount = state?.unreadCount, mentionCount = state?.mentionCount)
-                    }
-                }
-                for (id in before - listed) unlist(id)
-                dao.replaceWorkspace(slug, merged)
-                if (hasUnsettled(slug)) settlements.tryEmit(Unit)
+                // The list and what is known of it change together or, when Room fails, not at all.
+                withContext(NonCancellable) { store(slug, rows, request, requestedAt) }
             }
         }
+    }
+
+    /** Under [unreadLock]: merges a list answer with the live state and replaces the stored list. */
+    private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long) {
+        val changes = mutableMapOf<String, UnreadChange>()
+        val merged = mutableMapOf<String, UnreadLedger>()
+        val list = rows.map { loaded ->
+            val answer = loaded.unread ?: return@map loaded
+            val ledger = ledgerFor(loaded.id).copy()
+            changes[loaded.id] = ledger.loaded(answer.toPosition(), requestedAt)
+            merged[loaded.id] = ledger
+            val state = ledger.state
+            loaded.copy(lastReadSeq = state?.lastReadSeq, unreadCount = state?.unreadCount, mentionCount = state?.mentionCount)
+        }
+        val gone = dao.workspaceRows(slug).map { it.id } - rows.map { it.id }.toSet()
+        // Their ledgers are seeded while Room still has the rows.
+        gone.forEach { ledgerFor(it) }
+        dao.replaceWorkspace(slug, list)
+
+        answeredRequests[slug] = request
+        ledgers += merged
+        for ((id, change) in changes) {
+            if (change == UnreadChange.UNCERTAIN) {
+                unsettled[id] = eventClock
+            } else if (change == UnreadChange.EXACT && (unsettled[id] ?: 0) <= requestedAt) {
+                unsettled -= id
+            }
+            noteNewest(id)
+        }
+        gone.forEach { unlist(it) }
+        if (hasUnsettled(slug)) settlements.tryEmit(Unit)
     }
 
     /** A live message in a channel whose feed may never have been opened. */
@@ -208,14 +224,9 @@ class ConversationRepository @Inject constructor(
             return OwnMessageEffect.ABSENT
         }
         return unreadLock.withLock {
-            val ledger = ledgerFor(channelId)
-            val effect = ledger.ownMessage(seq)
-            when (effect) {
-                OwnMessageEffect.MOVED -> writeLedgerState(channelId, ledger)
-                // Only the server can say whether it moved the pointer over the unknown positions.
-                OwnMessageEffect.UNCERTAIN -> doubt(channelId, ++eventClock)
-                else -> Unit
-            }
+            val effect = change(channelId) { it.ownMessage(seq) }
+            // Only the server can say whether it moved the pointer over the unknown positions.
+            if (effect == OwnMessageEffect.UNCERTAIN) doubt(channelId, ++eventClock)
             effect
         }
     }
@@ -229,21 +240,39 @@ class ConversationRepository @Inject constructor(
 
     /** `message:deleted`: its position stays counted, its mention does not come back with a late event. */
     suspend fun applyDeleted(channelId: String, seq: Long) {
-        unreadLock.withLock { ledgerFor(channelId).messageDeleted(seq) }
+        unreadLock.withLock { change(channelId) { it.messageDeleted(seq) } }
     }
 
     private suspend fun applyForeign(channelId: String, seq: Long, mentionsReader: Boolean) {
         unreadLock.withLock {
-            val ledger = ledgerFor(channelId)
             val at = ++eventClock
-            val change = ledger.message(seq, mentionsReader, at)
-            noteNewest(channelId, ledger)
-            if (change == UnreadChange.NONE) return
-            writeLedgerState(channelId, ledger)
             // However long ago the last answer was: it may have counted this message, or messages
             // before this one may have been missed and never counted.
-            if (change == UnreadChange.UNCERTAIN) doubt(channelId, at)
+            if (change(channelId) { it.message(seq, mentionsReader, at) } == UnreadChange.UNCERTAIN) doubt(channelId, at)
         }
+    }
+
+    /**
+     * Under [unreadLock]: what [edit] does to the channel counts only once Room has it, so a failed
+     * write can be repeated. Whoever told about the change may not tell again: the list will.
+     */
+    private suspend fun <T> change(channelId: String, edit: (UnreadLedger) -> T): T {
+        val ledger = ledgerFor(channelId).copy()
+        val before = ledger.state
+        val result = edit(ledger)
+        // An unlisted channel has no row to receive a state.
+        val state = ledger.state
+        if (state != null && state != before) {
+            try {
+                withContext(NonCancellable) { dao.writeUnread(channelId, state.toPublic()) }
+            } catch (failure: Exception) {
+                doubt(channelId, ++eventClock)
+                throw failure
+            }
+        }
+        ledgers[channelId] = ledger
+        noteNewest(channelId)
+        return result
     }
 
     /** Under [unreadLock]. */
@@ -253,8 +282,10 @@ class ConversationRepository @Inject constructor(
     }
 
     /** Under [unreadLock]. */
-    private fun noteNewest(channelId: String, ledger: UnreadLedger) {
+    private fun noteNewest(channelId: String) {
+        val ledger = ledgers[channelId] ?: return
         val newest = ledger.newestForeign
+        provenSeqs.merge(channelId, maxOf(ledger.confirmedThrough, newest ?: 0), ::maxOf)
         if (newest == null) newestForeign.remove(channelId) else newestForeign[channelId] = newest
     }
 
@@ -318,8 +349,10 @@ class ConversationRepository @Inject constructor(
     /** `channel:removed`: the user lost these channels; they leave every workspace's list. */
     suspend fun removeChannels(ids: List<String>) {
         if (ids.isEmpty()) return
-        unreadLock.withLock { ids.forEach { unlist(it) } }
-        dao.deleteIds(ids)
+        unreadLock.withLock {
+            ids.forEach { unlist(it) }
+            dao.deleteIds(ids)
+        }
     }
 
     override suspend fun onSignOut() {
@@ -329,8 +362,10 @@ class ConversationRepository @Inject constructor(
             answeredRequests.clear()
             unsettled.clear()
             newestForeign.clear()
+            provenSeqs.clear()
+            // Before anything that waits here: it would start from the last account's rows again.
+            dao.clear()
         }
-        dao.clear()
     }
 
     /** The ledger of [channelId], seeded from Room when this process meets the channel first. */
@@ -343,17 +378,8 @@ class ConversationRepository @Inject constructor(
 
     /** Applies a server read answer inside [unreadLock]. */
     private suspend fun applyReadLocked(channelId: String, lastReadSeq: Long, unreadCount: Int?, mentionCount: Int?) {
-        val ledger = ledgerFor(channelId)
-        val change = ledger.read(lastReadSeq, unreadCount, mentionCount)
-        noteNewest(channelId, ledger)
-        if (change == UnreadChange.NONE) return
-        writeLedgerState(channelId, ledger)
+        val change = change(channelId) { it.read(lastReadSeq, unreadCount, mentionCount) }
         if (change == UnreadChange.UNCERTAIN) doubt(channelId, ++eventClock)
-    }
-
-    /** Writes a ledger state that exists; an unlisted channel simply has no row to receive it. */
-    private suspend fun writeLedgerState(channelId: String, ledger: UnreadLedger) {
-        ledger.state?.let { dao.writeUnread(channelId, it.toPublic()) }
     }
 
     private companion object {

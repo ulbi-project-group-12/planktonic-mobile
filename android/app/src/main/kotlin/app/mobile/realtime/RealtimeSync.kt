@@ -23,6 +23,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -61,9 +63,11 @@ class RealtimeSync @Inject constructor(
     /** Doubtful counts and failed list reads, see [settleCounts]. */
     private val settlements = Channel<Unit>(Channel.CONFLATED)
 
-    /** The last read of the current list failed. */
-    @Volatile
-    private var listOwed = false
+    /** List reads in the order they started. */
+    private val listReads = AtomicLong()
+
+    /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
+    private val owedLists = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var currentUserId: String? = null
@@ -87,7 +91,7 @@ class RealtimeSync @Inject constructor(
                 currentUserId = userId
                 pendingLock.withLock {
                     // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
-                    if (userId != null) flushPendingLocked(userId)
+                    if (userId != null) replayPending(userId)
                 }
             }
         }
@@ -165,7 +169,7 @@ class RealtimeSync @Inject constructor(
             settlements.tryReceive()
             // Any other reload may have settled it meanwhile.
             val slug = currentSlug()
-            if (slug != null && (listOwed || conversations.needsSettling(slug))) listReloads.trySend(Unit)
+            if (slug != null && (owedLists.containsKey(slug) || conversations.needsSettling(slug))) listReloads.trySend(Unit)
             asked = withTimeoutOrNull(SETTLE_BACKOFF_WINDOW_MS) { settlements.receive() } != null
             pause = if (asked) minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS) else FIRST_SETTLE_PAUSE_MS
         }
@@ -180,16 +184,23 @@ class RealtimeSync @Inject constructor(
      * A read that fails is owed: nobody else may ask again, since the connection can outlive a
      * timeout. [settleCounts] repeats it, with the same growing pause whatever the failure was.
      */
-    private suspend fun readList(slug: String): Boolean = try {
-        conversations.refresh(slug)
-        listOwed = false
-        true
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        listOwed = true
+    private suspend fun readList(slug: String): Boolean {
+        val read = listReads.incrementAndGet()
+        return try {
+            conversations.refresh(slug)
+            owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            oweList(slug, read)
+            false
+        }
+    }
+
+    private fun oweList(slug: String, read: Long) {
+        owedLists.merge(slug, read, ::maxOf)
         settlements.trySend(Unit)
-        false
     }
 
     /**
@@ -247,7 +258,21 @@ class RealtimeSync @Inject constructor(
 
     private suspend fun flushPendingMessages() {
         pendingLock.withLock {
-            if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { flushPendingLocked(it) }
+            if (pendingMessages.isNotEmpty() || pendingReads.isNotEmpty()) userId()?.let { replayPending(it) }
+        }
+    }
+
+    /**
+     * Under [pendingLock]. A replay that fails keeps what is waiting, which may be applied twice, and
+     * must not end the caller: those are the only readers of their signals. The next list read tries again.
+     */
+    private suspend fun replayPending(userId: String) {
+        try {
+            flushPendingLocked(userId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            currentSlug()?.let { oweList(it, listReads.get()) }
         }
     }
 
@@ -273,7 +298,7 @@ class RealtimeSync @Inject constructor(
 
     override suspend fun onSignOut() {
         currentUserId = null
-        listOwed = false
+        owedLists.clear()
         pendingLock.withLock {
             pendingMessages.clear()
             pendingDropped = false

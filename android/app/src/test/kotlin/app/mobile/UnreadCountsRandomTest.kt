@@ -34,8 +34,8 @@ import kotlin.random.Random
 
 /**
  * Random traffic between a small model of the server and the real repository and sync (UL-789):
- * events, list answers and mark answers overtake each other, list reads fail, and a lost connection
- * loses events.
+ * events, list answers and mark answers overtake each other, list reads and Room writes fail, the
+ * reader visits another workspace, and a lost connection loses events.
  * At no moment is a message the device was told about missing from the count; once it is quiet the
  * count is the server's without anybody asking; and that takes few list requests.
  */
@@ -47,8 +47,8 @@ class UnreadCountsRandomTest {
         private val job = SupervisorJob()
         private val scope = CoroutineScope(job + StandardTestDispatcher(test.testScheduler))
         private val workspaceApi = FakeWorkspaceApi().apply {
-            list = { listOf(workspace("team")) }
-            projects = { listOf(project("CORE")) }
+            list = { listOf(workspace("team"), workspace("other")) }
+            projects = { slug -> listOf(project(if (slug == "team") "CORE" else "WEB")) }
         }
         private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), workspaceApi, FakeInviteApi())
         private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC") }
@@ -71,6 +71,7 @@ class UnreadCountsRandomTest {
 
         /** What list reads fail with for now. */
         private var failure: Throwable? = null
+        private var diskFull = false
         private val told = mutableSetOf<Long>()
         private val toldMentions = mutableSetOf<Long>()
 
@@ -85,14 +86,22 @@ class UnreadCountsRandomTest {
 
         fun server() = ChannelUnread(pointer, above { !it.own }, above { it.mention && !it.deleted })
 
-        fun local(): ChannelUnread? = dao.rows.value.single().unread
+        fun local(): ChannelUnread? = dao.rows.value.single { it.id == CHANNEL.toString() }.unread
 
         private fun above(match: (Position) -> Boolean) = log.withIndex().count { it.index + 1 > pointer && match(it.value) }
 
         private suspend fun lag() = delay(if (random.nextInt(4) == 0) random.nextLong(3_000) else random.nextLong(80))
 
         suspend fun start() {
-            channelsApi.channels = {
+            val write: () -> Unit = { if (diskFull && random.nextInt(3) == 0) throw IllegalStateException("disk full") }
+            dao.beforeApplyRead = { write() }
+            dao.beforeReplace = { write() }
+            channelsApi.channels = channels@{ key ->
+                if (key == "WEB") {
+                    lag()
+                    failure?.let { throw it }
+                    return@channels listOf(channel("elsewhere"))
+                }
                 listReads++
                 lag()
                 failure?.let { throw it }
@@ -118,7 +127,12 @@ class UnreadCountsRandomTest {
                         continue
                     }
                     val seq = event.second["seq"]?.toString()?.trim('"')?.toLong()
-                    sync.onEvent(event.first, event.second)
+                    try {
+                        sync.onEvent(event.first, event.second)
+                    } catch (_: IllegalStateException) {
+                        // The client goes on after an event that failed; the list has to make up for it.
+                        continue
+                    }
                     if (event.first == "message:new" && seq != null && !log[seq.toInt() - 1].own) told += seq
                     if (event.first == "mention:new" && seq != null) toldMentions += seq
                 }
@@ -127,10 +141,11 @@ class UnreadCountsRandomTest {
 
         fun stop() = job.cancel()
 
-        private suspend fun readList() {
-            asked++
+        private suspend fun readList(slug: String = "team") {
+            if (slug == "team") asked++
             try {
-                conversations.refresh("team")
+                conversations.refresh(slug)
+            } catch (_: IllegalStateException) {
             } catch (_: IOException) {
             } catch (_: HttpException) {
             }
@@ -181,7 +196,7 @@ class UnreadCountsRandomTest {
         fun step() {
             val seq = if (log.isEmpty()) 0 else random.nextLong(log.size.toLong()) + 1
             val position = log.getOrNull(seq.toInt() - 1)
-            when (random.nextInt(18)) {
+            when (random.nextInt(21)) {
                 in 0..4 -> post(own = false)
                 5, 6 -> post(own = false, mention = true)
                 7 -> post(own = true)
@@ -200,7 +215,7 @@ class UnreadCountsRandomTest {
                 10 -> if (seq > 0) read(seq)
                 11, 12 -> told.maxOrNull()?.let { newest ->
                     val mark = random.nextLong(newest) + 1
-                    scope.launch { conversations.markRead(CHANNEL.toString(), mark, tokens.current.signIn) }
+                    scope.launch { runCatching { conversations.markRead(CHANNEL.toString(), mark, tokens.current.signIn) } }
                 }
                 13 -> {
                     scope.launch { readList() }
@@ -208,13 +223,24 @@ class UnreadCountsRandomTest {
                 14 -> connected = false
                 15 -> failure = if (random.nextBoolean()) httpError(503) else IOException("timeout")
                 16 -> failure = null
+                17 -> diskFull = true
+                18 -> diskFull = false
+                19 -> enter(if (random.nextBoolean()) "team" else "other")
                 else -> connect()
             }
         }
 
         fun recover() {
             failure = null
+            diskFull = false
+            enter("team")
             connect()
+        }
+
+        /** A screen that shows a workspace reads its list. */
+        private fun enter(slug: String) {
+            workspaces.switchTo(slug)
+            scope.launch { readList(slug) }
         }
 
         private fun connect() {

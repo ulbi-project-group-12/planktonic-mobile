@@ -215,6 +215,8 @@ class ChannelReadTracker(
                 if (attempted == value) {
                     attempted = confirmed
                     failedThrough = value
+                    // A reconnect while this one was out asked for the retry.
+                    if (retryRequested) flush()
                 }
             }
         }

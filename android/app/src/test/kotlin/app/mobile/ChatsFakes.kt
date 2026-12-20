@@ -66,6 +66,10 @@ class FakeConversationDao : ConversationDao() {
     /** Test hook at the start of a read-state write, inside the real caller's account lock. */
     var beforeApplyRead: suspend () -> Unit = {}
 
+    /** Test hooks inside the transaction that replaces a list, and before everything is cleared. */
+    var beforeReplace: suspend (String) -> Unit = {}
+    var beforeClear: suspend () -> Unit = {}
+
     /** Workspaces still joined; null: every workspace is (no pruning). */
     var joined: Set<String>? = null
 
@@ -93,7 +97,13 @@ class FakeConversationDao : ConversationDao() {
     }
 
     override suspend fun clear() {
+        beforeClear()
         rows.value = emptyList()
+    }
+
+    override suspend fun replaceWorkspace(slug: String, conversations: List<ConversationEntity>) {
+        beforeReplace(slug)
+        super.replaceWorkspace(slug, conversations)
     }
 
     override suspend fun deleteIds(ids: List<String>) {

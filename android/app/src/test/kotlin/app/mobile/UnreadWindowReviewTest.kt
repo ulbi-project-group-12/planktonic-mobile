@@ -9,11 +9,13 @@ import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
+import app.mobile.ui.feed.FeedItem
+import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
-import app.mobile.ui.feed.FeedItem
-import app.mobile.ui.feed.FeedNotice
+import java.io.IOException
+import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,8 +35,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import java.time.OffsetDateTime
 
 /** The second review round of the unread window: visits, joins, retries, outbox and the count. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1428,5 +1428,102 @@ class UnreadWindowReviewTest {
         assertEquals("newer", true, changeWhileAPageIsOut(500) { it.loadNewer() }?.deleted)
         assertEquals("older", true, changeWhileAPageIsOut(300) { it.loadOlder() }?.deleted)
         assertEquals("around", true, changeWhileAPageIsOut(700) { it.jumpTo(700) }?.deleted)
+    }
+
+    @Test
+    fun anOpeningWithoutAnEndInThePageStillAsksForTheNewestMessage() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(260)
+        // The reader's own messages are not in the count, which would put the end at 200.
+        (201..260).forEach { api.server[it - 1] = serverMessage(it.toLong(), author = ME) }
+        val viewModel = opened("149", 51)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(150L, viewModel.jumpSeq.value)
+        assertEquals(260 - 150, viewModel.newBelowCount.value)
+        assertTrue(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun ownMessagesUpToTheEndDoNotKeepAskingForTheSamePage() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        (190..200).forEach { api.server[it - 1] = serverMessage(it.toLong(), author = ME) }
+        api.omitHasMoreAfter = true
+        val around = mutableListOf<String>()
+        api.beforeList = { _, _, seq ->
+            if (seq != null) around += seq
+            check(around.size < 20) { "endless paging" }
+        }
+        val viewModel = opened("189", 1)
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(listOf("190", "201"), around)
+        assertFalse(viewModel.navigationLoading.value)
+        assertFalse(viewModel.syncFailed.value)
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun anOpeningOnTheNewestPageIsTheLiveEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(198L, viewModel.jumpSeq.value)
+
+        // Nobody told the device about 201; the answer to a mark does.
+        api.server += serverMessage(201)
+        conversations.applyRead(channel, 200, unreadCount = 1, mentionCount = 0)
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
+    }
+
+    @Test
+    fun aRetryThatFindsItsMessageInTheNewestPageClearsTheError() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        api.listFailure = { IOException("offline") }
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+
+        api.listFailure = null
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertEquals(198L, viewModel.jumpSeq.value)
+        assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun aConnectionLostBetweenAWindowAndItsJoinLeavesNoMessageOut() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val page = CompletableDeferred<Unit>()
+        var latestReads = 0
+        api.beforeList = { after, before, around ->
+            // The first read of the newest page fails: only the window can join.
+            if (after == null && before == null && around == null && latestReads++ == 0) throw IOException("timeout")
+        }
+        api.afterList = { page.await() }
+        val viewModel = opened("197", 3)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        realtime.state.value = ConnectionState.OFFLINE
+        runCurrent()
+        api.server += serverMessage(201)
+        realtime.state.value = ConnectionState.CONNECTED
+        runCurrent()
+        api.afterList = null
+        page.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
     }
 }

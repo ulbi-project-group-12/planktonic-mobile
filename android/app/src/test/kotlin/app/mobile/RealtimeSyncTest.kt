@@ -511,9 +511,11 @@ class RealtimeSyncTest {
         runCurrent()
         val before = channelsApi.channels
         val release = CompletableDeferred<Unit>()
-        channelsApi.channels = { key -> release.await(); before(key) }
-        sync.onEvent("mention:new", buildJsonObject { put("channelId", channel); put("seq", "10") })
+        var captured = false
+        channelsApi.channels = { key -> before(key).also { captured = true; release.await() } }
+        sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", channel) })
         runCurrent()
+        assertTrue("the old answer is on its way", captured)
 
         sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
         channelsApi.channels = { emptyList() }
@@ -637,5 +639,84 @@ class RealtimeSyncTest {
         // 4..6 then hasMore: the feed jumps to the newest page instead of paging forward.
         assertEquals(listOf("m8", "m9", "m10"), bodies())
         assertTrue(messages.observeHasMoreBefore(channel).first())
+    }
+
+    @Test
+    fun aReplayThatFailsIsTriedAgainAndListReadsGoOn() = runSyncTest { sync ->
+        workspaces.refresh()
+        runCurrent()
+        sync.onEvent(
+            "read:updated",
+            buildJsonObject { put("channelId", channel); put("lastReadSeq", "10"); put("unreadCount", 0); put("mentionCount", 0) },
+        )
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 1)
+        // Both readers fail: the one that sees the new rows and the one that reads the list.
+        var failures = 2
+        conversationDao.beforeApplyRead = { if (failures-- > 0) throw IOException("disk full") }
+        val changed = buildJsonObject { put("workspaceSlug", "team"); put("channelId", channel) }
+
+        sync.onEvent("channel:changed", changed)
+        runCurrent()
+        assertEquals(ChannelUnread(9, 1, 0), conversations.observeUnread(channel).first())
+        advanceTimeBy(60_000)
+        assertEquals(ChannelUnread(10, 0, 0), conversations.observeUnread(channel).first())
+
+        val before = reads()
+        sync.onEvent("channel:changed", changed)
+        runCurrent()
+        assertEquals(before + 1, reads())
+    }
+
+    @Test
+    fun anOlderListDoesNotPayForOneThatFailedAfterIt() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        val answer = channelsApi.channels
+        val older = CompletableDeferred<Unit>()
+        channelsApi.channels = { key -> answer(key).also { older.await() } }
+        sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", channel) })
+        runCurrent()
+
+        channelsApi.channels = { key -> answer(key); throw IOException("timeout") }
+        sync.onConnected()
+        channelsApi.channels = { key -> answer(key).map { it.copy(unreadCount = 20) } }
+        older.complete(Unit)
+        advanceTimeBy(60_000)
+
+        assertEquals(3, reads())
+        assertEquals(ChannelUnread(9, 20, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
+    fun theListOfOneWorkspaceDoesNotPayForAnotherOnes() = runSyncTest { sync ->
+        listed()
+        runCurrent()
+        val team = CompletableDeferred<Unit>()
+        val elsewhere = idOf("elsewhere")
+        var down = true
+        var otherReads = 0
+        workspaceApi.projects = { slug -> listOf(project(if (slug == "team") "CORE" else "WEB")) }
+        channelsApi.channels = { key ->
+            if (key == "CORE") {
+                team.await()
+                listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9"))
+            } else {
+                otherReads++
+                if (down) throw IOException("timeout")
+                listOf(channel("elsewhere").copy(id = elsewhere, lastReadSeq = "5", unreadCount = 4))
+            }
+        }
+        sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", channel) })
+        runCurrent()
+        workspaces.switchTo("other")
+        sync.onConnected()
+        assertEquals(1, otherReads)
+
+        down = false
+        team.complete(Unit)
+        advanceTimeBy(60_000)
+
+        assertEquals(2, otherReads)
+        assertEquals(ChannelUnread(5, 4, 0), conversations.observeUnread(elsewhere.toString()).first())
     }
 }

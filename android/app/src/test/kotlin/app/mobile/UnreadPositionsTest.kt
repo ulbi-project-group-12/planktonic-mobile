@@ -80,6 +80,10 @@ class UnreadPositionsTest {
         assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 500, viewportStart = 0, viewportEnd = 100))
         assertFalse(qualifiesForReading(rowStart = 100, rowEnd = 200, viewportStart = 0, viewportEnd = 200, coveredEnd = 51))
         assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 100, viewportStart = 0, viewportEnd = 200, coveredEnd = 51))
+        // The bar hides a part of a tall row; it does not make less of it enough.
+        assertFalse(qualifiesForReading(rowStart = -60, rowEnd = 40, viewportStart = 0, viewportEnd = 100))
+        assertFalse(qualifiesForReading(rowStart = -60, rowEnd = 40, viewportStart = 0, viewportEnd = 100, coveredEnd = 30))
+        assertTrue(qualifiesForReading(rowStart = -100, rowEnd = 200, viewportStart = 0, viewportEnd = 100, coveredEnd = 60))
         assertFalse(qualifiesForReading(rowStart = 0, rowEnd = 0, viewportStart = 0, viewportEnd = 200))
     }
 }
