@@ -16,15 +16,20 @@ public struct SeqAuthorship: Equatable, Sendable {
 /// says nothing about whether it was shown (UL-769).
 public struct FeedViewport: Equatable, Sendable {
     /// At least this share of a row, or of the viewport for a row taller than it, must be visible
-    /// (the web's `VISIBLE_SHARE`).
+    /// (the web's `VISIBLE_SHARE`). The bar hides rows; it does not make less of a row enough. Only
+    /// a row that fills everything the bar leaves free always counts, or a long message could
+    /// never be read beside a tall bar.
     public static let visibleShare = 0.5
 
     public let top: Double
     public let bottom: Double
+    /// With the covered strip.
+    private let fullHeight: Double
 
     public init(top: Double, bottom: Double, coveredTop: Double = 0) {
         self.top = top + coveredTop
         self.bottom = bottom
+        fullHeight = bottom - top
     }
 
     public func shows(rowTop: Double, rowBottom: Double) -> Bool {
@@ -32,7 +37,7 @@ public struct FeedViewport: Equatable, Sendable {
         let rowHeight = rowBottom - rowTop
         guard height > 0, rowHeight > 0 else { return false }
         let shown = min(rowBottom, bottom) - max(rowTop, top)
-        return shown >= min(rowHeight, height) * Self.visibleShare
+        return shown >= min(min(rowHeight, fullHeight) * Self.visibleShare, height)
     }
 }
 

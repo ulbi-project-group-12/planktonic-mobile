@@ -36,6 +36,8 @@ public final class ChannelReadTracker {
     /// A failed value is not sent again by the cooldown alone: that would be a tight loop. A new
     /// contiguous advance, a return to the app, a reconnect or leaving the channel retries it.
     private var failedThrough: Int64?
+    /// Asked for by one of those. It outlives a mark still under way: if that one fails, the retry
+    /// follows, once.
     private var retryRequested = false
     private var coolingDown = false
     private var disposed = false
@@ -250,6 +252,7 @@ public final class ChannelReadTracker {
                 if self.attempted == value {
                     self.attempted = self.confirmed
                     self.failedThrough = value
+                    if self.retryRequested { self.flush() }
                 }
             }
         }

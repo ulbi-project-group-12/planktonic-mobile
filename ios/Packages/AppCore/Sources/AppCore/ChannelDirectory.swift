@@ -313,15 +313,13 @@ public final class ChannelDirectory {
             client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
-            unread: ledgers[id]?.state,
+            unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
             saved: savedStore(for: id),
             onRead: { [weak self] state in
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount)
             })
-        // What came live before the feed existed counts for "Mark all read" too.
-        if let newest = ledgers[id]?.newestForeign { feed.noteLiveForeign(seq: newest) }
         feeds[id] = feed
         return feed
     }
@@ -429,7 +427,6 @@ public final class ChannelDirectory {
 
     private func applyForeign(_ id: String, seq: Int64, mentionsReader: Bool) {
         eventClock += 1
-        feeds[id]?.noteLiveForeign(seq: seq)
         let change = ledgers[id, default: UnreadLedger()]
             .message(seq, mentionsReader: mentionsReader, at: eventClock)
         if change != .none { publishUnread(id) }
@@ -441,7 +438,8 @@ public final class ChannelDirectory {
 
     /// The counters of one channel, to its row and its open feed.
     private func publishUnread(_ id: String) {
-        guard let state = ledgers[id]?.state else { return }
+        guard let ledger = ledgers[id], let state = ledger.state else { return }
+        feeds[id]?.noteProvenEnd(ledger.provenEnd)
         updateListUnread(channelID: id, count: state.unreadCount, mentions: state.mentionCount)
         feeds[id]?.updateReadState(state)
     }

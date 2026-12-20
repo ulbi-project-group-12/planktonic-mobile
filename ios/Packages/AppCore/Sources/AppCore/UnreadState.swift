@@ -72,8 +72,9 @@ struct UnreadLedger: Equatable, Sendable {
         return Int64(known) < newest - covered
     }
 
-    /// The newest message from somebody else that came live and is above the pointer.
-    var newestForeign: Int64? { foreign.keys.max() }
+    /// The newest position proven to exist: handled live, or counted by a server answer. Not simply
+    /// the pointer plus the count, which may be too high.
+    var provenEnd: Int64 { max(state?.lastReadSeq ?? 0, coveredThrough, newestKnown ?? 0) }
 
     private var newestKnown: Int64? {
         [foreign.keys.max(), own.keys.max()].compactMap { $0 }.max()

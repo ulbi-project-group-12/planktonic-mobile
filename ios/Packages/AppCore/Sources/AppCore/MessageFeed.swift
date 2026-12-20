@@ -128,14 +128,10 @@ public final class MessageFeed {
     private var highestArrivalSeq: Int64?
     private var missedArrivalSeq: Int64?
     private var windowLoadInProgress = false
-    /// The oldest message that arrived while "mark all read" was looking up the channel's end:
-    /// nobody had agreed to mark it, so the mark stops below it. nil while no lookup runs.
-    private var markAllCeiling: Int64?
-    private var markAllLookups = 0
-    /// The newest position known when the lookup started: a late event up to it is nothing new.
-    private var markAllKnownThrough: Int64 = 0
-    /// The newest message from somebody else that came live.
-    private var newestLiveForeign: Int64?
+    /// The newest position proven to exist: pages, own sends, live events, the server's counts. It
+    /// stays when a jump replaces the rows, and "Mark all read" goes no further than it was when
+    /// pressed. 0: nothing is known.
+    private var provenEnd: Int64 = 0
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     private var openTarget: Int64?
@@ -146,7 +142,7 @@ public final class MessageFeed {
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
         conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
-        conversationIsGroup: Bool = false, unread: ChannelUnread? = nil,
+        conversationIsGroup: Bool = false, unread: ChannelUnread? = nil, provenEnd: Int64? = nil,
         saved: ChannelSavedMessages? = nil,
         readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
@@ -168,6 +164,9 @@ public final class MessageFeed {
         unreadCount = unread?.unreadCount ?? 0
         mentionCount = unread?.mentionCount ?? 0
         readThroughSeq = unread?.lastReadSeq ?? 0
+        // So many unread messages need as many positions above the pointer. That holds for a count
+        // the server named; the directory's own can be too high, so it says what is proven.
+        self.provenEnd = provenEnd ?? unread.map { $0.lastReadSeq + Int64($0.unreadCount) } ?? 0
         self.readPause = readPause
         self.clock = clock
         self.onRead = onRead
@@ -478,6 +477,7 @@ public final class MessageFeed {
             path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
         ).ok.body.json
         guard !retired, let pointer = Int64(answer.lastReadSeq) else { return }
+        noteProvenEnd(pointer + Int64(answer.unreadCount))
         // `read:updated` can bring the same pointer first, and messages counted since then are not
         // in this answer: only a newer pointer replaces the counts.
         guard lastReadSeq.map({ pointer > $0 }) ?? true else { return }
@@ -498,38 +498,38 @@ public final class MessageFeed {
         readTracker?.retryFailed()
     }
 
-    /// Marks the whole channel read: the explicit action of the unread-above bar. It covers the
-    /// channel as it was when the person asked. The live feed already ends there; a history window
-    /// has to look the end up, and goes no further than the newest live message known at the press
-    /// (the web's rule). With none known, the server's answer counts, below whatever arrives during
-    /// the lookup. A retry is a new press. False means the bar stays and offers the retry.
+    public enum MarkAllOutcome: Sendable, Equatable {
+        /// Nothing is unread any more.
+        case all
+        /// Marked as far as was known at the press, and something is still unread.
+        case partly
+        case failed
+    }
+
+    /// Marks the channel read: the explicit action of the unread-above bar. It goes no further than
+    /// the newest message proven to exist at the press: nobody agreed to what came later. In a
+    /// history window that end may be old, so the real one is looked up. The answer never raises
+    /// this mark; it is remembered, so a second press covers the rest.
     @discardableResult
-    public func markAllRead() async -> Bool {
+    public func markAllRead() async -> MarkAllOutcome {
+        let bound = provenEnd
         do {
-            let pointer = lastReadSeq ?? 0
-            let reachesEnd = loadedOnce && !hasNewer
-            let known = [reachesEnd ? messages.last?.seq : nil, newestLiveForeign]
-                .compactMap { $0 }.max().flatMap { $0 > pointer ? $0 : nil }
-            var end = known
-            if !reachesEnd {
-                let newest = max(messages.last?.seq ?? 0, highestArrivalSeq ?? 0)
-                markAllKnownThrough = markAllLookups == 0 ? newest : min(markAllKnownThrough, newest)
-                markAllLookups += 1
-                defer {
-                    markAllLookups -= 1
-                    if markAllLookups == 0 { markAllCeiling = nil }
-                }
+            var end = bound
+            var newest = bound
+            if !loadedOnce || hasNewer {
                 let page = try await client.messagesList(
                     path: .init(channelId: channelID), query: .init(limit: "1")
                 ).ok.body.json
-                let found = page.messages.compactMap { Self.message($0)?.seq }.last
-                end = [found, known, markAllCeiling.map { $0 - 1 }].compactMap { $0 }.min()
+                newest = page.messages.compactMap { Self.message($0)?.seq }.last ?? 0
+                noteProvenEnd(newest)
+                end = min(bound, newest)
             }
-            guard let end, end > (lastReadSeq ?? 0) else { return true }
+            guard end > (lastReadSeq ?? 0) else { return unreadCount == 0 && newest <= end ? .all : .partly }
             try await postReadMark(end)
-            return true
+            // The answer counts what came since the press as well.
+            return unreadCount == 0 ? .all : .partly
         } catch {
-            return false
+            return .failed
         }
     }
 
@@ -546,9 +546,9 @@ public final class MessageFeed {
         return (seq, messages.contains { $0.seq == seq })
     }
 
-    /// A message from somebody else came live, whether or not it is shown here.
-    func noteLiveForeign(seq: Int64) {
-        newestLiveForeign = max(newestLiveForeign ?? seq, seq)
+    /// The channel has a message at [seq], whether or not it is shown here.
+    func noteProvenEnd(_ seq: Int64) {
+        provenEnd = max(provenEnd, seq)
     }
 
     /// A row a navigation led to. It is worth acting on only while that navigation is the last one.
@@ -711,8 +711,7 @@ public final class MessageFeed {
     @discardableResult
     public func receive(_ message: FeedMessage) async -> Bool {
         guard let seq = message.seq else { return true }
-        if message.authorId.caseInsensitiveCompare(authorID) != .orderedSame { noteLiveForeign(seq: seq) }
-        if markAllLookups > 0, seq > markAllKnownThrough { markAllCeiling = min(markAllCeiling ?? seq, seq) }
+        noteProvenEnd(seq)
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true
@@ -906,6 +905,7 @@ public final class MessageFeed {
             }
         }
         messages = byID.values.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
+        noteProvenEnd(messages.last?.seq ?? 0)
         // A wholesale jump can replace rows without SwiftUI delivering every disappearance (for
         // example while the app is inactive). Only rows still loaded may keep a dwell timer.
         let loadedSeqs = Set(messages.compactMap(\.seq))

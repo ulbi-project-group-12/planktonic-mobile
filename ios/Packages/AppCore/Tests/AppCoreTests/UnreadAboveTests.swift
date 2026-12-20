@@ -145,6 +145,20 @@ struct FeedViewportTests {
         #expect(!FeedViewport(top: 100, bottom: 500, coveredTop: 50).shows(rowTop: 105, rowBottom: 145))
     }
 
+    @Test func theBarDoesNotMakeLessOfARowEnough() {
+        let viewport = FeedViewport(top: 0, bottom: 100, coveredTop: 60)
+        // 20 of 50 points; 25 are half.
+        #expect(!viewport.shows(rowTop: 80, rowBottom: 130))
+        #expect(viewport.shows(rowTop: 75, rowBottom: 125))
+        // A long message needs half the screen, or all that the bar leaves.
+        #expect(!viewport.shows(rowTop: 61, rowBottom: 1000))
+        #expect(viewport.shows(rowTop: 60, rowBottom: 1000))
+        #expect(viewport.shows(rowTop: -500, rowBottom: 500))
+        let lowBar = FeedViewport(top: 0, bottom: 400, coveredTop: 60)
+        #expect(!lowBar.shows(rowTop: 201, rowBottom: 2000))
+        #expect(lowBar.shows(rowTop: 200, rowBottom: 2000))
+    }
+
     @Test func nothingIsShownInAViewportWithoutRoom() {
         #expect(!FeedViewport(top: 100, bottom: 100).shows(rowTop: 90, rowBottom: 110))
         #expect(!FeedViewport(top: 100, bottom: 130, coveredTop: 50).shows(rowTop: 90, rowBottom: 200))

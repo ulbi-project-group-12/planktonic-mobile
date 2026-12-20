@@ -420,10 +420,10 @@ struct UnreadFeedTests {
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
         }
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 200, unreadCount: 60))
-        #expect(await feed.markAllRead() == false)
+        #expect(await feed.markAllRead() == .failed)
         #expect(feed.lastReadSeq == 200)
 
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         let request = await transport.sent.last { $0.path == readPath }
         #expect(request?.body.contains(#""seq":"260""#) == true)
         #expect(feed.lastReadSeq == 260)
@@ -792,7 +792,7 @@ struct UnreadFeedTests {
         }
         let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 100, unreadCount: 50))
         #expect(await feed.loadLatest())
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         #expect(feed.lastReadSeq == 150)
     }
 
@@ -816,7 +816,7 @@ struct UnreadFeedTests {
         #expect(await eventually { await transport.sent.contains { $0.path.hasSuffix("?limit=1") } })
         _ = await feed.receive(arrival(201))
         await gate.open()
-        #expect(await marking.value)
+        #expect(await marking.value == .all)
         #expect(feed.lastReadSeq == 200)
     }
 
@@ -905,7 +905,7 @@ struct UnreadFeedTests {
         // 65 is loaded: it was in the channel before the press.
         _ = await feed.receive(arrival(65))
         await gate.open()
-        #expect(await marking.value)
+        #expect(await marking.value == .all)
         #expect(feed.lastReadSeq == 200)
     }
 
@@ -916,12 +916,12 @@ struct UnreadFeedTests {
         let feed = unreadFeed(windowServer(end: 206, gate: gate), unread: ChannelUnread(lastReadSeq: 20, unreadCount: 185))
         #expect(await feed.jumpTo(seq: 41))
         _ = await feed.receive(arrival(205))
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         #expect(feed.lastReadSeq == 205)
 
         // Pressed again, it covers what is known by then.
         _ = await feed.receive(arrival(206))
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         #expect(feed.lastReadSeq == 206)
     }
 
@@ -933,7 +933,7 @@ struct UnreadFeedTests {
         _ = await feed.receive(arrival(205))
         feed.updateReadState(ChannelUnread(lastReadSeq: 210, unreadCount: 90))
         // Old knowledge is not the end: the server's answer counts.
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         #expect(feed.lastReadSeq == 300)
     }
 
@@ -1042,5 +1042,171 @@ struct UnreadFeedTests {
         tracker.completeDwell(16)
         tracker.setReadThrough(16)
         #expect(tracker.trackedRows.isEmpty)
+    }
+
+    /// The end was 200 at the press and nobody told this device about 201, posted since.
+    @Test(arguments: [false, true]) func markAllReadLeavesWhatWasPostedAfterThePress(loadedEndFirst: Bool) async {
+        let server = ChannelServer(own: [], newest: 200, pointer: 20)
+        // The list says less than the loaded page, so only the remembered page gives 200.
+        let feed = unreadFeed(
+            server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: loadedEndFirst ? 100 : 180),
+            clock: ManualClock())
+        if loadedEndFirst { #expect(await feed.loadLatest()) }
+        #expect(await feed.jumpTo(seq: 41))
+        await server.postAtNextLookup()
+        #expect(await feed.markAllRead() == .partly)
+        #expect(feed.lastReadSeq == 200)
+        #expect(feed.unreadState?.unreadCount == 1)
+        // The lookup is remembered: pressed again, it covers 201.
+        #expect(await feed.markAllRead() == .all)
+        #expect(feed.lastReadSeq == 201)
+    }
+
+    @Test func markAllReadCoversWhatCameLiveBelowTheWindow() async {
+        let server = ChannelServer(own: [], newest: 200, pointer: 20)
+        let feed = unreadFeed(
+            server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 100), clock: ManualClock())
+        #expect(await feed.jumpTo(seq: 41))
+        _ = await feed.receive(arrival(Int64(await server.post())))
+        #expect(await feed.markAllRead() == .all)
+        #expect(feed.lastReadSeq == 201)
+    }
+
+    /// Opened straight at a message, the feed knows the end only through the count: 50 of the 180
+    /// positions are the reader's own, so the first press stops short and the second one finishes.
+    @Test func withNoKnownEndMarkAllReadStopsAtTheCountAndTheSecondPressFinishes() async {
+        let server = ChannelServer(own: Set(100..<150), newest: 200, pointer: 20)
+        let feed = unreadFeed(
+            server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 130), clock: ManualClock())
+        #expect(await feed.jumpTo(seq: 41))
+        #expect(await feed.markAllRead() == .partly)
+        #expect(feed.lastReadSeq == 150)
+        #expect(await feed.markAllRead() == .all)
+        #expect(feed.lastReadSeq == 200)
+    }
+
+    /// Random visits: windows, live events that come or never do, and messages posted between the
+    /// press and the answer. A press never marks one of those.
+    @Test func noPressMarksAMessagePostedAfterIt() async {
+        var late = 0
+        for seed in UInt64(1)...150 {
+            var random = SeededGenerator(state: seed)
+            let own = Set((21...80).filter { _ in Int.random(in: 0..<4, using: &random) == 0 })
+            let server = ChannelServer(own: own, newest: 80, pointer: 20)
+            let feed = unreadFeed(
+                server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 60 - own.count),
+                clock: ManualClock())
+            if Bool.random(using: &random) { _ = await feed.loadLatest() }
+            for _ in 0..<8 {
+                switch Int.random(in: 0..<5, using: &random) {
+                case 0: _ = await feed.jumpTo(seq: Int64.random(in: 1...80, using: &random))
+                case 1: _ = await feed.loadLatest()
+                case 2:
+                    let seq = await server.post()
+                    if Bool.random(using: &random) { _ = await feed.receive(arrival(Int64(seq))) }
+                case 3: if feed.hasNewer { await feed.loadNewer() }
+                default:
+                    let atPress = await server.newest
+                    if Bool.random(using: &random) { await server.postAtNextLookup() }
+                    let outcome = await feed.markAllRead()
+                    let (pointer, newest) = (await server.pointer, await server.newest)
+                    if newest > atPress { late += 1 }
+                    #expect(pointer <= atPress, "seed \(seed): marked \(pointer), pressed at \(atPress)")
+                    let left = await server.unread
+                    #expect(outcome != .all || left == 0 || !feed.hasNewer, "seed \(seed): said all with \(left) left")
+                    if pointer > atPress { return }
+                }
+            }
+            await server.calm()
+            _ = await feed.jumpTo(seq: 41)
+            _ = await feed.markAllRead()
+            #expect(await feed.markAllRead() == .all)
+            #expect(await server.unread == 0)
+        }
+        #expect(late > 20)
+    }
+
+    /// The reconnect's retry comes while the mark is still under way, and then that mark fails.
+    @Test func aRetryAskedForDuringAMarkFollowsWhenThatMarkFails() async {
+        let clock = ManualClock()
+        let gate = SleepGate()
+        let sent = Flag()
+        let tracker = ChannelReadTracker(
+            active: true, readThroughSeq: 10, dwellPause: .seconds(1), sendPause: .seconds(1), clock: clock,
+            send: { _ in
+                guard await sent.raise() == 1 else { return }
+                await gate.wait()
+                throw CancellationError()
+            })
+        tracker.update(seq: 11, onScreen: true)
+        tracker.completeDwell(11)
+        #expect(await eventually { await sent.raised == 1 })
+        // The cooldown is over: nothing else would send the mark again.
+        #expect(await eventually { clock.waiting == 2 })
+        clock.advance(by: .seconds(5))
+        await quiet(rounds: 10)
+        tracker.retryFailed()
+        await gate.open()
+        #expect(await eventually { await sent.raised == 2 })
+        clock.advance(by: .seconds(60))
+        await quiet()
+        #expect(await sent.raised == 2)
+    }
+}
+
+/// A channel of [newest] messages as the api answers for it: pages, windows, the `limit=1` lookup
+/// and marks, which count what is there when they are computed.
+private actor ChannelServer {
+    private(set) var newest: Int
+    private(set) var pointer: Int
+    private let own: Set<Int>
+    private var postsAtLookup = false
+
+    init(own: Set<Int>, newest: Int, pointer: Int) {
+        self.own = own
+        self.newest = newest
+        self.pointer = pointer
+    }
+
+    var unread: Int { pointer < newest ? (pointer + 1...newest).filter { !own.contains($0) }.count : 0 }
+
+    func post() -> Int {
+        newest += 1
+        return newest
+    }
+    /// The next lookup finds a message that was posted after the press.
+    func postAtNextLookup() { postsAtLookup = true }
+    func calm() { postsAtLookup = false }
+
+    private func page(_ seqs: ClosedRange<Int>) -> String {
+        let rows = seqs.map { unreadMessage(seq: $0, author: own.contains($0) ? unreadAda : unreadGrace) }
+        return #"{"messages":[\#(rows.joined(separator: ","))],"hasMore":\#(seqs.lowerBound > 1),"hasMoreAfter":\#(seqs.upperBound < newest)}"#
+    }
+
+    private func answer(_ path: String, _ body: String) -> (Int, String) {
+        if path == readPath {
+            pointer = max(pointer, body.firstMatch(of: /"seq":"(\d+)"/).flatMap { Int($0.output.1) } ?? 0)
+            return (200, readAnswer(pointer, unread: unread))
+        }
+        guard path.hasPrefix(unreadMessagesPath) else {
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        if let around = path.firstMatch(of: /aroundSeq=(\d+)/).flatMap({ Int($0.output.1) }) {
+            return (200, page(max(1, around - 25)...min(newest, around + 24)))
+        }
+        if let after = path.firstMatch(of: /afterSeq=(\d+)/).flatMap({ Int($0.output.1) }) {
+            guard after < newest else { return (200, #"{"messages":[],"hasMore":false}"#) }
+            return (200, page(after + 1...newest).replacingOccurrences(of: #""hasMore":true"#, with: #""hasMore":false"#))
+        }
+        if path.contains("limit=1") {
+            if postsAtLookup { newest += 1 }
+            postsAtLookup = false
+            return (200, page(newest...newest))
+        }
+        return (200, page(max(1, newest - 49)...newest))
+    }
+
+    nonisolated var transport: ScriptedTransport {
+        ScriptedTransport { path, _, body in await self.answer(path, body) }
     }
 }

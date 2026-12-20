@@ -4,7 +4,7 @@ import Testing
 @testable import AppCore
 
 /// Repeatable random choices: a failure names its seed.
-private struct SeededGenerator: RandomNumberGenerator {
+struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
         state &+= 0x9E37_79B9_7F4A_7C15
@@ -288,6 +288,34 @@ struct UnreadLedgerTests {
         }
         // The model does lose messages.
         #expect(low > 1000)
+    }
+
+    /// "Mark all read" pressed at any moment, with messages between the press and the mark: it never
+    /// covers one that came after the press, however wrong the count is meanwhile.
+    @Test(arguments: [false, true], [false, true])
+    func aPressNeverMarksWhatCameAfterIt(shuffled: Bool, legacy: Bool) {
+        var passed = 0
+        for seed in UInt64(1)...2000 {
+            var random = SeededGenerator(state: seed)
+            var model = UnreadModel()
+            var press: (bound: Int64, newest: Int64)?
+            for step in 0..<80 {
+                if Int.random(in: 0..<12, using: &random) == 0 { model.offline.toggle() }
+                model.step(shuffled: shuffled, ownEventsLost: true, legacy: legacy, using: &random)
+                if let pressed = press {
+                    guard Int.random(in: 0..<3, using: &random) == 0 else { continue }
+                    if Int64(model.log.count) > pressed.newest { passed += 1 }
+                    if pressed.bound > 0 { model.mark(pressed.bound, legacy: legacy, using: &random) }
+                    press = nil
+                } else if Int.random(in: 0..<6, using: &random) == 0 {
+                    press = (model.ledger.provenEnd, Int64(model.log.count))
+                    let proven = model.ledger.provenEnd <= Int64(model.log.count)
+                    #expect(proven, "seed \(seed), step \(step): \(model.ledger.provenEnd) of \(model.log.count)")
+                    if !proven { return }
+                }
+            }
+        }
+        #expect(passed > 1000)
     }
 
     @Test func aHoleAsksOnceAndOnlyForWhatNoAnswerCovers() {

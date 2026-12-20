@@ -323,6 +323,36 @@ struct ChannelDirectoryTests {
         #expect(await eventually { await directory.unread(for: general)?.unreadCount == 0 })
     }
 
+    /// An older api's `read:updated` brings no count, so the ten messages it covered stay in the
+    /// local one: 19 + 10 is far past the end. 20 was posted after the press.
+    @Test(arguments: [false, true]) func markAllReadDoesNotTrustACountThatIsTooHigh(feedFirst: Bool) async {
+        let base = workspaceServer()
+        let marks = Flag()
+        let transport = ScriptedTransport { path, authorization, body in
+            if path == "/api/workspaces/team/projects/BE/channels" {
+                return (200, #"[{"id":"\#(general)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"9","unreadCount":10,"mentionCount":0}]"#)
+            }
+            if path.hasPrefix("/api/channels/\(general)/messages") {
+                let seq = path.contains("limit=1") && !path.contains("around") ? 20 : 5
+                return (200, #"{"messages":[{"id":"0190f5c4-0000-7000-9000-\#(String(format: "%012d", seq))","seq":"\#(seq)","channelId":"\#(general)","authorId":"someone","clientMsgId":"key-\#(seq)","body":"hello","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":true,"hasMoreAfter":true}"#)
+            }
+            if path == "/api/channels/\(general)/read" {
+                await marks.raise()
+                return (200, #"{"channelId":"\#(general)","lastReadSeq":"20","unreadCount":0,"mentionCount":0}"#)
+            }
+            return await base.answer(path, authorization, body)
+        }
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        if feedFirst { _ = directory.feed(for: general, authorID: "me") }
+        directory.applyRead(channelID: general, lastReadSeq: 19)
+        #expect(directory.unread(for: general) == ChannelUnread(lastReadSeq: 19, unreadCount: 10))
+        let feed = directory.feed(for: general, authorID: "me")!
+        #expect(await feed.jumpTo(seq: 5))
+        #expect(await feed.markAllRead() == .partly)
+        #expect(await marks.raised == 0)
+    }
+
     /// 205 is known from its event alone, before or after the feed was made; 206 came after the press.
     @Test(arguments: [false, true]) func markAllReadKnowsWhatTheDirectoryHeard(feedFirst: Bool) async {
         let base = workspaceServer()
@@ -346,7 +376,7 @@ struct ChannelDirectoryTests {
         directory.applyMessage(channelID: general, seq: 205, own: false)
         let feed = directory.feed(for: general, authorID: "me")!
         #expect(await feed.jumpTo(seq: 41))
-        #expect(await feed.markAllRead())
+        #expect(await feed.markAllRead() == .all)
         #expect(feed.lastReadSeq == 205)
     }
 
