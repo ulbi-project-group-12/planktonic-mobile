@@ -53,6 +53,9 @@ import app.mobile.ui.feed.unreadDividerKey
 import app.mobile.ui.theme.AppTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.ui.test.performTextInput
+import app.mobile.ui.feed.MessageActions
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -242,6 +245,26 @@ class FeedUnreadUiTest {
         compose.waitForIdle()
 
         assertEquals(before, compose.onNodeWithText("msg 35").getBoundsInRoot())
+    }
+
+    @Test
+    fun textThatCouldNotBeStoredIsBackInTheComposerBeforeWhatWasTypedSince() {
+        var current by mutableStateOf(FeedUi(items = listOf(message(1))))
+        compose.setContent {
+            AppTheme {
+                Box(Modifier.size(400.dp, 600.dp)) {
+                    ChannelFeed(
+                        current, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {},
+                        actions = MessageActions(onUnsentTextTaken = { current = current.copy(unsentText = null) }),
+                    )
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("typed since")
+        current = current.copy(unsentText = "lost")
+        compose.waitForIdle()
+        compose.onNodeWithText("lost\ntyped since").assertIsDisplayed()
+        assertNull(current.unsentText)
     }
 
     @Test

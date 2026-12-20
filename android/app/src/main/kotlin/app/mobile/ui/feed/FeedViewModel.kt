@@ -31,6 +31,7 @@ import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -272,6 +274,11 @@ class FeedViewModel @Inject constructor(
 
     /** Changes whenever [jumpSeq] is a new navigation instruction, even to the same seq. */
     val jumpToken: StateFlow<Int> = jumpTokenState.asStateFlow()
+
+    private val unsentTextState = MutableStateFlow<String?>(null)
+
+    /** Text that left the composer but could not be stored, for the composer to take back. */
+    val unsentText: StateFlow<String?> = unsentTextState.asStateFlow()
 
     private val ownSendTokenState = MutableStateFlow(0)
 
@@ -1288,11 +1295,29 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return false
         if (!canSend(text)) return false
         val navigation = navigationGeneration
-        viewModelScope.launch {
+        writing {
+            val queued = try {
+                messages.send(id, text) == SendResult.Queued
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!queued) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
             // A jump or another channel opened meanwhile keeps the feed.
-            if (messages.send(id, text) == SendResult.Queued && isCurrent(id, navigation)) returnToEnd()
+            if (queued && isCurrent(id, navigation)) returnToEnd()
         }
         return true
+    }
+
+    /** The composer has taken [unsentText] back. */
+    fun consumeUnsentText() {
+        unsentTextState.value = null
+    }
+
+    /** What the user sent must be stored even when the screen goes; in the order of the taps, as on the main thread. */
+    private fun writing(write: suspend () -> Unit) {
+        applicationScope.launch(Dispatchers.Main.immediate) { write() }
     }
 
     private fun returnToEnd() {
@@ -1304,7 +1329,15 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
-        viewModelScope.launch { messages.retry(item.authorId, item.clientMsgId) }
+        writing {
+            try {
+                messages.retry(item.authorId, item.clientMsgId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room failed: the message still says "not sent".
+            }
+        }
     }
 
     fun startEdit(item: FeedItem) {

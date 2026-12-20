@@ -157,8 +157,17 @@ class FakeSendScheduler : SendScheduler {
     val scheduled = mutableListOf<String>()
     var cancelled = 0
 
+    /** Test hook for a worker of its own. */
+    var onSchedule: () -> Unit = {}
+    val resumed = mutableListOf<String>()
+
     override fun schedule(channelId: String) {
         scheduled += channelId
+        onSchedule()
+    }
+
+    override fun resume(channelId: String) {
+        resumed += channelId
     }
 
     override fun cancelAll() {
@@ -191,6 +200,9 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun pending(channelId: String): List<MessageEntity> =
         messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING }.sortedBy { it.createdAt }
+
+    override suspend fun pendingChannels(authorId: String): List<String> =
+        messages.value.filter { it.authorId == authorId && it.status == MessageStatus.PENDING }.map { it.channelId }.distinct()
 
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
         messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
@@ -242,6 +254,7 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus) {
         messages.value = messages.value.map { if (it.authorId == authorId && it.clientMsgId == clientMsgId) it.copy(status = status) else it }
+        afterUpsert()
     }
 
     override suspend fun failPending(channelId: String) {

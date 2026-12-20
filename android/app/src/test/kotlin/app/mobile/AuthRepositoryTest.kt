@@ -33,6 +33,7 @@ class AuthRepositoryTest {
     private val hookCalls = mutableListOf<String>()
     private var hookGate: CompletableDeferred<Unit>? = null
     private val hook = app.mobile.auth.SignOutHook {
+        assertNull("the profile goes first: what is being written must not find it", users.user.value)
         hookCalls += "cleared:" + (store.tokens.value?.accessToken ?: "none")
         hookGate?.await()
     }

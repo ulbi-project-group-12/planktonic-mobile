@@ -4,6 +4,7 @@ import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.auth.AccountLock
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DrainResult
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.WindowChangeResult
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -62,10 +64,11 @@ class FeedRacesTest {
     private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), workspaceApi, FakeInviteApi())
     private val api = FakeMessagesApi(pageSize = 3)
     private val dao = FakeMessageDao()
+    private val scheduler = FakeSendScheduler()
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(dao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(dao, api, workspaceApi, users, scheduler, Clock { 1_765_000_000_000L })
     private val channelsApi = FakeChannelsApi()
     private val readStateApi = FakeReadStateApi()
     private val tokens = signedInStore()
@@ -628,6 +631,49 @@ class FeedRacesTest {
     }
 
     @Test
+    fun aChannelListedAgainIsReadWhoeverAskedForTheList() = runTest {
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        try {
+            workspaces.refresh()
+            workspaceApi.projects = { listOf(project("CORE")) }
+            val listed = listOf(channel("general").copy(id = CHANNEL))
+            api.seed(3)
+            messages.refreshLatest(channel)
+            for (ask in listOf<suspend () -> Unit>(
+                { conversations.refresh("team") },
+                { conversations.openDirectMessage("team", idOf("user:Ada").toString()) },
+            )) {
+                api.server += serverMessage(api.server.size + 1L)
+                api.listFailure = { httpError(403) }
+                runCatching { messages.catchUpAll() }
+                api.listFailure = null
+                val first = CompletableDeferred<Unit>()
+                channelsApi.channels = { first.await(); listed }
+                sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
+                runCurrent()
+                // The later request is answered first, and the list of the earlier one is dropped.
+                channelsApi.channels = { listed }
+                ask()
+                first.complete(Unit)
+                advanceTimeBy(60_000)
+                assertEquals(api.server.size.toLong(), seqs().last())
+            }
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun aLiveEditIsStoredEvenWhenTheRestCannotBeRead() = runTest {
+        ownMessage()
+        dao.beforeSeqs = { throw IOException("disk") }
+        live(api.server[0].copy(body = "edited", version = 2), LiveMessageKind.UPDATED)
+        dao.beforeSeqs = {}
+        assertEquals("edited", shown(1).body)
+    }
+
+    @Test
     fun aListOfAnotherWorkspaceSaysNothingAboutARefusedChannel() = runTest {
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
@@ -636,6 +682,7 @@ class FeedRacesTest {
             workspaceApi.projects = { listOf(project("CORE")) }
             channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
             conversations.refresh("other")
+            runCurrent()
             channelsApi.channels = { listOf(channel("random")) }
             api.seed(3)
             messages.refreshLatest(channel)
@@ -974,10 +1021,24 @@ class FeedRacesTest {
             if (runCatching { messages.refreshLatest(channel) }.isSuccess) read = true
         }
         changes += launch { refresh() }
-        var sending: Job? = null
+        // The send queue: started only by its scheduler, stopped and started again as WorkManager does.
+        val work = Channel<Unit>(Channel.UNLIMITED)
+        scheduler.onSchedule = { work.trySend(Unit) }
+        var pass: Job? = null
+        backgroundScope.launch {
+            for (unit in work) {
+                var done = false
+                while (!done) {
+                    launch { done = messages.drain(channel) == DrainResult.Done }.also { job -> pass = job }.join()
+                    delay(50)
+                }
+            }
+        }
+        var refusing = true
+        api.createFailure = { httpError(400).takeIf { refusing && random.nextInt(5) == 0 } }
         repeat(60) {
             down = random.nextInt(3) == 0
-            when (random.nextInt(13)) {
+            when (random.nextInt(15)) {
                 0, 1 -> serverMessage(newest() + 1).let { message ->
                     api.server += message
                     if (random.nextInt(3) > 0) backgroundScope.launch { live(message) }
@@ -986,16 +1047,19 @@ class FeedRacesTest {
                 3 -> serverChange(deletes = true)
                 4 -> changes += launch { refresh() }
                 10, 11 -> {
-                    messages.send(channel, "own $it")
-                    // One sender at a time, as the queue has it.
-                    if (sending?.isActive != true) {
-                        api.lostResponse = random.nextInt(4) == 0
-                        sending = launch { messages.drain(channel) }.also { job -> changes += job }
-                    }
-                    runCurrent()
+                    api.lostResponse = random.nextInt(4) == 0
+                    val sending = launch { messages.send(channel, "own $it") }
+                    // The screen goes at any point of it, also between the write and the request for a worker.
+                    if (random.nextBoolean()) backgroundScope.launch { delay(random.nextLong(40)); sending.cancel() }
+                    advanceTimeBy(random.nextLong(100))
                     val own = api.server.lastOrNull { message -> message.authorId == ME }
                     if (own != null && random.nextBoolean()) backgroundScope.launch { live(own) }
                 }
+                13 -> stored().filter { it.status == MessageStatus.FAILED }.randomOrNull(random)?.let { failed ->
+                    val retrying = launch { messages.retry(failed.authorId, failed.clientMsgId) }
+                    if (random.nextBoolean()) backgroundScope.launch { delay(random.nextLong(40)); retrying.cancel() }
+                }
+                14 -> pass?.cancel()
                 12 -> if (access) access = false else listedAgain()
                 5 -> changes += launch { runCatching { messages.loadOlder(channel) } }
                 9 -> changes += launch { runCatching { messages.catchUpAll() } }
@@ -1017,9 +1081,12 @@ class FeedRacesTest {
         }
         down = false
         listedAgain()
-        sending?.join()
-        api.lostResponse = false
-        messages.drain(channel)
+        refusing = false
+        advanceTimeBy(5_000)
+        for (failed in stored().filter { it.status == MessageStatus.FAILED }) messages.retry(failed.authorId, failed.clientMsgId)
+        advanceTimeBy(5_000)
+        assertTrue("nothing waits without a worker", stored().all { it.status == MessageStatus.SENT })
+        for ((body, requests) in api.createRequests.groupBy { it.body }) assertEquals("$body once", 1, requests.map { it.clientMsgId }.distinct().size)
         if (!read) messages.refreshLatest(channel)
         assertTrue("a channel that was read takes live messages", dao.history(channel) != null)
         val ending = random.nextInt(3)

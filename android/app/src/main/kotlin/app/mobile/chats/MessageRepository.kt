@@ -466,38 +466,51 @@ class MessageRepository @Inject constructor(
 
     suspend fun send(channelId: String, body: String): SendResult {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
+        // Before the author: a sign-out clears the profile first, then counts.
+        val signedOut = signOuts
         val author = currentUserDao.observe().first()?.id ?: return SendResult.SignedOut
         val now = clock.now()
-        dao.upsert(
-            listOf(
-                MessageEntity(
-                    authorId = author,
-                    clientMsgId = Uuid7.generate(now).toString(),
-                    channelId = channelId,
-                    id = null,
-                    seq = null,
-                    body = body,
-                    createdAt = now,
-                    editedAt = null,
-                    deleted = false,
-                    deletedByModerator = false,
-                    version = 1,
-                    status = MessageStatus.PENDING,
-                ),
-            ),
+        val message = MessageEntity(
+            authorId = author,
+            clientMsgId = Uuid7.generate(now).toString(),
+            channelId = channelId,
+            id = null,
+            seq = null,
+            body = body,
+            createdAt = now,
+            editedAt = null,
+            deleted = false,
+            deletedByModerator = false,
+            version = 1,
+            status = MessageStatus.PENDING,
         )
-        scheduler.schedule(channelId)
-        return SendResult.Queued
+        return runMutex.withLock {
+            // Stored now, it would go out as the next user.
+            if (signedOut != signOuts) return SendResult.SignedOut
+            // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
+            withContext(NonCancellable) {
+                dao.upsert(listOf(message))
+                scheduler.schedule(channelId)
+            }
+            SendResult.Queued
+        }
+    }
+
+    /** Messages whose process ended before their worker was asked for: at each start and connect. */
+    suspend fun resumeSending() {
+        val author = currentUserDao.observe().first()?.id ?: return
+        runMutex.withLock { dao.pendingChannels(author).forEach(scheduler::resume) }
     }
 
     /** Sends a failed message again, with the clientMsgId it was first sent with. */
     suspend fun retry(authorId: String, clientMsgId: String) {
-        val message = runMutex.withLock {
+        runMutex.withLock {
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED } ?: return
-            dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
-            failed
+            withContext(NonCancellable) {
+                dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
+                scheduler.schedule(failed.channelId)
+            }
         }
-        scheduler.schedule(message.channelId)
     }
 
     /** The signed-in user's id: their own messages are the ones they may edit and delete. */
@@ -554,7 +567,10 @@ class MessageRepository @Inject constructor(
      * stops the pass for a later retry, so the order of what is left stays.
      */
     suspend fun drain(channelId: String): DrainResult {
+        val signedOut = signOuts
         for (message in dao.pending(channelId)) {
+            // The rest was written by the user who signed out.
+            if (signedOut != signOuts) return DrainResult.Done
             try {
                 val saved = messagesApi.messagesCreate(
                     UUID.fromString(channelId),
@@ -819,9 +835,14 @@ class MessageRepository @Inject constructor(
      * a seq while others came before it unseen: that is stored with it or not at all.
      */
     private suspend fun storeSingle(row: MessageEntity) = withContext(NonCancellable) {
-        val first = (dao.seqs(row.channelId) + listOfNotNull(row.seq)).minOrNull() ?: 1
-        val history = dao.history(row.channelId)?.takeIf { first > 1 && !it.hasMoreBefore }
-        store(listOf(row), history?.copy(hasMoreBefore = true))
+        if (storedCopy(row)?.seq != null) {
+            // Its place is known, so nothing has to be read before the new copy is safe.
+            store(listOf(row))
+        } else {
+            val first = (dao.seqs(row.channelId) + listOfNotNull(row.seq)).minOrNull() ?: 1
+            val history = dao.history(row.channelId)?.takeIf { first > 1 && !it.hasMoreBefore }
+            store(listOf(row), history?.copy(hasMoreBefore = true))
+        }
         noteBehind(row.channelId)
     }
 

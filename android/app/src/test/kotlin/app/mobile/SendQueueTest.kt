@@ -1,0 +1,221 @@
+package app.mobile
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import app.mobile.auth.AccountLock
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.SendResult
+import app.mobile.chats.WorkManagerSendScheduler
+import app.mobile.data.Clock
+import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.CurrentUserDao
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageDao
+import app.mobile.realtime.RealtimeSync
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** A message the user sent always has a worker, whatever ends around it (UL-795). With the real Room. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class SendQueueTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val channel = CHANNEL.toString()
+    private val api = FakeMessagesApi()
+    private val users = FakeCurrentUserDao().apply { user.value = user("Me") }
+
+    private fun user(name: String) = CurrentUserEntity(idOf("user:$name").toString(), "$name@example.com", name, true, null, "UTC")
+
+    private fun repository(dao: MessageDao, scheduler: FakeSendScheduler, users: CurrentUserDao = this.users) =
+        MessageRepository(dao, api, FakeWorkspaceApi(), users, scheduler, Clock { 1_765_000_000_000L })
+
+    private fun withRoom(dispatcher: CoroutineDispatcher, test: (MessageDao) -> Unit) {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).setQueryCoroutineContext(dispatcher).build()
+        try {
+            test(db.messageDao())
+        } finally {
+            db.close()
+        }
+    }
+
+    /** Runs everything on the test's scheduler and calls [onStep] after each step. */
+    private class Stepping(private val inner: CoroutineDispatcher, private val onStep: (Int) -> Unit) : CoroutineDispatcher() {
+        var steps = 0
+        override fun dispatch(context: CoroutineContext, block: Runnable) = inner.dispatch(context) {
+            block.run()
+            onStep(++steps)
+        }
+    }
+
+    /** [act] cut after each of its steps in turn: what is left PENDING has been given to the queue. */
+    private fun TestScope.cutEverywhere(prepare: suspend (MessageRepository) -> Unit, act: suspend (MessageRepository, MessageDao) -> Unit) {
+        var cut = 0
+        var stored = 0
+        while (true) {
+            cut += 1
+            var armed = false
+            var steps = 0
+            val scope = CoroutineScope(SupervisorJob())
+            val dispatcher = Stepping(StandardTestDispatcher(testScheduler)) { if (armed && ++steps == cut) scope.cancel() }
+            withRoom(dispatcher) { dao ->
+                val scheduler = FakeSendScheduler()
+                val messages = repository(dao, scheduler)
+                launch(dispatcher) { prepare(messages) }
+                runCurrent()
+                scheduler.scheduled.clear()
+                armed = true
+                scope.launch(dispatcher) { act(messages, dao) }
+                runCurrent()
+                armed = false
+                var pending = emptyList<String>()
+                launch(dispatcher) { pending = dao.pendingChannels(ME.toString()) }
+                runCurrent()
+                assertEquals("cut after step $cut", pending, scheduler.scheduled)
+                stored += pending.size
+            }
+            if (steps < cut) break
+        }
+        assertTrue("cut in the middle, and stored in some: $cut, $stored", cut > 3 && stored > 0)
+    }
+
+    @Test
+    fun aMessageIsStoredOnlyTogetherWithItsWorker() = runTest {
+        cutEverywhere({}) { messages, _ -> messages.send(channel, "hello") }
+    }
+
+    @Test
+    fun aMessageSentAgainHasItsWorkerToo() = runTest {
+        cutEverywhere({
+            it.send(channel, "hello")
+            it.failPending(channel)
+        }) { messages, dao ->
+            val failed = dao.observe(channel).first().single()
+            messages.retry(failed.authorId, failed.clientMsgId)
+        }
+    }
+
+    @Test
+    fun aMessageLeftWithoutAWorkerGetsOneAtTheNextStartAndConnect() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        withRoom(dispatcher) { dao ->
+            // The process ended between the two, as nothing but a start can make good.
+            launch { repository(dao, FakeSendScheduler()).send(channel, "hello") }
+            runCurrent()
+
+            users.user.value = null
+            val scheduler = FakeSendScheduler()
+            val messages = repository(dao, scheduler)
+            val process = SupervisorJob()
+            val workspaceApi = FakeWorkspaceApi()
+            val sync = RealtimeSync(
+                messages,
+                ConversationRepository(FakeConversationDao(), FakeChannelsApi(), workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock()),
+                WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi()),
+                CoroutineScope(process + dispatcher),
+            )
+            runCurrent()
+            assertTrue("nobody is signed in yet", scheduler.resumed.isEmpty())
+            users.user.value = user("Ada")
+            runCurrent()
+            assertTrue("not this user's", scheduler.resumed.isEmpty())
+            users.user.value = user("Me")
+            runCurrent()
+            assertEquals(listOf(channel), scheduler.resumed)
+            launch { sync.onConnected() }
+            runCurrent()
+            assertEquals(listOf(channel, channel), scheduler.resumed)
+            launch { messages.drain(channel) }
+            runCurrent()
+            launch { sync.onConnected() }
+            runCurrent()
+            assertEquals("nothing waits any more", 2, scheduler.resumed.size)
+            process.cancel()
+        }
+    }
+
+    @Test
+    fun aMessageWrittenAsTheUserSignsOutIsNotLeftForTheNextOne() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        withRoom(dispatcher) { dao ->
+            val read = CompletableDeferred<Unit>()
+            val slow = object : CurrentUserDao by users {
+                override fun observe() = users.observe().onEach { read.await() }
+            }
+            val scheduler = FakeSendScheduler()
+            val messages = repository(dao, scheduler, slow)
+            val result = async { messages.send(channel, "hello") }
+            runCurrent()
+            launch {
+                users.clear()
+                messages.onSignOut()
+            }
+            runCurrent()
+            read.complete(Unit)
+            runCurrent()
+            assertEquals(SendResult.SignedOut, result.getCompleted())
+            var pending = listOf("?")
+            launch { pending = dao.pendingChannels(ME.toString()) }
+            runCurrent()
+            assertTrue(pending.isEmpty() && scheduler.scheduled.isEmpty())
+        }
+    }
+
+    @Test
+    fun aSignOutDuringAPassEndsIt() = runTest {
+        val messages = repository(FakeMessageDao(), FakeSendScheduler())
+        messages.send(channel, "first")
+        messages.send(channel, "second")
+        api.createFailure = {
+            launch(start = CoroutineStart.UNDISPATCHED) { messages.onSignOut() }
+            null
+        }
+        messages.drain(channel)
+        assertEquals(listOf("first"), api.createRequests.map { it.body })
+    }
+
+    @Test
+    fun resumingLeavesTheWorkerThatIsThere() {
+        // No worker runs: what counts is how many are queued.
+        val tasks = Executors.newSingleThreadExecutor()
+        WorkManager.initialize(context, Configuration.Builder().setExecutor { }.setTaskExecutor(tasks).build())
+        val scheduler = WorkManagerSendScheduler(context)
+        fun queued() = WorkManager.getInstance(context).getWorkInfosForUniqueWork("send:$channel").get(5, TimeUnit.SECONDS).size
+        scheduler.resume(channel)
+        assertEquals(1, queued())
+        repeat(3) { scheduler.resume(channel) }
+        assertEquals(1, queued())
+        scheduler.schedule(channel)
+        assertEquals("a new message waits behind it", 2, queued())
+        tasks.shutdown()
+    }
+}

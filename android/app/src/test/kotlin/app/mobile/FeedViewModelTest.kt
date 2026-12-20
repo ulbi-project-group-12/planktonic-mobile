@@ -19,6 +19,11 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Assert.assertNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,6 +106,43 @@ class FeedViewModelTest {
         assertEquals(MessageStatus.PENDING, item.status)
         assertEquals("Me", item.authorName)
         assertEquals(listOf(channel), scheduler.scheduled)
+    }
+
+    @Test
+    fun aMessageIsStoredAlsoWhenTheScreenGoesAtOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        assertTrue(viewModel.send("hello"))
+        viewModel.viewModelScope.cancel()
+        advanceUntilIdle()
+        val stored = messages.observe(channel).first().single()
+        assertEquals("hello" to MessageStatus.PENDING, stored.body to stored.status)
+        assertEquals(listOf(channel), scheduler.scheduled)
+
+        api.createFailure = { httpError(400) }
+        messages.drain(channel)
+        val again = opened()
+        backgroundScope.launch { again.items.collect {} }
+        advanceUntilIdle()
+        again.retry(again.items.value.orEmpty().single())
+        again.viewModelScope.cancel()
+        advanceUntilIdle()
+        assertEquals(listOf(channel, channel), scheduler.scheduled)
+    }
+
+    @Test
+    fun textThatCouldNotBeStoredComesBack() = runTest {
+        val viewModel = opened()
+        users.onRead = { throw IOException("disk") }
+        assertTrue(viewModel.send("first"))
+        users.onRead = {}
+        users.user.value = null
+        assertTrue(viewModel.send("second"))
+        advanceUntilIdle()
+        assertEquals("first\nsecond", viewModel.unsentText.value)
+        assertTrue(scheduler.scheduled.isEmpty())
+        viewModel.consumeUnsentText()
+        assertNull(viewModel.unsentText.value)
     }
 
     @Test

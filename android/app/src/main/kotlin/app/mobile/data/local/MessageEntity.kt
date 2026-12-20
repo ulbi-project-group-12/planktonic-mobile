@@ -69,6 +69,9 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' ORDER BY createdAt")
     abstract suspend fun pending(channelId: String): List<MessageEntity>
 
+    @Query("SELECT DISTINCT channelId FROM messages WHERE authorId = :authorId AND status = 'PENDING'")
+    abstract suspend fun pendingChannels(authorId: String): List<String>
+
     @Query("SELECT * FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
     abstract suspend fun find(authorId: String, clientMsgId: String): MessageEntity?
 

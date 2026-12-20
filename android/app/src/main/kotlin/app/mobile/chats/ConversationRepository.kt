@@ -22,6 +22,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -102,6 +103,11 @@ class ConversationRepository @Inject constructor(
      */
     val countSettlementRequests: Flow<Unit> = settlements.asSharedFlow()
 
+    private val storedListsFlow = MutableSharedFlow<Set<String>>(extraBufferCapacity = 64)
+
+    /** The conversations of every list that was stored, whoever asked for it. */
+    val storedLists: SharedFlow<Set<String>> = storedListsFlow.asSharedFlow()
+
     /** Whether a list answer of [slug] could still correct a doubtful count. */
     suspend fun needsSettling(slug: String): Boolean = unreadLock.withLock { hasUnsettled(slug) }
 
@@ -135,11 +141,10 @@ class ConversationRepository @Inject constructor(
 
     /**
      * Replaces the workspace's stored list with the server's; throws when a request fails. An answer
-     * that comes after the sign-in changed is dropped: the list is another account's. Returns the
-     * conversations of the answer, none when it was dropped or a later one is here already.
+     * that comes after the sign-in changed is dropped: the list is another account's.
      */
-    suspend fun refresh(slug: String): Set<String> {
-        val asked = tokens.session.value ?: return emptySet()
+    suspend fun refresh(slug: String) {
+        val asked = tokens.session.value ?: return
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         val rows = coroutineScope {
             val directs = async { channelsApi.channelListDirectMessages(slug) }
@@ -176,14 +181,16 @@ class ConversationRepository @Inject constructor(
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
-        return accountLock.withLock {
-            if (tokens.session.value?.signIn != asked.signIn) return@withLock emptySet()
+        accountLock.withLock {
+            if (tokens.session.value?.signIn != asked.signIn) return@withLock
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
-                if (request < (answeredRequests[slug] ?: 0)) return@withLock emptySet()
+                if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
-                withContext(NonCancellable) { store(slug, rows, request, requestedAt) }
-                rows.mapTo(mutableSetOf()) { it.id }
+                withContext(NonCancellable) {
+                    store(slug, rows, request, requestedAt)
+                    storedListsFlow.emit(rows.mapTo(mutableSetOf()) { it.id })
+                }
             }
         }
     }

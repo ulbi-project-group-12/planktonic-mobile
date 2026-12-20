@@ -97,6 +97,7 @@ class RealtimeSync @Inject constructor(
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
+        scope.launch { conversations.storedLists.collect(messages::retryRefused) }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
             keepCollecting {
@@ -116,6 +117,7 @@ class RealtimeSync @Inject constructor(
                         // No profile is not a sign-out (a refresh replaces the row): onSignOut clears.
                         if (userId != null) replayPending(userId)
                     }
+                    if (userId != null) messages.resumeSending()
                 }
             }
         }
@@ -161,6 +163,7 @@ class RealtimeSync @Inject constructor(
     }
 
     override suspend fun onConnected() {
+        messages.resumeSending()
         // Channel lists may have changed while away (joined, left, renamed): read the current one.
         currentSlug()?.let { readList(it) }
         messages.catchUpAll()
@@ -260,7 +263,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun readList(slug: String): Boolean {
         val read = listReads.incrementAndGet()
         return try {
-            messages.retryRefused(conversations.refresh(slug))
+            conversations.refresh(slug)
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
             true
         } catch (cancelled: CancellationException) {
