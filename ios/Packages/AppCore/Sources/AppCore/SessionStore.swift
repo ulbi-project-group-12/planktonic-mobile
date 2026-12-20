@@ -157,11 +157,16 @@ public final class SessionStore {
     }
 
     public func signIn(email: String, password: String) async -> AuthFailure? {
+        await signIn(email: email, password: password, askedIn: sessionGeneration)
+    }
+
+    private func signIn(email: String, password: String, askedIn asked: Int) async -> AuthFailure? {
         await perform {
             let answer = try await self.client.authLogin(
                 body: .json(.init(email: Self.trimmed(email), password: password))
             ).ok.body.json
-            try await self.startSession(accessToken: answer.accessToken, refreshToken: answer.refreshToken)
+            try await self.startSession(
+                askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken)
         }
     }
 
@@ -169,12 +174,14 @@ public final class SessionStore {
     /// 6-digit authenticator code or a recovery code (`TwoFactorCode`). The ticket is single-use:
     /// after `.twoFactorExpired` the sign-in starts again from the password.
     public func completeTwoFactor(ticket: String, code: String) async -> AuthFailure? {
+        let asked = sessionGeneration
         let failure = await perform {
             let answer = try await self.client.authTwoFactorLogin(
                 body: .json(.init(code: TwoFactorCode.normalized(code) ?? code, ticket: ticket))
             ).ok.body.json
             try await self.startSession(
-                accessToken: answer.accessToken, refreshToken: answer.refreshToken, next: answer.next)
+                askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken,
+                next: answer.next)
         }
         switch failure {
         // Any other 401 (the account is gone) or a 409 (2FA switched off meanwhile): this ticket
@@ -207,6 +214,7 @@ public final class SessionStore {
 
     /// Finishes a GitHub sign-in with the address the authentication session came back to.
     public func completeGitHubSignIn(_ authorization: GitHubAuthorization, callback: URL) async -> AuthFailure? {
+        let asked = sessionGeneration
         switch GitHubRedirect(callback, redirectURI: authorization.redirectURI) {
         case .error(let error, _)?:
             return error == "access_denied" ? .githubDeclined : .githubUpstream
@@ -215,7 +223,8 @@ public final class SessionStore {
                 let answer = try await client.authCompleteGithubNative(
                     body: .json(.init(code: code, codeVerifier: authorization.verifier, state: state))
                 ).ok.body.json
-                try await startSession(accessToken: answer.accessToken, refreshToken: answer.refreshToken)
+                try await startSession(
+                    askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken)
                 return nil
             } catch {
                 return Self.githubFailure(error)
@@ -286,10 +295,12 @@ public final class SessionStore {
     private func verifyEmailLink(
         _ body: Operations.AuthVerifyEmailLink.Input.Body.JsonPayload
     ) async -> AuthFailure? {
-        await perform {
+        let asked = sessionGeneration
+        return await perform {
             let answer = try await self.client.authVerifyEmailLink(body: .json(body)).ok.body.json
             try await self.startSession(
-                accessToken: answer.accessToken, refreshToken: answer.refreshToken, next: answer.next)
+                askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken,
+                next: answer.next)
         }
     }
 
@@ -298,6 +309,7 @@ public final class SessionStore {
     public func register(
         name: String, email: String, password: String, confirmPassword: String, language: String
     ) async -> AuthFailure? {
+        let asked = sessionGeneration
         let registered = await perform {
             _ = try await self.client.authRegister(
                 headers: .init(acceptLanguage: language),
@@ -310,7 +322,7 @@ public final class SessionStore {
             ).created
         }
         if let registered { return registered }
-        return await signIn(email: email, password: password)
+        return await signIn(email: email, password: password, askedIn: asked)
     }
 
     /// Confirms the address with the token from the letter, or the whole link pasted from it.
@@ -435,9 +447,19 @@ public final class SessionStore {
         state = .signedOut
     }
 
-    private func startSession(accessToken: String, refreshToken: String?, next: String? = nil) async throws {
+    /// Every way to sign in ends here. [askedIn] is `sessionGeneration` when it was asked for: of two
+    /// sign-ins under way at once the first answer wins, and a sign-out drops those still under way. A
+    /// live session is never replaced, so its stores and unsent messages stay with their account.
+    private func startSession(
+        askedIn asked: Int, accessToken: String, refreshToken: String?, next: String? = nil
+    ) async throws {
         // A native client always gets the refresh token in the body (X-Client, UL-492).
         guard let refreshToken else { throw APIError(status: 502, code: "app.refresh_token_missing") }
+        guard asked == sessionGeneration, tokens.tokens == nil else {
+            // Nobody will use this session: it must not stay among the account's devices.
+            _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
+            return
+        }
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil

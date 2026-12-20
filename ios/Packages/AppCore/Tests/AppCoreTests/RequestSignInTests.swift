@@ -48,19 +48,29 @@ private final class SwitchingTokenStore: TokenStore {
 /// The stores made as the app makes them (AppModel): one client of the factory for all of them.
 @MainActor
 private struct App {
-    let transport = ScriptedTransport { path, _, _ in
-        switch path {
-        case "/api/auth/me", "/api/users/me": (200, meBody)
-        case "/api/workspaces": (200, workspacesBody)
-        default: (404, #"{"statusCode":404,"message":"Not found"}"#)
-        }
-    }
+    let transport: ScriptedTransport
     let tokens: SwitchingTokenStore
     let session: SessionStore
     let workspaces: WorkspaceStore
     let directory: ChannelDirectory
 
-    init(_ pair: SessionTokens? = first) {
+    /// [signIn] answers the routes that sign in or register; nil leaves a path to the usual answers.
+    init(
+        _ pair: SessionTokens? = first,
+        signIn: @escaping @Sendable (_ path: String, _ body: String) async -> (Int, String)? = { _, _ in nil }
+    ) {
+        transport = ScriptedTransport { path, _, body in
+            if let answer = await signIn(path, body) { return answer }
+            return switch path {
+            case "/api/auth/me", "/api/users/me": (200, meBody)
+            case "/api/workspaces": (200, workspacesBody)
+            case "/api/workspaces/team/projects", "/api/workspaces/team/direct-messages",
+                "/api/workspaces/team/group-conversations":
+                (200, "[]")
+            case "/api/auth/logout": (200, "{}")
+            default: (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+        }
         tokens = SwitchingTokenStore(pair)
         let authenticated = APIFactory.authenticatedClient(
             configuration: configuration, transport: transport, tokens: tokens,
@@ -135,6 +145,119 @@ struct RequestSignInTests {
         #expect(await app.transport.sent.last?.authorization == "Bearer b1")
     }
 
+    /// The directory lives as long as the app: after a sign-out its lists and feeds are the next user's.
+    @Test func theDirectoryGoesOnUnderTheNextSignIn() async throws {
+        let app = App(signIn: { path, _ in
+            path == "/api/auth/login" ? (200, #"{"accessToken":"b1","refreshToken":"s1"}"#) : nil
+        })
+        #expect(await app.directory.load(workspace: "team"))
+        await app.session.signOut()
+        app.directory.reset()
+        #expect(await app.session.signIn(email: "grace@example.com", password: "pw") == nil)
+        let before = await app.transport.sent.count
+
+        #expect(await app.directory.load(workspace: "team"))
+        let feed = try #require(app.directory.feed(for: channel, authorID: "grace"))
+        let key = try #require(feed.enqueue("hello"))
+        await feed.deliver(key)
+
+        let sent = await app.transport.sent.dropFirst(before)
+        #expect(sent.contains { $0.path == "/api/channels/\(channel)/messages" })
+        #expect(sent.allSatisfy { $0.authorization == "Bearer b1" })
+    }
+
+    enum Way: CaseIterable {
+        case password, register, twoFactor, gitHub, emailLink, emailCode
+    }
+
+    private func signIn(_ way: Way, _ session: SessionStore) async -> AuthFailure? {
+        switch way {
+        case .password: return await session.signIn(email: "late@example.com", password: "pw")
+        case .register:
+            return await session.register(
+                name: "Late", email: "late@example.com", password: "pw", confirmPassword: "pw", language: "en")
+        case .twoFactor: return await session.completeTwoFactor(ticket: "ticket", code: "123456")
+        case .gitHub:
+            let flow = GitHubAuthorization(
+                authorizeURL: URL(string: "https://github.com/login/oauth/authorize")!,
+                redirectURI: "app.test:/oauth/github", state: "state", verifier: "verifier")
+            return await session.completeGitHubSignIn(
+                flow, callback: URL(string: "app.test:/oauth/github?code=code&state=state")!)
+        case .emailLink: return await session.signInWithEmailLink(token: "token")
+        case .emailCode: return await session.signInWithEmailCode(email: "late@example.com", code: "123456")
+        }
+    }
+
+    /// The late sign-in answers b1/s1 once [answered] is raised, the quick one a1/r1 at once.
+    private func appWithALateSignIn(asked: Flag, answered: Flag) -> App {
+        App(nil, signIn: { path, body in
+            switch path {
+            case "/api/auth/login" where body.contains("quick@example.com"):
+                return (200, #"{"accessToken":"a1","refreshToken":"r1"}"#)
+            case "/api/auth/login", "/api/auth/register", "/api/auth/login/two-factor",
+                "/api/auth/github/native/complete", "/api/auth/email-link/verify":
+                await asked.raise()
+                await answered.untilRaised()
+                return path == "/api/auth/register"
+                    ? (201, #"{"id":"00000000-0000-4000-8000-000000000002","email":"late@example.com","name":"Late"}"#)
+                    : (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+            default: return nil
+            }
+        })
+    }
+
+    /// Two sign-ins under way at once, maybe of two accounts: the first answer wins.
+    @Test(arguments: Way.allCases, [false, true])
+    func aLateSignInReplacesNoSessionAndUndoesNoSignOut(_ way: Way, signedOut: Bool) async throws {
+        let asked = Flag()
+        let answered = Flag()
+        let app = appWithALateSignIn(asked: asked, answered: answered)
+        let late = Task { await signIn(way, app.session) }
+        await asked.untilRaised()
+        #expect(await app.session.signIn(email: "quick@example.com", password: "pw") == nil)
+        await app.directory.load(workspace: "team")
+        let feed = try #require(app.directory.feed(for: channel, authorID: "quick"))
+        let key = try #require(feed.enqueue("unsent"))
+        await feed.deliver(key)
+        let devices = try #require(app.session.deviceSessions)
+        if signedOut { await app.session.signOut() }
+
+        await answered.raise()
+        #expect(await late.value == nil)
+
+        // The session nobody uses is ended on the server, and nothing was sent under it.
+        let sent = await app.transport.sent
+        #expect(sent.contains { $0.path == "/api/auth/logout" && $0.body.contains("s1") })
+        #expect(!sent.contains { $0.authorization == "Bearer b1" })
+        if signedOut {
+            #expect(app.session.state == .signedOut)
+            #expect(app.tokens.tokens == nil)
+            return
+        }
+        #expect(app.tokens.tokens == first)
+        #expect(app.session.deviceSessions === devices)
+        #expect(!devices.retired)
+        // The open feed still has the unsent message and can send.
+        #expect(feed.outbox.map(\.body) == ["unsent"])
+        let before = sent.count
+        #expect(feed.prepareRetry(key))
+        await feed.deliver(key)
+        #expect(await app.transport.sent.dropFirst(before).first?.authorization == "Bearer a1")
+    }
+
+    /// The same for a step that starts only after the other sign-in is in: back from GitHub's page,
+    /// or with the second factor.
+    @Test(arguments: Way.allCases)
+    func aSignInFinishedWhileSignedInIsDropped(_ way: Way) async {
+        let answered = Flag()
+        await answered.raise()
+        let app = appWithALateSignIn(asked: Flag(), answered: answered)
+        #expect(await app.session.signIn(email: "quick@example.com", password: "pw") == nil)
+        #expect(await signIn(way, app.session) == nil)
+        #expect(app.tokens.tokens == first)
+        #expect(await app.transport.sent.contains { $0.path == "/api/auth/logout" && $0.body.contains("s1") })
+    }
+
     @Test func aRefreshWithinTheSignInKeepsTheRequest() async {
         let app = App()
         app.tokens.beforeTokenIsRead { _ = $0.rotate(from: "r1", to: SessionTokens(accessToken: "a2", refreshToken: "r2")) }
@@ -178,6 +301,27 @@ struct RequestSignInTests {
                 return (HTTPResponse(status: .ok), nil)
             }
         }
+    }
+
+    /// A list reload is not a sign-out: the workspace created meanwhile still opens.
+    @Test func aReloadDoesNotDropTheWorkspaceBeingCreated() async {
+        let asked = Flag()
+        let answered = Flag()
+        let transport = ScriptedTransport { _, _, body in
+            if body.isEmpty { return (200, workspacesBody) }
+            await asked.raise()
+            await answered.untilRaised()
+            return (201, #"{"id":"0190f5c4-0000-7000-8000-000000000003","name":"Mine","slug":"mine"}"#)
+        }
+        let store = WorkspaceStore(
+            client: client(transport, InMemoryTokenStore(first)),
+            defaults: UserDefaults(suiteName: "sign-in-tests-\(UUID().uuidString)")!)
+        let write = Task { await store.create(name: "Mine", slug: "mine") }
+        await asked.untilRaised()
+        await store.load()
+        await answered.raise()
+        #expect(await write.value == nil)
+        #expect(store.currentSlug == "mine")
     }
 
     /// The answer came, but after the sign-out: the workspace is not the next user's.
