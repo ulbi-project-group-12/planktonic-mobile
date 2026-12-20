@@ -209,6 +209,8 @@ class MessageRepository @Inject constructor(
     /**
      * Every write to Room's messages that depends on what is stored reads and writes under this lock;
      * requests stay outside it. An answer that was out meanwhile checks [removals] and the run again.
+     * A write and what is noted about it here ([behind] and the maps below) are one NonCancellable
+     * block: a caller that leaves between them would take the note along.
      */
     private val runMutex = Mutex()
     private val channelRemovals = ConcurrentHashMap<String, Int>()
@@ -300,7 +302,9 @@ class MessageRepository @Inject constructor(
         }
         try {
             val answer = request()
-            runMutex.withLock { if (removals == removals(channelId)) store(answer, failures) }
+            runMutex.withLock {
+                if (removals == removals(channelId)) withContext(NonCancellable) { store(answer, failures) }
+            }
         } finally {
             withContext(NonCancellable) {
                 runMutex.withLock {
@@ -450,8 +454,10 @@ class MessageRepository @Inject constructor(
         } else {
             hasMoreBefore
         }
-        store(rows, ChannelHistoryEntity(channelId, joinedHasMoreBefore))
-        noteBehind(channelId)
+        withContext(NonCancellable) {
+            store(rows, ChannelHistoryEntity(channelId, joinedHasMoreBefore))
+            noteBehind(channelId)
+        }
         true
     }
 
@@ -627,14 +633,7 @@ class MessageRepository @Inject constructor(
     private suspend fun storeAnswer(answer: MessageEntity) {
         runMutex.withLock {
             if (dao.find(answer.authorId, answer.clientMsgId) == null) return
-            store(listOf(answer))
-            // An own message may be the first one here while others came before it unseen.
-            val first = dao.seqs(answer.channelId).minOrNull() ?: 1
-            if (first > 1 && dao.history(answer.channelId)?.hasMoreBefore == false) {
-                dao.upsertHistory(ChannelHistoryEntity(answer.channelId, hasMoreBefore = true))
-            }
-            // A sent message is stored as such at once, also when others before it are still missing.
-            noteBehind(answer.channelId)
+            storeSingle(answer)
         }
     }
 
@@ -689,7 +688,7 @@ class MessageRepository @Inject constructor(
             newestLive.merge(channelId, seq, ::maxOf)
             val known = storedCopy(row) != null
             // Before the first load only an own message can be here: its changes count already.
-            if (known) store(listOf(row))
+            if (known) storeSingle(row)
             if (dao.history(channelId) == null) return
             val end = syncedSeq(dao.seqs(channelId)) ?: 0
             if (!known && seq == end + 1) store(listOf(row))
@@ -709,6 +708,10 @@ class MessageRepository @Inject constructor(
         val proofs = runMutex.withLock { accessProofs[channelId] ?: 0 }
         try {
             readMissed(channelId)
+        } catch (cancelled: CancellationException) {
+            // Says nothing about the channel. Nothing is lost either: a repair that is cancelled leaves
+            // it in [behind] or was no longer needed, and the next connect catches up for a lost one.
+            throw cancelled
         } catch (error: Throwable) {
             withContext(NonCancellable) {
                 runMutex.withLock {
@@ -742,7 +745,11 @@ class MessageRepository @Inject constructor(
     /** Reads what a channel in [behind] lacks; false when it has to be asked for again, after a pause. */
     suspend fun repair(channelId: String): Boolean {
         try {
-            if (dao.history(channelId) == null) behindState.update { it - channelId } else catchUp(channelId)
+            val loaded = runMutex.withLock {
+                // Looked up and taken out under one lock: the channel may be opened again right after.
+                (dao.history(channelId) != null).also { loaded -> if (!loaded) behindState.update { it - channelId } }
+            }
+            if (loaded) catchUp(channelId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -781,24 +788,41 @@ class MessageRepository @Inject constructor(
     /** `channel:removed`: the user can no longer read these channels; their messages go. */
     suspend fun removeChannels(ids: List<String>) {
         runMutex.withLock {
-            ids.forEach { id ->
-                channelRemovals.merge(id.lowercase(), 1, Int::plus)
-                dao.deleteChannel(id)
-                newestLive -= id.lowercase()
-                failedCatchUps -= id.lowercase()
-                refused -= id.lowercase()
-                accessProofs -= id.lowercase()
-            }
-            liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
-            behindState.update { channels -> channels.filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } } }
-            ownChangesState.update { it.without(ids) }
+            withContext(NonCancellable) { forget(ids) }
         }
+    }
+
+    /** Under [runMutex]. */
+    private suspend fun forget(ids: List<String>) {
+        ids.forEach { id ->
+            channelRemovals.merge(id.lowercase(), 1, Int::plus)
+            dao.deleteChannel(id)
+            newestLive -= id.lowercase()
+            failedCatchUps -= id.lowercase()
+            refused -= id.lowercase()
+            accessProofs -= id.lowercase()
+        }
+        liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
+        behindState.update { channels -> channels.filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } } }
+        ownChangesState.update { it.without(ids) }
     }
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
     private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
         val fresh = rows.filter { newerStored(it) == null }
         if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
+    }
+
+    /**
+     * Under [runMutex]: the server's copy of a message that is here already. An own one is stored as
+     * sent at once, also when others between it and the run are missing. It may also be the first with
+     * a seq while others came before it unseen: that is stored with it or not at all.
+     */
+    private suspend fun storeSingle(row: MessageEntity) = withContext(NonCancellable) {
+        val first = (dao.seqs(row.channelId) + listOfNotNull(row.seq)).minOrNull() ?: 1
+        val history = dao.history(row.channelId)?.takeIf { first > 1 && !it.hasMoreBefore }
+        store(listOf(row), history?.copy(hasMoreBefore = true))
+        noteBehind(row.channelId)
     }
 
     /**
@@ -820,15 +844,17 @@ class MessageRepository @Inject constructor(
     override suspend fun onSignOut() {
         scheduler.cancelAll()
         runMutex.withLock {
-            signOuts += 1
-            dao.clear()
-            newestLive.clear()
-            failedCatchUps.clear()
-            refused.clear()
-            accessProofs.clear()
-            liveDuringReads.clear()
-            behindState.value = emptySet()
-            ownChangesState.value = OwnChanges()
+            withContext(NonCancellable) {
+                signOuts += 1
+                dao.clear()
+                newestLive.clear()
+                failedCatchUps.clear()
+                refused.clear()
+                accessProofs.clear()
+                liveDuringReads.clear()
+                behindState.value = emptySet()
+                ownChangesState.value = OwnChanges()
+            }
         }
     }
 

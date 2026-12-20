@@ -202,8 +202,32 @@ class FakeMessageDao : MessageDao() {
     override suspend fun replaceSentUpTo(top: Long, messages: List<MessageEntity>, history: ChannelHistoryEntity) =
         withContext(NonCancellable) { super.replaceSentUpTo(top, messages, history) }
 
-    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) =
-        withContext(NonCancellable) { super.upsertWithHistory(messages, history) }
+    /** Nor does half of it stay when a write fails. */
+    override suspend fun upsertWithHistory(messages: List<MessageEntity>, history: ChannelHistoryEntity) = withContext(NonCancellable) {
+        val before = this@FakeMessageDao.messages.value
+        try {
+            super.upsertWithHistory(messages, history)
+        } catch (error: Throwable) {
+            this@FakeMessageDao.messages.value = before
+            throw error
+        }
+    }
+
+    /** Test hook after a channel or everything was deleted. */
+    var afterClear: suspend () -> Unit = {}
+
+    override suspend fun deleteChannel(channelId: String) {
+        super.deleteChannel(channelId)
+        afterClear()
+    }
+
+    override suspend fun clear() {
+        super.clear()
+        afterClear()
+    }
+
+    /** Test hook after a channel's history was read, before the reader gets it. */
+    var afterHistory: suspend () -> Unit = {}
 
     override suspend fun upsert(messages: List<MessageEntity>) {
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()
@@ -228,7 +252,7 @@ class FakeMessageDao : MessageDao() {
 
     override fun observeHistory(channelId: String): Flow<ChannelHistoryEntity?> = history.map { it[channelId] }
 
-    override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId]
+    override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId].also { afterHistory() }
 
     override suspend fun loadedChannels(): List<String> = history.value.keys.toList()
 

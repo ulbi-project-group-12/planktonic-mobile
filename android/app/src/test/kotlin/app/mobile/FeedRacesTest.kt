@@ -22,6 +22,7 @@ import java.time.OffsetDateTime
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -39,6 +40,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -626,6 +628,178 @@ class FeedRacesTest {
     }
 
     @Test
+    fun aListOfAnotherWorkspaceSaysNothingAboutARefusedChannel() = runTest {
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        try {
+            workspaces.refresh()
+            workspaceApi.projects = { listOf(project("CORE")) }
+            channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
+            conversations.refresh("other")
+            channelsApi.channels = { listOf(channel("random")) }
+            api.seed(3)
+            messages.refreshLatest(channel)
+            var reads = 0
+            api.listFailure = { reads++; httpError(403) }
+            runCatching { messages.catchUpAll() }
+            sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
+            advanceTimeBy(60_000)
+            assertEquals("the list was read", listOf("random"), conversations.observe("team").first().map { it.name })
+            assertEquals("no read after the refusal", 1, reads)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun aRepairOfARemovedChannelLeavesTheOneOpenedAgainToBeRepaired() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        dao.afterHistory = {
+            dao.afterHistory = {}
+            gate.await()
+        }
+        launch { messages.repair(channel) }
+        runCurrent()
+        launch {
+            api.seed(3)
+            messages.refreshLatest(channel)
+            api.server += listOf(serverMessage(4), serverMessage(5))
+            api.listFailure = { IOException("timeout") }
+            live(serverMessage(5))
+        }
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(setOf(channel), messages.behind.value)
+    }
+
+    @Test
+    fun aCancelledCatchUpIsNoFailedOne() = runTest {
+        api.seed(3)
+        messages.refreshLatest(channel)
+        val answer = holdAnswer()
+        val catchUp = launch { messages.catchUpAll() }
+        runCurrent()
+        catchUp.cancelAndJoin()
+        answer.complete(Unit)
+        assertTrue(messages.behind.value.isEmpty())
+    }
+
+    // A caller that leaves between a write and what belongs to it.
+
+    /** Runs [write] and cancels it as soon as Room has the rows. */
+    private suspend fun TestScope.cancelledAtTheWrite(write: suspend () -> Unit) {
+        var reached = false
+        val job = launch(start = CoroutineStart.LAZY) { write() }
+        suspend fun leave() {
+            reached = true
+            job.cancel()
+            yield()
+        }
+        dao.afterUpsert = { leave() }
+        dao.afterClear = { leave() }
+        // Room looks for a cancellation at every call.
+        dao.afterSeqs = { yield() }
+        job.join()
+        dao.afterUpsert = {}
+        dao.afterClear = {}
+        dao.afterSeqs = {}
+        assertTrue(reached)
+    }
+
+    @Test
+    fun anOwnMessageAndWhatIsMissingBeforeItAreNotedTogether() = runTest {
+        messages.refreshLatest(channel)
+        api.seed(2)
+        messages.send(channel, "mine")
+        cancelledAtTheWrite { messages.drain(channel) }
+        assertEquals(listOf(3L), seqs())
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+
+        api.server += serverMessage(4)
+        messages.send(channel, "after a lost one")
+        cancelledAtTheWrite { messages.drain(channel) }
+        assertEquals(listOf(3L, 5L), seqs())
+        assertEquals(setOf(channel), messages.behind.value)
+    }
+
+    @Test
+    fun anOwnMessageIsNotStoredWithoutWhatIsMissingBeforeIt() = runTest {
+        messages.refreshLatest(channel)
+        api.seed(2)
+        messages.send(channel, "mine")
+        // What a process that ends between the two writes leaves, too.
+        dao.afterUpsert = { throw IOException("disk") }
+        runCatching { messages.drain(channel) }
+        dao.afterUpsert = {}
+        assertEquals(MessageStatus.PENDING, stored().single().status)
+        messages.drain(channel)
+        assertEquals(listOf(3L), seqs())
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+    }
+
+    @Test
+    fun anOwnMessageWhoseAnswerIsLostShowsFromItsEventThatOlderOnesExist() = runTest {
+        messages.refreshLatest(channel)
+        api.seed(2)
+        messages.send(channel, "mine")
+        api.lostResponse = true
+        messages.drain(channel)
+        live(api.server.last())
+        assertEquals(listOf(3L), seqs())
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+    }
+
+    @Test
+    fun anOwnMessageThatItsEventPutsBelowTheRunDoesNotLeaveAHole() = runTest {
+        api.seed(3)
+        messages.refreshLatest(channel)
+        messages.send(channel, "mine")
+        api.lostResponse = true
+        messages.drain(channel)
+        api.server += (5L..12L).map { serverMessage(it) }
+        messages.catchUpAll()
+        assertEquals(listOf(10L, 11L, 12L, null), seqs())
+        live(api.server[3].copy(body = "edited", version = 2), LiveMessageKind.UPDATED)
+        assertEquals(setOf(channel), messages.behind.value)
+        assertTrue(messages.repair(channel))
+        assertEquals(listOf(10L, 11L, 12L), seqs())
+    }
+
+    @Test
+    fun aPageOrAWindowStoredAsTheReaderLeavesStillShowsWhatIsMissing() = runTest {
+        api.seed(3)
+        val rows = api.server.map(messages::entityFromWire)
+        for (write in listOf<suspend () -> Unit>(
+            { messages.refreshLatest(channel) },
+            { messages.joinWindow(channel, rows, hasMoreBefore = false) },
+        )) {
+            // Not loaded yet: the event only says how far the channel goes.
+            live(serverMessage(5))
+            cancelledAtTheWrite(write)
+            assertEquals(listOf(1L, 2L, 3L), seqs())
+            assertEquals(setOf(channel), messages.behind.value)
+            messages.removeChannels(listOf(channel))
+        }
+    }
+
+    @Test
+    fun nothingIsRememberedOfAChannelWhoseRemovalWasCancelled() = runTest {
+        for (remove in listOf<suspend () -> Unit>({ messages.removeChannels(listOf(channel)) }, { messages.onSignOut() })) {
+            api.server.clear()
+            api.seed(3)
+            messages.refreshLatest(channel)
+            api.listFailure = { IOException("timeout") }
+            runCatching { messages.catchUpAll() }
+            api.listFailure = null
+            assertEquals(setOf(channel), messages.behind.value)
+            cancelledAtTheWrite(remove)
+            assertTrue(seqs().isEmpty())
+            assertTrue(messages.behind.value.isEmpty())
+        }
+    }
+
+    @Test
     fun otherErrorsAreRetriedAndFeedsThatFailTogetherDoNotAskTogether() = withSync {
         val others = (1..20).map { idOf("other:$it") }
         for (id in others) {
@@ -750,7 +924,7 @@ class FeedRacesTest {
 
     /**
      * Everything at once on one channel: messages whose events may be lost, edits and deletions,
-     * refused and cancelled changes, reads that fail. Compared with the server's own rows.
+     * refused changes, reads that fail, callers that leave at any point, also between two writes. Compared with the server's own rows.
      */
     private fun raceAtRandom(random: Random) = withSync {
         fun newest() = api.server.maxOfOrNull { it.seq.toLong() } ?: 0
@@ -772,6 +946,9 @@ class FeedRacesTest {
             }
         }
         api.afterList = { delay(random.nextLong(300)) }
+        // Room takes its time, and a cancellation shows at any call.
+        dao.afterUpsert = { delay(random.nextLong(30)) }
+        dao.afterSeqs = { delay(random.nextLong(3)) }
         api.listFailureFor = { _, _, _ -> IOException("timeout").takeIf { down && random.nextBoolean() } }
         api.changeFailure = {
             delay(random.nextLong(300))
@@ -796,7 +973,8 @@ class FeedRacesTest {
         suspend fun refresh() {
             if (runCatching { messages.refreshLatest(channel) }.isSuccess) read = true
         }
-        launch { refresh() }
+        changes += launch { refresh() }
+        var sending: Job? = null
         repeat(60) {
             down = random.nextInt(3) == 0
             when (random.nextInt(13)) {
@@ -806,16 +984,21 @@ class FeedRacesTest {
                 }
                 2 -> serverChange(deletes = false)
                 3 -> serverChange(deletes = true)
-                4 -> launch { refresh() }
+                4 -> changes += launch { refresh() }
                 10, 11 -> {
                     messages.send(channel, "own $it")
-                    messages.drain(channel)
-                    val own = api.server.last()
-                    if (random.nextBoolean()) backgroundScope.launch { live(own) }
+                    // One sender at a time, as the queue has it.
+                    if (sending?.isActive != true) {
+                        api.lostResponse = random.nextInt(4) == 0
+                        sending = launch { messages.drain(channel) }.also { job -> changes += job }
+                    }
+                    runCurrent()
+                    val own = api.server.lastOrNull { message -> message.authorId == ME }
+                    if (own != null && random.nextBoolean()) backgroundScope.launch { live(own) }
                 }
                 12 -> if (access) access = false else listedAgain()
-                5 -> launch { runCatching { messages.loadOlder(channel) } }
-                9 -> launch { runCatching { messages.catchUpAll() } }
+                5 -> changes += launch { runCatching { messages.loadOlder(channel) } }
+                9 -> changes += launch { runCatching { messages.catchUpAll() } }
                 6, 7 -> stored().filter { it.authorId == ME.toString() && !it.deleted }.randomOrNull(random)?.let { mine ->
                     changes += launch {
                         if (random.nextBoolean()) messages.edit(mine.authorId, mine.clientMsgId, "mine $it") else messages.delete(mine.authorId, mine.clientMsgId)
@@ -824,13 +1007,19 @@ class FeedRacesTest {
                 else -> changes.randomOrNull(random)?.cancel()
             }
             advanceTimeBy(random.nextLong(200))
-            val confirmed = seqs().filterNotNull()
-            // Only the user's own may stand above a hole: it is sent, and the hole is known.
-            val end = MessageRepository.syncedSeq(confirmed) ?: 0
-            assertTrue("no hole in $confirmed", stored().none { row -> row.authorId != ME.toString() && (row.seq ?: 0) > end })
+            // One look at Room: it changes between two.
+            val rows = stored()
+            val confirmed = rows.mapNotNull { row -> row.seq }
+            // Only the user's own may stand apart from the run: it is sent, and the hole is known.
+            val foreign = rows.filter { row -> row.authorId != ME.toString() }.mapNotNull { row -> row.seq }
+            val run = if (foreign.isEmpty()) emptyList() else (foreign.first()..foreign.last()).toList()
+            assertEquals("no hole in $confirmed", run, confirmed.filter { seq -> seq in run })
         }
         down = false
         listedAgain()
+        sending?.join()
+        api.lostResponse = false
+        messages.drain(channel)
         if (!read) messages.refreshLatest(channel)
         assertTrue("a channel that was read takes live messages", dao.history(channel) != null)
         val ending = random.nextInt(3)

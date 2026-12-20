@@ -260,8 +260,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun readList(slug: String): Boolean {
         val read = listReads.incrementAndGet()
         return try {
-            conversations.refresh(slug)
-            messages.retryRefused(conversations.countedChannels())
+            messages.retryRefused(conversations.refresh(slug))
             owedLists.computeIfPresent(slug) { _, owed -> owed.takeIf { it >= read } }
             true
         } catch (cancelled: CancellationException) {
