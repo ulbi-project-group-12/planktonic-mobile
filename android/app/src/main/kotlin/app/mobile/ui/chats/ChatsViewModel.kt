@@ -2,6 +2,8 @@ package app.mobile.ui.chats
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,6 +58,7 @@ class ChatsViewModel @Inject constructor(
     private val conversations: ConversationRepository,
     realtime: Realtime,
     private val pushOpen: PendingPushOpen,
+    private val signIns: SignIns,
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -97,10 +101,18 @@ class ChatsViewModel @Inject constructor(
         }
         // A tapped notification (UL-520): its workspace, then its conversation.
         viewModelScope.launch { pushOpen.target.filterNotNull().collectLatest { openFromPush() } }
+        // The activity keeps this model across accounts: the last one's sheet and errors go.
+        viewModelScope.launch {
+            signIns.changes.drop(1).collect {
+                cancelNewMessage()
+                openedState.value = null
+                syncFailedState.value = false
+            }
+        }
     }
 
-    private suspend fun openFromPush() {
-        val target = pushOpen.take() ?: return
+    private suspend fun openFromPush() = signIns.boundOr(Unit) {
+        val target = pushOpen.take() ?: return@boundOr
         val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
             // A workspace joined since the list was stored.
             try {
@@ -110,16 +122,17 @@ class ChatsViewModel @Inject constructor(
             } catch (_: Exception) {
             }
             workspaces.slugOf(target.workspaceId)
-        } ?: return
+        } ?: return@boundOr
         if (slug.value != slugOfTarget) {
             workspaces.switchTo(slugOfTarget)
             // Opened once the screen shows that workspace, so the switch does not drop it; a switch
             // that does not take (the workspace just went) opens nothing.
-            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: return
+            withTimeoutOrNull(SWITCH_TIMEOUT_MS) { slug.first { it == slugOfTarget } } ?: return@boundOr
         } else {
             // A conversation that may be newer than the stored list.
             refresh()
         }
+        ensureCurrent()
         openedState.value = target.channelId
     }
 
@@ -136,6 +149,8 @@ class ChatsViewModel @Inject constructor(
                 NewMessageState.Ready(conversations.members(current))
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: SignInChangedException) {
+                null
             } catch (_: Exception) {
                 NewMessageState.Failed
             }
@@ -158,6 +173,7 @@ class ChatsViewModel @Inject constructor(
                     newMessageState.value = null
                     openedState.value = result.channelId
                 }
+                OpenResult.SignInEnded -> newMessageState.value = null
                 else -> newMessageState.value = ready.copy(opening = false, failed = result)
             }
         }
@@ -174,6 +190,8 @@ class ChatsViewModel @Inject constructor(
             syncFailedState.value = false
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: SignInChangedException) {
+            // The next sign-in reads its own.
         } catch (_: Exception) {
             syncFailedState.value = true
         } finally {

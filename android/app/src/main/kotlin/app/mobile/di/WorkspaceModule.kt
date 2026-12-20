@@ -2,6 +2,8 @@ package app.mobile.di
 
 import app.mobile.api.apis.InviteApi
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.WorkspaceDao
@@ -15,7 +17,6 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
-import retrofit2.Retrofit
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -24,10 +25,10 @@ object WorkspaceProvidersModule {
     fun workspaceDao(database: AppDatabase): WorkspaceDao = database.workspaceDao()
 
     @Provides
-    fun workspaceApi(retrofit: Retrofit): WorkspaceApi = retrofit.create(WorkspaceApi::class.java)
+    fun workspaceApi(retrofit: SessionRetrofit): SessionApi<WorkspaceApi> = retrofit.create(WorkspaceApi::class.java)
 
     @Provides
-    fun inviteApi(retrofit: Retrofit): InviteApi = retrofit.create(InviteApi::class.java)
+    fun inviteApi(retrofit: SessionRetrofit): SessionApi<InviteApi> = retrofit.create(InviteApi::class.java)
 }
 
 @Module

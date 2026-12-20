@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   addUnknownVariant,
+  checkNoAny,
   checkUnionsPatched,
+  dropEmptyAnswers,
   dropEnumValuesLine,
   flattenListParameters,
   normalizeSpec,
@@ -305,6 +307,80 @@ describe('flattenListParameters', () => {
       body: { schema: { anyOf: [id, list] } },
     };
     assert.deepEqual(flattenListParameters(spec), spec);
+  });
+});
+
+describe('dropEmptyAnswers (UL-815)', () => {
+  const json = (/** @type {any} */ schema) => ({ content: { 'application/json': { schema } } });
+  const spec = (/** @type {any} */ responses, /** @type {any} */ requestBody = undefined) => ({
+    paths: { '/a': { post: { requestBody, responses } } },
+  });
+  const empty = { type: 'object', properties: {} };
+
+  it('drops the content of a successful answer without fields, and nothing else of it', () => {
+    const out = dropEmptyAnswers(
+      spec({ 200: { description: 'Signed out', ...json(empty) }, 201: json({ type: 'object' }) }),
+    );
+    assert.deepEqual(out, spec({ 200: { description: 'Signed out' }, 201: {} }));
+    assert.deepEqual(dropEmptyAnswers(out), out);
+  });
+
+  it('drops it as the API exports it, once normalized', () => {
+    const exported = spec({ 200: json({ ...empty, additionalProperties: {} }) });
+    const out = dropEmptyAnswers(normalizeSpec(exported));
+    assert.deepEqual(out.paths['/a'].post.responses[200], {});
+  });
+
+  it('leaves fields, maps, any JSON, lists, errors and requests alone', () => {
+    const input = spec(
+      {
+        200: json({ type: 'object', properties: { a: { type: 'string' } } }),
+        201: json({ type: 'object', additionalProperties: { type: 'string' } }),
+        202: json({}),
+        203: json({ type: 'array', items: empty }),
+        204: { description: 'Nothing' },
+        400: json(empty),
+      },
+      json(empty),
+    );
+    const snapshot = structuredClone(input);
+    assert.deepEqual(dropEmptyAnswers(input), snapshot);
+    assert.deepEqual(input, snapshot);
+  });
+
+  it('leaves an object alone that gets its fields another way', () => {
+    const other = { $ref: '#/components/schemas/Other' };
+    for (const fields of [
+      other,
+      { allOf: [other] },
+      { anyOf: [other] },
+      { oneOf: [other] },
+      { required: ['id'] },
+    ]) {
+      for (const schema of [
+        { type: 'object', ...fields },
+        { ...empty, ...fields },
+      ]) {
+        const input = spec({ 200: json(schema) });
+        assert.deepEqual(dropEmptyAnswers(input), input);
+      }
+    }
+  });
+});
+
+describe('checkNoAny (UL-815)', () => {
+  it('fails for a method that returns or takes Any, also inside another type', () => {
+    for (const method of [
+      'suspend fun a(@Path("id") id: kotlin.String): kotlin.Any',
+      'suspend fun a(@Body body: kotlin.Any): Answer',
+      'suspend fun a(): kotlin.collections.List<kotlin.Any>',
+    ]) {
+      assert.throws(() => checkNoAny('LogoutApi.kt', `    ${method}\n`), /LogoutApi\.kt: a .*Any/);
+    }
+  });
+
+  it('accepts other methods and the word in a comment', () => {
+    checkNoAny('A.kt', '     * Not kotlin.Any\n    suspend fun a(@Body body: Anyone): Answer\n');
   });
 });
 

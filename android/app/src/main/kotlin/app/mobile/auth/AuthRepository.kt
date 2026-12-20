@@ -1,5 +1,7 @@
 package app.mobile.auth
 
+import android.util.Log
+import app.mobile.BuildConfig
 import app.mobile.api.apis.EmailLinkApi
 import app.mobile.api.apis.EmailVerificationApi
 import app.mobile.api.apis.LoginApi
@@ -23,11 +25,14 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -138,6 +143,9 @@ sealed interface AuthResult {
     /** Adding a passkey: the password or code was wrong, or the new passkey did not verify. */
     data object ReauthenticationFailed : AuthResult
 
+    /** The sign-in that asked is over: there is nobody to tell. */
+    data object SignInEnded : AuthResult
+
     /** The account already has the most passkeys it may hold. */
     data object PasskeyLimit : AuthResult
 
@@ -174,16 +182,17 @@ class AuthRepository @Inject constructor(
     private val users: CurrentUserDao,
     private val loginApi: LoginApi,
     private val registerApi: RegisterApi,
-    private val meApi: MeApi,
+    private val meApi: SessionApi<MeApi>,
     private val emailVerificationApi: EmailVerificationApi,
-    private val logoutApi: LogoutApi,
+    private val resendVerificationApi: SessionApi<EmailVerificationApi>,
+    private val logoutApi: SessionApi<LogoutApi>,
     private val twoFactorApi: TwoFactorApi,
     private val emailLinkApi: EmailLinkApi,
     private val emailLinkSignInApi: EmailLinkSignInApi,
-    private val usersApi: UsersApi,
+    private val usersApi: SessionApi<UsersApi>,
     private val appLanguage: AppLanguage,
     private val signOutHooks: Set<@JvmSuppressWildcards SignOutHook>,
-    private val accountLock: AccountLock,
+    private val signInWork: SignIns,
 ) {
     // Manual profile saves are a generation: a load or an older save must not overwrite a newer one.
     private val profileWriteGeneration = AtomicLong(0)
@@ -197,6 +206,8 @@ class AuthRepository @Inject constructor(
     // Loads in the order they were asked: one that answers after a later one was stored is dropped.
     private val loadsAsked = AtomicLong(0)
     private var lastLoadStored = 0L
+    // The sign-in the last sign-out ended; read and written in [SignIns.change].
+    private var signedOut: Int? = null
 
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
@@ -261,7 +272,7 @@ class AuthRepository @Inject constructor(
      * What the previous account left cached (the profile, workspaces, a pending push) goes first.
      */
     suspend fun beginSession(tokens: Tokens) {
-        accountLock.withLock {
+        signInWork.change {
             // The profile first, as in [signOut]: a message being written must not find it after the hooks.
             users.clear()
             signOutHooks.forEach { it.onSignOut() }
@@ -286,36 +297,36 @@ class AuthRepository @Inject constructor(
         AuthResult.Success
     }
 
-    suspend fun resendConfirmation(): AuthResult = call {
-        emailVerificationApi.authResendEmailVerification()
-        AuthResult.Success
+    suspend fun resendConfirmation(): AuthResult = signInWork.boundOr(AuthResult.SignInEnded) {
+        call {
+            resendVerificationApi { authResendEmailVerification() }
+            AuthResult.Success
+        }
     }
 
     /**
      * Reloads the profile into Room; offline or failing, the stored one stays. An answer that comes
      * after the sign-in changed is dropped: it may be another account's.
      */
-    suspend fun refreshProfile() {
-        val asked = store.session.value ?: return
-        val write = profileWriteGeneration.get()
+    suspend fun refreshProfile() = signInWork.boundOr(Unit) {
+        val saves = profileWriteGeneration.get()
         val automatic = automaticWriteGeneration.get()
         val load = loadsAsked.incrementAndGet()
-        val overlappedManualSave = manualSaveOut(asked.signIn)
+        val overlappedManualSave = manualSaveOut(signIn)
         try {
-            val me = meApi.authMe()
+            val me = meApi { authMe() }
             var loaded: CurrentUserEntity? = null
-            accountLock.withLock {
-                if (store.session.value?.signIn != asked.signIn) return
+            write {
                 // A save started before or during this load can be newer than the answer: never undo it.
-                if (overlappedManualSave || profileWriteGeneration.get() != write) return
-                if (automaticWriteGeneration.get() != automatic) return
-                if (load < lastLoadStored) return
+                if (overlappedManualSave || profileWriteGeneration.get() != saves) return@write
+                if (automaticWriteGeneration.get() != automatic) return@write
+                if (load < lastLoadStored) return@write
                 lastLoadStored = load
                 val entity = me.toEntity()
                 users.replace(entity)
                 loaded = entity
             }
-            loaded?.let { reconcileLanguage(asked.signIn, it.locale) }
+            loaded?.let { reconcileLanguage(it.locale) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -323,42 +334,38 @@ class AuthRepository @Inject constructor(
     }
 
     /** Reconciles the stored profile's language with the app language currently in use. */
-    suspend fun syncSystemLanguage() {
-        val asked = store.session.value ?: return
-        val user = users.observe().first() ?: return
-        reconcileLanguage(asked.signIn, user.locale)
+    suspend fun syncSystemLanguage() = signInWork.boundOr(Unit) {
+        val user = users.observe().first() ?: return@boundOr
+        reconcileLanguage(user.locale)
     }
 
     /** The current sign-in, to tell an answer asked for in an earlier one, also of the same account. */
     val signIn: Int? get() = store.session.value?.signIn
 
     /** [signIn] as it changes; a token refresh keeps it. */
-    val signIns: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
+    val signIns: Flow<Int?> = signInWork.changes
 
     /**
      * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
      * [locale] is omitted, never rewritten. Only a save of the language changes the app's language.
-     * The answer of a save an account change or a newer save overtook changes nothing locally.
+     * The answer of a save a newer one overtook changes nothing locally.
      */
-    suspend fun updateProfile(name: String? = null, timeZone: String? = null, locale: String? = null): AuthResult {
-        val asked = store.session.value ?: return AuthResult.Unavailable
+    suspend fun updateProfile(name: String? = null, timeZone: String? = null, locale: String? = null): AuthResult = signInWork.boundOr(AuthResult.SignInEnded) {
         // Out before it is counted: an automatic write sees one or the other, whenever it looks.
-        manualSaveStarted(asked.signIn)
-        val write = profileWriteGeneration.incrementAndGet()
+        manualSaveStarted(signIn)
+        val save = profileWriteGeneration.incrementAndGet()
         try {
-            return call {
-                val answer = sentAs(asked.signIn) {
-                    usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone))
-                }
-                accountLock.withLock {
-                    if (store.session.value?.signIn != asked.signIn || profileWriteGeneration.get() != write) return@withLock
+            call {
+                val answer = usersApi { usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(locale), name = name, tz = timeZone)) }
+                write {
+                    if (profileWriteGeneration.get() != save) return@write
                     users.replace(answer.toEntity())
                     if (locale != null) applyProfileLanguage(answer.locale)
                 }
                 AuthResult.Success
             }
         } finally {
-            manualSaveFinished(asked.signIn)
+            manualSaveFinished(signIn)
         }
     }
 
@@ -383,10 +390,10 @@ class AuthRepository @Inject constructor(
      * value is written to the profile. One direction per state, so applying a language is never read
      * back as the user's change and cannot loop.
      */
-    private suspend fun reconcileLanguage(signIn: Int, saved: String?) {
+    private suspend fun SignedIn.reconcileLanguage(saved: String?) {
         if (saved == null) {
             // Accounts from before UL-451 have no language: save what the user is reading once.
-            writeAutomaticLocale(signIn, appLanguage.current())
+            writeAutomaticLocale(appLanguage.current())
             return
         }
         if (!AppLanguage.isKnown(saved) || !appLanguage.perAppSupported) return
@@ -395,16 +402,16 @@ class AuthRepository @Inject constructor(
         // Without a marker yet, a language set for this app in the system settings is the user's.
         val pickedInSettings = if (synced == null) appLanguage.explicitChoice else current != synced
         if (current != saved && pickedInSettings) {
-            writeAutomaticLocale(signIn, current)
+            writeAutomaticLocale(current)
         } else {
-            accountLock.withLock {
+            write {
                 // Only while it is still the stored one: a newer load or save brings its own.
-                if (store.session.value?.signIn == signIn && users.observe().first()?.locale == saved) applyProfileLanguage(saved)
+                if (users.observe().first()?.locale == saved) applyProfileLanguage(saved)
             }
         }
     }
 
-    /** Called under [accountLock], so a language never arrives after its account is gone. */
+    /** Called in [SignedIn.write], so a language never arrives after its account is gone. */
     private fun applyProfileLanguage(language: String?) {
         if (language == null || !AppLanguage.isKnown(language) || !appLanguage.perAppSupported) return
         appLanguage.markSynced(language)
@@ -416,16 +423,15 @@ class AuthRepository @Inject constructor(
      * generation and are dropped when a manual save is out or starts meanwhile. They also never
      * wait for another automatic write, so a user's save is never queued behind them.
      */
-    private suspend fun writeAutomaticLocale(signIn: Int, language: String) {
-        if (store.session.value?.signIn != signIn) return
+    private suspend fun SignedIn.writeAutomaticLocale(language: String) {
         // Before the check below: a save that starts right after the check still drops this answer.
-        val write = profileWriteGeneration.get()
+        val saves = profileWriteGeneration.get()
         if (!AppLanguage.isKnown(language) || manualSaveOut(signIn)) return
         if (!automaticLocaleWrite.compareAndSet(false, true)) return
         try {
-            val answer = sentAs(signIn) { usersApi.usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language))) }
-            accountLock.withLock {
-                if (store.session.value?.signIn != signIn || profileWriteGeneration.get() != write) return@withLock
+            val answer = usersApi { usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language))) }
+            write {
+                if (profileWriteGeneration.get() != saves) return@write
                 automaticWriteGeneration.incrementAndGet()
                 users.replace(answer.toEntity())
                 // Picked again in the settings while this was out: the next sync sends the newer choice.
@@ -448,28 +454,36 @@ class AuthRepository @Inject constructor(
 
     /**
      * Ends the session on the server (`POST /api/auth/logout` with this device's refresh token), then
-     * locally. Offline, the local session still ends: the server one expires with its refresh token.
-     * False when another sign-in started meanwhile: that session and its data are left alone.
+     * locally. Offline or without an answer for 10 seconds, the local session still ends: the server one expires with its refresh token.
+     * False when another sign-in started meanwhile: that session and its data are left alone; also when
+     * another call has ended this one. Once started it runs to its end: a caller that is cancelled during
+     * the request (a closed screen) must not leave the user signed in.
      */
-    suspend fun signOut(): Boolean {
+    suspend fun signOut(): Boolean = withContext(NonCancellable) {
         val ending = store.session.value
         if (ending != null) {
             try {
-                logoutApi.authLogout(AuthLogoutRequest(ending.tokens.refreshToken))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
+                withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
+                    signInWork.bound(ending.signIn) { logoutApi { authLogout(AuthLogoutRequest(ending.tokens.refreshToken)) } }
+                }
+            } catch (_: IOException) {
+                // Offline, or the sign-in is over.
+            } catch (error: Exception) {
+                // The local sign-out goes on, but a logout that can never work must not stay unseen (UL-815).
+                if (BuildConfig.DEBUG) Log.w("AuthRepository", "logout: ${error::class.simpleName}: ${error.message}")
             }
         }
-        accountLock.withLock {
+        signInWork.change {
             val current = store.session.value
-            if (current != null && current.signIn != ending?.signIn) return false
+            if (current != null && current.signIn != ending?.signIn) return@change false
+            if (ending != null && ending.signIn == signedOut) return@change false
             store.save(null)
             users.clear()
             // Everything else cached for this account (workspaces, ...) goes with the session.
             signOutHooks.forEach { it.onSignOut() }
+            signedOut = ending?.signIn
+            true
         }
-        return true
     }
 
     private suspend fun call(block: suspend () -> AuthResult): AuthResult =
@@ -486,6 +500,8 @@ class AuthRepository @Inject constructor(
     private fun acceptLanguage(): String = if (Locale.getDefault().language == "ru") "ru" else "en"
 
     companion object {
+        private const val LOGOUT_TIMEOUT_MS = 10_000L
+
         /** Maps an error answer to a result by status and `code` (packages/contracts/src/auth). */
         fun errorResult(status: Int, body: String?): AuthResult {
             val json = body?.let {

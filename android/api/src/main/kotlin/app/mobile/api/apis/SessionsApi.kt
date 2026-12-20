@@ -51,9 +51,9 @@ interface SessionsApi {
      *  - 404: Session not found
      *
      * @param sessionId 
-     * @return [kotlin.Any]
+     * @return [Unit]
      */
     @DELETE("api/auth/sessions/{sessionId}")
-    suspend fun authRevokeSession(@Path("sessionId") sessionId: java.util.UUID): kotlin.Any
+    suspend fun authRevokeSession(@Path("sessionId") sessionId: java.util.UUID)
 
 }

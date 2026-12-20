@@ -20,7 +20,7 @@ fun refreshClient(base: OkHttpClient): OkHttpClient =
         .callTimeout(REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
-/** Every other call: the access token on each request, one shared refresh on a 401 (UL-511). */
+/** Calls that need a session: the access token on each request, one shared refresh on a 401 (UL-511). */
 fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresher): OkHttpClient =
     base.newBuilder()
         .addInterceptor(BearerTokenInterceptor(store))

@@ -1,6 +1,7 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignInChangedException
 import app.mobile.auth.Tokens
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
@@ -27,7 +28,7 @@ class ConversationRepositoryTest {
     private val channelsApi = FakeChannelsApi()
     private val workspaceApi = FakeWorkspaceApi()
     private val users = FakeCurrentUserDao()
-    private val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
+    private val repository = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), signedInStore().signIns)
 
     @Test
     fun channelsComeUnderTheirProjectsThenDirectMessagesThenGroups() = runTest {
@@ -217,15 +218,16 @@ class ConversationRepositoryTest {
     @Test
     fun aListAnswerOfTheOldAccountIsNotStored() = runTest {
         val store = signedInStore()
-        val repository = ConversationRepository(dao, channelsApi, workspaceApi, users, FakeReadStateApi(), store, AccountLock())
+        val repository = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), store.signIns)
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = {
             store.save(Tokens("other-access", "other-refresh"))
             listOf(channel("general"))
         }
 
-        repository.refresh("team")
+        val refused = runCatching { repository.refresh("team") }.exceptionOrNull()
 
+        assertTrue("$refused", refused is SignInChangedException)
         assertTrue(dao.rows.value.isEmpty())
     }
 
@@ -236,9 +238,8 @@ class ConversationRepositoryTest {
         repository.refresh("team")
         val channelId = idOf("general").toString()
         val store = signedInStore()
-        val lock = AccountLock()
         val reads = FakeReadStateApi()
-        val lockedRepository = ConversationRepository(dao, channelsApi, workspaceApi, users, reads, store, lock)
+        val lockedRepository = ConversationRepository(dao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(reads), store.signIns)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var first = true
@@ -255,7 +256,7 @@ class ConversationRepositoryTest {
         entered.await()
         val order = mutableListOf<String>()
         val accountChange = async {
-            lock.withLock {
+            store.signIns.change {
                 order += "account"
                 store.save(Tokens("other-access", "other-refresh"))
             }

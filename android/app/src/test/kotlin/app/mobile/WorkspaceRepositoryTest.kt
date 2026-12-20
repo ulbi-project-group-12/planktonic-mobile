@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.workspace.InvitePreview
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.Workspace
@@ -18,7 +19,7 @@ class WorkspaceRepositoryTest {
     private val pending = PendingInvite()
     private val workspaceApi = FakeWorkspaceApi()
     private val inviteApi = FakeInviteApi()
-    private val repository = WorkspaceRepository(dao, current, pending, workspaceApi, inviteApi)
+    private val repository = WorkspaceRepository(dao, current, pending, SessionApi(workspaceApi), SessionApi(inviteApi), signedInStore().signIns)
     private val token = "invite-token-0123456789"
 
     @Test

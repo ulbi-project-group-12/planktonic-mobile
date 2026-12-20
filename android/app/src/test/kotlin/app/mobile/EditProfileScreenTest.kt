@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.ui.theme.paintWindow
 import androidx.core.view.WindowCompat
 import java.io.IOException
@@ -39,7 +40,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import app.mobile.api.models.UsersUpdateMeRequest
-import app.mobile.auth.AccountLock
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
@@ -70,10 +70,11 @@ class EditProfileScreenTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val usersApi = FakeUsersApi()
+    private val tokens = MemoryTokenStore()
     private val repository = AuthRepository(
-        MemoryTokenStore(), FakeCurrentUserDao(), FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") },
-        FakeRegisterApi(), FakeMeApi { me(verified = true) }, FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(),
-        FakeEmailLinkApi(), FakeEmailLinkSignInApi(), usersApi, FakeAppLanguage(), emptySet(), AccountLock(),
+        tokens, FakeCurrentUserDao(), FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") },
+        FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }), FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(),
+        FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(usersApi), FakeAppLanguage(), emptySet(), tokens.signIns,
     )
     private fun newViewModel() = ProfileViewModel(
         repository, StoredThemeStore({ null }, {}), FakeAppLanguage(),

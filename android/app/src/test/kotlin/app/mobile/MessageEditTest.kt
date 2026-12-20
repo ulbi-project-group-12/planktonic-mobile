@@ -1,5 +1,6 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
@@ -23,7 +24,7 @@ class MessageEditTest {
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val repository = MessageRepository(dao, api, FakeWorkspaceApi(), users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val repository = MessageRepository(dao, SessionApi(api), SessionApi(FakeWorkspaceApi()), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, signedInStore().signIns)
     private val channel = CHANNEL.toString()
 
     private suspend fun mine(): MessageEntity = repository.observe(channel).first().single { it.authorId == ME.toString() }

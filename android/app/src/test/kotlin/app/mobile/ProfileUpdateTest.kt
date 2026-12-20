@@ -1,7 +1,7 @@
 package app.mobile
 
+import app.mobile.auth.SessionApi
 import app.mobile.api.models.UsersUpdateMeRequest
-import app.mobile.auth.AccountLock
 import app.mobile.auth.ApiIssue
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
@@ -30,9 +30,9 @@ class ProfileUpdateTest {
     private val usersApi = FakeUsersApi()
     private val appLanguage = FakeAppLanguage()
     private val repository = AuthRepository(
-        store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), meApi,
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-        usersApi, appLanguage, emptySet(), AccountLock(),
+        store, users, FakeLoginApi { TokenResponse(accessToken = "a1", refreshToken = "r1") }, FakeRegisterApi(), SessionApi(meApi),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+        SessionApi(usersApi), appLanguage, emptySet(), store.signIns,
     )
 
     private suspend fun signIn() {

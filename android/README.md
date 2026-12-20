@@ -90,7 +90,16 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   treats as reuse and answers by ending the session. Calls that waited for a failed refresh fail with
   it. The refresh call has its own client (`auth/SessionClients.kt`): no authenticator, 20 seconds at
   most, and its own OkHttp dispatcher, since the waiting calls may hold every place of the shared one. Sign-out revokes the session (`POST /api/auth/logout`), then clears it locally,
-  even offline.
+  even offline or when no answer comes within 10 seconds.
+- **One sign-in per piece of work** (UL-783, `auth/SignInCalls.kt`): Hilt provides every API that needs a
+  session only as a `SessionApi`, which can be called nowhere but inside `SignIns.bound { }`. The block
+  belongs to the sign-in of the moment it starts, so put it around the whole action or job. Its requests go
+  out only under that sign-in (`BearerTokenInterceptor` refuses one that names none), and once another
+  sign-in begins or this one ends, neither an answer nor a failure comes back: the block ends with
+  `SignInChangedException`, which `boundOr` turns into a quiet result. A token refresh keeps the sign-in.
+  Whatever an answer changes on the device goes through `write { }`, which excludes the purge at an account
+  change and is not cut by a cancellation. Take a repository's own lock inside `write`, never around it;
+  keep requests and other `write`s out of it. Public routes use the plain `Retrofit`, without a token.
 - **Adaptive layout** (UL-536): `ui/main/MainScaffold.kt` is a `NavigationSuiteScaffold` — a bottom
   bar on a phone, a rail from 600dp — chosen from the window size, never the device type, with
   "New message" in the primary action slot. Chats are list-detail with Navigation 3
@@ -127,7 +136,7 @@ A `next` path the link was requested with (an invite) is kept for the signed-in 
   the reader's own and deleted messages never block. What was seen past a gap is remembered for the
   visit and sent when the stretch reaches it, so a jump marks nothing it skipped. Marks go out at most
   twice a second; a failed one waits for the next message, the return to the app or a reconnect. Each
-  carries its channel and sign-in, and its answer is checked and written under `AccountLock`.
+  carries its channel and sign-in, and its answer is stored only for that sign-in.
 - **Unread above** (UL-789): when unread messages were skipped above the screen a bar shows how many,
   with "Go to first unread" and "Mark all read". The second one never passes the newest position proven
   to exist at the press: a message this visit has seen or heard of, or the pointer plus count of the server's

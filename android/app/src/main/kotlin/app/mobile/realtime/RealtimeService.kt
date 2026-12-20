@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.mobile.auth.SignIns
 import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
@@ -107,7 +108,7 @@ class RealtimeService @Inject constructor(
     factory: OkHttpFrameSocketFactory,
     auth: TokenRealtimeAuth,
     handler: RealtimeSync,
-    private val tokens: TokenStore,
+    private val signIns: SignIns,
 ) : Realtime {
     private val client = (configuration as? AppConfiguration.Ready)?.let {
         RealtimeClient(SocketIo.url(it.apiBaseUrl), factory, auth, handler)
@@ -124,11 +125,10 @@ class RealtimeService @Inject constructor(
         started = true
         val foreground = ProcessLifecycleOwner.get().lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }
         // The sign-in, not just "signed in": another account needs a connection of its own.
-        val signIn = tokens.session.map { it?.signIn }
         scope.launch {
-            combine(foreground, network(), signIn) { visible, online, session -> session.takeIf { visible && online } }
+            combine(foreground, network(), signIns.changes) { visible, online, session -> session.takeIf { visible && online } }
                 .distinctUntilChanged()
-                .collectLatest { wanted -> if (wanted != null) client.run() }
+                .collectLatest { wanted -> if (wanted != null) signIns.boundOr(Unit, wanted) { client.run() } }
         }
     }
 

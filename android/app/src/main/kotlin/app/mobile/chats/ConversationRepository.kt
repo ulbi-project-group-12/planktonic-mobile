@@ -5,10 +5,9 @@ import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
-import app.mobile.auth.TokenStore
-import app.mobile.auth.sentAs
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
@@ -59,6 +58,9 @@ sealed interface OpenResult {
     /** The person left the workspace, or the server refused (`channel.dm_self`, ...). */
     data object Forbidden : OpenResult
 
+    /** The sign-in that asked is over: there is nobody to tell. */
+    data object SignInEnded : OpenResult
+
     data object Offline : OpenResult
 
     data object Unavailable : OpenResult
@@ -73,12 +75,11 @@ sealed interface OpenResult {
 @Singleton
 class ConversationRepository @Inject constructor(
     private val dao: ConversationDao,
-    private val channelsApi: ChannelsApi,
-    private val workspaceApi: WorkspaceApi,
+    private val channelsApi: SessionApi<ChannelsApi>,
+    private val workspaceApi: SessionApi<WorkspaceApi>,
     private val currentUserDao: CurrentUserDao,
-    private val readStateApi: ReadStateApi,
-    private val tokens: TokenStore,
-    private val accountLock: AccountLock,
+    private val readStateApi: SessionApi<ReadStateApi>,
+    private val signIns: SignIns,
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -140,17 +141,16 @@ class ConversationRepository @Inject constructor(
     suspend fun countedChannels(): Set<String> = dao.countedChannels().toSet()
 
     /**
-     * Replaces the workspace's stored list with the server's; throws when a request fails. An answer
-     * that comes after the sign-in changed is dropped: the list is another account's.
+     * Replaces the workspace's stored list with the server's; throws when a request fails or the
+     * sign-in changed meanwhile: then the list is another account's, and it is dropped.
      */
-    suspend fun refresh(slug: String) {
-        val asked = tokens.session.value ?: return
+    suspend fun refresh(slug: String) = signIns.bound {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         val rows = coroutineScope {
-            val directs = async { channelsApi.channelListDirectMessages(slug) }
-            val groups = async { channelsApi.channelListGroupConversations(slug) }
-            val channels = workspaceApi.projectList(slug)
-                .map { project -> async { project to channelsApi.channelList(slug, project.key) } }
+            val directs = async { channelsApi { channelListDirectMessages(slug) } }
+            val groups = async { channelsApi { channelListGroupConversations(slug) } }
+            val channels = workspaceApi { projectList(slug) }
+                .map { project -> async { project to channelsApi { channelList(slug, project.key) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
                     list.filter { it.archivedAt == null && it.type in CHANNEL_TYPES }.map { channel ->
@@ -181,16 +181,13 @@ class ConversationRepository @Inject constructor(
             }
             (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
-        accountLock.withLock {
-            if (tokens.session.value?.signIn != asked.signIn) return@withLock
+        write {
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
-                withContext(NonCancellable) {
-                    store(slug, rows, request, requestedAt)
-                    storedListsFlow.emit(rows.mapTo(mutableSetOf()) { it.id })
-                }
+                store(slug, rows, request, requestedAt)
+                storedListsFlow.emit(rows.mapTo(mutableSetOf()) { it.id })
             }
         }
     }
@@ -305,19 +302,12 @@ class ConversationRepository @Inject constructor(
     }
 
     /**
-     * Marks the channel read for the sign-in that saw [seq]. The request itself is pinned to that
-     * sign-in, so it cannot go out as the next user; its answer is written only while that sign-in
-     * is still current, and the check and the write cannot interleave with an account change.
+     * Marks the channel read for the sign-in that saw [seq], which may be over by now: false then.
      */
-    suspend fun markRead(channelId: String, seq: Long, signIn: Int): Boolean {
-        val session = tokens.session.value ?: return false
-        if (session.signIn != signIn) return false
-        val answer = sentAs(session.signIn) {
-            readStateApi.channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString()))
-        }
-        return accountLock.withLock {
-            if (tokens.session.value?.signIn != session.signIn) return@withLock false
-            val pointer = answer.lastReadSeq.toLongOrNull() ?: return@withLock false
+    suspend fun markRead(channelId: String, seq: Long, signIn: Int): Boolean = signIns.boundOr(false, signIn) {
+        val answer = readStateApi { channelMarkRead(UUID.fromString(channelId), ChannelMarkReadRequest(seq = seq.toString())) }
+        write {
+            val pointer = answer.lastReadSeq.toLongOrNull() ?: return@write false
             unreadLock.withLock {
                 applyReadLocked(channelId, pointer, answer.unreadCount, answer.mentionCount)
             }
@@ -326,24 +316,24 @@ class ConversationRepository @Inject constructor(
     }
 
     /** The workspace's people the user can write to: everyone but the user, by name. */
-    suspend fun members(slug: String): List<Member> {
+    suspend fun members(slug: String): List<Member> = signIns.bound {
         val self = currentUserDao.observe().first()?.id
-        return workspaceApi.workspaceListMembers(slug)
+        workspaceApi { workspaceListMembers(slug) }
             .filter { it.userId.toString() != self }
             .map { Member(it.userId.toString(), it.name) }
             .sortedBy { it.name.lowercase() }
     }
 
     /** Opens (or finds) the direct message with [userId]; it joins the stored list when online. */
-    suspend fun openDirectMessage(slug: String, userId: String): OpenResult {
+    suspend fun openDirectMessage(slug: String, userId: String): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
         val channelId = try {
-            channelsApi.channelOpenDirectMessage(slug, ChannelOpenDirectMessageRequest(UUID.fromString(userId))).channelId.toString()
+            channelsApi { channelOpenDirectMessage(slug, ChannelOpenDirectMessageRequest(UUID.fromString(userId))) }.channelId.toString()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: HttpException) {
-            return if (error.code() == 403 || error.code() == 404) OpenResult.Forbidden else OpenResult.Unavailable
+            return@boundOr if (error.code() == 403 || error.code() == 404) OpenResult.Forbidden else OpenResult.Unavailable
         } catch (_: IOException) {
-            return OpenResult.Offline
+            return@boundOr OpenResult.Offline
         }
         try {
             refresh(slug)
@@ -352,7 +342,7 @@ class ConversationRepository @Inject constructor(
         } catch (_: Exception) {
             // The conversation exists on the server; the list catches up on the next refresh.
         }
-        return OpenResult.Opened(channelId)
+        OpenResult.Opened(channelId)
     }
 
     /** `channel:removed`: the user lost these channels; they leave every workspace's list. */

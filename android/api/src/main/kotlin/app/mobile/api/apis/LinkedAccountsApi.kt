@@ -32,9 +32,9 @@ interface LinkedAccountsApi {
      *  - 404: No GitHub account is linked
      *  - 409: GitHub is the only way in: no password and email sign-in is unavailable
      *
-     * @return [kotlin.Any]
+     * @return [Unit]
      */
     @DELETE("api/auth/linked-accounts/github")
-    suspend fun authUnlinkGithub(): kotlin.Any
+    suspend fun authUnlinkGithub()
 
 }

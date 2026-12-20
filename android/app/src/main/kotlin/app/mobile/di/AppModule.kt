@@ -1,6 +1,5 @@
 package app.mobile.di
 
-import app.mobile.auth.SignInCalls
 import android.content.Context
 import androidx.room.Room
 import app.mobile.BuildConfig
@@ -23,8 +22,12 @@ import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.GoogleApi
 import app.mobile.auth.KeystoreCipher
 import app.mobile.auth.PasskeyApi
+import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PendingGitHubStore
 import app.mobile.auth.PreferencesSecretFile
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SessionRetrofit
+import app.mobile.auth.SignInCalls
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
 import app.mobile.auth.refreshClient
@@ -57,6 +60,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -158,24 +162,27 @@ object AppModule {
     fun refreshApi(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): RefreshApi =
         retrofit(configuration, refreshClient(client)).create(RefreshApi::class.java)
 
+    /** Public routes: signing in and what is asked before it. They never carry a token. */
     @Provides
     @Singleton
-    fun okHttpClient(
+    fun publicRetrofit(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): Retrofit = retrofit(configuration, client)
+
+    /** Every route that needs a session, each call bound to its sign-in (UL-783). */
+    @Provides
+    @Singleton
+    fun sessionRetrofit(
+        configuration: AppConfiguration,
         @RefreshClient base: OkHttpClient,
         store: TokenStore,
         refresher: TokenRefresher,
-    ): OkHttpClient = sessionClient(base, store, refresher)
+    ): SessionRetrofit = SessionRetrofit(retrofit(configuration, SignInCalls(sessionClient(base, store, refresher))))
 
-    @Provides
-    @Singleton
-    fun mainRetrofit(configuration: AppConfiguration, client: OkHttpClient): Retrofit = retrofit(configuration, client)
-
-    private fun retrofit(configuration: AppConfiguration, client: OkHttpClient): Retrofit =
+    private fun retrofit(configuration: AppConfiguration, calls: Call.Factory): Retrofit =
         Retrofit.Builder()
             // A build without a domain never sends a request (the app stops at the configuration
             // error), but Retrofit still needs a well-formed base URL to be built.
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
-            .callFactory(SignInCalls(client))
+            .callFactory(calls)
             .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
             .build()
 
@@ -190,19 +197,22 @@ object AppModule {
     fun registerApi(retrofit: Retrofit): RegisterApi = retrofit.create(RegisterApi::class.java)
 
     @Provides
-    fun meApi(retrofit: Retrofit): MeApi = retrofit.create(MeApi::class.java)
+    fun meApi(retrofit: SessionRetrofit): SessionApi<MeApi> = retrofit.create(MeApi::class.java)
 
     @Provides
-    fun usersApi(retrofit: Retrofit): UsersApi = retrofit.create(UsersApi::class.java)
+    fun usersApi(retrofit: SessionRetrofit): SessionApi<UsersApi> = retrofit.create(UsersApi::class.java)
 
     @Provides
     fun emailVerificationApi(retrofit: Retrofit): EmailVerificationApi = retrofit.create(EmailVerificationApi::class.java)
 
     @Provides
-    fun logoutApi(retrofit: Retrofit): LogoutApi = retrofit.create(LogoutApi::class.java)
+    fun logoutApi(retrofit: SessionRetrofit): SessionApi<LogoutApi> = retrofit.create(LogoutApi::class.java)
 
     @Provides
     fun twoFactorApi(retrofit: Retrofit): TwoFactorApi = retrofit.create(TwoFactorApi::class.java)
+
+    @Provides
+    fun resendVerificationApi(retrofit: SessionRetrofit): SessionApi<EmailVerificationApi> = retrofit.create(EmailVerificationApi::class.java)
 
     @Provides
     fun emailLinkApi(retrofit: Retrofit): EmailLinkApi = retrofit.create(EmailLinkApi::class.java)
@@ -227,7 +237,10 @@ object AppModule {
     fun googleWebClientId(): String = BuildConfig.GOOGLE_WEB_CLIENT_ID
 
     @Provides
-    fun passkeyApi(retrofit: Retrofit): PasskeyApi = retrofit.create(PasskeyApi::class.java)
+    fun passkeySignInApi(retrofit: Retrofit): PasskeySignInApi = retrofit.create(PasskeySignInApi::class.java)
+
+    @Provides
+    fun passkeyApi(retrofit: SessionRetrofit): SessionApi<PasskeyApi> = retrofit.create(PasskeyApi::class.java)
 
     @Provides
     fun githubApi(retrofit: Retrofit): GithubApi = retrofit.create(GithubApi::class.java)

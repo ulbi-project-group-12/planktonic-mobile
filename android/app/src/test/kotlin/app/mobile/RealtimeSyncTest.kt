@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.chats.ConversationRepository
@@ -38,20 +38,20 @@ class RealtimeSyncTest {
     private val messageDao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), signedInStore().signIns)
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
-    private val messages = MessageRepository(messageDao, api, workspaceApi, users, FakeSendScheduler(), Clock { 1_765_000_000_000L })
+    private val messages = MessageRepository(messageDao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, signedInStore().signIns)
     private val conversationDao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
-    private val conversations = ConversationRepository(conversationDao, channelsApi, workspaceApi, users, FakeReadStateApi(), signedInStore(), AccountLock())
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), signedInStore().signIns)
     private val channel = CHANNEL.toString()
 
     private fun runSyncTest(test: suspend TestScope.(RealtimeSync) -> Unit) = runTest {
         val job = SupervisorJob()
         val sync = RealtimeSync(
-            messages, conversations, workspaces,
+            messages, conversations, workspaces, signedInStore().signIns,
             CoroutineScope(job + StandardTestDispatcher(testScheduler)),
         )
         try {

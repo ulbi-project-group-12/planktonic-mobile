@@ -498,7 +498,7 @@ fun PasswordField(
 @Composable
 fun ResultText(result: AuthResult?, retryIn: Int) {
     val text = when (result) {
-        null, AuthResult.Success -> return
+        null, AuthResult.Success, AuthResult.SignInEnded -> return
         AuthResult.InvalidCredentials -> stringResource(R.string.error_invalid_credentials)
         // Handled by the view model (it opens the second step); never shown as an error.
         is AuthResult.TwoFactorRequired -> return

@@ -17,10 +17,11 @@
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker. Its input goes through
-//   flattenListParameters first (openapi/openapi.mobile.android.json, git-ignored). A union
+//   flattenListParameters and dropEmptyAnswers first (openapi/openapi.mobile.android.json, git-ignored). A union
 //   (`oneOf`/`anyOf`) becomes a sealed interface with a wrapper class per variant
 //   (`generateOneOfAnyOfWrappers`), and addUnknownVariant gives it one more for the variants
-//   added to the API later (UL-782).
+//   added to the API later (UL-782). An answer that is an empty object is not read at all
+//   (dropEmptyAnswers), and a method with `kotlin.Any` fails the run (checkNoAny, UL-815).
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
 //   It compares the working tree with the index, so commit or stage the generated code first.
@@ -311,6 +312,58 @@ function hasUnion(schema, spec) {
 }
 
 /**
+ * A successful answer that is an object without any declared field (`POST /api/auth/logout`) loses
+ * its content (UL-815). For Kotlin only: the generator makes such an answer `kotlin.Any`, which
+ * has no serializer, so Retrofit fails before it sends the request. Without content the method
+ * returns Unit, as for a 204: Retrofit does not read the body, so an installed app also accepts an
+ * empty one and fields added later. Pure and idempotent.
+ *
+ * @param {any} spec @returns {any}
+ */
+export function dropEmptyAnswers(spec) {
+  const out = structuredClone(spec);
+  for (const item of Object.values(out.paths ?? {})) {
+    for (const operation of Object.values(/** @type {any} */ (item))) {
+      for (const [status, answer] of Object.entries(operation?.responses ?? {})) {
+        const media = Object.values(/** @type {any} */ (answer).content ?? {});
+        if (status.startsWith('2') && media.length > 0 && media.every(isEmptyObject)) {
+          delete (/** @type {any} */ (answer).content);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** What gives an object fields without `properties`. */
+const FIELD_KEYWORDS = ['$ref', 'allOf', 'anyOf', 'oneOf', 'required'];
+
+/** @param {any} media @returns {boolean} its schema is an object that declares neither fields nor a map */
+function isEmptyObject({ schema }) {
+  return (
+    schema?.type === 'object' &&
+    Object.keys(schema.properties ?? {}).length === 0 &&
+    !schema.additionalProperties &&
+    !FIELD_KEYWORDS.some((keyword) => keyword in schema)
+  );
+}
+
+/**
+ * Throws when a generated Kotlin API has a method that takes or returns `kotlin.Any`: the
+ * converter has no serializer for it, so the call would fail before it is sent (UL-815).
+ *
+ * @param {string} name the file @param {string} source a generated Kotlin API
+ */
+export function checkNoAny(name, source) {
+  const method = /fun (\w+)\([^\n]*\bkotlin\.Any\b/.exec(source)?.[1];
+  if (method !== undefined) {
+    throw new Error(
+      `${name}: ${method} takes or returns kotlin.Any, which the Kotlin client cannot send or read (dropEmptyAnswers)`,
+    );
+  }
+}
+
+/**
  * Gives a generated Kotlin union the variant `Unknown`, which keeps the JSON object no known variant
  * reads (UL-782). Without it one variant added to the API would fail the whole response, such as a
  * list of citations, in every installed app; enums have the same rule (rule 6 of normalizeSpec).
@@ -376,7 +429,8 @@ export function checkUnionsPatched(spec, sources) {
 }
 
 /**
- * Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model.
+ * Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model, and checkNoAny
+ * to every API.
  * @param {any} spec the Kotlin generator's input
  */
 function postProcessKotlin(spec) {
@@ -393,6 +447,8 @@ function postProcessKotlin(spec) {
     sources.push(out);
   }
   checkUnionsPatched(spec, sources);
+  const apis = join(packageDir, 'apis');
+  for (const name of readdirSync(apis)) checkNoAny(name, readFileSync(join(apis, name), 'utf8'));
 }
 
 /** @param {unknown} value @returns {unknown} */
@@ -517,7 +573,7 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    const androidSpec = flattenListParameters(spec);
+    const androidSpec = dropEmptyAnswers(flattenListParameters(spec));
     writeFileSync(join(root, normalizedAndroid), `${JSON.stringify(androidSpec, null, 2)}\n`);
     generateKotlin(normalizedAndroid);
     postProcessKotlin(androidSpec);

@@ -17,6 +17,7 @@ import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.TokenPair
 import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.SecretCipher
+import app.mobile.auth.SignIns
 import app.mobile.auth.SecretFile
 import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenResponse
@@ -43,6 +44,9 @@ class MemoryTokenStore(initial: Tokens? = null) :
     init {
         initial?.let(::save)
     }
+
+    /** One for all repositories of a test, as in the app. */
+    val signIns = SignIns(this)
 
     /** What an authenticated request is signed with now. */
     val current: StoredSession get() = checkNotNull(session.value)
@@ -125,10 +129,9 @@ class FakeEmailVerificationApi : EmailVerificationApi {
 class FakeLogoutApi(var answer: suspend () -> Unit = {}) : LogoutApi {
     val sent = mutableListOf<String?>()
 
-    override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest): Any {
+    override suspend fun authLogout(authLogoutRequest: AuthLogoutRequest) {
         sent += authLogoutRequest.refreshToken
         answer()
-        return Unit
     }
 }
 
@@ -162,7 +165,7 @@ class FakeTwoFactorApi(
         return answer(authTwoFactorLoginRequest)
     }
 
-    override suspend fun authTwoFactorDisable(authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest): Any =
+    override suspend fun authTwoFactorDisable(authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest): Unit =
         throw UnsupportedOperationException()
 
     override suspend fun authTwoFactorRecoveryCodes(

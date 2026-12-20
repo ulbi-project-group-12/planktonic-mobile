@@ -2,6 +2,8 @@ package app.mobile.di
 
 import android.content.Context
 import app.mobile.BuildConfig
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.push.FirebaseConfig
 import app.mobile.push.FirebasePushTokenSource
@@ -17,7 +19,6 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
-import retrofit2.Retrofit
 import javax.inject.Singleton
 
 @Module
@@ -36,7 +37,7 @@ object PushModule {
     )
 
     @Provides
-    fun pushDevicesApi(retrofit: Retrofit): PushDevicesApi = retrofit.create(PushDevicesApi::class.java)
+    fun pushDevicesApi(retrofit: SessionRetrofit): SessionApi<PushDevicesApi> = retrofit.create(PushDevicesApi::class.java)
 }
 
 @Module

@@ -38,13 +38,16 @@ import javax.inject.Singleton
  * The passkey routes, written by hand until the generated Kotlin client is regenerated
  * (`npm run gen:mobile`). The WebAuthn payloads stay JSON objects: the app never reads them.
  */
-interface PasskeyApi {
+interface PasskeySignInApi {
     @POST("api/auth/login/passkey/options")
     suspend fun signInOptions(): JsonObject
 
     @POST("api/auth/login/passkey")
     suspend fun signIn(@Body body: JsonObject): TokenResponse
+}
 
+/** The routes that add a passkey to the signed-in account. */
+interface PasskeyApi {
     @POST("api/auth/passkeys/registration-options")
     suspend fun registrationOptions(@Body body: JsonObject): JsonObject
 
@@ -124,12 +127,14 @@ sealed interface PasskeyStart {
 
 @Singleton
 class PasskeyRepository @Inject constructor(
-    private val api: PasskeyApi,
+    private val signInApi: PasskeySignInApi,
+    private val api: SessionApi<PasskeyApi>,
+    private val signIns: SignIns,
     private val tokens: TokenStore,
     private val auth: AuthRepository,
 ) {
     /** Options for a discoverable passkey: no account is named, the user picks one in the prompt. */
-    suspend fun signInOptions(): PasskeyStart = start(adding = false) { PasskeyPrompt.SignIn(options(api.signInOptions())) }
+    suspend fun signInOptions(): PasskeyStart = start(adding = false) { PasskeyPrompt.SignIn(options(signInApi.signInOptions())) }
 
     /** Signs in with the prompt's answer. */
     suspend fun signIn(outcome: PasskeyOutcome): AuthResult {
@@ -139,7 +144,7 @@ class PasskeyRepository @Inject constructor(
         }
         val credential = credential(json) ?: return AuthResult.PasskeyUnavailable
         return call(adding = false) {
-            val session = api.signIn(buildJsonObject { put("credential", credential) })
+            val session = signInApi.signIn(buildJsonObject { put("credential", credential) })
             val refreshToken = session.refreshToken ?: return@call AuthResult.Unavailable
             auth.beginSession(Tokens(session.accessToken, refreshToken))
             AuthResult.Success
@@ -150,12 +155,14 @@ class PasskeyRepository @Inject constructor(
      * Starts adding a passkey: the api re-authenticates with the password (when the account has
      * one) and the two-factor code (when it is on); blank ones are not sent.
      */
-    suspend fun registrationOptions(password: String, code: String): PasskeyStart = start(adding = true) {
-        val body = buildJsonObject {
-            if (password.isNotEmpty()) put("password", password)
-            code.filterNot(Char::isWhitespace).takeIf { it.isNotEmpty() }?.let { put("code", it) }
+    suspend fun registrationOptions(password: String, code: String): PasskeyStart = signIns.boundOr(PasskeyStart.Failed(AuthResult.SignInEnded)) {
+        start(adding = true) {
+            val body = buildJsonObject {
+                if (password.isNotEmpty()) put("password", password)
+                code.filterNot(Char::isWhitespace).takeIf { it.isNotEmpty() }?.let { put("code", it) }
+            }
+            PasskeyPrompt.Create(options(api { registrationOptions(body) }))
         }
-        PasskeyPrompt.Create(options(api.registrationOptions(body)))
     }
 
     suspend fun register(outcome: PasskeyOutcome): AuthResult {
@@ -164,9 +171,11 @@ class PasskeyRepository @Inject constructor(
             else -> return outcome.result()
         }
         val credential = credential(json) ?: return AuthResult.PasskeyUnavailable
-        return call(adding = true) {
-            api.register(buildJsonObject { put("credential", credential) })
-            AuthResult.Success
+        return signIns.boundOr(AuthResult.SignInEnded) {
+            call(adding = true) {
+                api { register(buildJsonObject { put("credential", credential) }) }
+                AuthResult.Success
+            }
         }
     }
 

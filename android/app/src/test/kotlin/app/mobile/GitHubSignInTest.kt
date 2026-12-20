@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.models.AuthCompleteGithubLink200Response
@@ -98,9 +98,8 @@ class GitHubSignInTest {
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
     private val repository = AuthRepository(
-        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
-    )
+        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val api = FakeGitHubNativeApi()
     private val file = MemorySecretFile()
     private val pending = EncryptedPendingGitHubStore(FakeCipher(), file)
@@ -239,7 +238,7 @@ class GitHubSignInTest {
     private fun viewModel() = AuthViewModel(
         repository,
         appLinksFor(),
-        SavedStateHandle(), github, redirects, PasskeyRepository(FakePasskeyApi(), store, repository),
+        SavedStateHandle(), github, redirects, PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, repository),
         GoogleSignInRepository(FakeGoogleApi(), store, repository, ""),
         AppleSignIn(FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, repository, "app.example.dev"),
         app.mobile.workspace.PendingInvite(),

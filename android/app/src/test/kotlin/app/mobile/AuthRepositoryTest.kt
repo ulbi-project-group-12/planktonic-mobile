@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.Session
@@ -12,6 +12,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,7 +44,7 @@ class AuthRepositoryTest {
     private val appLanguage = FakeAppLanguage()
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val repository =
-        AuthRepository(store, users, login, register, meApi, verification, logout, twoFactor, emailLink, emailLinkSignIn, usersApi, appLanguage, setOf(hook), AccountLock())
+        AuthRepository(store, users, login, register, SessionApi(meApi), verification, SessionApi(verification), SessionApi(logout), twoFactor, emailLink, emailLinkSignIn, SessionApi(usersApi), appLanguage, setOf(hook), store.signIns)
 
     @Test
     fun signInStoresThePairAndTheProfile() = runTest {
@@ -149,6 +151,17 @@ class AuthRepositoryTest {
     }
 
     @Test
+    fun aLogoutWithoutAnAnswerDoesNotHoldTheSignOut() = runTest {
+        repository.signIn("ada@example.com", "pw")
+        logout.answer = { awaitCancellation() }
+        val signOut = async { repository.signOut() }
+        advanceTimeBy(10_001)
+
+        assertTrue(signOut.isCompleted)
+        assertNull(store.tokens.value)
+    }
+
+    @Test
     fun signOutOfflineStillEndsTheLocalSession() = runTest {
         repository.signIn("ada@example.com", "pw")
         logout.answer = { throw IOException("offline") }
@@ -185,6 +198,25 @@ class AuthRepositoryTest {
 
         assertNull(store.tokens.value)
         assertNull(users.user.value)
+    }
+
+    @Test
+    fun twoSignOutsAtOnceEndTheSessionOnce() = runTest {
+        // The server may also have ended the session (a rejected refresh) while both requests were out.
+        for (endedByServer in listOf(false, true)) {
+            repository.beginSession(Tokens("a1", "r1"))
+            hookCalls.clear()
+            val gate = CompletableDeferred<Unit>()
+            logout.answer = { gate.await() }
+            val signOuts = List(2) { async { repository.signOut() } }
+            runCurrent()
+            if (endedByServer) store.rotate("r1", null)
+            gate.complete(Unit)
+
+            assertEquals(listOf(true, false), signOuts.map { it.await() })
+            assertEquals(listOf("cleared:none"), hookCalls)
+            assertNull(store.tokens.value)
+        }
     }
 
     @Test

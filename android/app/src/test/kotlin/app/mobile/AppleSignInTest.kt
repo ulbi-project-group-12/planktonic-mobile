@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.AppleAndroidCompleteRequest
@@ -62,9 +62,8 @@ class AppleSignInTest {
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
-        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
-    )
+        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val api = FakeAppleAndroidApi()
     private val pending = EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile())
     private val apple = AppleSignIn(api, pending, store, auth, "app.example.dev")
@@ -173,7 +172,7 @@ class AppleSignInTest {
             SavedStateHandle(),
             github,
             redirects,
-            PasskeyRepository(FakePasskeyApi(), store, auth),
+            PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, auth),
             GoogleSignInRepository(FakeGoogleApi(), store, auth, ""),
             apple,
             app.mobile.workspace.PendingInvite(),

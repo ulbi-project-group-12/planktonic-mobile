@@ -1,6 +1,6 @@
 package app.mobile
 
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AppleSignIn
@@ -55,9 +55,8 @@ class GoogleSignInTest {
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
     private val auth = AuthRepository(
-        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), FakeMeApi { me(verified = true) },
-        FakeEmailVerificationApi(), FakeLogoutApi(), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), FakeUsersApi(), FakeAppLanguage(), emptySet(), AccountLock()
-    )
+        store, users, FakeLoginApi { error("unused") }, FakeRegisterApi(), SessionApi(FakeMeApi { me(verified = true) }),
+        FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns)
     private val api = FakeGoogleApi()
     private val google = GoogleSignInRepository(api, store, auth, CLIENT_ID)
 
@@ -134,7 +133,7 @@ class GoogleSignInTest {
         SavedStateHandle(),
         GitHubSignIn(FakeGitHubNativeApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
         OAuthRedirects(),
-        PasskeyRepository(FakePasskeyApi(), store, auth),
+        PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, auth),
         google,
         AppleSignIn(FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
         app.mobile.workspace.PendingInvite(),

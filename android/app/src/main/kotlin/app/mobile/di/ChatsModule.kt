@@ -3,6 +3,8 @@ package app.mobile.di
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReadStateApi
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -20,7 +22,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
-import retrofit2.Retrofit
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -29,16 +30,16 @@ object ChatsProvidersModule {
     fun conversationDao(database: AppDatabase): ConversationDao = database.conversationDao()
 
     @Provides
-    fun channelsApi(retrofit: Retrofit): ChannelsApi = retrofit.create(ChannelsApi::class.java)
+    fun channelsApi(retrofit: SessionRetrofit): SessionApi<ChannelsApi> = retrofit.create(ChannelsApi::class.java)
 
     @Provides
     fun messageDao(database: AppDatabase): MessageDao = database.messageDao()
 
     @Provides
-    fun messagesApi(retrofit: Retrofit): MessagesApi = retrofit.create(MessagesApi::class.java)
+    fun messagesApi(retrofit: SessionRetrofit): SessionApi<MessagesApi> = retrofit.create(MessagesApi::class.java)
 
     @Provides
-    fun readStateApi(retrofit: Retrofit): ReadStateApi = retrofit.create(ReadStateApi::class.java)
+    fun readStateApi(retrofit: SessionRetrofit): SessionApi<ReadStateApi> = retrofit.create(ReadStateApi::class.java)
 }
 
 @Module

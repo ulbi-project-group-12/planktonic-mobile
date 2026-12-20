@@ -3,7 +3,7 @@ package app.mobile
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import app.mobile.auth.AccountLock
+import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
@@ -37,17 +37,17 @@ import java.util.concurrent.ExecutorService
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], application = Application::class)
 class UnreadWindowRoomJoinTest {
+    private val tokens = signedInStore()
     private val workspaceApi = FakeWorkspaceApi().apply {
         list = { listOf(workspace("team")) }
         members = { listOf(member("Ada"), member("Me")) }
     }
-    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), workspaceApi, FakeInviteApi())
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
     private val api = FakeMessagesApi(pageSize = 50)
     private val users = FakeCurrentUserDao().apply {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
     private val channelsApi = FakeChannelsApi()
-    private val tokens = signedInStore()
     private val channel = CHANNEL.toString()
     private var database: AppDatabase? = null
     private var collector: Job? = null
@@ -86,9 +86,9 @@ class UnreadWindowRoomJoinTest {
             .build()
         database = db
         api.seed(200)
-        val messages = MessageRepository(db.messageDao(), api, workspaceApi, users, FakeSendScheduler(), Clock { 1L })
+        val messages = MessageRepository(db.messageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1L }, tokens.signIns)
         val conversations = ConversationRepository(
-            FakeConversationDao(), channelsApi, workspaceApi, users, FakeReadStateApi(), tokens, AccountLock(),
+            FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
         )
         runBlocking {
             workspaces.refresh()

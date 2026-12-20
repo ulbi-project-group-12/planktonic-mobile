@@ -1,8 +1,9 @@
 package app.mobile.push
 
 import android.content.Context
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
-import app.mobile.auth.TokenStore
 import com.google.android.gms.tasks.Task
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.google.firebase.FirebaseApp
@@ -15,10 +16,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.getAndUpdate
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -140,8 +139,8 @@ data class PushDeviceResponse(val id: String)
 @Singleton
 class PushRegistrar(
     private val source: PushTokenSource,
-    private val api: PushDevicesApi,
-    private val tokens: TokenStore,
+    private val api: SessionApi<PushDevicesApi>,
+    private val signIns: SignIns,
     private val state: PushState,
     private val appVersion: String,
     private val scope: CoroutineScope,
@@ -150,16 +149,19 @@ class PushRegistrar(
     @Inject
     constructor(
         source: PushTokenSource,
-        api: PushDevicesApi,
-        tokens: TokenStore,
+        api: SessionApi<PushDevicesApi>,
+        signIns: SignIns,
         @ApplicationContext context: Context,
         appVersion: app.mobile.version.AppVersion,
-    ) : this(source, api, tokens, PreferencesPushState(context), appVersion.toString(), CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    ) : this(source, api, signIns, PreferencesPushState(context), appVersion.toString(), CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
     val available: Boolean get() = source.available
 
-    /** Delete and register one at a time, so a slow sign-out delete never undoes the next sign-in's token. */
+    /** Delete and read the token one at a time, so a slow sign-out delete never undoes the next sign-in's. */
     private val lock = Mutex()
+
+    /** One registration at a time, in order. Apart from [lock]: a sign-out waits for no request. */
+    private val sending = Mutex()
 
     @Volatile
     private var lastSent = 0L
@@ -169,9 +171,10 @@ class PushRegistrar(
         source.prepare()
         scope.launch {
             // A sign-out that could not delete the token (offline) finishes now.
-            if (tokens.tokens.value == null && state.registered) deleteToken()
+            if (signIns.current == null && state.registered) deleteToken()
             // The current state first (a launch while signed in), then every new sign-in.
-            tokens.tokens.map { it != null }.distinctUntilChanged().filter { it }.collect { register() }
+            // A call still out for the last one gives way, and holds up neither its end nor the next.
+            signIns.changes.collectLatest { if (it != null) register() }
         }
     }
 
@@ -188,20 +191,23 @@ class PushRegistrar(
     /** True when the server has the token. A failure waits for the next launch, sign-in or token. */
     suspend fun register(known: String? = null): Boolean {
         if (!source.available) return false
-        return lock.withLock {
-            val session = tokens.tokens.value ?: return@withLock false
-            try {
-                val token = known ?: source.token() ?: return@withLock false
-                // The session that asked must still be the one sending it.
-                if (tokens.tokens.value != session) return@withLock false
-                state.registered = true
-                api.register(RegisterPushDeviceRequest(PLATFORM, token, appVersion))
-                lastSent = clock()
-                true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                false
+        return signIns.boundOr(false) {
+            sending.withLock {
+                try {
+                    val token = lock.withLock {
+                        (known ?: source.token())?.also {
+                            ensureCurrent()
+                            state.registered = true
+                        }
+                    } ?: return@withLock false
+                    api { register(RegisterPushDeviceRequest(PLATFORM, token, appVersion)) }
+                    lastSent = clock()
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
             }
         }
     }

@@ -33,7 +33,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -252,6 +254,9 @@ class FeedViewModel @Inject constructor(
     /** The message being edited in the composer, or null. */
     val editing: StateFlow<FeedItem?> = editingState.asStateFlow()
 
+    /** The user's edits and deletions: what becomes of them is for nobody after a sign-out. */
+    private val changes = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+
     private val noticeState = MutableStateFlow<FeedNotice?>(null)
     val notice: StateFlow<FeedNotice?> = noticeState.asStateFlow()
 
@@ -411,6 +416,9 @@ class FeedViewModel @Inject constructor(
                     // Whose rows are the reader's own has changed.
                     loadedItems = null
                     clearNavigationState()
+                    changes.coroutineContext.cancelChildren()
+                    noticeState.value = null
+                    noteSync(failed = false)
                     // Typed by the user who left: not for the next one.
                     unsentTextState.value = null
                     editingState.value = null
@@ -771,7 +779,7 @@ class FeedViewModel @Inject constructor(
             // Room ignores live changes to a channel it has not loaded, and the changed window may not
             // be allowed to join any more: what was stored takes the changes now.
             val stored = shown.window.messages.toSet()
-            latest.window.messages.filter { it !in stored }.forEach { messages.storeWindowAnswer(it) }
+            latest.window.messages.filter { it !in stored }.forEach { messages.storeWindowAnswer(it, shown.removals) }
             shown = latest
         }
     }
@@ -1359,9 +1367,10 @@ class FeedViewModel @Inject constructor(
         if (!canSend(text)) return false
         editingState.value = null
         val inWindow = windowEntity(item)
-        viewModelScope.launch {
+        changes.launch {
             if (inWindow != null) {
-                completeWindowChange(messages.editWindow(inWindow, text))
+                val removals = messages.removals(inWindow.channelId)
+                completeWindowChange(messages.editWindow(inWindow, text), removals)
             } else {
                 report(messages.edit(item.authorId, item.clientMsgId, text))
             }
@@ -1373,9 +1382,10 @@ class FeedViewModel @Inject constructor(
         if (!item.canDelete) return
         if (editingState.value?.key == item.key) editingState.value = null
         val inWindow = windowEntity(item)
-        viewModelScope.launch {
+        changes.launch {
             if (inWindow != null) {
-                completeWindowChange(messages.deleteWindow(inWindow))
+                val removals = messages.removals(inWindow.channelId)
+                completeWindowChange(messages.deleteWindow(inWindow), removals)
             } else {
                 report(messages.delete(item.authorId, item.clientMsgId))
             }
@@ -1387,7 +1397,7 @@ class FeedViewModel @Inject constructor(
             it.authorId == item.authorId && it.clientMsgId == item.clientMsgId
         }
 
-    private suspend fun completeWindowChange(result: WindowChangeResult) {
+    private suspend fun completeWindowChange(result: WindowChangeResult, removals: Int) {
         val answer = when (result) {
             is WindowChangeResult.Done -> result.message
             is WindowChangeResult.Conflict -> result.current
@@ -1398,7 +1408,7 @@ class FeedViewModel @Inject constructor(
                 windowState.value = windowState.value?.let { presented ->
                     presented.copy(window = presented.window.replaceChanged(answer))
                 }
-                messages.storeWindowAnswer(answer)
+                messages.storeWindowAnswer(answer, removals)
             }
         }
         reportWindow(result)
@@ -1409,8 +1419,10 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun report(result: ChangeResult) {
+        // Whoever reads the notice now did not ask.
+        if (result == ChangeResult.SignInEnded) return
         noticeState.value = when (result) {
-            ChangeResult.Done, ChangeResult.Invalid -> null
+            ChangeResult.Done, ChangeResult.Invalid, ChangeResult.SignInEnded -> null
             ChangeResult.Conflict -> FeedNotice.EDIT_CONFLICT
             ChangeResult.Forbidden -> FeedNotice.FORBIDDEN
             ChangeResult.Gone -> FeedNotice.GONE
@@ -1420,8 +1432,9 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun reportWindow(result: WindowChangeResult) {
+        if (result == WindowChangeResult.SignInEnded) return
         noticeState.value = when (result) {
-            is WindowChangeResult.Done, WindowChangeResult.Invalid -> null
+            is WindowChangeResult.Done, WindowChangeResult.Invalid, WindowChangeResult.SignInEnded -> null
             // The conflict notice promises the latest text, so it needs that copy.
             is WindowChangeResult.Conflict -> if (result.current != null) FeedNotice.EDIT_CONFLICT else FeedNotice.UNAVAILABLE
             WindowChangeResult.Forbidden -> FeedNotice.FORBIDDEN
