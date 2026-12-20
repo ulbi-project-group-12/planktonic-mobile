@@ -380,11 +380,11 @@ struct StoredOutboxTests {
             StoredMessage(
                 clientMsgId: ClientMessageID.make(), channelId: World.general, authorId: World.ada, body: "first",
                 createdAt: .now.addingTimeInterval(86_400), failed: false))
-        await device.server.hold()
+        // The send limit keeps all three on the device until the last start.
+        await device.server.allow(0)
         await device.restart()
         for body in ["second", "third"] { _ = device.app.feed().enqueue(body) }
         await device.restart()
-        await device.server.release()
         await device.settle()
         #expect(await device.server.bodies() == ["first", "second", "third"])
     }
