@@ -13,6 +13,14 @@ struct RootView: View {
         case .ready(let configuration, let gate, let session, let workspaces, let directory, let realtime):
             if case .updateRequired(let requirement) = gate.state {
                 UpdateRequiredView(requirement: requirement)
+            } else if let reset = session.passwordReset {
+                // In place of the other screens, not a sheet: an open sheet would hold another one back.
+                PasswordResetView(session: session, reset: reset)
+                    .id(ObjectIdentifier(reset))
+                    // The reset can end this app's own session while its result is on screen.
+                    .onChange(of: session.state == .signedOut) { _, signedOut in
+                        if signedOut { forgetAccount(workspaces, directory, realtime) }
+                    }
             } else if case .signedIn(let user) = session.state {
                 MainShell(
                     configuration: configuration, session: session, workspaces: workspaces,
@@ -20,16 +28,18 @@ struct RootView: View {
                     .environment(realtime)
             } else {
                 AuthFlowView(configuration: configuration, session: session)
-                    // Signed out (UL-503): the next user starts from their own list, not this
-                    // one's current workspace. A pending invitation stays for after the sign-in.
-                    .onAppear {
-                        workspaces.reset()
-                        directory.reset()
-                        Task { await realtime.reset() }
-                        // The shell that owned the badge observer is gone; the icon is cleared here.
-                        Task { await AppBadgeUpdater.shared.set(0) }
-                    }
+                    .onAppear { forgetAccount(workspaces, directory, realtime) }
             }
         }
+    }
+
+    /// Signed out (UL-503): the next user starts from their own list, not this one's current
+    /// workspace. A pending invitation stays for after the sign-in.
+    private func forgetAccount(_ workspaces: WorkspaceStore, _ directory: ChannelDirectory, _ realtime: RealtimeStore) {
+        workspaces.reset()
+        directory.reset()
+        Task { await realtime.reset() }
+        // The shell that owned the badge observer is gone; the icon is cleared here.
+        Task { await AppBadgeUpdater.shared.set(0) }
     }
 }

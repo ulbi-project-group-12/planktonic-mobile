@@ -3057,6 +3057,236 @@
           }
         }
       }
+    },
+    "Forgot password?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Забыли пароль?"
+          }
+        }
+      }
+    },
+    "Forgot your password?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Забыли пароль?"
+          }
+        }
+      }
+    },
+    "Enter the email of your account and we’ll send a link to choose a new password.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите email вашего аккаунта — мы отправим ссылку для выбора нового пароля."
+          }
+        }
+      }
+    },
+    "Enter a valid email.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите корректный email."
+          }
+        }
+      }
+    },
+    "Send reset link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить ссылку"
+          }
+        }
+      }
+    },
+    "Check your email": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте почту"
+          }
+        }
+      }
+    },
+    "We’ve received your request. If %@ belongs to an account, an email with a password reset link will arrive there soon. The link works once, for %lld min.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мы получили запрос. Если адрес %1$@ принадлежит аккаунту, скоро на него придёт письмо со ссылкой для сброса пароля. Ссылка срабатывает один раз и действует %2$lld мин."
+          }
+        }
+      }
+    },
+    "No email after a few minutes? Check the spam folder and the address, then request the link again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Письма нет несколько минут? Проверьте папку «Спам» и адрес, затем запросите ссылку ещё раз."
+          }
+        }
+      }
+    },
+    "Password reset isn’t available right now. Try another way to sign in or contact support.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сброс пароля сейчас недоступен. Войдите другим способом или обратитесь в поддержку."
+          }
+        }
+      }
+    },
+    "Choose a new password": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите новый пароль"
+          }
+        }
+      }
+    },
+    "After the reset, you’ll be signed out on all your devices.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После сброса вы выйдете из аккаунта на всех устройствах."
+          }
+        }
+      }
+    },
+    "You’re signed in here. If this link is for the same account, you’ll be signed out here too, and messages not sent yet will be deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Здесь выполнен вход в аккаунт. Если ссылка от него же, вы выйдете и здесь, а неотправленные сообщения удалятся."
+          }
+        }
+      }
+    },
+    "New password": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый пароль"
+          }
+        }
+      }
+    },
+    "Repeat the new password": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторите новый пароль"
+          }
+        }
+      }
+    },
+    "Use at most %lld characters.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не больше %lld символов."
+          }
+        }
+      }
+    },
+    "Reset password": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сбросить пароль"
+          }
+        }
+      }
+    },
+    "This reset link doesn’t work": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта ссылка не работает"
+          }
+        }
+      }
+    },
+    "The link is invalid, used or expired. Request a new one.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка недействительна, использована или устарела. Запросите новую."
+          }
+        }
+      }
+    },
+    "Request a new link": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запросить новую ссылку"
+          }
+        }
+      }
+    },
+    "Password changed": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пароль изменён"
+          }
+        }
+      }
+    },
+    "Your password was reset and you were signed out on all your devices. Sign in with the new password.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пароль сброшен, вы вышли из аккаунта на всех устройствах. Войдите с новым паролем."
+          }
+        }
+      }
+    },
+    "The account of this link was signed out on all its devices. Sign in to it with the new password.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Из аккаунта, для которого была ссылка, выполнен выход на всех устройствах. Войдите в него с новым паролем."
+          }
+        }
+      }
+    },
+    "You’re still signed in here as %@: that is another account.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Здесь по-прежнему выполнен вход как %@: это другой аккаунт."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

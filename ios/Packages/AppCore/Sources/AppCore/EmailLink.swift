@@ -9,19 +9,27 @@ public enum EmailLink {
     /// host, port or path, or a fragment that is not a token. The token travels in the fragment so
     /// that it never reaches a server log.
     public static func token(from url: URL, expectedHost: String) -> String? {
+        isLink(url, to: path, expectedHost: expectedHost) ? token(in: url) : nil
+    }
+
+    /// Whether [url] is a letter's link to [path] of [expectedHost], whatever its fragment holds.
+    public static func isLink(_ url: URL, to path: String, expectedHost: String) -> Bool {
         guard
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             components.scheme?.lowercased() == "https",
             let host = components.host, host.caseInsensitiveCompare(expectedHost) == .orderedSame,
             components.port == nil || components.port == 443,
-            components.user == nil, components.password == nil,
-            components.path == path,
-            let fragment = components.fragment, isToken(fragment)
-        else { return nil }
-        return fragment
+            components.user == nil, components.password == nil
+        else { return false }
+        return components.path == path
     }
 
-    /// 32 random bytes as unpadded base64url (EMAIL_LINK_TOKEN_PATTERN).
+    /// The fragment of [url] when it is a token.
+    static func token(in url: URL) -> String? {
+        url.fragment().flatMap { isToken($0) ? $0 : nil }
+    }
+
+    /// 32 random bytes as unpadded base64url (EMAIL_LINK_TOKEN_PATTERN, PASSWORD_RESET_TOKEN_PATTERN).
     public static func isToken(_ text: String) -> Bool {
         text.utf8.count == 43 && text.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII
