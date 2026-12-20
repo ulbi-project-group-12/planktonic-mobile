@@ -505,7 +505,7 @@ struct PasswordResetUpdateTests {
 struct PasswordResetTwoFactorTests {
     @Test func aCancelledResetKeepsTheSignIn() throws {
         let app = App { _, _, _ in (200, confirmed) }
-        app.session.twoFactorTicket = "t1"
+        app.session.waitForTwoFactor(ticket: "t1")
         _ = try app.open(link("#\(resetToken)"))
         app.session.closePasswordReset()
         #expect(app.session.twoFactorTicket == "t1")
@@ -514,14 +514,14 @@ struct PasswordResetTwoFactorTests {
     /// The server has dropped the ticket, and the result asks for a sign-in with the new password.
     @Test func aFinishedResetEndsTheSignIn() async throws {
         let app = App { _, _, _ in (200, confirmed) }
-        app.session.twoFactorTicket = "t1"
+        app.session.waitForTwoFactor(ticket: "t1")
         try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
         #expect(app.session.twoFactorTicket == nil)
     }
 
     @Test func aRefusedResetKeepsTheSignIn() async throws {
         let app = App { _, _, _ in (410, gone) }
-        app.session.twoFactorTicket = "t1"
+        app.session.waitForTwoFactor(ticket: "t1")
         try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
         #expect(app.session.twoFactorTicket == "t1")
     }
@@ -530,8 +530,43 @@ struct PasswordResetTwoFactorTests {
         let app = App { path, _, _ in
             path == "/api/auth/me" ? (200, meBody) : (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
         }
-        app.session.twoFactorTicket = "t1"
+        app.session.waitForTwoFactor(ticket: "t1")
         #expect(await app.session.completeTwoFactor(ticket: "t1", code: "123456") == nil)
+        #expect(app.session.twoFactorTicket == nil)
+    }
+}
+
+/// The code step belongs to one sign-in, and only while nobody is signed in (UL-820).
+@MainActor
+struct TwoFactorTicketTests {
+    @Test func aLateAnswerOpensNoCodeStepWhileSignedIn() {
+        let app = App(first) { _, _, _ in (200, "{}") }
+        app.session.waitForTwoFactor(ticket: "t1")
+        #expect(app.session.twoFactorTicket == nil)
+    }
+
+    /// The pair can be gone a moment before the session is over here.
+    @Test func everyEndOfASessionDropsTheTicket() async {
+        let ended = App(first) { _, _, _ in (200, "{}") }
+        ended.tokens.save(nil)
+        ended.session.waitForTwoFactor(ticket: "t1")
+        ended.session.sessionEnded()
+        #expect(ended.session.twoFactorTicket == nil)
+
+        let signedOut = App(first) { _, _, _ in (200, "{}") }
+        signedOut.tokens.save(nil)
+        signedOut.session.waitForTwoFactor(ticket: "t1")
+        await signedOut.session.signOut()
+        #expect(signedOut.session.twoFactorTicket == nil)
+    }
+
+    @Test func anOldFormLeavesTheNewerTicketAlone() {
+        let app = App { _, _, _ in (200, "{}") }
+        app.session.waitForTwoFactor(ticket: "t1")
+        app.session.waitForTwoFactor(ticket: "t2")
+        #expect(!app.session.leaveTwoFactor(ticket: "t1"))
+        #expect(app.session.twoFactorTicket == "t2")
+        #expect(app.session.leaveTwoFactor(ticket: "t2"))
         #expect(app.session.twoFactorTicket == nil)
     }
 }

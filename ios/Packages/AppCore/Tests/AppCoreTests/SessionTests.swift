@@ -56,12 +56,12 @@ struct OfflineTransport: ClientTransport {
     }
 }
 
-/// Never answers; gives up when the request is cancelled, as URLSession does.
+/// Never answers and never gives up by itself, only when the request is cancelled, as URLSession does.
 private struct SilentTransport: ClientTransport {
     func send(
         _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
     ) async throws -> (HTTPResponse, HTTPBody?) {
-        try await Task.sleep(for: .seconds(60))
+        try await Task.sleep(for: .seconds(86_400))
         throw URLError(.timedOut)
     }
 }
@@ -629,14 +629,16 @@ struct SessionStoreTests {
         let signingOut = Task { await store.signOut() }
         for _ in 0..<2_000 where clock.waiting == 0 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(clock.waiting == 1)
-        clock.advance(by: .seconds(9))
+        clock.advance(by: .milliseconds(9_999))
         #expect(clock.waiting == 1)
         #expect(store.state == .signedIn(nil))
-        clock.advance(by: .seconds(1))
-        await signingOut.value
-
+        clock.advance(by: .milliseconds(1))
+        // Not `signingOut.value`: a sign-out that still waits must fail here, not hang.
+        for _ in 0..<1_000 where store.state != .signedOut { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(tokens.tokens == nil)
         #expect(store.state == .signedOut)
+        signingOut.cancel()
+        await signingOut.value
     }
 
     /// The generated client's error describes the whole request, refresh token included.

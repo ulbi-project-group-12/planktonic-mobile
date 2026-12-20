@@ -145,7 +145,7 @@ public final class SessionStore {
     private var resetLinksOpened = 0
     /// The ticket of a sign-in that waits for its second factor, in memory only. Here and not in the
     /// sign-in screen, which a reset link replaces.
-    public var twoFactorTicket: String?
+    public private(set) var twoFactorTicket: String?
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
@@ -190,6 +190,20 @@ public final class SessionStore {
             try await self.startSession(
                 askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken)
         }
+    }
+
+    /// A sign-in answered `.twoFactorRequired`: its code step opens. Not once another sign-in has
+    /// succeeded: the step would come up after the next sign-out.
+    public func waitForTwoFactor(ticket: String) {
+        guard tokens.tokens == nil else { return }
+        twoFactorTicket = ticket
+    }
+
+    /// Leaves the code step of [ticket]; false when a newer sign-in has taken its place, which stays.
+    public func leaveTwoFactor(ticket: String) -> Bool {
+        guard twoFactorTicket == ticket else { return false }
+        twoFactorTicket = nil
+        return true
     }
 
     /// The second step of a sign-in that answered `.twoFactorRequired` (UL-500): [code] is a
@@ -542,6 +556,7 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        twoFactorTicket = nil
         tokens.save(nil)
         endOutbox()
         state = .signedOut
@@ -589,6 +604,7 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        twoFactorTicket = nil
         endOutbox()
         state = .signedOut
     }

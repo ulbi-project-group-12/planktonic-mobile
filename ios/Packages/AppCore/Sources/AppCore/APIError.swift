@@ -40,7 +40,8 @@ public struct APIError: Error, Equatable, Sendable {
             twoFactorTicket: json["twoFactorTicket"] as? String)
     }
 
-    /// The longest window of the api's limits; a longer wait is a mistake.
+    /// The longest window of the api's default limits. A server set to a longer one gets the text
+    /// without a time.
     private static let maxRetryAfterSeconds = 24.0 * 60 * 60
 
     /// Nil without a believable wait, as on Android.

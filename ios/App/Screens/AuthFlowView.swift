@@ -26,9 +26,9 @@ struct AuthFlowView: View {
                     BrandHeader(markSize: 64)
                     if let twoFactorTicket = session.twoFactorTicket {
                         TwoFactorForm(session: session, ticket: twoFactorTicket) { expired in
+                            guard session.leaveTwoFactor(ticket: twoFactorTicket) else { return }
                             signInFailure = expired ? .twoFactorExpired : nil
                             screen = .signIn
-                            session.twoFactorTicket = nil
                         }
                     } else {
                         switch screen {
@@ -37,7 +37,7 @@ struct AuthFlowView: View {
                         case .emailLink:
                             EmailLinkForm(
                                 session: session, email: $email, sentTo: $emailLinkSentTo,
-                                onTwoFactor: { session.twoFactorTicket = $0 },
+                                onTwoFactor: { session.waitForTwoFactor(ticket: $0) },
                                 onBack: { screen = .signIn })
                         case .forgotPassword:
                             ForgotPasswordForm(session: session, email: $email, back: "Back to sign-in") {
@@ -46,7 +46,7 @@ struct AuthFlowView: View {
                         case .signIn:
                             SignInForm(
                                 session: session, email: $email, failure: $signInFailure,
-                                onTwoFactor: { session.twoFactorTicket = $0 },
+                                onTwoFactor: { session.waitForTwoFactor(ticket: $0) },
                                 onForgotPassword: {
                                     signInFailure = nil
                                     screen = .forgotPassword
@@ -90,7 +90,7 @@ struct AuthFlowView: View {
                     case nil:
                         break
                     case .twoFactorRequired(let ticket)?:
-                        session.twoFactorTicket = ticket
+                        session.waitForTwoFactor(ticket: ticket)
                     case let failure?:
                         // A spent link tapped again during the code step must not drop a ticket
                         // that still works.

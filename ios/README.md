@@ -210,8 +210,9 @@ also when that turns out only after the link was opened: `RootView` hands it ove
 - `SessionStore.open` makes one `PasswordReset` per link; `RootView` shows its screen in place of the
   others. A malformed token shows the same "doesn't work" screen as a refused one (410). A newer link
   replaces the open one; the same link tapped again keeps what was typed.
-- The token is only in that object: never in a log, `SceneStorage` or a URL. It is forgotten once spent,
-  refused or dismissed. The passwords live in the form view.
+- The token is only in that object, in memory: never in a log or `SceneStorage`. It leaves the app in the
+  request that spends it, or in the link handed to the browser. It is forgotten once spent, refused,
+  dismissed or handed over. The passwords live in the form view.
 - The link works signed in too, and the token does not say whose it is. After a success the app asks
   `GET /api/auth/me`. If the session has ended, the rejected refresh signs the app out as any forced
   sign-out does, unsent messages included. If it still stands, it is another account's and stays.
