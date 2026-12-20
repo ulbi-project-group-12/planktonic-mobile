@@ -204,7 +204,8 @@ no association file.
 
 The reset letter links to `https://<host>/reset-password#<token>` (UL-812). It opens the app once the
 host lists the path (`APP_LINK_PATHS` in planktonic). Versions without this screen hand the link to the
-browser (`MobileApp`, the last branch of `onOpenURL`), and so does one that must be updated first.
+browser (`MobileApp`, the last branch of `onOpenURL`), and so does one that must be updated first,
+also when that turns out only after the link was opened: `RootView` hands it over from the update screen.
 
 - `SessionStore.open` makes one `PasswordReset` per link; `RootView` shows its screen in place of the
   others. A malformed token shows the same "doesn't work" screen as a refused one (410). A newer link
@@ -215,6 +216,9 @@ browser (`MobileApp`, the last branch of `onOpenURL`), and so does one that must
   `GET /api/auth/me`. If the session has ended, the rejected refresh signs the app out as any forced
   sign-out does, unsent messages included. If it still stands, it is another account's and stays.
 - Nobody is signed in by a reset: the next sign-in asks for the new password and for the second factor.
+  Not for an account whose address was never confirmed: the server removes its 2FA and passkeys with the
+  reset, since someone else may have set them up.
+- A sign-in that waits for its 2FA code continues when the reset is cancelled; a finished reset ends it.
 
 ## Theme and language
 

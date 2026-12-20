@@ -15,7 +15,6 @@ struct AuthFlowView: View {
     /// The address of the last sign-in letter; empty before one is sent.
     @SceneStorage("auth.emailLinkSentTo") private var emailLinkSentTo = ""
     @State private var showsSettings = false
-    @State private var twoFactorTicket: String?
     /// Shown on the sign-in form: a spent 2FA ticket, or a link that did not sign in.
     @State private var signInFailure: AuthFailure?
     @State private var openingLink = false
@@ -25,11 +24,11 @@ struct AuthFlowView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     BrandHeader(markSize: 64)
-                    if let twoFactorTicket {
+                    if let twoFactorTicket = session.twoFactorTicket {
                         TwoFactorForm(session: session, ticket: twoFactorTicket) { expired in
                             signInFailure = expired ? .twoFactorExpired : nil
                             screen = .signIn
-                            self.twoFactorTicket = nil
+                            session.twoFactorTicket = nil
                         }
                     } else {
                         switch screen {
@@ -38,7 +37,7 @@ struct AuthFlowView: View {
                         case .emailLink:
                             EmailLinkForm(
                                 session: session, email: $email, sentTo: $emailLinkSentTo,
-                                onTwoFactor: { twoFactorTicket = $0 },
+                                onTwoFactor: { session.twoFactorTicket = $0 },
                                 onBack: { screen = .signIn })
                         case .forgotPassword:
                             ForgotPasswordForm(session: session, email: $email, back: "Back to sign-in") {
@@ -47,7 +46,7 @@ struct AuthFlowView: View {
                         case .signIn:
                             SignInForm(
                                 session: session, email: $email, failure: $signInFailure,
-                                onTwoFactor: { twoFactorTicket = $0 },
+                                onTwoFactor: { session.twoFactorTicket = $0 },
                                 onForgotPassword: {
                                     signInFailure = nil
                                     screen = .forgotPassword
@@ -91,11 +90,11 @@ struct AuthFlowView: View {
                     case nil:
                         break
                     case .twoFactorRequired(let ticket)?:
-                        twoFactorTicket = ticket
+                        session.twoFactorTicket = ticket
                     case let failure?:
                         // A spent link tapped again during the code step must not drop a ticket
                         // that still works.
-                        guard twoFactorTicket == nil else { return }
+                        guard session.twoFactorTicket == nil else { return }
                         screen = .signIn
                         signInFailure = failure
                     }

@@ -36,9 +36,21 @@ public struct APIError: Error, Equatable, Sendable {
             status: status,
             code: json["code"] as? String,
             issueCode: issues?.first?["code"] as? String,
-            retryAfterSeconds: (json["retryAfterSeconds"] as? NSNumber)?.intValue
-                ?? (json["retryAfterMs"] as? NSNumber).flatMap { Int(exactly: ($0.doubleValue / 1000).rounded(.up)) },
+            retryAfterSeconds: Self.retryAfterSeconds(json),
             twoFactorTicket: json["twoFactorTicket"] as? String)
+    }
+
+    /// The longest window of the api's limits; a longer wait is a mistake.
+    private static let maxRetryAfterSeconds = 24.0 * 60 * 60
+
+    /// Nil without a believable wait, as on Android.
+    private static func retryAfterSeconds(_ json: [String: Any]) -> Int? {
+        guard
+            let seconds = (json["retryAfterSeconds"] as? NSNumber)?.doubleValue
+                ?? (json["retryAfterMs"] as? NSNumber).map({ $0.doubleValue / 1000 })
+        else { return nil }
+        let whole = seconds.rounded(.up)
+        return (1...maxRetryAfterSeconds).contains(whole) ? Int(whole) : nil
     }
 }
 

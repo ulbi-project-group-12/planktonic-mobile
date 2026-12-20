@@ -16,17 +16,9 @@ struct MobileApp: App {
                 // Universal Links (UL-501): the sign-in letter's `https://<host>/login/link#<token>`.
                 // The api and the web app share the host, so the link's host is the api's.
                 .onOpenURL { url in
-                    guard case .ready(let configuration, let gate, let session, let workspaces, _, _) = model,
+                    guard case .ready(let configuration, _, let session, let workspaces, _, _) = model,
                         let host = configuration.apiBaseURL.host()
                     else { return }
-                    // A version that may only show the update screen leaves the new password to the
-                    // browser: whoever lost theirs must not have to update first.
-                    if case .updateRequired = gate.state,
-                        EmailLink.isLink(url, to: PasswordReset.path, expectedHost: host)
-                    {
-                        UIApplication.shared.open(url)
-                        return
-                    }
                     if session.open(url, host: host) { return }
                     // An invitation (UL-503): answered on the home screen, after a sign-in if
                     // needed. The token is a secret: it stays in memory only.

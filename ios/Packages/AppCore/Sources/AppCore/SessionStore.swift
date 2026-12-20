@@ -2,6 +2,7 @@ import APIClient
 import Foundation
 import Observation
 import OpenAPIRuntime
+import OSLog
 
 /// The signed-in user as the screens see it.
 public struct CurrentUser: Equatable, Sendable {
@@ -140,6 +141,11 @@ public final class SessionStore {
     /// The new-password screen a reset link opened (UL-812), signed in or not; it stays over a
     /// sign-out, until `closePasswordReset`.
     public private(set) var passwordReset: PasswordReset?
+    /// Counts the reset links opened, the same one again included.
+    private var resetLinksOpened = 0
+    /// The ticket of a sign-in that waits for its second factor, in memory only. Here and not in the
+    /// sign-in screen, which a reset link replaces.
+    public var twoFactorTicket: String?
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
@@ -270,10 +276,12 @@ public final class SessionStore {
     public func open(_ url: URL, host: String) -> Bool {
         if EmailLink.isLink(url, to: PasswordReset.path, expectedHost: host) {
             let token = EmailLink.token(in: url)
+            resetLinksOpened += 1
             // The same link tapped again keeps what was typed; another one replaces it.
             if let token, passwordReset?.holds(token) == true { return true }
             closePasswordReset()
-            passwordReset = PasswordReset(token: token, session: self)
+            let link = token.flatMap { URL(string: "https://\(host)\(PasswordReset.path)#\($0)") } ?? url
+            passwordReset = PasswordReset(token: token, link: link, session: self)
             return true
         }
         guard let token = EmailLink.token(from: url, expectedHost: host), tokens.tokens == nil else {
@@ -302,6 +310,25 @@ public final class SessionStore {
         passwordReset = nil
     }
 
+    /// Not nil while a reset link is open that the browser could take, another value each time a link is
+    /// tapped. A password on its way comes first: its answer says whether the link is spent.
+    public var resetLinkForBrowser: Int? {
+        guard let passwordReset, !passwordReset.busy, passwordReset.link != nil else { return nil }
+        return resetLinksOpened
+    }
+
+    /// This version must be updated first: the open reset link goes to the browser. [open] says whether
+    /// that worked; the link is kept if it did not.
+    public func leaveResetLinkToBrowser(_ open: (URL) async -> Bool) async {
+        guard resetLinkForBrowser != nil, let reset = passwordReset, let link = reset.link, !reset.isLeaving
+        else { return }
+        reset.isLeaving = true
+        let opened = await open(link)
+        reset.isLeaving = false
+        // A newer link may have come meanwhile: it stays.
+        if opened, passwordReset === reset { closePasswordReset() }
+    }
+
     /// Asks for a password reset letter. The api answers the same whether or not the address has an
     /// account; the value is how many minutes a link works.
     public func requestPasswordReset(email: String) async -> Result<Int, AuthFailure> {
@@ -321,6 +348,8 @@ public final class SessionStore {
             _ = try await self.client.authConfirmPasswordReset(
                 body: .json(.init(confirmPassword: confirmation, password: password, token: token))
             ).ok
+            // The server has ended the account's unfinished sign-ins.
+            self.twoFactorTicket = nil
         }
     }
 
@@ -499,11 +528,12 @@ public final class SessionStore {
     }
 
     /// Ends the session on the server (`POST /api/auth/logout` with this device's refresh token),
-    /// then locally. Offline, the local session still ends; the server one expires with its token.
+    /// then locally. Offline or without an answer for 10 seconds, the local session still ends; the
+    /// server one expires with its token.
     public func signOut() async {
         let session = sessionGeneration
         if let refreshToken = tokens.tokens?.refreshToken {
-            _ = try? await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
+            await endOnServer(refreshToken)
         }
         // The session ended while the logout was out, and maybe a new one started: that one stays.
         guard sessionGeneration == session else { return }
@@ -515,6 +545,39 @@ public final class SessionStore {
         tokens.save(nil)
         endOutbox()
         state = .signedOut
+    }
+
+    private static let logoutTimeout: Duration = .seconds(10)
+
+    private func endOnServer(_ refreshToken: String) async {
+        let (client, clock) = (client, clock)
+        let deadline = clock.now + Self.logoutTimeout
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                do {
+                    _ = try await client.authLogout(body: .json(.init(refreshToken: refreshToken)))
+                } catch {
+                    #if DEBUG
+                        // A logout that can never work must not stay unseen.
+                        if let problem = Self.logoutProblem(error) {
+                            Logger(subsystem: Bundle.main.bundleIdentifier ?? "app", category: "session")
+                                .warning("logout: \(problem, privacy: .public)")
+                        }
+                    #endif
+                }
+            }
+            group.addTask { await clock.pause(until: deadline) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// [error] for the log, nil when merely offline. Never its own description: that one holds the
+    /// request, refresh token included.
+    nonisolated static func logoutProblem(_ error: any Error) -> String? {
+        if let api = error.apiError { return "\(api.status) \(api.code ?? "")" }
+        if error.isOffline { return nil }
+        return "\(type(of: (error as? ClientError)?.underlyingError ?? error))"
     }
 
     /// The server rejected the refresh token: the pair is already gone, the screens go to sign-in.
@@ -552,6 +615,7 @@ public final class SessionStore {
         endOutbox()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
+        twoFactorTicket = nil
         destination = next.map { AppDestination(next: $0) }
         state = .signedIn(nil)
         await refreshProfile()

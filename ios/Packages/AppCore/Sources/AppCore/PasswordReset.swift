@@ -46,17 +46,31 @@ public final class PasswordReset {
     public private(set) var busy = false
     public private(set) var failure: AuthFailure?
     @ObservationIgnored private var token: String?
+    /// The link for the browser, should the app have to be updated first; it goes with the token.
+    @ObservationIgnored private(set) var link: URL?
+    /// The browser is being opened with [link].
+    @ObservationIgnored var isLeaving = false
     private let session: SessionStore
 
-    init(token: String?, session: SessionStore) {
+    init(token: String?, link: URL, session: SessionStore) {
         self.token = token
+        self.link = link
         self.session = session
         step = token == nil ? .invalidLink : .form
     }
 
     func holds(_ token: String) -> Bool { self.token == token }
 
-    func forgetToken() { token = nil }
+    func forgetToken() {
+        token = nil
+        link = nil
+    }
+
+    /// Another password is being typed: the server's refusal was about the last one. A limit or an
+    /// outage still stands.
+    public func passwordEdited() {
+        if case .invalid? = failure { failure = nil }
+    }
 
     public func requestNewLink() {
         guard step == .invalidLink else { return }

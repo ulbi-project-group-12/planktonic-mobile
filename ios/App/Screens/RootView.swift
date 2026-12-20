@@ -5,6 +5,7 @@ import SwiftUI
 /// too old.
 struct RootView: View {
     let model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         switch model {
@@ -13,6 +14,13 @@ struct RootView: View {
         case .ready(let configuration, let gate, let session, let workspaces, let directory, let realtime):
             if case .updateRequired(let requirement) = gate.state {
                 UpdateRequiredView(requirement: requirement)
+                    // Whoever lost their password must not have to update first, whether the link came
+                    // before or after the requirement. iOS never opens an app's own link in that app, so
+                    // it goes to the browser; only an active app may open one.
+                    .onChange(of: scenePhase == .active ? session.resetLinkForBrowser : nil, initial: true) { _, link in
+                        guard link != nil else { return }
+                        Task { await session.leaveResetLinkToBrowser { await UIApplication.shared.open($0) } }
+                    }
             } else if let reset = session.passwordReset {
                 // In place of the other screens, not a sheet: an open sheet would hold another one back.
                 PasswordResetView(session: session, reset: reset)
