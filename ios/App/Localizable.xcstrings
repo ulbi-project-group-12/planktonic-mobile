@@ -281,6 +281,16 @@
         }
       }
     },
+    "Couldn't delete the message from this device.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось удалить сообщение с устройства."
+          }
+        }
+      }
+    },
     "Couldn't load the pinned messages.": {
       "localizations": {
         "ru": {
@@ -567,6 +577,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Приглашение"
+          }
+        }
+      }
+    },
+    "It stays unsent. Free up some storage and try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оно не отправится. Освободите место и попробуйте ещё раз."
           }
         }
       }

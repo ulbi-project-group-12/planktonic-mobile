@@ -31,6 +31,8 @@ private final class Model {
     var gone: Set<String> = []
     /// The disk failed, and the user or the model knows it: may be lost, may come back.
     var unsure: Set<String> = []
+    /// Sent although the device could not store it (UL-822): only these may be lost with the app.
+    var unstored: Set<String> = []
     /// Sent again on request, so no longer in the order written.
     var failed: Set<String> = []
     var log: [String] = []
@@ -66,10 +68,10 @@ private final class Model {
         await check()
     }
 
-    /// What was sent without being stored ends with the app.
+    /// What was sent without being stored ends with the app; anything else unsent is on the device.
     private func loseUnstored() {
         let stored = Set(device.files.map(\.clientMsgId))
-        unsure.formUnion(allUnsent().map(\.message.clientMsgId).filter { !stored.contains($0) })
+        unsure.formUnion(allUnsent().map(\.message.clientMsgId).filter { !stored.contains($0) && unstored.contains($0) })
     }
 
     private func act() async {
@@ -82,6 +84,7 @@ private final class Model {
             if let key = app.feed(channel).send(body, evenIfNotStored: chance(30)).id {
                 written.append(
                     Written(key: key, author: app.session.user!.id, channel: channel, body: body, signIn: signIn))
+                if !device.files.contains(where: { $0.clientMsgId == key }) { unstored.insert(key) }
             }
         case 7, 8:
             // It can have failed since the last check.
@@ -104,7 +107,7 @@ private final class Model {
             await app.directory.load(workspace: workspace)
         case 17: await end()
         case 18:
-            let faults = DeviceStorage.Faults(save: chance(40), delete: chance(40))
+            let faults = DeviceStorage.Faults(save: chance(40), delete: chance(40), revoke: chance(40))
             app.storage.faults.withLock { $0 = faults }
         case 19: app.storage.faults.withLock { $0 = .init() }
         case 20: app.life.end()
@@ -142,7 +145,10 @@ private final class Model {
         if chance(50) {
             let there = Set(app.unsent(channel).map(\.clientMsgId))
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
-            let left = Set(device.files.map(\.clientMsgId))
+            // A record that stayed is never sent if its mark was written (UL-822).
+            let marks = app.storage.loadRevoked()
+            let marked = marks?.signIn == app.tokens.session?.key ? marks?.clientMsgIds ?? [] : []
+            let left = Set(device.files.map(\.clientMsgId)).subtracting(marked)
             gone.formUnion(there.subtracting(left))
             unsure.formUnion(there.intersection(left))
         } else {

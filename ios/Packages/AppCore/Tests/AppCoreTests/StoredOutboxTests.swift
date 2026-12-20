@@ -42,8 +42,9 @@ struct StoredOutboxTests {
 
     // MARK: after a restart
 
-    /// Two channels of one workspace and one of another, none of them opened.
-    @Test func whatWasNotSentGoesOutAfterARestartOnceInOrderOneAtATime() async {
+    /// Two channels of one workspace and one of another, none of them opened. Each channel sends one
+    /// request at a time, and no channel waits for another (UL-822).
+    @Test func whatWasNotSentGoesOutAfterARestartOnceInOrder() async {
         let device = await Device.started()
         var ids: [String] = []
         for number in 0..<12 {
@@ -60,7 +61,7 @@ struct StoredOutboxTests {
         #expect(await device.server.bodies(in: World.random) == ["1", "3", "5", "7", "9", "11"])
         #expect(await device.server.bodies(in: World.side) == ["elsewhere"])
         #expect(await Set(device.server.rows.map(\.key)) == Set(ids))
-        #expect(await device.server.mostAtOnce == 1)
+        #expect(await device.server.mostAtOnce <= 3)
         #expect(device.files.isEmpty)
     }
 
@@ -158,7 +159,7 @@ struct StoredOutboxTests {
         let device = await Device.started()
         for body in ["refused", "accepted"] { _ = device.app.feed().enqueue(body) }
         _ = device.app.feed(World.random).enqueue("no channel")
-        await device.server.fail(.refused)
+        await device.server.fail([.refused], in: World.general)
         await device.server.close(World.random)
         await device.restart()
         await device.settle()
@@ -200,25 +201,45 @@ struct StoredOutboxTests {
         #expect(device.files.isEmpty)
     }
 
-    @Test func aFailedMessageThatCannotBeDeletedStaysInSight() async throws {
+    /// Neither marked nor deleted, it would be back after a restart: it stays, and the user is told.
+    @Test func aFailedMessageThatCannotBeRemovedStaysInSight() async throws {
         let device = await Device.started()
-        await device.server.fail(.offline)
+        await device.server.fail(.refused)
+        let id = try #require(device.app.feed().enqueue("stuck"))
+        await device.app.feed().deliver(id)
+        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        #expect(!device.app.feed().discard(id))
+        #expect(device.app.feed().outbox.map(\.clientMsgId) == [id])
+        device.app.storage.faults.withLock { $0 = .init() }
+        #expect(device.app.feed().discard(id))
+        #expect(device.app.feed().outbox.isEmpty)
+        #expect(device.files.isEmpty)
+    }
+
+    /// UL-822: the mark alone is enough. The record goes with the next start, unsent.
+    @Test func aFailedMessageWhoseRecordCannotBeDeletedIsStillRemoved() async throws {
+        let device = await Device.started()
+        await device.server.fail(.refused)
         let id = try #require(device.app.feed().enqueue("stuck"))
         await device.app.feed().deliver(id)
         device.app.storage.faults.withLock { $0.delete = true }
-        device.app.feed().discard(id)
-        #expect(device.app.feed().outbox.map(\.clientMsgId) == [id])
-        device.app.storage.faults.withLock { $0.delete = false }
-        device.app.feed().discard(id)
+        #expect(device.app.feed().discard(id))
         #expect(device.app.feed().outbox.isEmpty)
+        #expect(device.files.map(\.clientMsgId) == [id])
+        await device.restart()
+        await device.settle()
+        #expect(device.app.unsent().isEmpty)
         #expect(device.files.isEmpty)
+        #expect(await device.server.rows.isEmpty)
+        #expect(device.app.storage.loadRevoked()?.clientMsgIds == [])
     }
 
     // MARK: workspaces, channels, accounts
 
     @Test func anotherWorkspaceLosesNothing() async throws {
         let device = await Device.started()
-        await device.server.fail(.offline)
+        // Refused: not sent again by itself (UL-822) while the other channel settles.
+        await device.server.fail([.refused], in: World.general)
         let failed = try #require(device.app.feed().enqueue("failed"))
         await device.app.feed().deliver(failed)
         await device.server.hold()
@@ -360,7 +381,7 @@ struct StoredOutboxTests {
             at: device.directory, includingPropertiesForKeys: nil).first)
         let fields = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(Set(fields.keys) == [
-            "version", "clientMsgId", "channelId", "authorId", "body", "createdAt", "failed",
+            "version", "clientMsgId", "channelId", "authorId", "signIn", "body", "createdAt", "failed",
         ])
         #expect(try device.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
@@ -386,8 +407,9 @@ struct StoredOutboxTests {
         let device = await Device.started()
         try device.app.storage.save(
             StoredMessage(
-                clientMsgId: ClientMessageID.make(), channelId: World.general, authorId: World.ada, body: "first",
-                createdAt: .now.addingTimeInterval(86_400), failed: false))
+                clientMsgId: ClientMessageID.make(), channelId: World.general, authorId: World.ada,
+                signIn: device.app.tokens.session?.key, body: "first", createdAt: .now.addingTimeInterval(86_400),
+                failed: false))
         // The send limit keeps all three on the device until the last start.
         await device.server.allow(0)
         await device.restart()

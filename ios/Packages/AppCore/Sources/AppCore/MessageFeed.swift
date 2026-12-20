@@ -1220,8 +1220,10 @@ public final class MessageFeed {
         canSend && unsent.prepareRetry(clientMsgId)
     }
 
-    /// Drops a failed message from the outbox.
-    public func discard(_ clientMsgId: String) {
+    /// Drops a failed message from the outbox. False when the device could not remove it: it stays,
+    /// and the user is told.
+    @discardableResult
+    public func discard(_ clientMsgId: String) -> Bool {
         unsent.discard(clientMsgId)
     }
 

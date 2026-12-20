@@ -13,6 +13,9 @@ public struct APIError: Error, Equatable, Sendable {
     /// Seconds to wait after a 429. The routes with their own limits send `retryAfterSeconds`, the
     /// general limit (`request.rate_limited`) sends `retryAfterMs`.
     public let retryAfterSeconds: Int?
+    /// The wait as the server gave it, in seconds, unrounded and with no upper bound (UL-822): from
+    /// the body, else the `Retry-After` header. nil without a positive one.
+    public let retryAfter: Double?
     /// The second-factor ticket of `auth.two_factor_required`.
     public let twoFactorTicket: String?
 
@@ -24,32 +27,40 @@ public struct APIError: Error, Equatable, Sendable {
         self.code = code
         self.issueCode = issueCode
         self.retryAfterSeconds = retryAfterSeconds
+        retryAfter = retryAfterSeconds.map(Double.init)
         self.twoFactorTicket = twoFactorTicket
     }
 
+    private init(status: Int, json: [String: Any], retryAfter: Double?) {
+        self.status = status
+        code = json["code"] as? String
+        issueCode = (json["issues"] as? [[String: Any]])?.first?["code"] as? String
+        retryAfterSeconds = retryAfter.flatMap(Self.believableSeconds)
+        self.retryAfter = retryAfter
+        twoFactorTicket = json["twoFactorTicket"] as? String
+    }
+
     /// Reads [body] leniently: any JSON object, any missing field. A body that is not JSON keeps
-    /// only the status.
-    public init(status: Int, body: Data) {
+    /// only the status. [retryAfterHeader] is the `Retry-After` header, used when the body names no
+    /// wait; only its seconds form is read, the one the api sends.
+    public init(status: Int, body: Data, retryAfterHeader: String? = nil) {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        let issues = json["issues"] as? [[String: Any]]
-        self.init(
-            status: status,
-            code: json["code"] as? String,
-            issueCode: issues?.first?["code"] as? String,
-            retryAfterSeconds: Self.retryAfterSeconds(json),
-            twoFactorTicket: json["twoFactorTicket"] as? String)
+        let header = retryAfterHeader.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        let wait = [Self.retryAfter(json), header].compactMap { $0 }.first { $0.isFinite && $0 > 0 }
+        self.init(status: status, json: json, retryAfter: wait)
     }
 
     /// The longest window of the api's default limits. A server set to a longer one gets the text
     /// without a time.
     private static let maxRetryAfterSeconds = 24.0 * 60 * 60
 
+    private static func retryAfter(_ json: [String: Any]) -> Double? {
+        (json["retryAfterSeconds"] as? NSNumber)?.doubleValue
+            ?? (json["retryAfterMs"] as? NSNumber).map({ $0.doubleValue / 1000 })
+    }
+
     /// Nil without a believable wait, as on Android.
-    private static func retryAfterSeconds(_ json: [String: Any]) -> Int? {
-        guard
-            let seconds = (json["retryAfterSeconds"] as? NSNumber)?.doubleValue
-                ?? (json["retryAfterMs"] as? NSNumber).map({ $0.doubleValue / 1000 })
-        else { return nil }
+    private static func believableSeconds(_ seconds: Double) -> Int? {
         let whole = seconds.rounded(.up)
         return (1...maxRetryAfterSeconds).contains(whole) ? Int(whole) : nil
     }
@@ -79,7 +90,7 @@ public struct APIErrorMiddleware: ClientMiddleware {
         if let responseBody {
             data = (try? await Data(collecting: responseBody, upTo: Self.maxBodyBytes)) ?? Data()
         }
-        throw APIError(status: status, body: data)
+        throw APIError(status: status, body: data, retryAfterHeader: response.headerFields[.retryAfter])
     }
 }
 
