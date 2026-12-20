@@ -335,12 +335,16 @@ export function dropEmptyAnswers(spec) {
   return out;
 }
 
+/** What gives an object fields without `properties`. */
+const FIELD_KEYWORDS = ['$ref', 'allOf', 'anyOf', 'oneOf', 'required'];
+
 /** @param {any} media @returns {boolean} its schema is an object that declares neither fields nor a map */
 function isEmptyObject({ schema }) {
   return (
     schema?.type === 'object' &&
     Object.keys(schema.properties ?? {}).length === 0 &&
-    !schema.additionalProperties
+    !schema.additionalProperties &&
+    !FIELD_KEYWORDS.some((keyword) => keyword in schema)
   );
 }
 

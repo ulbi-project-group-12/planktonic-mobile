@@ -22,6 +22,7 @@ import app.mobile.auth.Session
 import app.mobile.workspace.PendingInvite
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -375,7 +376,8 @@ class AuthViewModel @Inject constructor(
         googleJob?.cancel()
         googleState.value = null
         addPasskeyState.value = FormState()
-        viewModelScope.launch {
+        // Started at once: a screen closed right after the tap must not drop the sign-out.
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (!repository.signOut()) return@launch
             formState.value = FormState()
             noticeState.value = null

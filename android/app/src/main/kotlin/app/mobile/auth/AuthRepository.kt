@@ -25,11 +25,13 @@ import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -204,6 +206,8 @@ class AuthRepository @Inject constructor(
     // Loads in the order they were asked: one that answers after a later one was stored is dropped.
     private val loadsAsked = AtomicLong(0)
     private var lastLoadStored = 0L
+    // The sign-in the last sign-out ended; read and written in [SignIns.change].
+    private var signedOut: Int? = null
 
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
@@ -451,17 +455,17 @@ class AuthRepository @Inject constructor(
     /**
      * Ends the session on the server (`POST /api/auth/logout` with this device's refresh token), then
      * locally. Offline or without an answer for 10 seconds, the local session still ends: the server one expires with its refresh token.
-     * False when another sign-in started meanwhile: that session and its data are left alone.
+     * False when another sign-in started meanwhile: that session and its data are left alone; also when
+     * another call has ended this one. Once started it runs to its end: a caller that is cancelled during
+     * the request (a closed screen) must not leave the user signed in.
      */
-    suspend fun signOut(): Boolean {
+    suspend fun signOut(): Boolean = withContext(NonCancellable) {
         val ending = store.session.value
         if (ending != null) {
             try {
                 withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
                     signInWork.bound(ending.signIn) { logoutApi { authLogout(AuthLogoutRequest(ending.tokens.refreshToken)) } }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             } catch (_: IOException) {
                 // Offline, or the sign-in is over.
             } catch (error: Exception) {
@@ -469,13 +473,15 @@ class AuthRepository @Inject constructor(
                 if (BuildConfig.DEBUG) Log.w("AuthRepository", "logout: ${error::class.simpleName}: ${error.message}")
             }
         }
-        return signInWork.change {
+        signInWork.change {
             val current = store.session.value
             if (current != null && current.signIn != ending?.signIn) return@change false
+            if (ending != null && ending.signIn == signedOut) return@change false
             store.save(null)
             users.clear()
             // Everything else cached for this account (workspaces, ...) goes with the session.
             signOutHooks.forEach { it.onSignOut() }
+            signedOut = ending?.signIn
             true
         }
     }

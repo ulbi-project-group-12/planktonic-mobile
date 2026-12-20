@@ -1,8 +1,10 @@
 package app.mobile
 
 import android.app.Application
+import androidx.lifecycle.viewModelScope
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.Tokens
 import app.mobile.config.AppConfiguration
@@ -11,7 +13,15 @@ import app.mobile.di.AppModule
 import app.mobile.version.AppVersion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +36,9 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /**
  * The sign-out over the app's own clients, Retrofit and converter (AppModule) against a server on a
@@ -43,6 +56,12 @@ class SignOutRequestTest {
     @Volatile
     private var answer: String? = null
 
+    /** A permit per request that has arrived; the server answers once [release] is open. */
+    private val arrived = Semaphore(0)
+
+    @Volatile
+    private var release = CountDownLatch(0)
+
     init {
         Thread {
             while (!listener.isClosed) {
@@ -54,6 +73,8 @@ class SignOutRequestTest {
                             .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
                         val body = String(CharArray(headers["content-length"]?.toInt() ?: 0) { reader.read().toChar() })
                         received += Received(line, headers, body)
+                        arrived.release()
+                        release.await()
                         answer?.let { socket.getOutputStream().write("HTTP/1.1 $it".toByteArray(Charsets.ISO_8859_1)) }
                     }
                 } catch (_: IOException) {
@@ -64,13 +85,17 @@ class SignOutRequestTest {
     }
 
     @After
-    fun closeListener() = listener.close()
+    fun closeListener() {
+        release.countDown()
+        listener.close()
+    }
 
     private fun response(status: String, body: String) =
         "$status\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
 
     private val store = MemoryTokenStore()
     private val users = FakeCurrentUserDao()
+    private var purges = 0
 
     private fun repository(): AuthRepository {
         val configuration = AppConfiguration.Ready(AppEnvironment.DEV, "http://127.0.0.1:${listener.localPort}")
@@ -79,7 +104,7 @@ class SignOutRequestTest {
         return AuthRepository(
             store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(), SessionApi(FakeMeApi { me() }), FakeEmailVerificationApi(),
             SessionApi(FakeEmailVerificationApi()), AppModule.logoutApi(session), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-            SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+            SessionApi(FakeUsersApi()), FakeAppLanguage(), setOf(SignOutHook { purges += 1 }), store.signIns,
         )
     }
 
@@ -131,6 +156,56 @@ class SignOutRequestTest {
         assertEquals(2, received.size)
         assertEquals(2, logged.size)
         assertFalse("a token in $logged", logged.any { "r1" in it || "a1" in it })
+    }
+
+    @Test
+    fun aRejectedSessionEndsOnce() {
+        // The logout's 401 starts a refresh, whose 401 ends the session before the sign-out does.
+        answer = response("401 Unauthorized", "{}")
+
+        signOut()
+
+        assertEquals(listOf("/api/auth/logout", "/api/auth/refresh"), received.map { it.line.split(' ')[1] })
+        assertEquals("once before the sign-in, once after the sign-out", 2, purges)
+    }
+
+    @Test
+    fun aScreenClosedDuringTheRequestDoesNotStopTheSignOut() = closedScreen(afterTheRequest = true)
+
+    @Test
+    fun aScreenClosedRightAfterTheTapDoesNotStopTheSignOut() = closedScreen(afterTheRequest = false)
+
+    /** The real view model, with a server that takes the logout and never answers. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun closedScreen(afterTheRequest: Boolean) {
+        release = CountDownLatch(1)
+        Dispatchers.setMain(StandardTestDispatcher())
+        try {
+            runTest {
+                val repository = repository()
+                repository.beginSession(Tokens("a1", "r1"))
+                purges = 0
+                val viewModel = authViewModel(repository, store)
+                runCurrent()
+
+                viewModel.signOut()
+                if (afterTheRequest) {
+                    runCurrent()
+                    assertTrue("no request", arrived.tryAcquire(10, TimeUnit.SECONDS))
+                }
+                viewModel.viewModelScope.cancel()
+                advanceTimeBy(9_000)
+                assertEquals("the request still has its time", Tokens("a1", "r1"), store.tokens.value)
+                assertTrue("no request", afterTheRequest || arrived.tryAcquire(10, TimeUnit.SECONDS))
+                advanceTimeBy(1_001)
+
+                assertNull(store.tokens.value)
+                assertNull(users.user.value)
+                assertEquals(1, purges)
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

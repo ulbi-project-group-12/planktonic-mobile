@@ -201,6 +201,25 @@ class AuthRepositoryTest {
     }
 
     @Test
+    fun twoSignOutsAtOnceEndTheSessionOnce() = runTest {
+        // The server may also have ended the session (a rejected refresh) while both requests were out.
+        for (endedByServer in listOf(false, true)) {
+            repository.beginSession(Tokens("a1", "r1"))
+            hookCalls.clear()
+            val gate = CompletableDeferred<Unit>()
+            logout.answer = { gate.await() }
+            val signOuts = List(2) { async { repository.signOut() } }
+            runCurrent()
+            if (endedByServer) store.rotate("r1", null)
+            gate.complete(Unit)
+
+            assertEquals(listOf(true, false), signOuts.map { it.await() })
+            assertEquals(listOf("cleared:none"), hookCalls)
+            assertNull(store.tokens.value)
+        }
+    }
+
+    @Test
     fun aLateProfileOfTheLastAccountIsDropped() = runTest {
         repository.signIn("ada@example.com", "pw")
         val gate = CompletableDeferred<Unit>()

@@ -347,6 +347,25 @@ describe('dropEmptyAnswers (UL-815)', () => {
     assert.deepEqual(dropEmptyAnswers(input), snapshot);
     assert.deepEqual(input, snapshot);
   });
+
+  it('leaves an object alone that gets its fields another way', () => {
+    const other = { $ref: '#/components/schemas/Other' };
+    for (const fields of [
+      other,
+      { allOf: [other] },
+      { anyOf: [other] },
+      { oneOf: [other] },
+      { required: ['id'] },
+    ]) {
+      for (const schema of [
+        { type: 'object', ...fields },
+        { ...empty, ...fields },
+      ]) {
+        const input = spec({ 200: json(schema) });
+        assert.deepEqual(dropEmptyAnswers(input), input);
+      }
+    }
+  });
 });
 
 describe('checkNoAny (UL-815)', () => {
