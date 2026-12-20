@@ -1035,7 +1035,7 @@ class FeedRacesTest {
             }
         }
         var refusing = true
-        api.createFailure = { httpError(400).takeIf { refusing && random.nextInt(5) == 0 } }
+        api.createFailure = { listOf(httpError(400), IllegalStateException("malformed")).random(random).takeIf { refusing && random.nextInt(4) == 0 } }
         repeat(60) {
             down = random.nextInt(3) == 0
             when (random.nextInt(15)) {
@@ -1073,11 +1073,13 @@ class FeedRacesTest {
             advanceTimeBy(random.nextLong(200))
             // One look at Room: it changes between two.
             val rows = stored()
-            val confirmed = rows.mapNotNull { row -> row.seq }
-            // Only the user's own may stand apart from the run: it is sent, and the hole is known.
-            val foreign = rows.filter { row -> row.authorId != ME.toString() }.mapNotNull { row -> row.seq }
-            val run = if (foreign.isEmpty()) emptyList() else (foreign.first()..foreign.last()).toList()
-            assertEquals("no hole in $confirmed", run, confirmed.filter { seq -> seq in run })
+            val confirmed = rows.filter { row -> row.seq != null }
+            // Only the user's own may stand apart from the run: it is sent, and the hole beside it is known.
+            // Older pages join whatever is lowest, so the run can go on below it.
+            for ((below, above) in confirmed.zipWithNext()) {
+                val joined = above.seq == below.seq!! + 1 || ME.toString() in setOf(below.authorId, above.authorId)
+                assertTrue("a hole between ${below.seq} and ${above.seq}", joined)
+            }
         }
         down = false
         listedAgain()

@@ -24,6 +24,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertNull
+import app.mobile.auth.Tokens
+import app.mobile.data.local.CurrentUserDao
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.onEach
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -143,6 +147,61 @@ class FeedViewModelTest {
         assertTrue(scheduler.scheduled.isEmpty())
         viewModel.consumeUnsentText()
         assertNull(viewModel.unsentText.value)
+    }
+
+    @Test
+    fun whatOneUserTypedIsNotOfferedToTheNext() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        assertTrue(viewModel.send("stored"))
+        advanceUntilIdle()
+        messages.drain(channel)
+        advanceUntilIdle()
+        viewModel.startEdit(viewModel.items.value.orEmpty().single())
+        users.onRead = { throw IOException("disk") }
+        assertTrue(viewModel.send("returned before"))
+        advanceUntilIdle()
+        assertEquals("returned before", viewModel.unsentText.value)
+        assertEquals("stored", viewModel.editing.value?.body)
+
+        // The refusal of this one comes only after the next user has signed in.
+        assertTrue(viewModel.send("returned after"))
+        tokens.save(null)
+        tokens.save(Tokens("next", "next"))
+        advanceUntilIdle()
+
+        assertNull(viewModel.unsentText.value)
+        assertNull(viewModel.editing.value)
+        assertTrue(viewModel.send("the next user's own"))
+        advanceUntilIdle()
+        assertEquals("the next user's own", viewModel.unsentText.value)
+    }
+
+    /** The refusal is there only after the view model has seen the next user. */
+    @Test
+    fun aRefusalAfterTheNextSignInBringsNothingBack() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val answer = CompletableDeferred<Unit>()
+        val slow = object : CurrentUserDao by users {
+            override fun observe() = users.observe().onEach { answer.await() }
+        }
+        workspaces.refresh()
+        val messages = MessageRepository(FakeMessageDao(), api, workspaceApi, slow, scheduler, Clock { 1_765_000_000_000L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1L })
+        viewModel.open(channel)
+        advanceUntilIdle()
+        assertTrue(viewModel.send("the first user's"))
+        advanceUntilIdle()
+        tokens.save(null)
+        messages.onSignOut()
+        tokens.save(Tokens("next", "next"))
+        viewModel.open(channel)
+        advanceUntilIdle()
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertNull(viewModel.unsentText.value)
+        assertTrue("nor sent as the next user", messages.observe(channel).first().isEmpty())
     }
 
     @Test

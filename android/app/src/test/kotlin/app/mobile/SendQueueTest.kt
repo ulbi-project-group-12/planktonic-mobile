@@ -35,12 +35,24 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import androidx.work.ListenableWorker
+import androidx.work.ListenableWorker.Result
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
+import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
+import androidx.work.workDataOf
+import app.mobile.chats.SendMessagesWorker
+import app.mobile.data.local.MessageStatus
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -201,6 +213,61 @@ class SendQueueTest {
         }
         messages.drain(channel)
         assertEquals(listOf("first"), api.createRequests.map { it.body })
+    }
+
+    private val noFactory = object : WorkerFactory() {
+        override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? = null
+    }
+
+    private fun worker(messages: MessageRepository, attempt: Int): SendMessagesWorker {
+        val tasks = WorkManagerTaskExecutor(Runnable::run)
+        val parameters = WorkerParameters(
+            UUID.randomUUID(), workDataOf(SendMessagesWorker.CHANNEL_ID to channel), emptySet(), WorkerParameters.RuntimeExtras(),
+            attempt, 0, Runnable::run, EmptyCoroutineContext, tasks, noFactory,
+            { _, _, _ -> error("no progress") }, { _, _, _ -> error("not in the foreground") },
+        )
+        return SendMessagesWorker(context, parameters, messages)
+    }
+
+    @Test
+    fun aMessageWhoseAnswerCannotBeReadIsTriedAgainAndGivenUpInTheEnd() = runTest {
+        val messages = repository(FakeMessageDao(), FakeSendScheduler())
+        messages.send(channel, "bad")
+        messages.send(channel, "behind it")
+        api.createFailure = { SerializationException("malformed") }
+        assertEquals(Result.retry(), worker(messages, attempt = 0).doWork())
+        assertEquals(listOf(MessageStatus.PENDING, MessageStatus.PENDING), messages.observe(channel).first().map { it.status })
+        assertEquals("the order stays", listOf("bad"), api.createRequests.map { it.body })
+        // Success, so what waits behind this worker runs.
+        assertEquals(Result.success(), worker(messages, SendMessagesWorker.MAX_ATTEMPTS - 1).doWork())
+        assertEquals(listOf(MessageStatus.FAILED, MessageStatus.FAILED), messages.observe(channel).first().map { it.status })
+
+        api.createFailure = null
+        messages.send(channel, "later")
+        assertEquals(Result.success(), worker(messages, attempt = 0).doWork())
+        assertEquals(listOf("later"), api.server.map { it.body })
+    }
+
+    @Test
+    fun aFailureOfRoomDuringAPassIsTriedAgain() = runTest {
+        val dao = FakeMessageDao()
+        val messages = repository(dao, FakeSendScheduler())
+        messages.send(channel, "hello")
+        for (refusal in listOf(null, httpError(400))) {
+            api.createFailure = { refusal }
+            dao.afterFind = { if (refusal == null) throw IllegalStateException("disk") }
+            dao.afterUpsert = { if (refusal != null) throw IllegalStateException("disk") }
+            assertEquals(Result.retry(), worker(messages, attempt = 0).doWork())
+        }
+    }
+
+    @Test
+    fun aPassThatIsStoppedSaysSo() = runTest {
+        val messages = repository(FakeMessageDao(), FakeSendScheduler())
+        messages.send(channel, "hello")
+        api.createFailure = { CancellationException("stopped") }
+        val stopped = runCatching { messages.drain(channel) }.exceptionOrNull()
+        assertTrue("$stopped", stopped is CancellationException)
     }
 
     @Test

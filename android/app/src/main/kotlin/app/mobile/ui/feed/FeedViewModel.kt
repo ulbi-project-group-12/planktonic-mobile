@@ -411,6 +411,9 @@ class FeedViewModel @Inject constructor(
                     // Whose rows are the reader's own has changed.
                     loadedItems = null
                     clearNavigationState()
+                    // Typed by the user who left: not for the next one.
+                    unsentTextState.value = null
+                    editingState.value = null
                 }
                 if (signIn != null) watchedSignIn = signIn
             }
@@ -1295,6 +1298,7 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return false
         if (!canSend(text)) return false
         val navigation = navigationGeneration
+        val signIn = tokens.session.value?.signIn
         writing {
             val queued = try {
                 messages.send(id, text) == SendResult.Queued
@@ -1303,7 +1307,8 @@ class FeedViewModel @Inject constructor(
             } catch (_: Exception) {
                 false
             }
-            if (!queued) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
+            // Only back to the user who typed it: the refusal may come after a sign-out or the next sign-in.
+            if (!queued && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
             // A jump or another channel opened meanwhile keeps the feed.
             if (queued && isCurrent(id, navigation)) returnToEnd()
         }

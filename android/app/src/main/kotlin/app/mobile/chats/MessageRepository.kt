@@ -563,10 +563,19 @@ class MessageRepository @Inject constructor(
 
     /**
      * One pass over the channel's queue, oldest first. A refusal (400/403/404/409) fails that message
-     * for good and the pass goes on; a network error, a 401 the refresh did not cure, a 429 or a 5xx
-     * stops the pass for a later retry, so the order of what is left stays.
+     * for good and the pass goes on; a network error, a 401 the refresh did not cure, a 429, a 5xx,
+     * an answer that cannot be read or a failure of Room stops the pass for a later retry, so the order
+     * of what is left stays. An exception here would fail the worker and all that wait behind it.
      */
-    suspend fun drain(channelId: String): DrainResult {
+    suspend fun drain(channelId: String): DrainResult = try {
+        sendPending(channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        DrainResult.Retry
+    }
+
+    private suspend fun sendPending(channelId: String): DrainResult {
         val signedOut = signOuts
         for (message in dao.pending(channelId)) {
             // The rest was written by the user who signed out.
@@ -577,16 +586,9 @@ class MessageRepository @Inject constructor(
                     MessagesCreateRequest(clientMsgId = UUID.fromString(message.clientMsgId), body = message.body),
                 )
                 storeAnswer(saved.toEntity())
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             } catch (error: HttpException) {
-                if (error.code() in PERMANENT_FAILURES) {
-                    dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED)
-                } else {
-                    return DrainResult.Retry
-                }
-            } catch (_: IOException) {
-                return DrainResult.Retry
+                if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
+                dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED)
             }
         }
         return DrainResult.Done
