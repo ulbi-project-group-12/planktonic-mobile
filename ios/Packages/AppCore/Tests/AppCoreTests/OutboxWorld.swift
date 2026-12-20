@@ -113,7 +113,7 @@ actor OutboxServer {
         let body: String
     }
 
-    enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited }
+    enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused }
 
     private(set) var rows: [Row] = []
     /// Every message request that arrived.
@@ -214,11 +214,14 @@ actor OutboxServer {
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)
         defer { atOnce -= 1 }
+        // Long enough for another request to overlap, if there is one.
+        try? await Task.sleep(for: .microseconds(200))
         let fault = faults.isEmpty ? nil : faults.removeFirst()
         switch fault {
         case .unavailable?: return Self.unavailable
         case .offline?: throw URLError(.notConnectedToInternet)
         case .cancelled?: throw CancellationError()
+        case .refused?: return (400, #"{"statusCode":400,"message":"Bad request"}"#)
         case .limited?: return (429, #"{"statusCode":429,"message":"Too many","retryAfterMs":5000}"#)
         case .answerLost?, .cancelledAfter?, nil: break
         }
@@ -295,13 +298,18 @@ final class Device {
         /// As RootView does once the sign-in screen shows.
         func signedOut() { directory.reset() }
         func signOut() async {
-            await session.signOut()
+            await endSession(forced: false)
             signedOut()
         }
-        /// The server refused the refresh token: the pair goes first, the stores hear of it later.
-        func forceOut() {
+        /// The session is over, and its screens are still there. Forced: the server refused the refresh
+        /// token, so the pair goes first and the stores hear of it later.
+        func endSession(forced: Bool) async {
+            guard forced else { return await session.signOut() }
             _ = tokens.rotate(from: tokens.tokens?.refreshToken ?? "", to: nil)
             session.sessionEnded()
+        }
+        func forceOut() async {
+            await endSession(forced: true)
             signedOut()
         }
         func signIn(_ name: String) async { _ = await session.signIn(email: "\(name)@example.com", password: "pw") }

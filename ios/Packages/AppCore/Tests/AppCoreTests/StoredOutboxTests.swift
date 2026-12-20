@@ -156,11 +156,13 @@ struct StoredOutboxTests {
 
     @Test func aRefusedMessageDoesNotStopTheOthers() async {
         let device = await Device.started()
-        _ = device.app.feed(World.random).enqueue("refused")
-        _ = device.app.feed().enqueue("accepted")
+        for body in ["refused", "accepted"] { _ = device.app.feed().enqueue(body) }
+        _ = device.app.feed(World.random).enqueue("no channel")
+        await device.server.fail(.refused)
         await device.server.close(World.random)
         await device.restart()
         await device.settle()
+        #expect(device.app.unsent().map(\.body) == ["refused"])
         #expect(device.app.unsent(World.random).map(\.delivery) == [.failed])
         #expect(await device.server.bodies() == ["accepted"])
     }
@@ -260,10 +262,10 @@ struct StoredOutboxTests {
     enum End: CaseIterable { case signOut, forced }
 
     @Test(arguments: End.allCases, ["ada", "grace"])
-    func nothingOutlivesTheSignIn(end: End, next: String) async {
+    func nothingOutlivesTheSignIn(end: End, next: String) async throws {
         let device = await Device.started()
         await device.server.fail(.offline)
-        device.app.feed().send("failed")
+        let failed = try #require(device.app.feed().send("failed").id)
         await device.settle()
         await device.server.hold()
         device.app.feed(World.random).send("in flight")
@@ -271,11 +273,17 @@ struct StoredOutboxTests {
         #expect(await eventually { await device.server.isHolding })
         let old = device.app.feed()
 
-        if end == .signOut { await device.app.signOut() } else { device.app.forceOut() }
-        #expect(device.files.isEmpty)
-        await device.app.signIn(next)
-        // The old screen may still be there for a moment.
-        #expect(old.send("from the old screen") == .refused)
+        await device.app.endSession(forced: end == .forced)
+        // The old screen is still there for a moment, also after the next sign-in.
+        for signedIn in [false, true] {
+            if signedIn { await device.app.signIn(next) }
+            #expect(old.outbox.isEmpty)
+            #expect(old.send("from the old screen") == .refused)
+            old.retry(failed)
+            old.discard(failed)
+            #expect(device.files.isEmpty)
+        }
+        device.app.signedOut()
         await device.server.release()
         await quiet(rounds: 5)
         await device.app.directory.load(workspace: "team")
@@ -292,7 +300,7 @@ struct StoredOutboxTests {
         let device = await Device.started()
         _ = device.app.feed().enqueue("left over")
         device.app.storage.faults.withLock { $0.wipe = true }
-        device.app.forceOut()
+        await device.app.forceOut()
         #expect(device.files.count == 1)
         await device.restart()
         await device.app.signIn(next)

@@ -117,7 +117,7 @@ private final class Model {
     private func end() async {
         let wipeFails = chance(30)
         app.storage.faults.withLock { $0.wipe = wipeFails }
-        if chance(50) { await app.signOut() } else { app.forceOut() }
+        if chance(50) { await app.signOut() } else { await app.forceOut() }
         #expect(allUnsent().isEmpty)
         // The app may have ended on the way out, or may end now.
         if app.life.over || chance(30) {
