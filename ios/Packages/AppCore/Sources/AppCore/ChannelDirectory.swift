@@ -92,7 +92,10 @@ public final class ChannelDirectory {
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
-    /// Open feeds by channel id: the outbox and the draft outlive the screen (UL-505). Not
+    /// The unsent messages of the current sign-in; nil when nobody is signed in. Not given at all
+    /// (tests, previews), every feed keeps its own in memory.
+    private let outbox: (@MainActor () -> Outbox?)?
+    /// Open feeds by channel id: the rows and the draft outlive the screen (UL-505). Not
     /// observed: a view asks for its feed while it draws.
     @ObservationIgnored private var conversationNames: [String: [String: String]] = [:]
     /// A conversation's active participants in list order, for the composer suggestions. Names
@@ -133,8 +136,11 @@ public final class ChannelDirectory {
     /// Bumped when the workspace or the session ends: a load from before says nothing about now.
     @ObservationIgnored private var scope = 0
 
-    public init(client: SessionClient, clock: any PauseClock = SystemPauseClock()) {
+    public init(
+        client: SessionClient, outbox: (@MainActor () -> Outbox?)? = nil, clock: any PauseClock = SystemPauseClock()
+    ) {
         sessionClient = client
+        self.outbox = outbox
         self.clock = clock
     }
 
@@ -329,12 +335,15 @@ public final class ChannelDirectory {
         guard let workspaceSlug else { return nil }
         let id = channelID.lowercased()
         if let feed = feeds[id] { return feed }
+        let unsent = outbox?()
+        // Signed out: what is written now would belong to nobody.
+        if outbox != nil, unsent == nil { return nil }
         let feed = MessageFeed(
             client: client, workspaceSlug: workspaceSlug, channelID: id, authorID: authorID,
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
-            saved: savedStore(for: id), clock: clock,
+            saved: savedStore(for: id), outbox: unsent, clock: clock,
             eventClock: { [weak self] in self?.eventClock ?? 0 },
             onRead: { [weak self] state, requestedAt in
                 self?.applyRead(
@@ -562,6 +571,7 @@ public final class ChannelDirectory {
     /// recreated feed, and the workspace's retirement still stops them on sign-out.
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
+        outbox?()?.forget(channels: lost)
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
         search?.keepFilters(within: filterChannels)

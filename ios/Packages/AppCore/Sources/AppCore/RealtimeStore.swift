@@ -91,6 +91,8 @@ public final class RealtimeStore {
 
     private let directory: ChannelDirectory
     @ObservationIgnored private let currentUserID: () -> String?
+    /// Asks for the profile again; used while [currentUserID] is still nil.
+    @ObservationIgnored private let loadUser: () async -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -111,11 +113,12 @@ public final class RealtimeStore {
     public init(
         apiBaseURL: URL, directory: ChannelDirectory, connector: any WebSocketConnector = URLSessionWebSocketConnector(),
         timing: RealtimeSocket.Timing = .live,
-        currentUserID: @escaping () -> String? = { nil },
+        currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
         self.currentUserID = currentUserID
+        self.loadUser = loadUser
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -230,6 +233,9 @@ public final class RealtimeStore {
     func connected() async {
         refused = false
         cancelCatchUpRetry()
+        // Started without a network: the first connection is also the first chance to learn whose
+        // unsent messages wait here (UL-809).
+        if currentUserID() == nil { Task { await loadUser() } }
         await catchUp(attempt: 1)
     }
 

@@ -1,0 +1,360 @@
+import APIClient
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import Synchronization
+
+@testable import AppCore
+
+/// What the stored-outbox tests run in (UL-809): a server that outlives the app, a device whose files
+/// and Keychain do too, and runs of the app that can end between any two steps.
+enum World {
+    static let ada = "00000000-0000-4000-8000-000000000001"
+    static let grace = "00000000-0000-4000-8000-000000000002"
+    static let general = "0190f5c4-0000-7000-8000-0000000000c1"
+    static let random = "0190f5c4-0000-7000-8000-0000000000c2"
+    static let side = "0190f5c4-0000-7000-8000-0000000000c3"
+    static let channels = [general: "team", random: "team", side: "side"]
+}
+
+/// One run of the app. Once it is over, nothing of it reaches the files or the server.
+final class Life: Sendable {
+    private let state = Mutex<(stepsLeft: Int?, steps: Int)>((nil, 0))
+
+    /// [stepsLeft]: the run ends just before the step after these. nil: it goes on.
+    init(stepsLeft: Int? = nil) { state.withLock { $0.stepsLeft = stepsLeft } }
+
+    var over: Bool { state.withLock { $0.stepsLeft == 0 } }
+    var steps: Int { state.withLock { $0.steps } }
+    func end(after steps: Int = 0) { state.withLock { $0.stepsLeft = steps } }
+
+    /// False: the run ended before this step.
+    func step() -> Bool {
+        state.withLock { state in
+            guard state.stepsLeft != 0 else { return false }
+            state.stepsLeft = state.stepsLeft.map { $0 - 1 }
+            state.steps += 1
+            return true
+        }
+    }
+}
+
+/// The real files, with the failures of a device.
+final class DeviceStorage: OutboxStorage {
+    struct Broken: Error {}
+    struct Faults: Sendable {
+        var save = false
+        /// The write reports a failure after the record is there.
+        var saveLate = false
+        var delete = false
+        var wipe = false
+    }
+
+    let files: OutboxFiles
+    let life: Life
+    let faults = Mutex(Faults())
+
+    init(_ directory: URL, life: Life) {
+        files = OutboxFiles(directory: directory)
+        self.life = life
+    }
+
+    func load() -> [StoredMessage] { files.load() }
+    func save(_ message: StoredMessage) throws {
+        let faults = faults.withLock { $0 }
+        guard life.step(), !faults.save else { throw Broken() }
+        try files.save(message)
+        if faults.saveLate { throw Broken() }
+    }
+    func delete(_ clientMsgId: String) throws {
+        guard life.step(), !faults.withLock({ $0.delete }) else { throw Broken() }
+        try files.delete(clientMsgId)
+    }
+    func wipe() throws {
+        guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
+        try files.wipe()
+    }
+}
+
+/// The Keychain: what a run writes is there for the next one, unless the run was over by then.
+final class DeviceTokens: TokenStore {
+    private let inner: InMemoryTokenStore
+    private let keychain: Keychain
+    private let life: Life
+
+    final class Keychain: Sendable {
+        let pair = Mutex<SessionTokens?>(SessionTokens(accessToken: "a1", refreshToken: "a-r"))
+    }
+
+    init(_ keychain: Keychain, life: Life) {
+        inner = InMemoryTokenStore(keychain.pair.withLock { $0 })
+        (self.keychain, self.life) = (keychain, life)
+    }
+
+    var session: StoredSession? { inner.session }
+    func save(_ tokens: SessionTokens?) {
+        if life.step() { keychain.pair.withLock { $0 = tokens } }
+        inner.save(tokens)
+    }
+    func rotate(from refreshToken: String, to tokens: SessionTokens?) -> Bool {
+        guard inner.rotate(from: refreshToken, to: tokens) else { return false }
+        if life.step() { keychain.pair.withLock { $0 = tokens } }
+        return true
+    }
+}
+
+/// The server's messages in all channels. A token `a…` is Ada's, `b…` is Grace's.
+actor OutboxServer {
+    struct Row: Sendable, Equatable {
+        let seq: Int
+        let channel: String
+        let author: String
+        let key: String
+        let body: String
+    }
+
+    enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited }
+
+    private(set) var rows: [Row] = []
+    /// Every message request that arrived.
+    private(set) var posts: [(author: String, channel: String, key: String, body: String)] = []
+    private(set) var mostAtOnce = 0
+    private var atOnce = 0
+    /// Channels the user cannot read, lists do not name and nobody can write to.
+    private(set) var closed: Set<String> = []
+    private var faults: [Fault] = []
+    private var profileFails = false
+    private var held: [Flag] = []
+    private var holding = false
+    /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
+    private var allowance = Int.max
+
+    var isHolding: Bool { !held.isEmpty }
+    func fail(_ faults: Fault...) { self.faults += faults }
+    func fail(_ faults: [Fault]) { self.faults += faults }
+    func heal() { faults = []; allowance = .max }
+    func failProfile(_ fails: Bool) { profileFails = fails }
+    func allow(_ count: Int) { allowance = count }
+    func close(_ channel: String) { closed.insert(channel) }
+    func open(_ channel: String) { closed.remove(channel) }
+    /// Message requests from now on are handled, and their answers travel until `release`.
+    func hold() { holding = true }
+    func release() async {
+        holding = false
+        for flag in held { await flag.raise() }
+        held = []
+    }
+    func post(_ body: String, in channel: String = World.general, by author: String = World.grace, key: String? = nil) {
+        let seq = rows.count { $0.channel == channel } + 1
+        rows.append(Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body))
+    }
+    func rows(in channel: String) -> [Row] { rows.filter { $0.channel == channel } }
+    func bodies(in channel: String = World.general) -> [String] { rows(in: channel).map(\.body) }
+
+    static func wire(_ row: Row) -> String {
+        let body = String(decoding: try! JSONEncoder().encode(row.body), as: UTF8.self)
+        let id = row.channel.suffix(2) + String(format: "%010d", row.seq)
+        return #"{"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+    }
+
+    func event(_ row: Row) -> SocketEvent { SocketEvent(payload: #"["message:new",{"message":\#(Self.wire(row))}]"#)! }
+
+    private static let missing = (404, #"{"statusCode":404,"message":"Not found"}"#)
+    private static let unavailable = (503, #"{"statusCode":503,"message":"Unavailable"}"#)
+
+    func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
+        let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada
+        let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
+        switch parts.dropFirst().first {
+        case "auth" where path.hasSuffix("/login"):
+            let letter = String(decoding: body, as: UTF8.self).contains("grace") ? "b" : "a"
+            return (200, #"{"accessToken":"\#(letter)1","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
+        case "auth" where path.hasSuffix("/me"):
+            if profileFails { return Self.unavailable }
+            return (200, meBody.replacingOccurrences(of: World.ada, with: author))
+        case "channels" where parts.last == "messages":
+            let channel = parts[2]
+            if method == "POST" { return try await create(channel, author, body) }
+            if closed.contains(channel) { return Self.missing }
+            return (200, page(channel, path))
+        case "workspaces" where parts.last == "projects":
+            return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
+        case "workspaces" where path.hasSuffix("/projects/BE/channels"):
+            let listed = World.channels.filter { $0.value == parts[2] && !closed.contains($0.key) }.keys.sorted()
+            let channels = listed.map {
+                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+            }
+            return (200, "[\(channels.joined(separator: ","))]")
+        case "workspaces" where parts.last != "members": return (200, "[]")
+        default: return parts.last == "members" ? (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#) : (200, "{}")
+        }
+    }
+
+    /// Fifty a page, as the app asks; `aroundSeq` gives that one row, a window inside the history.
+    private func page(_ channel: String, _ path: String) -> String {
+        let all = rows(in: channel)
+        func number(_ name: String) -> Int? {
+            path.components(separatedBy: name + "=").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) }
+        }
+        var (shown, more, after) = (Array(all.suffix(50)), all.count > 50, "")
+        if let around = number("aroundSeq") {
+            (shown, more) = (all.filter { $0.seq == around }, around > 1)
+            after = #","hasMoreAfter":\#(around < all.count)"#
+        } else if let from = number("afterSeq") {
+            let found = all.filter { $0.seq > from }
+            (shown, more) = (Array(found.prefix(50)), found.count > 50)
+        }
+        return #"{"messages":[\#(shown.map(Self.wire).joined(separator: ","))],"hasMore":\#(more)\#(after)}"#
+    }
+
+    private func create(_ channel: String, _ author: String, _ body: Data) async throws -> (Int, String) {
+        struct Request: Decodable { let clientMsgId: String; let body: String }
+        let request = try JSONDecoder().decode(Request.self, from: body)
+        posts.append((author, channel, request.clientMsgId, request.body))
+        atOnce += 1
+        mostAtOnce = max(mostAtOnce, atOnce)
+        defer { atOnce -= 1 }
+        let fault = faults.isEmpty ? nil : faults.removeFirst()
+        switch fault {
+        case .unavailable?: return Self.unavailable
+        case .offline?: throw URLError(.notConnectedToInternet)
+        case .cancelled?: throw CancellationError()
+        case .limited?: return (429, #"{"statusCode":429,"message":"Too many","retryAfterMs":5000}"#)
+        case .answerLost?, .cancelledAfter?, nil: break
+        }
+        if closed.contains(channel) { return Self.missing }
+        let known = rows.first { $0.key == request.clientMsgId && $0.author == author }
+        if known == nil {
+            guard allowance > 0 else { return (429, #"{"statusCode":429,"message":"Too many","retryAfterMs":5000}"#) }
+            allowance -= allowance == .max ? 0 : 1
+            post(request.body, in: channel, by: author, key: request.clientMsgId)
+        }
+        let row = known ?? rows[rows.count - 1]
+        if holding {
+            let flag = Flag()
+            held.append(flag)
+            await flag.untilRaised()
+        }
+        if fault == .answerLost { return Self.unavailable }
+        if fault == .cancelledAfter { throw CancellationError() }
+        return row.channel == channel ? (201, Self.wire(row)) : (409, #"{"statusCode":409,"message":"Conflict"}"#)
+    }
+}
+
+private struct LifeTransport: ClientTransport {
+    let server: OutboxServer
+    let life: Life
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var data = Data()
+        if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
+        // Two steps of their own: the request leaves, the answer comes. The rest only reads.
+        let counted = operationID == Operations.MessagesCreate.id
+        guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
+        let (status, answer) = try await server.send(
+            request.method.rawValue, request.path ?? "", request.headerFields[.authorization], data)
+        guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
+        var response = HTTPResponse(status: .init(code: status))
+        response.headerFields[.contentType] = "application/json"
+        return (response, HTTPBody(Data(answer.utf8)))
+    }
+}
+
+/// The device: its files, its Keychain, and the app running on it, wired as in AppModel.
+@MainActor
+final class Device {
+    @MainActor
+    final class Run {
+        let life: Life
+        let storage: DeviceStorage
+        let tokens: DeviceTokens
+        let session: SessionStore
+        let directory: ChannelDirectory
+        let realtime: RealtimeStore
+
+        fileprivate init(_ device: Device, stepsLeft: Int?) {
+            life = Life(stepsLeft: stepsLeft)
+            storage = DeviceStorage(device.directory, life: life)
+            tokens = DeviceTokens(device.keychain, life: life)
+            let api: SessionClient = client(LifeTransport(server: device.server, life: life), tokens)
+            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, clock: device.clock)
+            self.session = session
+            directory = ChannelDirectory(client: api, outbox: { session.outbox }, clock: device.clock)
+            realtime = RealtimeStore(
+                apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+                currentUserID: { session.user?.id }, loadUser: { await session.refreshProfile() },
+                token: { nil }, refreshToken: {})
+        }
+
+        func feed(_ channel: String = World.general) -> MessageFeed {
+            directory.feed(for: channel, authorID: session.user?.id ?? "")!
+        }
+        func unsent(_ channel: String = World.general) -> [FeedMessage] { session.outbox?.messages(in: channel) ?? [] }
+        /// As RootView does once the sign-in screen shows.
+        func signedOut() { directory.reset() }
+        func signOut() async {
+            await session.signOut()
+            signedOut()
+        }
+        /// The server refused the refresh token: the pair goes first, the stores hear of it later.
+        func forceOut() {
+            _ = tokens.rotate(from: tokens.tokens?.refreshToken ?? "", to: nil)
+            session.sessionEnded()
+            signedOut()
+        }
+        func signIn(_ name: String) async { _ = await session.signIn(email: "\(name)@example.com", password: "pw") }
+    }
+
+    let server = OutboxServer()
+    let clock = ManualClock()
+    fileprivate let keychain = DeviceTokens.Keychain()
+    nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
+    private(set) var app: Run!
+
+    init() { app = Run(self, stepsLeft: nil) }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    /// Ada signed in, the workspace open.
+    static func started(workspace: String = "team") async -> Device {
+        let device = Device()
+        await device.open(workspace)
+        return device
+    }
+
+    private func open(_ workspace: String) async {
+        await app.session.refreshProfile()
+        await app.directory.load(workspace: workspace)
+    }
+
+    /// The process dies, and the app starts again over the same files and Keychain.
+    func restart(workspace: String = "team", stepsLeft: Int? = nil, online: Bool = true) async {
+        app.life.end()
+        app = Run(self, stepsLeft: stepsLeft)
+        if online { await open(workspace) }
+    }
+
+    var files: [StoredMessage] {
+        OutboxFiles(directory: directory).load().sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Until nothing is on its way, except answers the server holds. Pauses pass at once.
+    func settle() async {
+        for _ in 0..<20_000 {
+            let waits = World.channels.keys.contains { app.unsent($0).contains { $0.delivery == .sending } }
+            if !waits || app.life.over { return }
+            if await server.isHolding { return }
+            if clock.waiting > 0 {
+                await server.allow(5)
+                clock.advance(by: .seconds(5))
+            }
+            try? await Task.sleep(for: .microseconds(200))
+        }
+    }
+}
+
+extension MessageFeed.SendOutcome {
+    var id: String? { if case .queued(let id) = self { id } else { nil } }
+}

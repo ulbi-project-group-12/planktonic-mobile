@@ -127,6 +127,9 @@ public final class SessionStore {
     /// The signed-in account's linked external accounts (UL-720), with the same lifetime as its
     /// devices: one store per sign-in, retired before another account can use this client.
     public private(set) var linkedAccounts: LinkedAccounts?
+    /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
+    /// first `user` of a sign-in, so there is never a user without it.
+    public private(set) var outbox: Outbox?
     /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
     public private(set) var destination: AppDestination?
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
@@ -137,6 +140,9 @@ public final class SessionStore {
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
     private let tokens: any TokenStore
+    /// nil: unsent messages stay in memory (tests, previews).
+    private let outboxStorage: (any OutboxStorage)?
+    private let clock: any PauseClock
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
     private var sessionGeneration = 0
@@ -145,9 +151,14 @@ public final class SessionStore {
     /// Explicit saves in flight right now; the automatic language backfill yields to them.
     private var explicitWritesInFlight = 0
 
-    public init(client: SessionClient, tokens: any TokenStore) {
+    public init(
+        client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
+        clock: any PauseClock = SystemPauseClock()
+    ) {
         sessionClient = client
         self.tokens = tokens
+        self.outboxStorage = outboxStorage
+        self.clock = clock
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
     }
 
@@ -348,7 +359,7 @@ public final class SessionStore {
         guard let me = try? await client.authMe().ok.body.json else { return }
         // Signed out or replaced while the request was out: do not bring that account back.
         guard tokens.tokens != nil, sessionGeneration == session else { return }
-        state = .signedIn(
+        show(
             CurrentUser(
                 id: me.id, email: me.email, name: me.name, emailVerified: me.emailVerified,
                 tz: me.tz, locale: me.locale))
@@ -371,6 +382,24 @@ public final class SessionStore {
         }
     }
 
+    /// The account's unsent messages come with its name, and what an earlier run left goes out: the
+    /// profile has just been answered, so there is a connection.
+    private func show(_ user: CurrentUser) {
+        if outbox?.accountID != user.id {
+            outbox?.retire()
+            outbox = Outbox(client: client, accountID: user.id, storage: outboxStorage, clock: clock)
+            outbox?.resume()
+        }
+        state = .signedIn(user)
+    }
+
+    /// Nothing unsent outlives its sign-in. The storage is wiped even if no profile was ever loaded.
+    private func endOutbox() {
+        outbox?.retire()
+        outbox = nil
+        try? outboxStorage?.wipe()
+    }
+
     /// The one automatic profile write: backfills a missing locale with the app's language. Unlike
     /// an explicit save it does not advance `profileWriteGeneration`, so it can neither overwrite
     /// nor suppress a save the user typed; if one is in flight or starts meanwhile, the backfill's
@@ -383,7 +412,7 @@ public final class SessionStore {
             tokens.tokens != nil, sessionGeneration == session,
             profileWriteGeneration == write, explicitWritesInFlight == 0
         else { return }
-        state = .signedIn(
+        show(
             CurrentUser(
                 id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
                 tz: answer.tz, locale: answer.locale))
@@ -407,7 +436,7 @@ public final class SessionStore {
             // Signed out, signed back in, or a newer save started while this one was out: this
             // answer is stale and must neither change the shown user nor the app's language.
             guard tokens.tokens != nil, sessionGeneration == session, profileWriteGeneration == write else { return }
-            state = .signedIn(
+            show(
                 CurrentUser(
                     id: answer.id, email: answer.email, name: answer.name, emailVerified: answer.emailVerified,
                     tz: answer.tz, locale: answer.locale))
@@ -432,6 +461,7 @@ public final class SessionStore {
         linkedAccounts?.retire()
         linkedAccounts = nil
         tokens.save(nil)
+        endOutbox()
         state = .signedOut
     }
 
@@ -444,6 +474,7 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        endOutbox()
         state = .signedOut
     }
 
@@ -465,6 +496,8 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
+        // Before the new pair: the app may have ended between the last sign-out and its wipe.
+        endOutbox()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         destination = next.map { AppDestination(next: $0) }
