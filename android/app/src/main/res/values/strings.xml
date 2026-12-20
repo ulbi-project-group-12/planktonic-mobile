@@ -25,6 +25,36 @@
     <string name="sign_in_action">Sign in</string>
     <string name="sign_in_to_register">No account yet? Register</string>
 
+    <string name="sign_in_forgot_password">Forgot password?</string>
+    <string name="reset_request_title">Forgot your password?</string>
+    <string name="reset_request_hint">Enter the email of your account and we’ll send a link to choose a new password.</string>
+    <string name="reset_request_action">Send reset link</string>
+    <string name="reset_requested_title">Check your email</string>
+    <string name="reset_requested_body">We’ve received your request. If %1$s belongs to an account, an email with a password reset link will arrive there soon. The link works once, for %2$d min.</string>
+    <string name="reset_requested_hint">No email after a few minutes? Check the spam folder and the address, then request the link again.</string>
+    <string name="reset_back_to_sign_in">Back to sign-in</string>
+    <string name="reset_title">Choose a new password</string>
+    <string name="reset_hint">After the reset, you’ll be signed out on all your devices.</string>
+    <string name="reset_signed_in_warning">You’re signed in here. If this link is for the same account, you’ll be signed out here too, and messages not sent yet will be deleted.</string>
+    <string name="reset_keep_open">If you leave the app for long, you may have to open the link from the email again.</string>
+    <string name="reset_password_field">New password</string>
+    <string name="reset_confirm_field">Repeat the new password</string>
+    <string name="reset_action">Reset password</string>
+    <string name="reset_cancel">Cancel</string>
+    <string name="reset_close">Close</string>
+    <string name="reset_invalid_title">This reset link doesn’t work</string>
+    <string name="reset_invalid_body">The link is invalid, used or expired. Request a new one.</string>
+    <string name="reset_invalid_action">Request a new link</string>
+    <string name="reset_done_title">Password changed</string>
+    <string name="reset_done_body">Your password was reset and you were signed out on all your devices. Sign in with the new password.</string>
+    <string name="reset_done_signed_in">The account of this link was signed out on all its devices. Sign in to it with the new password.</string>
+    <string name="reset_done_other_account">You’re still signed in here as %1$s: that is another account.</string>
+    <string name="error_password_reset_unavailable">Password reset isn’t available right now. Try another way to sign in or contact support.</string>
+    <string name="error_email_invalid">Enter a valid email.</string>
+    <string name="error_password_too_long">The password must be at most %1$d characters long.</string>
+    <string name="error_rate_limited">Too many attempts. Try again later.</string>
+    <string name="error_rate_limited_minutes">Too many attempts. Try again in %1$d min.</string>
+
     <string name="register_title">Create an account</string>
     <string name="register_action">Register</string>
     <string name="register_to_sign_in">Already registered? Sign in</string>

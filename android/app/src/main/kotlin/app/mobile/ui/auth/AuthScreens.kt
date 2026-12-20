@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,7 @@ const val PASSWORD_MIN_LENGTH = 15
 @Composable
 fun SessionRoot(
     viewModel: AuthViewModel = viewModel(),
+    resetViewModel: PasswordResetViewModel = viewModel(),
     signedIn: @Composable (user: User?, onSignOut: () -> Unit) -> Unit = { user, onSignOut ->
         // The chats tab lists the workspace's conversations (UL-516) and opens their feeds
         // (UL-517); the profile tab holds the account (UL-511/UL-512).
@@ -97,18 +99,29 @@ fun SessionRoot(
     },
 ) {
     val session by viewModel.session.collectAsStateWithLifecycle()
-    when (val current = session) {
-        null -> Unit
-        Session.SignedOut -> SignedOutFlow(viewModel)
-        is Session.SignedIn -> signedIn(current.user, viewModel::signOut)
+    val reset by resetViewModel.open.collectAsStateWithLifecycle()
+    // A reset link replaces the signed-in screens (UL-813): an open conversation and a message being
+    // written are there again after it, but never for the next account.
+    val screens = rememberSaveableStateHolder()
+    LaunchedEffect(session == Session.SignedOut) {
+        if (session == Session.SignedOut) screens.removeState(SIGNED_IN_SCREENS)
+    }
+    val current = session ?: return
+    val opened = reset
+    when {
+        opened != null -> PasswordResetScreen(opened, resetViewModel, signedIn = current is Session.SignedIn)
+        current is Session.SignedIn -> screens.SaveableStateProvider(SIGNED_IN_SCREENS) { signedIn(current.user, viewModel::signOut) }
+        else -> SignedOutFlow(viewModel, resetViewModel)
     }
 }
 
+private const val SIGNED_IN_SCREENS = "signed-in"
+
 /** The signed-out screens; only one form is on screen at a time. */
-private enum class SignedOutScreen { SIGN_IN, REGISTER, EMAIL_LINK }
+private enum class SignedOutScreen { SIGN_IN, REGISTER, EMAIL_LINK, FORGOT_PASSWORD }
 
 @Composable
-private fun SignedOutFlow(viewModel: AuthViewModel) {
+private fun SignedOutFlow(viewModel: AuthViewModel, resetViewModel: PasswordResetViewModel) {
     var screen by rememberSaveable { mutableStateOf(SignedOutScreen.SIGN_IN) }
     val form by viewModel.form.collectAsStateWithLifecycle()
     val switch = { value: SignedOutScreen ->
@@ -140,9 +153,16 @@ private fun SignedOutFlow(viewModel: AuthViewModel) {
             onChangeAddress = viewModel::cancelEmailLink,
             onPassword = { switch(SignedOutScreen.SIGN_IN) },
         )
+        // A sign-in that goes on meanwhile (a letter's link) shows on the sign-in form, with its failure.
+        screen == SignedOutScreen.FORGOT_PASSWORD && form == FormState() -> ForgotPasswordScreen(
+            resetViewModel,
+            back = R.string.reset_back_to_sign_in,
+            onBack = { screen = SignedOutScreen.SIGN_IN },
+        )
         else -> SignInScreen(
             form,
             onSignIn = viewModel::signIn,
+            onForgotPassword = { switch(SignedOutScreen.FORGOT_PASSWORD) },
             onRegister = { switch(SignedOutScreen.REGISTER) },
             onEmailLink = { switch(SignedOutScreen.EMAIL_LINK) },
             onGitHub = viewModel::signInWithGitHub,
@@ -206,7 +226,7 @@ private fun GitHubBrowser(viewModel: AuthViewModel) {
 }
 
 @Composable
-private fun FormColumn(content: @Composable () -> Unit) {
+internal fun FormColumn(content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -224,6 +244,7 @@ fun SignInScreen(
     form: FormState,
     onSignIn: (String, String) -> Unit,
     onRegister: () -> Unit,
+    onForgotPassword: () -> Unit = {},
     onEmailLink: () -> Unit = {},
     onGitHub: () -> Unit = {},
     onPasskey: () -> Unit = {},
@@ -246,6 +267,9 @@ fun SignInScreen(
             enabled = !form.busy && retryIn == 0 && email.isNotBlank() && password.isNotEmpty(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(stringResource(R.string.sign_in_action)) }
+        TextButton(onClick = onForgotPassword, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.sign_in_forgot_password))
+        }
         OutlinedButton(onClick = onEmailLink, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.email_link_open))
         }
@@ -462,7 +486,7 @@ private fun InviteNotice() {
 }
 
 @Composable
-private fun EmailField(value: String, onChange: (String) -> Unit) {
+internal fun EmailField(value: String, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -517,6 +541,7 @@ fun ResultText(result: AuthResult?, retryIn: Int) {
         }
         AuthResult.LinkUsed -> stringResource(R.string.error_link_used)
         AuthResult.LinkExpired -> stringResource(R.string.error_link_expired)
+        AuthResult.PasswordResetUnavailable -> stringResource(R.string.error_password_reset_unavailable)
         AuthResult.Offline -> stringResource(R.string.error_offline)
         AuthResult.Unavailable -> stringResource(R.string.error_unavailable)
         AuthResult.GitHubCancelled -> stringResource(R.string.error_github_cancelled)

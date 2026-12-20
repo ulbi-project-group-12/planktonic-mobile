@@ -15,7 +15,11 @@ object EmailLink {
     /** The path of the sign-in link on the web origin. */
     const val PATH = "/login/link"
 
-    // packages/contracts/src/auth/email-link.ts: EMAIL_LINK_CODE_PATTERN and EMAIL_LINK_TOKEN_PATTERN.
+    /** The path of the password reset link (UL-813), `https://<web origin>/reset-password#<token>`. */
+    const val RESET_PATH = "/reset-password"
+
+    // packages/contracts/src/auth: EMAIL_LINK_CODE_PATTERN, EMAIL_LINK_TOKEN_PATTERN and the same
+    // PASSWORD_RESET_TOKEN_PATTERN.
     private val CODE = Regex("""^\d{6}$""")
     private val TOKEN = Regex("""^[A-Za-z0-9_-]{43}$""")
 
@@ -28,19 +32,31 @@ object EmailLink {
      * filter already narrows what the system routes here; the check repeats it because the activity
      * is exported and any app may send it a VIEW intent.
      */
-    fun tokenFrom(link: String?, expectedHost: String?): String? {
-        if (link.isNullOrBlank() || expectedHost.isNullOrBlank()) return null
+    fun tokenFrom(link: String?, expectedHost: String?): String? =
+        if (isLinkTo(PATH, link, expectedHost)) tokenIn(link) else null
+
+    /**
+     * The password reset [link] under the same rules, or null when it is not one. One without a
+     * well-formed token is still a reset link: its screen says that it does not work.
+     */
+    fun resetLink(link: String?, expectedHost: String?): ResetLink? =
+        if (isLinkTo(RESET_PATH, link, expectedHost)) ResetLink(tokenIn(link)) else null
+
+    private fun isLinkTo(path: String, link: String?, expectedHost: String?): Boolean {
+        if (link.isNullOrBlank() || expectedHost.isNullOrBlank()) return false
         val uri = try {
-            URI(link.trim())
+            // Without the fragment: a damaged token must not hide whose link it is.
+            URI(link.trim().substringBefore('#'))
         } catch (_: URISyntaxException) {
-            return null
+            return false
         }
-        if (!uri.scheme.equals("https", ignoreCase = true)) return null
-        if (!uri.host.equals(expectedHost, ignoreCase = true)) return null
-        if (uri.port != -1 && uri.port != 443) return null
-        if (uri.rawPath != PATH) return null
-        return uri.rawFragment?.takeIf(TOKEN::matches)
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host.equals(expectedHost, ignoreCase = true) &&
+            (uri.port == -1 || uri.port == 443) &&
+            uri.rawPath == path
     }
+
+    private fun tokenIn(link: String?): String? = link?.trim()?.substringAfter('#', "")?.takeIf(TOKEN::matches)
 
     /** The host of an http(s) base URL such as `https://app.example.com`, lowercased, or null. */
     fun hostOf(baseUrl: String): String? =

@@ -10,6 +10,7 @@ import app.mobile.api.apis.LoginApi
 import app.mobile.api.apis.LogoutApi
 import app.mobile.api.apis.MeApi
 import app.mobile.api.apis.MobileConfigApi
+import app.mobile.api.apis.PasswordResetApi
 import app.mobile.api.apis.RefreshApi
 import app.mobile.api.apis.RegisterApi
 import app.mobile.api.apis.TwoFactorApi
@@ -216,6 +217,10 @@ object AppModule {
 
     @Provides
     fun emailLinkApi(retrofit: Retrofit): EmailLinkApi = retrofit.create(EmailLinkApi::class.java)
+
+    /** Public: a reset needs no session, and a sign-in that changes meanwhile does not stop it (UL-813). */
+    @Provides
+    fun passwordResetApi(retrofit: Retrofit): PasswordResetApi = retrofit.create(PasswordResetApi::class.java)
 
     @Provides
     fun emailLinkSignInApi(retrofit: Retrofit): EmailLinkSignInApi = retrofit.create(EmailLinkSignInApi::class.java)

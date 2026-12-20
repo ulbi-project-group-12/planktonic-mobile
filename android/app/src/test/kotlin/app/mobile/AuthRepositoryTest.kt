@@ -89,6 +89,18 @@ class AuthRepositoryTest {
     }
 
     @Test
+    fun theWaitOfA429IsReadFromEitherFieldAndOnlyWhenBelievable() {
+        fun wait(fields: String) = AuthRepository.errorResult(429, """{"code":"x",$fields}""")
+        assertEquals(AuthResult.RateLimited(90), wait(""""retryAfterSeconds":90"""))
+        assertEquals(AuthResult.RateLimited(2), wait(""""retryAfterMs":1001"""))
+        assertEquals(AuthResult.RateLimited(86_400), wait(""""retryAfterMs":86400000"""))
+        for (absurd in listOf("0", "-5", "86401", "1e300", "null", "{}", "\"soon\"", "\"NaN\"")) {
+            assertEquals(absurd, AuthResult.RateLimited(null), wait(""""retryAfterSeconds":$absurd"""))
+        }
+        assertEquals(AuthResult.RateLimited(null), AuthRepository.errorResult(429, "<html>"))
+    }
+
+    @Test
     fun registrationSignsInWithTheSameCredentials() = runTest {
         assertEquals(AuthResult.Success, repository.register("Ada", "ada@example.com", "p".repeat(15), "p".repeat(15)))
         assertEquals(Tokens("a1", "r1"), store.tokens.value)
