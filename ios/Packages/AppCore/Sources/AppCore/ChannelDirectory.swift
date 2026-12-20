@@ -89,7 +89,9 @@ public final class ChannelDirectory {
     /// events reach it and so its write path shares the channels' queues.
     public private(set) var savedMessagesList: SavedMessagesList?
 
-    private let client: Client
+    private let sessionClient: SessionClient
+    /// Of the sign-in at the moment of the call.
+    private var client: Client { sessionClient.current }
     /// Open feeds by channel id: the outbox and the draft outlive the screen (UL-505). Not
     /// observed: a view asks for its feed while it draws.
     @ObservationIgnored private var conversationNames: [String: [String: String]] = [:]
@@ -131,8 +133,8 @@ public final class ChannelDirectory {
     /// Bumped when the workspace or the session ends: a load from before says nothing about now.
     @ObservationIgnored private var scope = 0
 
-    public init(client: Client, clock: any PauseClock = SystemPauseClock()) {
-        self.client = client
+    public init(client: SessionClient, clock: any PauseClock = SystemPauseClock()) {
+        sessionClient = client
         self.clock = clock
     }
 
@@ -600,8 +602,8 @@ public final class ChannelDirectory {
         unavailable = []
     }
 
-    /// Saved-mark state about to be dropped stops its queued writes: after a sign-out or a
-    /// workspace switch the shared client would sign them as whoever signs in next (UL-605).
+    /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and
+    /// workspace that ended (UL-605).
     private func retireSavedState() {
         for store in savedStores.values { store.retire() }
         savedStores = [:]

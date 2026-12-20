@@ -160,7 +160,7 @@ public final class ChannelReadTracker {
     }
 
     /// Stops the tracker. What was read and not sent yet goes out now, unless [sending] is false:
-    /// after a sign-out the shared client would sign the mark as whoever signs in next.
+    /// after a sign-out the mark belongs to nobody who is signed in.
     public func dispose(sending: Bool = true) {
         guard !disposed else { return }
         stopPauses()

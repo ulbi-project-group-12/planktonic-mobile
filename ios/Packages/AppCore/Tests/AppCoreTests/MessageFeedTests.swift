@@ -1,3 +1,4 @@
+import APIClient
 import Foundation
 import Testing
 
@@ -129,7 +130,7 @@ struct MessageFeedTests {
 
     @Test func mentionSuggestionsExcludeTheReaderAndHereFollowsTheConversationKind() {
         let transport = historyServer()
-        let api = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let api: Client = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
         let group = MessageFeed(
             client: api, workspaceSlug: "team", channelID: channel, authorID: ada,
             conversationNames: [grace: "Grace", ada: "Ada"], conversationIsGroup: true)

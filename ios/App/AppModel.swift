@@ -47,7 +47,7 @@ enum AppModel {
             apiBaseURL: configuration.apiBaseURL, directory: directory,
             currentUserID: { session.user?.id },
             token: { tokens.tokens?.accessToken },
-            refreshToken: { _ = try? await authenticated.authMe() })
+            refreshToken: { _ = try? await authenticated.current.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)
     }
 }

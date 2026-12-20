@@ -176,7 +176,7 @@ private actor LinkedAccountsTransport: ClientTransport {
     _ backend: LinkedAccountsBackend
 ) -> (store: LinkedAccounts, transport: LinkedAccountsTransport) {
     let transport = LinkedAccountsTransport(backend)
-    let api = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+    let api: Client = client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
     return (LinkedAccounts(client: api, accountID: ownerAccountID), transport)
 }
 
@@ -375,7 +375,7 @@ struct LinkedAccountsTests {
     }
 
     @Test func offlineLinkStartIsMappedAsNetworkFailure() async throws {
-        let api = client(OfflineTransport(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let api: Client = client(OfflineTransport(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
         let store = LinkedAccounts(client: api, accountID: ownerAccountID)
 
         #expect(await store.startLink() == nil)

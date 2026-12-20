@@ -66,6 +66,10 @@ actor TokenRefresher {
 
 /// Signs requests with the access token and, on a 401, refreshes once and repeats the request
 /// with the new token (UL-499). Routes that sign in or refresh never carry a token.
+///
+/// It belongs to one sign-in (UL-781): the token is read only when the request goes out, and another
+/// account can have signed in since the call. Such a request is not sent; its caller gets a
+/// `CancellationError`, as if the request had been cancelled.
 struct AuthMiddleware: ClientMiddleware {
     /// Routes without a session, or that must not trigger a refresh.
     static let publicOperations: Set<String> = [
@@ -85,6 +89,9 @@ struct AuthMiddleware: ClientMiddleware {
 
     let tokens: any TokenStore
     let refresher: TokenRefresher
+    /// The sign-in the requests were started under; nil when signed out: they go without a token,
+    /// whoever has signed in since.
+    let signIn: Int?
 
     func intercept(
         _ request: HTTPRequest,
@@ -93,13 +100,15 @@ struct AuthMiddleware: ClientMiddleware {
         operationID: String,
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
-        guard !Self.publicOperations.contains(operationID), let session = tokens.session
+        guard !Self.publicOperations.contains(operationID), let signIn
         else { return try await next(request, body, baseURL) }
 
         var data: Data?
         if let body {
             data = try await Data(collecting: body, upTo: Self.maxRequestBodyBytes)
         }
+        // Read after the body, with nothing left to wait for. A refresh keeps the sign-in.
+        guard let session = tokens.session, session.signIn == signIn else { throw CancellationError() }
         var signed = request
         signed.headerFields[.authorization] = "Bearer \(session.tokens.accessToken)"
         let (response, responseBody) = try await next(signed, data.map { HTTPBody($0) }, baseURL)
@@ -110,4 +119,23 @@ struct AuthMiddleware: ClientMiddleware {
         signed.headerFields[.authorization] = "Bearer \(fresh)"
         return try await next(signed, data.map { HTTPBody($0) }, baseURL)
     }
+}
+
+/// The signed-in app's api (UL-781). It cannot send a request itself: a store first takes a client,
+/// and that client belongs to the sign-in it was taken under (`AuthMiddleware`).
+///
+/// - A store that outlives a sign-in keeps the `SessionClient` and takes `current` for every call,
+///   on its own actor: the sign-in is then fixed before the call first suspends.
+/// - A store made for one sign-in is given a `Client`, so it can never send under a later one.
+public struct SessionClient: Sendable {
+    private let tokens: any TokenStore
+    private let client: @Sendable (_ signIn: Int?) -> Client
+
+    init(tokens: any TokenStore, client: @escaping @Sendable (_ signIn: Int?) -> Client) {
+        self.tokens = tokens
+        self.client = client
+    }
+
+    /// A client for the sign-in of this moment.
+    public var current: Client { client(tokens.session?.signIn) }
 }

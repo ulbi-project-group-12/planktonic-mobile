@@ -36,8 +36,7 @@ public final class ChannelSavedMessages {
     /// server after it, or the message would stay saved against the user's last choice.
     @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
     /// Set when the session or workspace that owns this store ends (sign-out, another workspace).
-    /// The client is shared and signs each request with the tokens current when it goes out, so a
-    /// write still queued then would carry this user's choice into the next account: it is dropped.
+    /// A write still queued then is dropped.
     @ObservationIgnored public private(set) var retired = false
     /// Writes waiting for an earlier write of the same message; tests wait on it.
     @ObservationIgnored private(set) var queuedWrites = 0

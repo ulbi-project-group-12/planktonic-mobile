@@ -773,9 +773,8 @@ public final class MessageFeed {
         }
     }
 
-    /// The directory dropped this feed (sign-out, another workspace, the channel removed). The shared
-    /// client would sign a late mark or message as whoever signs in next, and a late answer says
-    /// nothing about the next user's lists.
+    /// The directory dropped this feed (sign-out, another workspace, the channel removed). No late
+    /// mark or message goes out, and a late answer says nothing about the next user's lists.
     func retire() {
         retired = true
         draft = ""
