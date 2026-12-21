@@ -15,7 +15,9 @@
 //   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
 //   ios/Makefile.
 //   Every `oneOf` gets the case `unknown` for the variants added to the API later
-//   (addSwiftUnknownVariant, UL-798), as the Kotlin unions do.
+//   (addSwiftUnknownVariant, UL-798), as the Kotlin unions do. A variant told apart by a boolean
+//   refuses the other value (markBooleanTags, checkSwiftBooleanTags, UL-826). The marked document is
+//   openapi/openapi.mobile.json itself.
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker. Its input goes through
@@ -34,7 +36,7 @@
 //
 // Zero dependencies: `node:` built-ins only.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -64,10 +66,9 @@ const KOTLIN_GENERATOR_IMAGE =
  *    - `false`: the Swift decoder would reject a key it does not know, so a field added to a
  *      response would break every installed iOS app (UL-777). Without it both clients ignore
  *      unknown keys. In a `oneOf` the variants stay distinguishable by their required keys and
- *      one-value string enums. The exception is a task's `thread`, told apart by a boolean: Swift
- *      tries the variants in order, so the one with more required keys (`readable: true`) must
- *      stay first; gen-mobile.test.mjs checks the order of every union. Kotlin checks the boolean
- *      (markBooleanTags).
+ *      one-value string enums. A one-value boolean (a task's `thread`) is a plain boolean in the
+ *      generated code, so both clients get a check of its value (markBooleanTags). Variants told
+ *      apart by neither are read in order; gen-mobile.test.mjs checks that none hides a later one.
  *      In an `anyOf` the generic error variant now also decodes.
  *    - anything else: openapi-generator turns such an object into a data class that also extends
  *      HashMap, which does not compile.
@@ -409,6 +410,9 @@ export function addUnknownVariant(source) {
 /** Keys whose value is data, not a schema. */
 const DATA_KEYS = /^(?:x-.*|examples?|default|enum|const)$/;
 
+/** Matches nothing: every name counts. */
+const NO_NAME = /(?!)/;
+
 /**
  * Keys whose value maps names to schemas, headers and so on, with the names to leave out: a
  * property may be called `example`, a header `x-total`, an answer `default`.
@@ -426,9 +430,10 @@ const NAME_MAPS = {
       'requestBodies',
       'content',
       'callbacks',
-    ].map((key) => [key, /(?!)/]),
+    ].map((key) => [key, NO_NAME]),
   ),
-  // Here `x-` is always an extension: a path starts with a slash, an answer is a status.
+  // Here `x-` is always an extension: a path starts with a slash, an answer is a status. The shared
+  // answers (`components.responses`) have free names: schemaNodes leaves none of them out.
   paths: /^x-/,
   responses: /^x-/,
 };
@@ -438,15 +443,17 @@ const NAME_MAPS = {
  * extensions are left out, so a `oneOf` in them is not taken for a union (UL-825).
  *
  * @param {any} node @param {RegExp} [names] set for a value of NAME_MAPS: the names to leave out
+ * @param {boolean} [components] the node is the document's `components`
  * @returns {Generator<any>}
  */
-function* schemaNodes(node, names) {
+function* schemaNodes(node, names, components = false) {
   if (node === null || typeof node !== 'object') return;
   if (!names) yield node;
   for (const [key, value] of Object.entries(node)) {
     if ((names ?? DATA_KEYS).test(key)) continue;
-    const inner = !names && Object.hasOwn(NAME_MAPS, key) ? NAME_MAPS[key] : undefined;
-    yield* schemaNodes(value, inner);
+    let inner = !names && Object.hasOwn(NAME_MAPS, key) ? NAME_MAPS[key] : undefined;
+    if (components && key === 'responses') inner = NO_NAME;
+    yield* schemaNodes(value, inner, !names && key === 'components');
   }
 }
 
@@ -454,16 +461,17 @@ function* schemaNodes(node, names) {
 const variantsOf = (schema) => [schema.oneOf, schema.anyOf].filter(Array.isArray).flat();
 
 /**
- * What markBooleanTags writes and checkBooleanTag reads: our own text. The generator copies a
- * description into the KDoc of the class.
+ * What markBooleanTags writes, and checkBooleanTag and checkSwiftBooleanTags read: our own text.
+ * The generators copy a description into the KDoc of the class and the comment of the Swift property.
  */
 const BOOLEAN_TAG = (/** @type {unknown} */ value) => `Always ${value} in this variant.`;
 
 /**
  * Says in the description of a required one-value boolean of a union's variant which value it has
- * (UL-799). For Kotlin only: the generator makes it a plain Boolean, so `{"readable": true}` without
- * the ids of a readable thread would read as the variant for `readable: false`. checkBooleanTag
- * turns the description into a check. Outside a union nothing changes. Pure and idempotent.
+ * (UL-799, UL-826). Both generators make it a plain boolean, so `{"readable": true}` without the ids
+ * of a readable thread would read as the variant for `readable: false`. checkBooleanTag and
+ * checkSwiftBooleanTags turn the description into a check. Outside a union nothing changes. Pure and
+ * idempotent.
  *
  * @param {any} spec @returns {any}
  */
@@ -478,14 +486,108 @@ export function markBooleanTags(spec) {
 }
 
 /**
+ * A schema with its `$ref`s and `allOf`s merged into one object, its properties too.
+ * @param {any} spec @param {any} schema @param {string[]} [seen] the `$ref`s on the way here
+ * @returns {any}
+ */
+function flatten(spec, schema, seen = []) {
+  if (schema?.$ref) {
+    if (seen.includes(schema.$ref)) return {};
+    const target = spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)];
+    return flatten(spec, target, [...seen, schema.$ref]);
+  }
+  const { allOf = [], ...own } = schema ?? {};
+  const parts = [own, ...allOf.map((/** @type {any} */ part) => flatten(spec, part, seen))];
+  return {
+    ...Object.assign({}, ...parts),
+    properties: Object.assign({}, ...parts.map((part) => part.properties)),
+    required: parts.flatMap((part) => part.required ?? []),
+  };
+}
+
+/** @param {any} spec @param {any} node @param {string} [at] @returns {string | undefined} its path */
+function pathOf(spec, node, at = '#') {
+  if (spec === node) return at;
+  if (spec === null || typeof spec !== 'object') return undefined;
+  for (const [key, value] of Object.entries(spec)) {
+    const found = pathOf(value, node, `${at}/${key}`);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Throws when only a boolean tells two variants of a union apart and booleanTags cannot see it: it
+ * comes through an `allOf` or a `$ref` of its own, so neither client would check it (UL-826). Two
+ * variants are told apart without it by a required string enum, or when each requires a field the
+ * other does not declare.
+ *
+ * @param {any} spec @param {any} union @param {{ name: string, variant: any }[]} seen its tags
+ */
+function refuseHiddenTags(spec, union, seen) {
+  const all = variantsOf(union).map((schema) => ({
+    variant: directVariant(spec, schema),
+    flat: flatten(spec, schema),
+  }));
+  for (const { variant, flat } of all) {
+    for (const name of new Set(flat.required)) {
+      const { type, enum: values, nullable } = flatten(spec, flat.properties[name]);
+      if (type !== 'boolean' || values?.length !== 1 || nullable) continue;
+      if (seen.some((tag) => tag.variant === variant && tag.name === name)) continue;
+      const clash = all.some(({ flat: other }) => {
+        if (other === flat || !Object.hasOwn(other.properties, name)) return false;
+        const same = flatten(spec, other.properties[name]).enum;
+        if (same?.length === 1 && same[0] === values[0]) return false;
+        return !toldApart(flat, other);
+      });
+      if (clash) {
+        throw new Error(
+          `${pathOf(spec, union)}: the boolean ${name} tells its variants apart through an allOf or a $ref, which the clients cannot check: declare it in the variant itself (booleanTags)`,
+        );
+      }
+    }
+  }
+}
+
+/** @param {any} a @param {any} b two flat variants @returns {boolean} without any boolean */
+function toldApart(a, b) {
+  const extra = (/** @type {any} */ x, /** @type {any} */ y) =>
+    x.required.some((/** @type {string} */ name) => !Object.hasOwn(y.properties, name));
+  if (extra(a, b) && extra(b, a)) return true;
+  return a.required.some((/** @type {string} */ name) => {
+    const [one, two] = [a.properties[name], b.properties[name]];
+    return (
+      b.required.includes(name) &&
+      isStringEnum(one) &&
+      isStringEnum(two) &&
+      !one.enum.some((/** @type {any} */ value) => two.enum.includes(value))
+    );
+  });
+}
+
+/** @param {any} spec @param {any} schema @returns {any} the variant, or the component it names */
+const directVariant = (spec, schema) =>
+  schema.$ref ? spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)] : schema;
+
+/**
  * @param {any} spec
  * @returns {{ name: string, property: any, variant: any }[]} the booleans that tell variants apart
  */
 function booleanTags(spec) {
-  return [...schemaNodes(spec)].flatMap(variantsOf).flatMap((schema) => {
-    const variant = schema.$ref
-      ? spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)]
-      : schema;
+  return [...schemaNodes(spec)].flatMap((node) => {
+    const tags = directTags(spec, node);
+    refuseHiddenTags(spec, node, tags);
+    return tags;
+  });
+}
+
+/**
+ * @param {any} spec @param {any} union
+ * @returns {{ name: string, property: any, variant: any }[]} the tags its variants declare themselves
+ */
+function directTags(spec, union) {
+  return variantsOf(union).flatMap((schema) => {
+    const variant = directVariant(spec, schema);
     return Object.entries(variant?.properties ?? {})
       .filter(
         ([name, property]) =>
@@ -678,8 +780,111 @@ export function checkSwiftUnionsPatched(spec, sources) {
   }
 }
 
+/** The comment of the decoder checkSwiftBooleanTags writes: our own text, one per struct. */
+const SWIFT_TAG_CHECK =
+  '/// Refuses the other value of a boolean that tells the variants of a union apart.';
+
 /**
- * Applies addSwiftUnknownVariant to every generated Swift file, then checkSwiftUnionsPatched.
+ * The Swift twin of checkBooleanTag (UL-826): a generated struct with a boolean markBooleanTags
+ * marked gets a decoder that refuses the other value, so the union tries its next variant and the
+ * order of the variants does not matter. The decoder is the one swift-openapi-generator itself
+ * writes when it cannot leave it to the compiler, plus the check. The memberwise initializer still
+ * takes either value: Swift could only crash there. Idempotent; other code is untouched. Throws when
+ * a struct no longer has the expected shape.
+ *
+ * @param {string} source a generated Swift file @returns {string}
+ */
+export function checkSwiftBooleanTags(source) {
+  const lines = source.split('\n');
+  /**
+   * The tags by the line their struct starts at.
+   * @type {Map<number, { name: string, value: string }[]>}
+   */
+  const structs = new Map();
+  lines.forEach((line, i) => {
+    const [, indent, value] =
+      /^( +)\/\/\/ (?:.* )?Always (true|false) in this variant\.$/.exec(line) ?? [];
+    if (indent === undefined) return;
+    let at = i + 1;
+    while (lines[at]?.startsWith(`${indent}///`)) at += 1;
+    // The same text in the comment of the initializer: its parameters repeat the descriptions.
+    if (lines[at]?.startsWith(`${indent}public init(`)) return;
+    const name = /^ +public var (\S+): Swift\.Bool$/.exec(lines[at] ?? '')?.[1];
+    const outer = indent.slice(4);
+    let start = i;
+    while (start >= 0 && !new RegExp(`^${outer}\\S`).test(lines[start])) start -= 1;
+    if (name === undefined || !lines[start]?.startsWith(`${outer}public struct `)) {
+      throw new Error(`a generated Swift boolean tag has an unexpected shape: ${lines[at]?.trim()}`);
+    }
+    structs.set(start, [...(structs.get(start) ?? []), { name, value }]);
+  });
+  // From the last one, so the lines before it keep their numbers.
+  for (const [start, tags] of [...structs].reverse()) {
+    const outer = /^ */.exec(lines[start])?.[0] ?? '';
+    const i = `${outer}    `;
+    const body = lines.slice(start + 1, lines.indexOf(`${outer}}`, start));
+    if (body.includes(`${i}${SWIFT_TAG_CHECK}`)) continue;
+    const keys = body.indexOf(`${i}public enum CodingKeys: String, CodingKey {`);
+    const properties = body
+      .filter((line) => line.startsWith(`${i}public var `))
+      .map((line) => /^ +public var (\S+): ([^\s{=]+?)(\?)?$/.exec(line));
+    if (
+      keys === -1 ||
+      properties.includes(null) ||
+      body.some((line) => line.startsWith(`${i}public init(from `))
+    ) {
+      throw new Error(
+        `a generated Swift variant with a boolean tag has an unexpected shape: ${lines[start].trim()}`,
+      );
+    }
+    const decoder = [
+      `${i}${SWIFT_TAG_CHECK}`,
+      `${i}public init(from decoder: any Swift.Decoder) throws {`,
+      `${i}    let container = try decoder.container(keyedBy: CodingKeys.self)`,
+      ...properties.map((property) => {
+        const [, name, type, optional] = /** @type {RegExpExecArray} */ (property);
+        const decode = optional ? 'decodeIfPresent' : 'decode';
+        return `${i}    self.${name} = try container.${decode}(${type}.self, forKey: .${name})`;
+      }),
+      ...tags.flatMap(({ name, value }) => [
+        `${i}    guard self.${name} == ${value} else {`,
+        `${i}        throw Swift.DecodingError.dataCorruptedError(`,
+        `${i}            forKey: .${name},`,
+        `${i}            in: container,`,
+        `${i}            debugDescription: "${name} must be ${value} in this variant"`,
+        `${i}        )`,
+        `${i}    }`,
+      ]),
+      `${i}}`,
+    ];
+    lines.splice(start + 1 + keys, 0, ...decoder);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Throws unless as many generated Swift structs check a boolean tag as the document has variants with
+ * one: checkSwiftBooleanTags finds them by a comment, which a generator upgrade can change. The
+ * generator writes one struct per variant in the document (a `$ref` reuses its component's).
+ *
+ * @param {any} spec the Swift generator's input @param {string[]} sources the processed files
+ */
+export function checkSwiftBooleanTagsPatched(spec, sources) {
+  const variants = new Set(booleanTags(spec).map(({ variant }) => variant)).size;
+  const patched = sources.reduce(
+    (sum, source) => sum + source.split(SWIFT_TAG_CHECK).length - 1,
+    0,
+  );
+  if (patched !== variants) {
+    throw new Error(
+      `the document has ${variants} variants told apart by a boolean, but ${patched} generated Swift structs check it (checkSwiftBooleanTags)`,
+    );
+  }
+}
+
+/**
+ * Applies addSwiftUnknownVariant and checkSwiftBooleanTags to every generated Swift file, then
+ * checks that no union and no boolean tag was missed.
  * @param {any} spec the Swift generator's input
  */
 function postProcessSwift(spec) {
@@ -690,11 +895,12 @@ function postProcessSwift(spec) {
     if (!name.endsWith('.swift')) continue;
     const path = join(dir, name);
     const source = readFileSync(path, 'utf8');
-    const out = addSwiftUnknownVariant(source);
+    const out = checkSwiftBooleanTags(addSwiftUnknownVariant(source));
     if (out !== source) writeFileSync(path, out);
     sources.push(out);
   }
   checkSwiftUnionsPatched(spec, sources);
+  checkSwiftBooleanTagsPatched(spec, sources);
 }
 
 /** @param {unknown} value @returns {unknown} */
@@ -792,6 +998,19 @@ function drift(paths) {
   }).trim();
 }
 
+/**
+ * Reports a stale client. For the android workflow it also sets the step output `stale`: the
+ * generation and its checks passed, only the commit is stale. A generation that failed threw before
+ * this, so its files are not offered (UL-826).
+ *
+ * @param {string} changes @param {string | undefined} output the file of GITHUB_OUTPUT
+ */
+export function reportStale(changes, output) {
+  console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
+  console.error(changes);
+  if (output) appendFileSync(output, 'stale=true\n');
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -807,7 +1026,9 @@ function main() {
   }
   const normalized = 'openapi/openapi.mobile.json';
   const normalizedAndroid = 'openapi/openapi.mobile.android.json';
-  const spec = normalizeSpec(JSON.parse(readFileSync(join(root, values.spec), 'utf8')));
+  const spec = markBooleanTags(
+    normalizeSpec(JSON.parse(readFileSync(join(root, values.spec), 'utf8'))),
+  );
   mkdirSync(dirname(join(root, normalized)), { recursive: true });
   writeFileSync(join(root, normalized), `${JSON.stringify(spec, null, 2)}\n`);
   console.log(`gen-mobile: ${relative(root, join(root, values.spec))} -> ${normalized}`);
@@ -820,7 +1041,7 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    const androidSpec = markBooleanTags(dropEmptyAnswers(flattenListParameters(spec)));
+    const androidSpec = dropEmptyAnswers(flattenListParameters(spec));
     writeFileSync(join(root, normalizedAndroid), `${JSON.stringify(androidSpec, null, 2)}\n`);
     generateKotlin(normalizedAndroid);
     postProcessKotlin(androidSpec);
@@ -830,8 +1051,7 @@ function main() {
   if (values.check) {
     const changes = drift(outputs);
     if (changes) {
-      console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
-      console.error(changes);
+      reportStale(changes, process.env.GITHUB_OUTPUT);
       process.exit(1);
     }
     console.log(`gen-mobile: ${outputs.join(', ')} match the OpenAPI document`);

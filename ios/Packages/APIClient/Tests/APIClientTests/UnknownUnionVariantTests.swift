@@ -109,21 +109,38 @@ struct UnknownUnionVariantTests {
             [
               {"readable":true,"rootId":"\(Self.threadId)","channelId":"\(Self.threadId)"},
               {"readable":false},
-              {"archivedAt":"2026-12-20T12:00:00Z"}
+              {"archivedAt":"2026-12-20T12:00:00Z"},
+              {"readable":true},
+              {"readable":false,"rootId":"\(Self.threadId)","channelId":"\(Self.threadId)"}
             ]
             """
         )
-        #expect(threads.map(label) == ["case1", "case2", "unknown"], "\(T.self)")
+        #expect(threads.map(label) == ["case1", "case2", "unknown", "unknown", "case2"], "\(T.self)")
     }
 
-    /// A known quirk, older than UL-798: the generator types the one-value boolean `readable` as a
-    /// plain `Bool`, so a readable thread without `rootId` reads as the second case, not unknown.
-    @Test func aReadableThreadWithoutItsIdsReadsAsTheSecondCase() throws {
+    /// `readable` picks the variant (UL-826): a readable thread without its ids is unknown, never
+    /// "no access".
+    @Test func aReadableThreadWithoutItsIdsReadsAsUnknown() throws {
         let thread = try decode(
             Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ThreadPayload.self,
             #"{"readable":true}"#
         )
-        #expect(label(thread) == "case2")
+        #expect(label(thread) == "unknown")
+    }
+
+    /// Each variant refuses the other's `readable` by itself, so their order does not matter.
+    @Test func aThreadVariantRefusesTheOtherAccess() throws {
+        typealias Thread = Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ThreadPayload
+        let ids = #""rootId":"\#(Self.threadId)","channelId":"\#(Self.threadId)""#
+
+        #expect(try decode(Thread.Case1Payload.self, #"{"readable":true,\#(ids)}"#).readable)
+        #expect(try !decode(Thread.Case2Payload.self, #"{"readable":false}"#).readable)
+        #expect(throws: DecodingError.self) {
+            try decode(Thread.Case1Payload.self, #"{"readable":false,\#(ids)}"#)
+        }
+        #expect(throws: DecodingError.self) {
+            try decode(Thread.Case2Payload.self, #"{"readable":true,\#(ids)}"#)
+        }
     }
 
     /// The unknown case writes back the object it read.

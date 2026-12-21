@@ -60,8 +60,9 @@ jobs:
       # openapi-generator runs in Docker, which the Ubuntu runner has.
       - id: client
         run: node scripts/gen-mobile.mjs --check --platform android
-      # The regenerated client, for whoever cannot run Docker: unpack it over android/api.
-      - if: failure() && steps.client.outcome == 'failure'
+      # The regenerated client, for whoever cannot run Docker: unpack it over android/api. Only when
+      # the generation succeeded: one that stopped leaves old or unchecked files (UL-826).
+      - if: failure() && steps.client.outputs.stale == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kotlin

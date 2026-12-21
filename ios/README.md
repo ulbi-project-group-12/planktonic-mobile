@@ -276,7 +276,9 @@ make -C ios test                        # AppCore tests, then the client tests (
 `scripts/gen-mobile.mjs` normalizes the document first (the rules are in that file). After
 generating it gives every `oneOf` the case `unknown`, which keeps a JSON object no known variant
 reads: a variant the API adds later must not fail the whole response in an installed app (UL-798).
-The known variants are tried first, as before. The generator
+The known variants are tried first, as before. A variant told apart by a boolean (a task's `thread`)
+refuses the other value, so `readable: true` without the ids is `unknown`, never "no access" (UL-826).
+The generator
 version is pinned in `tools/Package.swift`; its first build takes a few minutes. The sync-api workflow
 regenerates it whenever the API changes; the `ios` CI job runs the check and fails on a stale client.
 
