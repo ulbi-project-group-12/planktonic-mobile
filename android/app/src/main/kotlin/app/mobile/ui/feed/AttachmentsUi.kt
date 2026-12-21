@@ -41,6 +41,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import app.mobile.R
 import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.decodeAttachments
+import app.mobile.data.local.encodeAttachments
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentLinkState
@@ -438,6 +442,11 @@ private fun openAttachment(context: Context, file: AttachmentDownloadState.Ready
 
 private enum class ViewerFileError { DOWNLOAD, OPEN }
 
+private val pageSetSaver = Saver<List<MessageAttachment>, String>(
+    save = { encodeAttachments(it) },
+    restore = { decodeAttachments(it) },
+)
+
 @Composable
 internal fun ImageViewerDialog(
     images: List<MessageAttachment>,
@@ -447,11 +456,12 @@ internal fun ImageViewerDialog(
     actions: AttachmentActions,
     onClose: () -> Unit,
 ) {
+    // The page set is the one the viewer opened with: a later `file:ready` must not move pages. Saved
+    // together with the pager's index, which means nothing in another set.
+    val pages = rememberSaveable(saver = pageSetSaver) { images }
+    val pagerState = rememberPagerState(initialPage = initialPage) { pages.size }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val context = LocalContext.current
-        // The page set is the one the viewer opened with: a later `file:ready` must not move pages.
-        val pages = remember { images }
-        val pagerState = rememberPagerState(initialPage = initialPage) { pages.size }
         var zoomed by remember { mutableStateOf(false) }
         var waitingDownload by remember { mutableStateOf<String?>(null) }
         var fileError by remember { mutableStateOf<ViewerFileError?>(null) }

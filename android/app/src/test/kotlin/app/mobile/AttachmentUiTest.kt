@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -226,6 +227,25 @@ class AttachmentUiTest {
     }
 
     @Test
+    fun aRestoredViewerShowsTheSameImageAfterAnotherOneBecameReady() {
+        imageLoader()
+        val restoration = StateRestorationTester(compose)
+        val earlier = image.copy(fileId = "00000000-0000-4000-8000-0000000000e1", name = "earlier.png", status = "PENDING")
+        val links = listOf(image, earlier).associate { it.fileId to link("v1") }
+        ui = FeedUi(listOf(message(1, listOf(earlier, image))), attachmentLinks = links)
+        show(restoration)
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        compose.onNodeWithText("pic.png").assertExists()
+
+        ui = ui.copy(items = listOf(message(1, listOf(earlier.copy(status = "READY"), image))))
+        compose.waitForIdle()
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("pic.png").assertExists()
+        compose.onNodeWithText("earlier.png").assertDoesNotExist()
+    }
+
+    @Test
     fun theViewerClosesWhenItsMessageIsDeleted() {
         imageLoader()
         val original = message(1, listOf(image), own = true)
@@ -248,11 +268,15 @@ class AttachmentUiTest {
 
         fun centrePixel() = compose.onNodeWithContentDescription("pic.png").captureToImage().toPixelMap()
             .let { pixels -> pixels[pixels.width / 2, pixels.height / 2] }
-        val before = centrePixel()
+        val red = Color(0xFFFF0000)
+        settle()
+        assertEquals("the first image is on screen", red, centrePixel())
         ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v2")))
         compose.waitForIdle()
 
-        assertEquals(before, centrePixel())
+        settle()
+        assertEquals("the bytes are here already", null, fetches["https://objects.example/v2/thumb"])
+        assertEquals(red, centrePixel())
     }
 
     @Test
