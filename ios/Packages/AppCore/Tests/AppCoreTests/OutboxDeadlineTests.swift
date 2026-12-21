@@ -253,4 +253,145 @@ struct OutboxDeadlineTests {
         #expect(device.app.unsent().map(\.clientMsgId) == [id])
         #expect(device.app.unsent().map(\.delivery) == [.failed])
     }
+
+    // MARK: the server's time of a channel (UL-824)
+
+    /// What waits in [channel] is to go by itself in about ten minutes, not after the shared minute.
+    private func waitsTenMinutes(_ device: Device, _ channel: String = World.general) async -> Bool {
+        await until {
+            device.app.unsent(channel).last?.delivery == .failed
+                && device.app.session.outbox?.pausedChannels == [channel]
+                && (device.files.last?.retryAt?.timeIntervalSinceNow ?? 0) > 500
+        }
+    }
+
+    /// The only message that met the limit was removed: after a restart the channel still waits all of
+    /// it, not the shared minute.
+    @Test func aChannelsWaitOutlivesItsMessagesAcrossARestart() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: "600")
+        await device.server.fail([.limited], in: World.general)
+        let first = try #require(device.app.feed().send("removed").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        #expect(device.app.feed().discard(first))
+        #expect(device.files.isEmpty)
+        await device.restart()
+        let new = try #require(device.app.feed().send("new").id)
+        #expect(await waitsTenMinutes(device))
+        device.clock.advance(by: .seconds(600))
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+        #expect(await device.server.posts.map(\.key) == [first, new])
+    }
+
+    /// The limit came at the last try, so the app gave up: a new message of the channel still waits.
+    @Test func aNewMessageWaitsForTheServerAfterTheAppGaveUp() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: "600")
+        let failures = Array(repeating: OutboxServer.Fault.unavailable, count: Outbox.maxAttempts - 1)
+        await device.server.fail(failures + [.limited], in: World.general)
+        let first = try #require(device.app.feed().send("given up").id)
+        for attempt in 1..<Outbox.maxAttempts {
+            #expect(await until {
+                await device.server.posts.count == attempt
+                    && device.app.session.outbox?.pausedChannels == [World.general]
+            })
+            device.clock.advance(by: .seconds(10 << (attempt - 1)))
+        }
+        #expect(await until {
+            await device.server.posts.count == Outbox.maxAttempts
+                && device.app.session.outbox?.busyChannels.isEmpty == true
+        })
+        let new = try #require(device.app.feed().send("new").id)
+        #expect(await waitsTenMinutes(device))
+        device.clock.advance(by: .seconds(600))
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+        // The given-up one stays the user's.
+        #expect(await until { device.app.feed().outbox.map(\.clientMsgId) == [first] })
+    }
+
+    /// A 503 that names a wait holds a Retry in its channel, also after a restart, and no other channel.
+    @Test func aRetryWaitsForTheTimeOfA503() async throws {
+        let device = await Device.started()
+        await device.server.unavailable(header: "30")
+        await device.server.fail([.unavailable], in: World.general)
+        let id = try #require(device.app.feed().send("unavailable").id)
+        #expect(await until {
+            device.app.feed().outbox.map(\.delivery) == [.failed]
+                && device.app.session.outbox?.pausedChannels == [World.general]
+        })
+        device.app.feed().retry(id)
+        #expect(device.app.feed().outbox.map(\.delivery) == [.sending])
+        #expect(device.app.session.outbox?.pausedChannels == [World.general])
+        let other = try #require(device.app.feed(World.random).send("other").id)
+        #expect(await until { await device.server.rows.map(\.key) == [other] })
+        await device.restart()
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        device.clock.advance(by: .seconds(30))
+        #expect(await until { await device.server.rows.map(\.key) == [other, id] })
+    }
+
+    /// `limit.wait` of another sign-in, whose wipe failed, holds nobody.
+    @Test func theLimitOfAnotherSignInIsIgnored() async throws {
+        let device = await Device.started()
+        let later = Date.now.addingTimeInterval(600)
+        try device.app.storage.saveLimit(
+            SendLimit(signIn: "another", until: later, channels: [World.general: later]))
+        await device.restart()
+        let id = try #require(device.app.feed().send("free").id)
+        // Time stands still: a wait would never end.
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// `limit.wait` as 6ac914c5 (UL-823) wrote it still reads, and so does its record: the time on it is
+    /// the channel's.
+    @Test func filesOfUL823StillHoldTheChannel() async throws {
+        let device = await Device.started()
+        let id = ClientMessageID.make()
+        let key = try #require(device.app.tokens.session?.key)
+        let now = Date.now.timeIntervalSinceReferenceDate
+        try FileManager.default.createDirectory(at: device.directory, withIntermediateDirectories: true)
+        try Data(#"{"signIn":"\#(key)","until":\#(now + 60)}"#.utf8)
+            .write(to: device.directory.appending(path: "limit.wait"))
+        try Data(
+            #"{"version":1,"clientMsgId":"\#(id)","channelId":"\#(World.general)","authorId":"\#(World.ada)","signIn":"\#(key)","body":"old","createdAt":\#(now),"failed":false,"serverUntil":\#(now + 600)}"#
+                .utf8
+        ).write(to: device.directory.appending(path: "\(id).json"))
+        await device.restart()
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        let other = try #require(device.app.feed(World.random).send("other").id)
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general, World.random] })
+        device.clock.advance(by: .seconds(60))
+        #expect(await until { await device.server.rows.map(\.key) == [other] })
+        #expect(device.app.session.outbox?.pausedChannels == [World.general])
+        device.clock.advance(by: .seconds(540))
+        #expect(await until { await device.server.rows.map(\.key) == [other, id] })
+    }
+
+    /// The record that `channel:removed` could neither mark nor delete keeps no count: a message written
+    /// there later has all its tries, also after a restart.
+    @Test func aRemovedChannelsRecordKeepsNoCount() async throws {
+        let device = await Device.started()
+        let old = ClientMessageID.make()
+        try device.app.storage.save(
+            StoredMessage(
+                clientMsgId: old, channelId: World.general, authorId: World.ada, signIn: device.app.tokens.session?.key,
+                body: "old", createdAt: .now, failed: true, retryAt: .now.addingTimeInterval(600),
+                attempts: Outbox.maxAttempts - 1))
+        await device.restart()
+        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        await device.server.close(World.general)
+        await device.app.realtime.handle(
+            SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
+        #expect(device.files.map(\.clientMsgId) == [old])
+        await device.server.open(World.general)
+        await device.app.directory.load(workspace: "team")
+        let new = try #require(device.app.feed().enqueue("new"))
+        await device.server.fail([.unavailable], in: World.general)
+        await device.restart()
+        #expect(await until { device.app.unsent().map(\.delivery) == [.failed, .failed] })
+        // Tried once: the app goes on by itself.
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        device.clock.advance(by: .seconds(10))
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+    }
 }
