@@ -41,10 +41,10 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mobile.api.apis.PasswordResetApi
-import app.mobile.api.models.AuthConfirmPasswordReset200Response
 import app.mobile.api.models.AuthConfirmPasswordResetRequest
 import app.mobile.api.models.AuthRequestPasswordReset202Response
 import app.mobile.api.models.AuthRequestPasswordResetRequest
+import app.mobile.api.models.PasswordResetConfirmResponse
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.PasswordResetRepository
@@ -105,10 +105,10 @@ class PasswordResetTest {
         var confirmAnswer: suspend (AuthConfirmPasswordResetRequest) -> Unit = {}
         var requestAnswer: suspend () -> Unit = {}
 
-        override suspend fun authConfirmPasswordReset(authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest): AuthConfirmPasswordReset200Response {
+        override suspend fun authConfirmPasswordReset(authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest): PasswordResetConfirmResponse {
             confirmed += authConfirmPasswordResetRequest
             confirmAnswer(authConfirmPasswordResetRequest)
-            return AuthConfirmPasswordReset200Response("password_reset")
+            return PasswordResetConfirmResponse("password_reset")
         }
 
         override suspend fun authRequestPasswordReset(authRequestPasswordResetRequest: AuthRequestPasswordResetRequest): AuthRequestPasswordReset202Response {
