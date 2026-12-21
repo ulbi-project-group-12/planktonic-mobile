@@ -123,7 +123,7 @@ public final class Outbox {
             if limit?.channels == nil,
                 let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil)
             {
-                restoreServerTime(until, savedAt: nil, of: record.channelId)
+                restoreServerTime(until, savedAt: record.savedAt, of: record.channelId)
             }
             if marksUnreadable {
                 // It may have been removed: the user decides.
@@ -133,7 +133,12 @@ public final class Outbox {
                 // The count goes on after a restart, also for one already "sending" again.
                 entry.attempts = record.attempts ?? 0
                 // Also of one "sending": a 429 waited out in place (UL-823).
-                entry.retryAt = record.retryAt
+                if let retryAt = record.retryAt {
+                    // Saved with what is left now, so it does not start over at each start (UL-824).
+                    let left = Self.left(until: retryAt, savedAt: record.savedAt, atMost: Self.longestWait)
+                    entry.retryAt = date(clock.now + left)
+                    try? save(entry)
+                }
             }
             entries.append(entry)
         }
@@ -192,6 +197,7 @@ public final class Outbox {
 
     private func save(_ entry: Entry) throws {
         let serverUntil = serverTime(of: entry.channelID)
+        let savedAt: Date? = entry.retryAt == nil && serverUntil == nil ? nil : .now
         try storage?.save(
             StoredMessage(
                 clientMsgId: entry.message.clientMsgId, channelId: entry.channelID, authorId: accountID,
@@ -199,7 +205,7 @@ public final class Outbox {
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
-                serverUntil: serverUntil.map(date)))
+                serverUntil: serverUntil.map(date), savedAt: savedAt))
     }
 
     /// The channel's own server time, while it is ahead.
@@ -283,7 +289,20 @@ public final class Outbox {
             return false
         }
         entries.remove(at: index)
+        dropIdlePause(channelID)
         return true
+    }
+
+    /// Nothing is left that the channel's pause was for: what is written next does not wait for the
+    /// app's backoff (UL-824). The server's time still holds: `sendAll` looks at it.
+    private func dropIdlePause(_ channelID: String) {
+        guard
+            !entries.contains(where: {
+                $0.channelID == channelID && ($0.message.delivery == .sending || $0.retryAt != nil)
+            })
+        else { return }
+        waits.removeValue(forKey: channelID)?.task.cancel()
+        resetCount(channelID)
     }
 
     private func revoke(_ clientMsgIds: Set<String>) throws {
@@ -300,6 +319,7 @@ public final class Outbox {
     /// restart, gets the same answer and goes then.
     func confirm(_ clientMsgIds: Set<String>, in channelID: String) {
         remove { $0.channelID == channelID && clientMsgIds.contains($0.message.clientMsgId) }
+        dropIdlePause(channelID)
     }
 
     /// Channels the user was removed from: nothing written there comes back, even with the access,

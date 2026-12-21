@@ -498,4 +498,54 @@ struct OutboxDeadlineTests {
         await device.restart()
         #expect(await until { await device.server.rows.map(\.key) == [stale] })
     }
+
+    /// The same for the time on a message still waiting: the app ended during the wait, then the clock
+    /// was set back three days.
+    @Test func aClockSetBackDoesNotStretchAMessagesWait() async throws {
+        let device = await Device.started()
+        let id = ClientMessageID.make()
+        let savedAt = Date.now.addingTimeInterval(3 * 86_400)
+        try device.app.storage.save(
+            StoredMessage(
+                clientMsgId: id, channelId: World.general, authorId: World.ada, signIn: device.app.tokens.session?.key,
+                body: "limited", createdAt: .now, failed: false, retryAt: savedAt.addingTimeInterval(600), attempts: 1,
+                savedAt: savedAt))
+        for _ in 1...3 {
+            await device.restart()
+            #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+            let left = try #require(device.files.first?.retryAt?.timeIntervalSinceNow)
+            #expect(left > 500 && left < 601)
+        }
+        device.clock.advance(by: .seconds(601))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// The only message the app was to send again is removed, or came another way: a new one does not
+    /// wait for the backoff. It does wait for the server.
+    @Test(arguments: [false, true]) func theBackoffEndsWithItsLastMessage(confirmed: Bool) async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: "600")
+        for fault in [OutboxServer.Fault.unavailable, .limited] {
+            await device.server.fail([fault], in: World.general)
+            let old = try #require(device.app.feed().send("old").id)
+            #expect(await until {
+                device.app.feed().outbox.map(\.delivery) == [.failed]
+                    && device.app.session.outbox?.pausedChannels == [World.general]
+            })
+            if confirmed {
+                device.app.session.outbox?.confirm([old], in: World.general)
+            } else {
+                #expect(device.app.feed().discard(old))
+            }
+            let new = try #require(device.app.feed().send("new").id)
+            // Time stands still.
+            if fault == .unavailable {
+                #expect(await until { await device.server.rows.map(\.key) == [new] })
+                #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
+            } else {
+                #expect(await waitsTenMinutes(device))
+                #expect(await device.server.rows.count == 1)
+            }
+        }
+    }
 }

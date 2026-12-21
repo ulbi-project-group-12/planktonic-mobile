@@ -31,6 +31,8 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// nor a restart sends before it, also when the message is "sending" again. `SendLimit.channels`
     /// has it since UL-824, also without a message; here for an app of UL-823 and its records.
     var serverUntil: Date? = nil
+    /// With a time above: when this was written, as in `SendLimit`. Nil from before UL-824.
+    var savedAt: Date? = nil
 }
 
 /// The server's send limit is per user: after a 429 no channel of the sign-in sends before
