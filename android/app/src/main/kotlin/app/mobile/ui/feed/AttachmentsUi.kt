@@ -149,6 +149,10 @@ private fun ImagePreview(
     val openLabel = stringResource(R.string.feed_open_image, attachment.name)
     var refreshAsked by remember(attachment.fileId) { mutableStateOf(false) }
     var loadFailed by remember(attachment.fileId) { mutableStateOf(false) }
+    val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
+    LaunchedEffect(refreshFailed) {
+        if (refreshFailed && refreshAsked) loadFailed = true
+    }
     Box(
         Modifier
             .widthIn(max = box.widthDp.dp)
@@ -520,6 +524,10 @@ private fun ZoomableImage(
     var layoutSize by remember(attachment.fileId) { mutableStateOf(IntSize.Zero) }
     var refreshAsked by remember(attachment.fileId) { mutableStateOf(false) }
     var loadFailed by remember(attachment.fileId) { mutableStateOf(false) }
+    val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
+    LaunchedEffect(refreshFailed) {
+        if (refreshFailed && refreshAsked) loadFailed = true
+    }
 
     fun coerceOffset(value: Offset, atScale: Float): Offset {
         if (atScale <= 1f || layoutSize == IntSize.Zero) return Offset.Zero

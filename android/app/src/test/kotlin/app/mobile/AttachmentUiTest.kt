@@ -94,7 +94,7 @@ class AttachmentUiTest {
             url = "https://objects.example/$variant/original",
             thumbUrl = "https://objects.example/$variant/thumb",
             previewUrl = "https://objects.example/$variant/preview",
-            expiresAtMillis = Long.MAX_VALUE,
+            freshUntilElapsedRealtimeMs = Long.MAX_VALUE,
             signIn = 1,
         ),
     )

@@ -21,17 +21,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import retrofit2.HttpException
 
-/** A signed file link and the variants prepared for image rendering; valid until [expiresAtMillis]. */
+/** A signed file link and the variants prepared for image rendering. */
 data class SignedAttachmentLink(
     val url: String,
     val thumbUrl: String?,
     val previewUrl: String?,
-    val expiresAtMillis: Long,
+    /** End of the web's fresh window on the local monotonic clock; server time is never compared with the device's. */
+    val freshUntilElapsedRealtimeMs: Long,
     /** The session generation that signed it; image cache keys are scoped by it. */
     val signIn: Int,
 )
@@ -40,7 +44,7 @@ data class SignedAttachmentLink(
 sealed interface AttachmentLinkState {
     data object Loading : AttachmentLinkState
 
-    data class Signed(val link: SignedAttachmentLink) : AttachmentLinkState
+    data class Signed(val link: SignedAttachmentLink, val refreshFailed: Boolean = false) : AttachmentLinkState
 
     /** PENDING while the worker prepares it, or unavailable after its retries. */
     data object Unavailable : AttachmentLinkState
@@ -143,7 +147,7 @@ class FileLinkRepository @Inject constructor(
             val answer = filesApi {
                 filesSign(FilesSignRequest(ids.map(UUID::fromString)))
             }
-            val expiresAt = answer.expiresAt.toInstant().toEpochMilli()
+            val freshUntil = clock.elapsedRealtime() + FILE_SIGN_URL_TTL_MS - LINK_EXPIRY_MARGIN_MS
             val decoded = answer.files.mapNotNull { file ->
                 when (file) {
                     is FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOfValue -> file.value.let { signed ->
@@ -152,7 +156,7 @@ class FileLinkRepository @Inject constructor(
                                 url = signed.url.toString(),
                                 thumbUrl = signed.thumbUrl?.toString(),
                                 previewUrl = signed.previewUrl?.toString(),
-                                expiresAtMillis = expiresAt,
+                                freshUntilElapsedRealtimeMs = freshUntil,
                                 signIn = signIn,
                             ),
                         )
@@ -185,7 +189,7 @@ class FileLinkRepository @Inject constructor(
                 signIns.boundOr(Unit, signIn) { write { updateState(id, AttachmentLinkState.Loading) } }
             }
             val result = try {
-                when (val fetched = batcher.load(id, signIn)) {
+                when (val fetched = loadWithRetries(id, signIn)) {
                     is LinkFetch.Signed -> AttachmentLinkState.Signed(fetched.link)
                     LinkFetch.Unavailable -> AttachmentLinkState.Unavailable
                 }
@@ -199,8 +203,16 @@ class FileLinkRepository @Inject constructor(
             if (result != null) {
                 signIns.boundOr(Unit, signIn) {
                     write {
-                        updateState(id, result)
-                        when (result) {
+                        val current = states.value[id]
+                        val outcome =
+                            if (result == AttachmentLinkState.Failed && current is AttachmentLinkState.Signed) {
+                                // A refresh failure must not blank an image whose old bytes or link can still be shown.
+                                current.copy(refreshFailed = true)
+                            } else {
+                                result
+                            }
+                        updateState(id, outcome)
+                        when (outcome) {
                             is AttachmentLinkState.Signed -> {
                                 retries.remove(id)?.cancel()
                                 synchronized(stateLock) { unavailableAnswers.remove(id) }
@@ -215,13 +227,55 @@ class FileLinkRepository @Inject constructor(
         }
     }
 
+    /** Signs with two bounded retries; concurrent retries batch again through the same one-tick queue. */
+    private suspend fun loadWithRetries(id: String, signIn: Int): LinkFetch {
+        var failures = 0
+        while (true) {
+            try {
+                return batcher.load(id, signIn)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (changed: SignInChangedException) {
+                throw changed
+            } catch (failure: Exception) {
+                failures += 1
+                if (failures >= MAX_SIGN_ATTEMPTS) throw failure
+                delay(retryDelayMs(failure, failures))
+            }
+        }
+    }
+
+    private fun retryDelayMs(failure: Exception, failures: Int): Long {
+        val backoff = minOf(MAX_SIGN_BACKOFF_MS, SIGN_BACKOFF_MS * (1L shl (failures - 1)))
+        return maxOf(backoff, retryAfterMs(failure) ?: 0L)
+    }
+
+    /** `Retry-After`, as seconds or an HTTP date. A date is necessarily wall-clock; seconds are the normal api answer. */
+    private fun retryAfterMs(failure: Exception): Long? {
+        val raw = (failure as? HttpException)?.response()?.headers()?.get("Retry-After")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { return (it * 1_000L).coerceAtLeast(0L) }
+        return try {
+            (ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - clock.now()).coerceAtLeast(0L)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Retries links whose bounded retries ended in failure; reconnects call this once, never on a timer. */
+    fun retryFailed() {
+        val failed = states.value.filterValues { state ->
+            state == AttachmentLinkState.Failed || (state as? AttachmentLinkState.Signed)?.refreshFailed == true
+        }.keys
+        failed.forEach { request(it, force = true) }
+    }
+
     private fun scheduleUnavailableRetry(id: String) {
         val answers = synchronized(stateLock) {
             val count = (unavailableAnswers[id] ?: 0) + 1
             unavailableAnswers[id] = count
             count
         }
-        if (answers > UNAVAILABLE_RETRIES || retries[id]?.isActive == true) return
+        if (answers > UNAVAILABLE_RETRIES) return
         retries[id] = applicationScope.launch {
             delay(UNAVAILABLE_RETRY_MS)
             request(id, force = true)
@@ -229,7 +283,7 @@ class FileLinkRepository @Inject constructor(
     }
 
     private fun fresh(state: AttachmentLinkState?): Boolean =
-        (state as? AttachmentLinkState.Signed)?.link?.expiresAtMillis?.let { it - clock.now() > LINK_EXPIRY_MARGIN_MS } == true
+        (state as? AttachmentLinkState.Signed)?.link?.freshUntilElapsedRealtimeMs?.let { it - clock.elapsedRealtime() > 0L } == true
 
     private fun updateState(id: String, state: AttachmentLinkState) {
         statesFlow.update { it + (id to state) }
@@ -247,7 +301,11 @@ class FileLinkRepository @Inject constructor(
 
     companion object {
         /** Web: links are used no longer than their TTL minus two minutes. */
+        private const val FILE_SIGN_URL_TTL_MS = 600_000L
         private const val LINK_EXPIRY_MARGIN_MS = 120_000L
+        private const val MAX_SIGN_ATTEMPTS = 3
+        private const val SIGN_BACKOFF_MS = 1_000L
+        private const val MAX_SIGN_BACKOFF_MS = 10_000L
         private const val UNAVAILABLE_RETRIES = 2
         private const val UNAVAILABLE_RETRY_MS = 5_000L
     }

@@ -428,7 +428,10 @@ class FeedViewModel @Inject constructor(
                     runIsCurrent = false
                     connectionDrops += 1
                 }
-                if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) retryVisibleReads()
+                if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
+                    retryVisibleReads()
+                    fileLinks?.retryFailed()
+                }
                 previous = state
             }
         }
