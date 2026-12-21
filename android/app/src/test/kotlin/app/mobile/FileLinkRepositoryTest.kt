@@ -214,6 +214,42 @@ class FileLinkRepositoryTest {
         assertEquals(old.url, (state as AttachmentLinkState.Signed).link.url)
     }
 
+    private fun FileLinkRepository.signed(id: UUID) = states.value[id.toString()] as AttachmentLinkState.Signed
+
+    @Test
+    fun aFailedSignRoundCountsAsFinished() = runTest {
+        val api = FakeFilesApi(now = { 1_000_000L })
+        val links = repository(api, Clock { 1_000_000L }, this)
+        links.request(one.toString())
+        advanceUntilIdle()
+        val before = links.signed(one).refreshes
+
+        api.failForever = true
+        links.request(one.toString(), force = true)
+        advanceUntilIdle()
+
+        // The image rows wait for the round they asked for: one that failed is over as well.
+        assertTrue(links.signed(one).refreshFailed)
+        assertEquals(before + 1, links.signed(one).refreshes)
+    }
+
+    @Test
+    fun theCountOfRoundsSurvivesAnUnavailableAnswer() = runTest {
+        val api = FakeFilesApi(now = { 1_000_000L })
+        val links = repository(api, Clock { 1_000_000L }, this)
+        links.request(one.toString())
+        advanceUntilIdle()
+        val before = links.signed(one).refreshes
+
+        var unavailable = 1
+        api.signAnswer = { ids -> if (unavailable-- > 0) emptyList() else ids.map { api.signed(it) } }
+        links.request(one.toString(), force = true)
+        advanceUntilIdle()
+
+        // Starting over would leave a row that asked before it waiting for a round that is long over.
+        assertEquals(before + 2, links.signed(one).refreshes)
+    }
+
     @Test
     fun failedLinksRetryWhenReconnectAsks() = runTest {
         var now = 1_000_000L

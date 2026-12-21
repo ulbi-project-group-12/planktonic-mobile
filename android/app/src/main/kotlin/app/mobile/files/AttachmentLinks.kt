@@ -145,6 +145,9 @@ class FileLinkRepository @Inject constructor(
     private val stateLock = Any()
     private val inflight = mutableSetOf<String>()
     private val unavailableAnswers = mutableMapOf<String, Int>()
+
+    /** Finished rounds by id; kept through [AttachmentLinkState.Unavailable] and Failed, so the count never goes back. */
+    private val finishedRounds = mutableMapOf<String, Int>()
     private val retries = ConcurrentHashMap<String, Job>()
 
     private val batcher = AttachmentLinkBatcher(applicationScope) { signIn, ids ->
@@ -209,14 +212,14 @@ class FileLinkRepository @Inject constructor(
                 signIns.boundOr(Unit, signIn) {
                     write {
                         val current = states.value[id]
-                        val finishedRounds = ((current as? AttachmentLinkState.Signed)?.refreshes ?: 0) + 1
+                        val rounds = synchronized(stateLock) { finishedRounds.merge(id, 1, Int::plus) ?: 1 }
                         val outcome =
                             if (result == AttachmentLinkState.Failed && current is AttachmentLinkState.Signed) {
                                 // A refresh failure must not blank an image whose old bytes or link can still be shown;
                                 // the round still counts, so the rows learn that the asked refresh is over.
-                                current.copy(refreshFailed = true, refreshes = finishedRounds)
+                                current.copy(refreshFailed = true, refreshes = rounds)
                             } else if (result is AttachmentLinkState.Signed) {
-                                result.copy(refreshes = finishedRounds)
+                                result.copy(refreshes = rounds)
                             } else {
                                 result
                             }
@@ -304,6 +307,7 @@ class FileLinkRepository @Inject constructor(
         synchronized(stateLock) {
             inflight.clear()
             unavailableAnswers.clear()
+            finishedRounds.clear()
         }
         retries.values.forEach { it.cancel() }
         retries.clear()
