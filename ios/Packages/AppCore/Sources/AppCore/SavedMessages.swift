@@ -3,6 +3,18 @@ import Foundation
 import Observation
 import OpenAPIRuntime
 
+/// One order for everything the saved state compares: reads, writes and access losses. The list,
+/// the channels' stores and the channel lists each see only their own part of it.
+@MainActor
+enum SavedOrder {
+    private static var last = 0
+
+    static func next() -> Int {
+        last += 1
+        return last
+    }
+}
+
 /// Which messages of one open channel the user saved for themself (UL-250), behind the feed rows'
 /// marks and the Save / Remove menu choice. A save is personal, so no socket event carries it:
 /// opening the channel and every settled write fetch the ids again, as the web does on focus.
@@ -29,9 +41,10 @@ public final class ChannelSavedMessages {
     /// Writes not settled yet: a list read meanwhile may predate them, so it is not applied and
     /// the last write to settle fetches again.
     @ObservationIgnored private var pendingWrites = 0
-    /// What the server last applied in a message's queue still running. A failed write behind it
-    /// leaves this state, whoever sent the one that succeeded.
-    @ObservationIgnored private var appliedInQueue: [String: Bool] = [:]
+    /// Messages whose queue still runs and whose mark it has already taken off on the server, with
+    /// the moment of that. A failed write behind it leaves this state, whoever sent the one that
+    /// succeeded, unless a later read shows the message saved again.
+    @ObservationIgnored private var removedInQueue: [String: Int] = [:]
     /// The last write per message. A Remove tapped while its Save is still out must reach the
     /// server after it, or the message would stay saved against the user's last choice.
     @ObservationIgnored private var lastWrite: [String: Task<Void, any Error>] = [:]
@@ -122,7 +135,7 @@ public final class ChannelSavedMessages {
             // Confirmed inside the queue, in the order the server applied the writes: the callers
             // resume in no guaranteed order, so a Save's caller must not undo a later Remove.
             self.confirm(saved, messageID: messageID)
-            self.appliedInQueue[messageID] = saved
+            self.removedInQueue[messageID] = saved ? nil : SavedOrder.next()
             settled?(true)
         }
         lastWrite[messageID] = write
@@ -131,7 +144,7 @@ public final class ChannelSavedMessages {
         if latestForMessage {
             lastWrite[messageID] = nil
             choices[messageID] = nil
-            appliedInQueue[messageID] = nil
+            removedInQueue[messageID] = nil
         }
         pendingWrites -= 1
         showConfirmedAndChoices()
@@ -143,7 +156,13 @@ public final class ChannelSavedMessages {
     }
 
     /// Whether the message's running queue has already taken the mark off on the server.
-    func queueRemoved(_ messageID: String) -> Bool { appliedInQueue[messageID] == false }
+    func queueRemoved(_ messageID: String) -> Bool { removedInQueue[messageID] != nil }
+
+    /// A list read started at [readAt] carried the message. After the queue's removal that means it
+    /// was saved again elsewhere; an earlier read says nothing about the removal.
+    func noteListed(_ messageID: String, readAt: Int) {
+        if let removed = removedInQueue[messageID], readAt > removed { removedInQueue[messageID] = nil }
+    }
 
     private func confirm(_ saved: Bool, messageID: String) {
         guard !retired else { return }
@@ -271,20 +290,22 @@ public final class SavedMessagesList {
     /// the feed exists.
     private let channelSaves: @MainActor (String) -> ChannelSavedMessages
     private var generation = 0
-    /// Orders reads and removals: a read that started before a removal settled may still carry
+    /// When each removal settled, in [SavedOrder]: a read that started before that may still carry
     /// the entry and must not bring it back; a read that started after it is the truth (the
     /// message may have been saved again elsewhere).
-    @ObservationIgnored private var clock = 0
+    @ObservationIgnored private var removedAt: [String: Int] = [:]
     /// Removals still out, counted by message: a message saved again can be removed a second time.
     @ObservationIgnored private var pendingRemovals: [String: Int] = [:]
-    @ObservationIgnored private var removedAt: [String: Int] = [:]
     /// The rows that removals still out took off the screen, with their places. A second removal of
     /// the same message finds no row, so the one that settles last puts back this one.
     @ObservationIgnored private var hiddenRows: [String: HiddenRow] = [:]
-    /// `channel:removed` events by lowercased channel id. A read that started before the event may
-    /// still carry the channel's entries; one that starts after it is the server's truth again,
-    /// so access regained can bring the entries back.
+    /// Lost channels by lowercased id: when `channel:removed` came, or the channel list without it.
+    /// A read that started before that may still carry the channel's entries; one that starts after
+    /// it is the server's truth again, so access regained can bring the entries back.
     @ObservationIgnored private var channelRemovedAt: [String: Int] = [:]
+    /// The start of the newest read that carried a channel's entries, by lowercased id: a loss
+    /// from before it is over.
+    @ObservationIgnored private var channelReadAt: [String: Int] = [:]
     /// Live edits and deletions of messages not shown, kept while a read or a removal is out so
     /// that neither brings the old copy back.
     @ObservationIgnored private var pendingChanges: [String: FeedMessage] = [:]
@@ -315,8 +336,7 @@ public final class SavedMessagesList {
         guard !retired else { return }
         generation += 1
         let started = generation
-        clock += 1
-        let readAt = clock
+        let readAt = SavedOrder.next()
         loading = true
         defer { if started == generation { loading = false } }
         async let members: Void = loadNames()
@@ -342,8 +362,7 @@ public final class SavedMessagesList {
         // A refresh replaces the pages: a page read from the old cursor must not follow it.
         guard !retired, let cursor = nextCursor, !loadingMore, !loading, items != nil else { return }
         let started = generation
-        clock += 1
-        let readAt = clock
+        let readAt = SavedOrder.next()
         loadingMore = true
         defer { loadingMore = false }
         do {
@@ -389,8 +408,7 @@ public final class SavedMessagesList {
     private func refreshLoadedPages() async {
         generation += 1
         let started = generation
-        clock += 1
-        let readAt = clock
+        let readAt = SavedOrder.next()
         let pageCount = max(loadedPages, 1)
         // Paging from a cursor of the span being replaced would load the wrong page; the button
         // stays disabled for this short read instead of spending a request that must be dropped.
@@ -435,9 +453,8 @@ public final class SavedMessagesList {
     /// it was if the request fails.
     public func remove(_ item: SavedMessage) async throws {
         guard !retired else { throw CancellationError() }
-        clock += 1
         if let shown = items, let index = shown.firstIndex(where: { $0.id == item.id }) {
-            hiddenRows[item.id] = HiddenRow(item: shown[index], index: index, removalStartedAt: clock)
+            hiddenRows[item.id] = HiddenRow(item: shown[index], index: index, removalStartedAt: SavedOrder.next())
             items?.remove(at: index)
         }
         pendingRemovals[item.id, default: 0] += 1
@@ -450,8 +467,7 @@ public final class SavedMessagesList {
             pendingRemovals[item.id] = others > 0 ? others : nil
             guard !retired else { return }
             if applied {
-                clock += 1
-                removedAt[item.id] = clock
+                removedAt[item.id] = SavedOrder.next()
             }
             guard others == 0, let hidden = hiddenRows.removeValue(forKey: item.id) else { return }
             // An earlier write of the queue, from here or from the feed, may have removed the mark.
@@ -461,11 +477,9 @@ public final class SavedMessagesList {
 
     private func restore(_ hidden: HiddenRow) {
         let item = hidden.item
-        // Only a channel lost while this removal is out keeps a failed removal away: access,
-        // not the personal mark, decides whether the row may be shown. A settled write
+        // Access, not the personal mark, decides whether the row may be shown. A settled write
         // refetches the list, so regained access still brings the server's row back.
-        let channelLost = channelRemovedAt[item.channelID.lowercased()].map { $0 > hidden.removalStartedAt } ?? false
-        guard !channelLost, var current = items, !current.contains(where: { $0.id == item.id }) else { return }
+        guard !isLost(item.channelID), var current = items, !current.contains(where: { $0.id == item.id }) else { return }
         var restored = item
         if let change = pendingChanges[item.id], change.version > restored.message.version {
             restored = restored.replacingMessage(change)
@@ -492,12 +506,38 @@ public final class SavedMessagesList {
     /// Channels the user can no longer read: their entries leave the list at once. A page read
     /// before the event cannot bring them back; a read started after it is trusted again.
     public func forget(channels: [String]) {
-        guard !retired, !channels.isEmpty else { return }
-        clock += 1
-        let happenedAt = clock
-        let lost = Set(channels.map { $0.lowercased() })
-        for id in lost { channelRemovedAt[id] = happenedAt }
-        items?.removeAll { lost.contains($0.channelID.lowercased()) }
+        let now = SavedOrder.next()
+        drop(channels: Dictionary(channels.map { ($0, now) }, uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// The same for channels a channel list no longer named, each with the moment that answer came.
+    /// The list is applied later: entries read again in between stay. A read that overlaps the
+    /// answer may be the older of the two, so there the loss wins, and one read, started after the
+    /// answer, settles it: it brings the rows back if access has returned. Only rows really taken
+    /// off cost that read, so a list that names the same losses again asks for nothing.
+    func forget(channels lost: [String: Int]) {
+        if drop(channels: lost) { refetch() }
+    }
+
+    /// Whether any shown row went.
+    @discardableResult
+    private func drop(channels lost: [String: Int]) -> Bool {
+        guard !retired, !lost.isEmpty else { return false }
+        for (channelID, lostAt) in lost {
+            let id = channelID.lowercased()
+            channelRemovedAt[id] = max(lostAt, channelRemovedAt[id] ?? 0)
+        }
+        guard let shown = items else { return false }
+        let left = shown.filter { !isLost($0.channelID) }
+        guard left.count < shown.count else { return false }
+        items = left
+        return true
+    }
+
+    private func isLost(_ channelID: String) -> Bool {
+        let id = channelID.lowercased()
+        guard let lostAt = channelRemovedAt[id] else { return false }
+        return lostAt > channelReadAt[id] ?? 0
     }
 
     /// Ends the list with its session or workspace: reads and removals already on their way drop
@@ -526,6 +566,8 @@ public final class SavedMessagesList {
         let shown = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let read = payloads.compactMap(Self.item)
         for item in read {
+            channelReadAt[item.channelID.lowercased()] = readAt
+            channelSaves(item.channelID).noteListed(item.id, readAt: readAt)
             // Not shown while its removal is out, but a failed removal must not bring back an older
             // copy. A read that started after the removal also has the newer `savedAt` and channel.
             guard let hidden = hiddenRows[item.id] else { continue }

@@ -3,11 +3,13 @@ package app.mobile
 import app.mobile.auth.SessionApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.attachments
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -64,6 +66,36 @@ class RealtimeSyncTest {
     private fun json(message: MessagesList200ResponseMessagesInner): JsonElement =
         buildJsonObject { put("message", Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), message)) }
 
+    private fun imageAttachment(
+        fileId: java.util.UUID,
+        status: String = "PENDING",
+        width: Int? = null,
+        height: Int? = null,
+    ) = MessagesList200ResponseMessagesInnerAttachmentsInner(
+        fileId = fileId,
+        height = height,
+        mime = "image/png",
+        name = "image.png",
+        propertySize = 12_345,
+        status = status,
+        width = width,
+    )
+
+    private fun fileReadyEvent(
+        message: MessagesList200ResponseMessagesInner,
+        fileId: java.util.UUID,
+        status: String,
+        width: Int? = null,
+        height: Int? = null,
+    ): JsonElement = buildJsonObject {
+        put("channelId", message.channelId.toString())
+        put("messageId", message.id.toString())
+        put("fileId", fileId.toString())
+        put("status", status)
+        width?.let { put("width", it) }
+        height?.let { put("height", it) }
+    }
+
     private suspend fun bodies() = messages.observe(channel).first().map { it.body }
 
     private suspend fun loaded(count: Int) {
@@ -109,6 +141,180 @@ class RealtimeSyncTest {
         sync.onEvent("message:new", json(live))
 
         assertEquals(listOf("m1", "m2", "m3"), bodies())
+    }
+
+    @Test
+    fun fileReadySettlesAPendingImageInTheLoadedFeed() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+        api.server += live
+        sync.onEvent("message:new", json(live))
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 1_280, height = 720))
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(1_280, stored.width)
+        assertEquals(720, stored.height)
+    }
+
+    @Test
+    fun fileRejectedSettlesAPendingImageWithoutASize() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+        api.server += live
+        sync.onEvent("message:new", json(live))
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "REJECTED"))
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("REJECTED", stored.status)
+        assertEquals(null, stored.width)
+        assertEquals(null, stored.height)
+    }
+
+    @Test
+    fun fileReadyBeforeItsMessageStillSettlesTheRowWhenItArrives() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+        api.server += live
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 640, height = 480))
+        sync.onEvent("message:new", json(live))
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(640, stored.width)
+        assertEquals(480, stored.height)
+    }
+
+    @Test
+    fun openingRereadsAnOlderPageWithAPendingAttachment() = runSyncTest {
+        workspaces.refresh()
+        val fileId = java.util.UUID.randomUUID()
+        api.server += (1L..5L).map { seq ->
+            serverMessage(seq, attachments = if (seq == 1L) listOf(imageAttachment(fileId)) else null)
+        }
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(imageAttachment(fileId, status = "READY", width = 640, height = 480)),
+        )
+        api.listArgs.clear()
+        messages.refreshLatest(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.body == "m1" }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(640, stored.width)
+        assertEquals(1, api.listArgs.count { it.third == "1" })
+    }
+
+    @Test
+    fun catchUpRereadsAnOlderPageWithAPendingAttachment() = runSyncTest {
+        workspaces.refresh()
+        val fileId = java.util.UUID.randomUUID()
+        api.server += (1L..5L).map { seq ->
+            serverMessage(seq, attachments = if (seq == 1L) listOf(imageAttachment(fileId)) else null)
+        }
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(imageAttachment(fileId, status = "READY", width = 640, height = 480)),
+        )
+        api.server += serverMessage(6)
+        api.listArgs.clear()
+        messages.catchUp(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.body == "m1" }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(480, stored.height)
+        assertEquals(1, api.listArgs.count { it.third == "1" })
+    }
+
+    @Test
+    fun aSettledAttachmentIsNotChangedAgain() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val alreadyReady = imageAttachment(fileId, status = "READY", width = 100, height = 80)
+        val live = serverMessage(3, attachments = listOf(alreadyReady))
+        api.server += live
+        sync.onEvent("message:new", json(live))
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "REJECTED"))
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(100, stored.width)
+        assertEquals(80, stored.height)
+    }
+
+    @Test
+    fun fileReadyForAnotherChannelDoesNotSettleTheRow() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+        api.server += live
+        sync.onEvent("message:new", json(live))
+        runCurrent()
+
+        val foreign = buildJsonObject {
+            put("channelId", java.util.UUID.randomUUID().toString())
+            put("messageId", live.id.toString())
+            put("fileId", fileId.toString())
+            put("status", "READY")
+            put("width", 640)
+            put("height", 480)
+        }
+        sync.onEvent("file:ready", foreign)
+        runCurrent()
+
+        val untouched = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("PENDING", untouched.status)
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 640, height = 480))
+        runCurrent()
+
+        val settled = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("READY", settled.status)
+    }
+
+    @Test
+    fun signOutForgetsARememberedSettlement() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+
+        // The event precedes its row, so it is only remembered, then the account ends.
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 640, height = 480))
+        runCurrent()
+        messages.onSignOut()
+
+        // The next account reads the row fresh: nothing of the last one's settlement may show.
+        api.server += live
+        messages.refreshLatest(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("PENDING", stored.status)
     }
 
     @Test

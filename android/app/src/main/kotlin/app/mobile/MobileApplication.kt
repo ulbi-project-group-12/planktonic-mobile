@@ -6,11 +6,16 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
+import app.mobile.files.AttachmentSessionCleanup
 import app.mobile.push.MessageNotifications
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import app.mobile.profile.ProfileLanguageSync
 import app.mobile.push.PushRegistrar
 import app.mobile.realtime.RealtimeService
 import dagger.hilt.android.HiltAndroidApp
+import okhttp3.OkHttpClient
 import javax.inject.Inject
 
 /**
@@ -20,7 +25,7 @@ import javax.inject.Inject
  * Firebase up before FCM's service can run, and sends the token on every launch while signed in.
  */
 @HiltAndroidApp
-class MobileApplication : Application(), Configuration.Provider {
+class MobileApplication : Application(), Configuration.Provider, SingletonImageLoader.Factory {
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
@@ -33,8 +38,22 @@ class MobileApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var languageSync: ProfileLanguageSync
 
+    @Inject
+    lateinit var attachmentCleanup: AttachmentSessionCleanup
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
+
+    /**
+     * Coil fetches presigned storage URLs with its own bare client. In particular the session client's
+     * bearer-token interceptor is not shared with it, so no app authorization header reaches storage.
+     */
+    override fun newImageLoader(context: android.content.Context): ImageLoader {
+        val storageClient = OkHttpClient()
+        return ImageLoader.Builder(context)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { storageClient })) }
+            .build()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -42,6 +61,7 @@ class MobileApplication : Application(), Configuration.Provider {
         languageSync.start()
         MessageNotifications.createChannel(this)
         push.start()
+        attachmentCleanup.start()
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) = push.onForeground()
