@@ -1402,6 +1402,16 @@
         }
       }
     },
+    "This channel is archived. Sending messages is disabled.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал в архиве. Отправка сообщений отключена."
+          }
+        }
+      }
+    },
     "This channel is not available to you.": {
       "localizations": {
         "ru": {
