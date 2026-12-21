@@ -439,13 +439,16 @@ struct RealtimeStoreTests {
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
         let sleeps = Counter()
+        let pauseOver = Flag()
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
             timing: .init(
+                // Ends only after the drop, however late this test gets its turn.
                 sleep: { _ in
                     _ = sleeps.next()
-                    try await Task.sleep(for: .milliseconds(100))
+                    await pauseOver.untilRaised()
+                    try Task.checkCancellation()
                 },
                 deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
             token: { "a1" }, refreshToken: {})
@@ -453,7 +456,8 @@ struct RealtimeStoreTests {
         // The catch-up failed and its retry is waiting; then the socket drops.
         #expect(await eventually { sleeps.value == 1 })
         store.apply(.reconnecting)
-        try? await Task.sleep(for: .milliseconds(300))
+        await pauseOver.raise()
+        await quiet()
         #expect(store.state == .reconnecting)
         #expect(attempts.value == 1)
         await store.stop()
