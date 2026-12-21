@@ -147,6 +147,41 @@ class FileLinkRepositoryTest {
     }
 
     @Test
+    fun aRetryAfterBeyondTheCapFailsAtOnce() = runTest {
+        var now = 1_000_000L
+        val clock = Clock { now }
+        val api = FakeFilesApi(now = { now }, time = { testScheduler.currentTime }).apply {
+            failures = 1
+            failure = rateLimited(retryAfterSeconds = 3_600)
+        }
+        val links = repository(api, clock, this)
+
+        links.request(one.toString())
+        advanceUntilIdle()
+
+        // An hour is no automatic retry: the user sees the failure and can tap instead.
+        assertEquals(1, api.signRequests.size)
+        assertEquals(AttachmentLinkState.Failed, links.states.value[one.toString()])
+    }
+
+    @Test
+    fun anOverflowingRetryAfterFailsAtOnce() = runTest {
+        var now = 1_000_000L
+        val clock = Clock { now }
+        val api = FakeFilesApi(now = { now }, time = { testScheduler.currentTime }).apply {
+            failures = 1
+            failure = rateLimited(retryAfterSeconds = 9_999_999_999_999)
+        }
+        val links = repository(api, clock, this)
+
+        links.request(one.toString())
+        advanceUntilIdle()
+
+        assertEquals(1, api.signRequests.size)
+        assertEquals(AttachmentLinkState.Failed, links.states.value[one.toString()])
+    }
+
+    @Test
     fun signingRetriesAreBoundedAndEndInFailed() = runTest {
         var now = 1_000_000L
         val clock = Clock { now }
@@ -269,7 +304,7 @@ class FileLinkRepositoryTest {
         assertEquals(AttachmentLinkState.Unavailable, links.states.value[two.toString()])
     }
 
-    private fun rateLimited(retryAfterSeconds: Int): retrofit2.HttpException {
+    private fun rateLimited(retryAfterSeconds: Number): retrofit2.HttpException {
         val request = okhttp3.Request.Builder().url("https://api.example/api/files/sign").build()
         val raw = okhttp3.Response.Builder()
             .request(request)

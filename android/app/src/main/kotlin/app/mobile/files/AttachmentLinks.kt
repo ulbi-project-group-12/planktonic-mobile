@@ -248,7 +248,9 @@ class FileLinkRepository @Inject constructor(
                 throw changed
             } catch (failure: Exception) {
                 failures += 1
-                if (failures >= MAX_SIGN_ATTEMPTS) throw failure
+                // A server that asks for a long wait gets no automatic retry at all: the user sees
+                // the failure and taps instead. Shorter answers still pace the automatic retries.
+                if (failures >= MAX_SIGN_ATTEMPTS || (retryAfterMs(failure) ?: 0L) > MAX_RETRY_AFTER_MS) throw failure
                 delay(retryDelayMs(failure, failures))
             }
         }
@@ -262,7 +264,7 @@ class FileLinkRepository @Inject constructor(
     /** `Retry-After`, as seconds or an HTTP date. A date is necessarily wall-clock; seconds are the normal api answer. */
     private fun retryAfterMs(failure: Exception): Long? {
         val raw = (failure as? HttpException)?.response()?.headers()?.get("Retry-After")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        raw.toLongOrNull()?.let { return (it * 1_000L).coerceAtLeast(0L) }
+        raw.toLongOrNull()?.let { return (it.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L).coerceAtLeast(0L) }
         return try {
             (ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - clock.now()).coerceAtLeast(0L)
         } catch (_: Exception) {
@@ -315,6 +317,7 @@ class FileLinkRepository @Inject constructor(
         private const val MAX_SIGN_ATTEMPTS = 3
         private const val SIGN_BACKOFF_MS = 1_000L
         private const val MAX_SIGN_BACKOFF_MS = 10_000L
+        private const val MAX_RETRY_AFTER_MS = 30_000L
         private const val UNAVAILABLE_RETRIES = 2
         private const val UNAVAILABLE_RETRY_MS = 5_000L
     }
