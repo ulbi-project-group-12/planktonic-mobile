@@ -37,10 +37,17 @@ abstract class AppDatabase : RoomDatabase() {
          */
         val PRE_RELEASE_VERSIONS = intArrayOf(1, 2, 3, 4, 5)
 
-        /** Version 7 stores attachment metadata on each message row (UL-617). */
+        /**
+         * Version 7 stores attachment metadata on each message row (UL-617). Rows cached before it
+         * never had the metadata and would never gain it, so the server's copies and the loaded marks
+         * go and are read again with attachments. The unsent outbox stays: it exists nowhere else.
+         * Read positions and unread counts are unaffected; they live in the conversation list.
+         */
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN attachmentsJson TEXT")
+                db.execSQL("DELETE FROM messages WHERE status = 'SENT'")
+                db.execSQL("DELETE FROM channel_history")
             }
         }
     }
