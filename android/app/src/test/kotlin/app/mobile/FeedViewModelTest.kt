@@ -568,21 +568,29 @@ class FeedViewModelTest {
         assertEquals(listOf(1_100L, 1_500L, 1_900L), viewModel.items.value.orEmpty().filter { it.deleted }.map { it.seq })
     }
 
-    @Test
-    fun aJumpInsideRoomDoesNotEndTheRereadOfAJoinedWindow() = runTest {
+    /** The window joins Room before the reconnect, or while its rows are being read again. */
+    private suspend fun kotlinx.coroutines.test.TestScope.jumpInsideRoomDuringTheReread(joinsFirst: Boolean) {
         api.seed(300)
         val viewModel = opened(realtime)
         backgroundScope.launch { viewModel.items.collect {} }
         advanceUntilIdle()
         viewModel.jumpTo(240)
         advanceUntilIdle()
+        if (joinsFirst) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
         change(240, deleted = true)
         val release = CompletableDeferred<Unit>()
         api.beforeList = { _, _, aroundSeq -> if (aroundSeq == "240") release.await() }
+        api.listArgs.clear()
         reconnect()
         advanceUntilIdle()
-        viewModel.loadNewer()
-        advanceUntilIdle()
+        assertEquals(1, windowRepairs(240))
+        if (!joinsFirst) {
+            viewModel.loadNewer()
+            advanceUntilIdle()
+        }
         assertFalse("the window joined Room", viewModel.windowActive.value)
         viewModel.jumpTo(280)
         advanceUntilIdle()
@@ -592,7 +600,14 @@ class FeedViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.item(240).deleted)
+        viewModel.viewModelScope.cancel()
     }
+
+    @Test
+    fun aJumpInsideRoomDoesNotEndTheRereadOfAWindowThatJoinedMeanwhile() = runTest { jumpInsideRoomDuringTheReread(joinsFirst = false) }
+
+    @Test
+    fun aJumpInsideRoomDoesNotEndTheRereadOfRoom() = runTest { jumpInsideRoomDuringTheReread(joinsFirst = true) }
 
     @Test
     fun anOlderPageInRoomFromBeforeTheReconnectGetsEditsAndDeletions() = runTest {
@@ -627,8 +642,9 @@ class FeedViewModelTest {
         testScheduler.runCurrent()
         assertEquals(1, windowRepairs(150))
 
-        // Room is still to be cleared: what is stored there must not be asked for as nobody, or the next user.
+        // Even if Room still had the rows, they must not be asked for as the next user.
         tokens.save(null)
+        tokens.save(Tokens("next access", "next refresh"))
         testScheduler.advanceTimeBy(300_000)
         val asked = windowRepairs(150)
         viewModel.viewModelScope.cancel()
