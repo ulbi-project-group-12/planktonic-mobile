@@ -765,6 +765,7 @@ class FeedViewModel @Inject constructor(
                 moveReaderTo(target)
                 joinShown(id)
             }
+            repairIfReadAcrossADrop(id, endReadAt)
             return true
         } finally {
             if (reading) endWindowRead()
@@ -1233,12 +1234,20 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    /**
+     * The page now in the window was asked for before the connection dropped, so the reconnect's re-read
+     * did not see its rows. Still away, the next reconnect does.
+     */
+    private fun repairIfReadAcrossADrop(id: String, readAt: Int) {
+        if (readAt != connectionDrops && connection.value == ConnectionState.CONNECTED) repairWindowAttachmentsLater(id)
+    }
+
     private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }
 
     /**
      * A `file:ready` missed while a detached window was open never repeats: re-read the pages of its
      * still-PENDING rows once, bounded inside [MessageRepository.readPendingAttachmentRows]. Only rows
-     * the window already shows change; fresh pages need nothing, so this runs on reconnect only.
+     * the window already shows change; a page read since the reconnect needs nothing.
      */
     private suspend fun repairWindowAttachments(id: String, window: Any) {
         val presented = detachedWindow()?.takeIf { it.identity === window } ?: return
@@ -1285,6 +1294,7 @@ class FeedViewModel @Inject constructor(
     private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int, navigation: Int) {
         val first = started.firstSeq ?: return
         val removals = messages.removals(id)
+        val readAt = connectionDrops
         windowReads += 1
         try {
             val page = messages.readWindowBefore(id, first, WINDOW_PAGE_LIMIT)
@@ -1303,6 +1313,7 @@ class FeedViewModel @Inject constructor(
                     messages.joinWindow(id, rows, page.hasMoreBefore, removals)
                 }
             }
+            repairIfReadAcrossADrop(id, readAt)
         } finally {
             endWindowRead()
         }
@@ -1336,6 +1347,7 @@ class FeedViewModel @Inject constructor(
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = endReadAt)
                     joinShown(id)
                 }
+                repairIfReadAcrossADrop(id, endReadAt)
                 // The join took a while: an error since then belongs to a newer navigation or page.
                 if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                 newerFailedState.value = false

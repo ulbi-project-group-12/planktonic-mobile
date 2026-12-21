@@ -293,6 +293,44 @@ class FeedViewModelTest {
         assertEquals(1, windowRepairs(50))
     }
 
+    /** [read] asks for the page with the PENDING file at [seq]; its answer waits while the connection drops. */
+    private suspend fun kotlinx.coroutines.test.TestScope.settledAcrossADrop(seq: Long, viewModel: FeedViewModel, read: () -> Unit) {
+        setAttachment(seq, "PENDING")
+        val release = CompletableDeferred<Unit>()
+        var held = false
+        api.afterList = {
+            if (!held) {
+                held = true
+                release.await()
+            }
+        }
+        read()
+        advanceUntilIdle()
+        assertTrue(held)
+        setAttachment(seq, "READY")
+        reconnect()
+        advanceUntilIdle()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("READY", viewModel.attachmentStatus(seq))
+    }
+
+    @Test
+    fun aWindowPageReadAcrossADropIsRereadOnceItIsIn() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        settledAcrossADrop(150, viewModel) { viewModel.jumpTo(150) }
+        val older = viewModel.items.value.orEmpty().minOf { it.seq!! } - 1
+        settledAcrossADrop(older, viewModel) { viewModel.loadOlder() }
+        val newer = viewModel.items.value.orEmpty().maxOf { it.seq!! } + 1
+        settledAcrossADrop(newer, viewModel) { viewModel.loadNewer() }
+    }
+
     @Test
     fun aRememberedRereadDoesNotGoOnToAnotherWindow() = runTest {
         val release = CompletableDeferred<Unit>()
