@@ -182,6 +182,7 @@ public final class MessageFeed {
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
     private var verification: Task<Void, Never>?
+    private var attachmentSettling: Task<Void, Never>?
     private var serverCounts = 0
     private var answeredQuestion: EndQuestion?
     private var endCheck: Task<Void, Never>?
@@ -308,6 +309,7 @@ public final class MessageFeed {
         // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
         saved.refetch()
+        scheduleAttachmentSettling()
         // The caller's copy is from its last redraw; the feed itself hears every change, so at the
         // same pointer its own counts are the newer ones.
         if let unread, lastReadSeq.map({ unread.lastReadSeq > $0 }) ?? true { updateReadState(unread) }
@@ -810,6 +812,8 @@ public final class MessageFeed {
         endCheck?.cancel()
         endCheck = nil
         verification?.cancel()
+        attachmentSettling?.cancel()
+        attachmentSettling = nil
         unverified = []
         readTracker?.dispose(sending: false)
     }
@@ -1181,6 +1185,7 @@ public final class MessageFeed {
     @discardableResult
     public func catchUp() async -> Bool {
         catchUps += 1
+        scheduleAttachmentSettling()
         endLoads += 1
         defer {
             endLoads -= 1
@@ -1312,6 +1317,53 @@ public final class MessageFeed {
         if !joins { followUp = Task { await loadLatest() } }
     }
 
+    private static let attachmentSettlePauses: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]
+    private static let attachmentSettleTargets = 3
+    private static let attachmentSettleRefreshLimit = 9
+
+    private func scheduleAttachmentSettling() {
+        guard !retired, attachmentSettling == nil,
+            messages.contains(where: { message in
+                message.attachments.contains { $0.isInlineImage && $0.status == .pending }
+            })
+        else { return }
+        attachmentSettling = Task { await self.settlePendingAttachments() }
+    }
+
+    private func settlePendingAttachments() async {
+        defer { attachmentSettling = nil }
+        var refreshes = 0
+        for pause in Self.attachmentSettlePauses {
+            await clock.pause(until: clock.now + pause)
+            guard !Task.isCancelled, !retired else { return }
+            let targets = messages.compactMap { message -> Int64? in
+                guard let seq = message.seq,
+                    message.attachments.contains(where: { $0.isInlineImage && $0.status == .pending })
+                else { return nil }
+                return seq
+            }.prefix(Self.attachmentSettleTargets)
+            guard !targets.isEmpty else { return }
+            for seq in targets {
+                guard refreshes < Self.attachmentSettleRefreshLimit else { return }
+                refreshes += 1
+                await rereadAttachmentPage(around: seq)
+                guard !Task.isCancelled, !retired else { return }
+            }
+        }
+    }
+
+    private func rereadAttachmentPage(around seq: Int64) async {
+        let started = historyGeneration
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID),
+                query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
+            ).ok.body.json
+            guard started == historyGeneration, !retired else { return }
+            merge(page.messages.compactMap(Self.message), askedAt: returns)
+        } catch {}
+    }
+
     private func loadNames() async {
         namesRequested = true
         guard
@@ -1356,6 +1408,7 @@ public final class MessageFeed {
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
         unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
+        scheduleAttachmentSettling()
     }
 
     private nonisolated static func message(

@@ -39,8 +39,131 @@ private func historyServer() -> ScriptedTransport {
     }
 }
 
+
+private let feedImageFile = "00000000-0000-4000-8000-0000000001a1"
+
+private func imageMessage(seq: Int, ready: Bool) -> String {
+    var copy = message(seq: seq)
+    copy.removeLast()
+    let status = ready ? "READY" : "PENDING"
+    let width = ready ? "100" : "null"
+    let height = ready ? "100" : "null"
+    return copy + #", "attachments": [{"fileId":"\#(feedImageFile)","name":"photo.png","mime":"image/png","size":1200,"status":"\#(status)","width":\#(width),"height":\#(height)}]}"#
+}
+
+private func imagePage(seq: Int, ready: Bool) -> String {
+    #"{"messages":[\#(imageMessage(seq: seq, ready: ready))],"hasMore":false}"#
+}
+
+@MainActor
+private func attachmentFeed(_ transport: ScriptedTransport, clock: ManualClock) -> MessageFeed {
+    MessageFeed(
+        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+        workspaceSlug: "team", channelID: channel, authorID: ada, clock: clock)
+}
+
 @MainActor
 struct MessageFeedTests {
+
+    @Test func aPendingImageInTheNewestPageIsReadAgainUntilItSettles() async {
+        let ready = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: await ready.raised > 0))
+            }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        await feed.loadLatest()
+        #expect(feed.messages.first?.attachments.first?.status == .pending)
+        #expect(await eventually { clock.waiting == 1 })
+        _ = await ready.raise()
+        clock.advance(by: .seconds(2))
+
+        #expect(await eventually { await transport.sent.contains { $0.path.contains("aroundSeq=11") } })
+        #expect(feed.messages.first?.attachments.first?.status == .ready)
+        #expect(feed.messages.first?.attachments.first?.width == 100)
+    }
+
+    @Test func aPendingImageInAnOpenHistoryWindowIsReadAgain() async {
+        let ready = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: await ready.raised > 0))
+            }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        #expect(await feed.jumpTo(seq: 11))
+        #expect(feed.messages.first?.attachments.first?.status == .pending)
+        #expect(await eventually { clock.waiting == 1 })
+        _ = await ready.raise()
+        clock.advance(by: .seconds(2))
+
+        #expect(await eventually { await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 2 })
+        #expect(feed.messages.first?.attachments.first?.status == .ready)
+    }
+
+    @Test func pendingImageRereadsAreBounded() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: false))
+            }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        await feed.loadLatest()
+        for (pause, count) in [(2, 1), (5, 2), (10, 3)] {
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+        }
+        clock.advance(by: .seconds(120))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 3)
+    }
+
+
+    @Test func aCatchUpRestartsPendingImageRereadsInAHistoryWindow() async {
+        let ready = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: await ready.raised > 0))
+            }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        #expect(await feed.jumpTo(seq: 11))
+        for (pause, count) in [(2, 2), (5, 3), (10, 4)] {
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+        }
+        #expect(await eventually { clock.waiting == 0 })
+        _ = await ready.raise()
+
+        #expect(await feed.catchUp())
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(2))
+
+        #expect(await eventually {
+            await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 5
+        })
+        #expect(feed.messages.first?.attachments.first?.status == .ready)
+    }
+
     @Test func historyLoadsUpwardsOldestFirst() async {
         let feed = feed(historyServer())
         await feed.loadLatest()
