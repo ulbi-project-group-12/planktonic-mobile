@@ -6,12 +6,15 @@ import { describe, it } from 'node:test';
 import {
   addSwiftUnknownVariant,
   addUnknownVariant,
+  checkBooleanTag,
+  checkBooleanTagsPatched,
   checkNoAny,
   checkSwiftUnionsPatched,
   checkUnionsPatched,
   dropEmptyAnswers,
   dropEnumValuesLine,
   flattenListParameters,
+  markBooleanTags,
   normalizeSpec,
 } from './gen-mobile.mjs';
 
@@ -250,12 +253,19 @@ describe('unions', () => {
     return found;
   };
 
-  /** `earlier` reads every object of `later`, so a client that tries them in order loses it. */
+  /**
+   * `earlier` reads every object of `later`, so a client that tries them in order loses it. Only a
+   * string enum tells them apart: a one-value boolean is a plain Bool in Swift.
+   */
   const hides = (/** @type {any} */ earlier, /** @type {any} */ later) =>
     (earlier.required ?? []).every((/** @type {string} */ key) => later.required?.includes(key)) &&
     !Object.entries(earlier.properties).some(([key, property]) => {
       const other = later.properties[key];
-      return property.enum && !other?.enum?.some((/** @type {any} */ v) => property.enum.includes(v));
+      return (
+        property.type === 'string' &&
+        property.enum &&
+        !other?.enum?.some((/** @type {any} */ v) => property.enum.includes(v))
+      );
     });
 
   it('in the pinned document list no variant that hides a later one (UL-782)', () => {
@@ -275,6 +285,18 @@ describe('unions', () => {
     assert.equal(hides(closed, open), true);
     assert.equal(hides(open, closed), false);
   });
+
+  it("the order of a task thread's variants matters, though a boolean tells them apart (UL-799)", () => {
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    const threads = unions(normalizeSpec(JSON.parse(readFileSync(path, 'utf8')))).filter(
+      ({ variants }) => variants.some((variant) => variant.properties.readable),
+    );
+    assert.ok(threads.length > 0);
+    for (const { variants } of threads) {
+      assert.equal(hides(variants[0], variants[1]), false);
+      assert.equal(hides(variants[1], variants[0]), true);
+    }
+  });
 });
 
 describe('flattenListParameters', () => {
@@ -288,13 +310,15 @@ describe('flattenListParameters', () => {
     assert.deepEqual(flattenListParameters(out), out);
   });
 
-  it('refuses any other union in a query parameter, also in a list or a component', () => {
+  it('refuses any other union in a query parameter, also in a list, a component or an allOf', () => {
     const union = { oneOf: [{ type: 'integer' }, list] };
     const components = { schemas: { Union: union } };
     for (const schema of [
       union,
       { type: 'array', items: union },
       { $ref: '#/components/schemas/Union' },
+      { allOf: [{ description: 'No union.' }, union] },
+      { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/Union' }] } },
     ]) {
       assert.throws(
         () => flattenListParameters({ components, parameters: [{ in: 'query', name: 'a', schema }] }),
@@ -305,7 +329,10 @@ describe('flattenListParameters', () => {
 
   it('leaves plain parameters and the unions of bodies alone', () => {
     const spec = {
-      parameters: [{ in: 'query', name: 'b', schema: id }],
+      parameters: [
+        { in: 'query', name: 'b', schema: id },
+        { in: 'query', name: 'c', schema: { allOf: [id] } },
+      ],
       body: { schema: { anyOf: [id, list] } },
     };
     assert.deepEqual(flattenListParameters(spec), spec);
@@ -405,7 +432,9 @@ describe('addUnknownVariant', () => {
   it('declares, writes and reads the unknown variant, after the known ones', () => {
     const lines = addUnknownVariant(generated).split('\n');
     const at = (/** @type {string} */ text) => lines.findIndex((line) => line.includes(text));
-    assert.ok(at('value class Unknown(val value: JsonElement) : Scope') > 0);
+    assert.ok(
+      at('value class Unknown(val value: kotlinx.serialization.json.JsonObject) : Scope') > 0,
+    );
     assert.equal(at('is Scope.Unknown -> jsonEncoder.encodeJsonElement'), at('when (value)') + 1);
     assert.equal(at('return Scope.Unknown(jsonElement)'), at('throw Serialization') - 1);
   });
@@ -437,13 +466,129 @@ describe('checkUnionsPatched', () => {
     },
   };
 
+  const patched =
+    '    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : Scope';
+
   it('accepts one patched file per different union', () => {
-    checkUnionsPatched(spec, ['    value class Unknown(val value: JsonElement) : Scope', 'class A']);
+    checkUnionsPatched(spec, [patched, 'class A']);
   });
 
   it('fails when the declaration of a union changed, so it was not patched', () => {
     const source = addUnknownVariant('sealed class Scope {\n}');
     assert.throws(() => checkUnionsPatched(spec, [source]), /1 different unions, but only 0/);
+  });
+});
+
+describe('boolean tags of a union (UL-799)', () => {
+  const tag = (/** @type {boolean} */ value) => ({ type: 'boolean', enum: [value] });
+  const hidden = { type: 'object', properties: { readable: tag(false) }, required: ['readable'] };
+  const Open = {
+    type: 'object',
+    properties: { readable: { ...tag(true), description: 'Access.' }, id: { type: 'string' } },
+    required: ['readable', 'id'],
+  };
+  const spec = {
+    components: {
+      schemas: { Open, Thread: { oneOf: [{ $ref: '#/components/schemas/Open' }, hidden] } },
+    },
+  };
+  const generated = [
+    '/**',
+    ' * @param readable Always false in this variant.',
+    ' */',
+    'data class ThreadOneOf1 (',
+    '    val readable: kotlin.Boolean',
+    '',
+    ') {',
+    '',
+    '}',
+  ].join('\n');
+
+  it('are named in the description of a variant, inline or a component', () => {
+    const snapshot = structuredClone(spec);
+    const out = markBooleanTags(spec);
+    const { Open: open, Thread: thread } = out.components.schemas;
+    assert.equal(open.properties.readable.description, 'Access. Always true in this variant.');
+    assert.equal(thread.oneOf[1].properties.readable.description, 'Always false in this variant.');
+    assert.deepEqual(markBooleanTags(out), out);
+    assert.deepEqual(spec, snapshot);
+  });
+
+  it('are left alone outside a union, and when they can be absent or null', () => {
+    const properties = { readable: tag(true) };
+    const nullable = { readable: { ...tag(true), nullable: true } };
+    for (const schema of [
+      hidden,
+      { oneOf: [{ properties }] },
+      { oneOf: [{ properties: nullable, required: ['readable'] }] },
+    ]) {
+      const input = { components: { schemas: { A: schema } } };
+      assert.deepEqual(markBooleanTags(input), input);
+    }
+  });
+
+  it('are checked by the generated class', () => {
+    const once = checkBooleanTag(generated);
+    assert.ok(
+      once.includes(
+        ') {\n    init {\n        require(readable == false) { "readable must be false in this variant" }\n    }\n',
+      ),
+    );
+    assert.equal(checkBooleanTag(once), once);
+    const longer = generated.replace('Always false', 'Access. Always true');
+    assert.ok(checkBooleanTag(longer).includes('require(readable == true)'));
+    const plain = generated.replace(' Always false in this variant.', '');
+    assert.equal(checkBooleanTag(plain), plain);
+  });
+
+  it('fail the run when the generated class changed, so it does not check them', () => {
+    assert.throws(() => checkBooleanTag(generated.replace(') {', ')')), /unexpected shape/);
+    const checked = checkBooleanTag(generated);
+    checkBooleanTagsPatched(spec, [checked, checked]);
+    assert.throws(
+      () => checkBooleanTagsPatched(spec, [checked, generated]),
+      /2 different variants .* only 1/,
+    );
+  });
+});
+
+describe('a oneOf that is not a schema (UL-825)', () => {
+  const data = { oneOf: ['a', 'b'] };
+  const metadata = {
+    'x-note': data,
+    paths: {
+      '/a': {
+        get: {
+          'x-note': data,
+          parameters: [{ name: 'a', example: data, examples: { one: { value: data } } }],
+          responses: { 'x-note': data, 200: { content: { 'a/b': { example: data } } } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        A: { default: data, enum: [data], example: data, properties: { b: { example: data } } },
+      },
+    },
+  };
+
+  it('is not counted in examples, extensions, defaults and enum values', () => {
+    checkSwiftUnionsPatched(metadata, []);
+    checkUnionsPatched(metadata, []);
+  });
+
+  it('is counted where a name only looks like metadata', () => {
+    const schema = { oneOf: [{}, {}] };
+    const answer = { content: { 'x-a/b': { schema } }, headers: { 'x-total': { schema } } };
+    for (const [spec, count] of /** @type {[any, number][]} */ ([
+      [{ paths: { '/a': { get: { responses: { default: answer } } } } }, 2],
+      [{ components: { schemas: { example: schema } } }, 1],
+      [{ properties: { default: schema, 'x-a': schema, properties: schema } }, 3],
+      [{ properties: { properties: { type: 'object', example: data } } }, 0],
+    ])) {
+      if (count === 0) checkSwiftUnionsPatched(spec, []);
+      else assert.throws(() => checkSwiftUnionsPatched(spec, []), new RegExp(`has ${count} oneOf`));
+    }
   });
 });
 

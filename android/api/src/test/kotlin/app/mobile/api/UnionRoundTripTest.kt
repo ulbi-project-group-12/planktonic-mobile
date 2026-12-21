@@ -18,6 +18,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /**
@@ -35,6 +36,8 @@ class UnionRoundTripTest {
         val failures = bodies.mapNotNull { body ->
             runCatching {
                 val value = json.decodeFromString(serializer, body)
+                // `Unknown` would write any object back unchanged.
+                assertNotEquals("Unknown", (value as Any).javaClass.simpleName)
                 assertEquals(json.parseToJsonElement(body), json.encodeToJsonElement(serializer, value))
             }.exceptionOrNull()?.let { "$body\n  ${it.message?.lineSequence()?.first()}" }
         }

@@ -11,8 +11,11 @@ import app.mobile.api.models.AiScopeOneOf3
 import app.mobile.api.models.FilesSign200Response
 import app.mobile.api.models.FilesSign200ResponseFilesInner
 import app.mobile.api.models.TaskList200ResponseInnerThread
+import app.mobile.api.models.TaskList200ResponseInnerThreadOneOf
+import app.mobile.api.models.TaskList200ResponseInnerThreadOneOf1
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -39,8 +42,8 @@ class UnionVariantsTest {
         assertEquals("https://s3/a", signed.url.toString())
         assertNull(signed.thumbUrl)
         assertTrue(files[1] is FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOf1Value)
-        val later = (files[2] as FilesSign200ResponseFilesInner.Unknown).value
-        assertEquals("\"quarantined\"", later.jsonObject["status"].toString())
+        val later: JsonObject = (files[2] as FilesSign200ResponseFilesInner.Unknown).value
+        assertEquals("\"quarantined\"", later["status"].toString())
     }
 
     @Test
@@ -65,6 +68,25 @@ class UnionVariantsTest {
 
         assertEquals(id, (readable as TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOfValue).value.rootId)
         assertTrue(hidden is TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOf1Value)
+    }
+
+    /** `readable` decides, not the other fields (UL-799). */
+    @Test
+    fun readsATaskThreadByItsAccess() {
+        val withoutIds = json.decodeFromString<TaskList200ResponseInnerThread>("""{"readable":true}""")
+        val hiddenWithIds = json.decodeFromString<TaskList200ResponseInnerThread>("""{"readable":false,"rootId":"$ID","channelId":"$ID"}""")
+
+        assertTrue(withoutIds is TaskList200ResponseInnerThread.Unknown)
+        assertTrue(hiddenWithIds is TaskList200ResponseInnerThread.TaskList200ResponseInnerThreadOneOf1Value)
+    }
+
+    /** No variant reads the other's object, so the order they are tried in does not matter (UL-799). */
+    @Test
+    fun aTaskThreadVariantRefusesTheOtherAccess() {
+        val readable = """{"readable":true,"rootId":"$ID","channelId":"$ID"}"""
+        assertThrows(IllegalArgumentException::class.java) { json.decodeFromString<TaskList200ResponseInnerThreadOneOf1>(readable) }
+        assertThrows(IllegalArgumentException::class.java) { TaskList200ResponseInnerThreadOneOf1(readable = true) }
+        assertThrows(IllegalArgumentException::class.java) { TaskList200ResponseInnerThreadOneOf(id, false, id) }
     }
 
     /** The request body holds the fields of its own scope only: the API refuses any other. */
