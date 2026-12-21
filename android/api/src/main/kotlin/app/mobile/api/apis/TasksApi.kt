@@ -11,11 +11,12 @@ import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AiRequestCreate401Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
-import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.BoardGet200Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.TaskCreateRequest
 import app.mobile.api.models.TaskList200ResponseInner
+import app.mobile.api.models.TaskListMine200ResponseInner
+import app.mobile.api.models.TaskListMine200ResponseInnerColumn
 import app.mobile.api.models.TaskMentions200ResponseInner
 import app.mobile.api.models.TaskMove200Response
 import app.mobile.api.models.TaskMoveRequest
@@ -36,10 +37,10 @@ interface TasksApi {
      *
      * @param slug 
      * @param key 
-     * @return [kotlin.collections.List<BoardColumnList200ResponseInner>]
+     * @return [kotlin.collections.List<TaskListMine200ResponseInnerColumn>]
      */
     @GET("api/workspaces/{slug}/projects/{key}/columns")
-    suspend fun boardColumnList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<BoardColumnList200ResponseInner>
+    suspend fun boardColumnList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<TaskListMine200ResponseInnerColumn>
 
     /**
      * GET api/workspaces/{slug}/projects/{key}/board
@@ -132,6 +133,22 @@ interface TasksApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/assignees")
     suspend fun taskListAssignees(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<InviteList200ResponseInnerCreatedBy>
+
+    /**
+     * GET api/workspaces/{slug}/my-tasks
+     * The caller&#39;s open tasks across the projects of the workspace («My work»)
+     * 
+     * Responses:
+     *  - 200: The open assigned tasks, ordered by project key and number
+     *  - 400: Invalid workspace slug
+     *  - 401: Authentication required
+     *  - 404: Workspace not found
+     *
+     * @param slug 
+     * @return [kotlin.collections.List<TaskListMine200ResponseInner>]
+     */
+    @GET("api/workspaces/{slug}/my-tasks")
+    suspend fun taskListMine(@Path("slug") slug: kotlin.String): kotlin.collections.List<TaskListMine200ResponseInner>
 
     /**
      * GET api/workspaces/{slug}/projects/{key}/tasks/mentions

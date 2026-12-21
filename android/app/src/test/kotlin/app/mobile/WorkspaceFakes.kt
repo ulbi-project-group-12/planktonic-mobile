@@ -2,6 +2,7 @@ package app.mobile
 
 import app.mobile.api.apis.InviteApi
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.InviteAccept200Response
 import app.mobile.api.models.InviteAcceptRequest
 import app.mobile.api.models.InviteCreate201Response
@@ -95,6 +96,13 @@ class FakeWorkspaceApi : WorkspaceApi {
         slug: String,
         key: String,
         projectAddMemberRequest: ProjectAddMemberRequest,
+    ): ProjectListMembers200ResponseInner = unused()
+
+    override suspend fun projectChangeMemberRole(
+        slug: String,
+        key: String,
+        userId: UUID,
+        channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest,
     ): ProjectListMembers200ResponseInner = unused()
 
     override suspend fun projectRemoveMember(slug: String, key: String, userId: UUID): Unit = unused()

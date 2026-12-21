@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.ChannelUpdateMemberRoleRequest
 import app.mobile.api.models.InviteCreate201Response
 import app.mobile.api.models.InviteCreateRequest
 import app.mobile.api.models.InviteList200ResponseInner
@@ -82,6 +83,26 @@ interface WorkspaceApi {
      */
     @POST("api/workspaces/{slug}/projects/{key}/members")
     suspend fun projectAddMember(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Body projectAddMemberRequest: ProjectAddMemberRequest): ProjectListMembers200ResponseInner
+
+    /**
+     * PATCH api/workspaces/{slug}/projects/{key}/members/{userId}/role
+     * Change a project member role
+     * 
+     * Responses:
+     *  - 200: Updated member
+     *  - 400: Invalid workspace slug, project key, user ID or role
+     *  - 401: Authentication required
+     *  - 403: Role change forbidden
+     *  - 404: Workspace, project or member not found
+     *
+     * @param slug 
+     * @param key 
+     * @param userId 
+     * @param channelUpdateMemberRoleRequest 
+     * @return [ProjectListMembers200ResponseInner]
+     */
+    @PATCH("api/workspaces/{slug}/projects/{key}/members/{userId}/role")
+    suspend fun projectChangeMemberRole(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("userId") userId: java.util.UUID, @Body channelUpdateMemberRoleRequest: ChannelUpdateMemberRoleRequest): ProjectListMembers200ResponseInner
 
     /**
      * POST api/workspaces/{slug}/projects
