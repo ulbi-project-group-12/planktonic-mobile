@@ -448,6 +448,45 @@ struct AttachmentStoreTests {
         #expect(cachedLinkCount(store) == 0)
     }
 
+
+    @Test func signOutClosesTheAttachmentViewer() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let store = store(signServer { now.value.addingTimeInterval(600) }, root: testRoot(), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
+            status: .ready, width: 1, height: 1)
+        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+
+        store.retire()
+
+        #expect(store.viewer == nil)
+    }
+
+
+    @Test func theAttachmentViewerClosesWhenItsMessageEndsOrAccessIsLost() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let store = store(signServer { now.value.addingTimeInterval(600) }, root: testRoot(), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
+            status: .ready, width: 1, height: 1)
+        let live = FeedMessage(
+            id: "message", clientMsgId: "key", seq: 1, authorId: account, body: "", createdAt: now.value)
+        let deleted = FeedMessage(
+            id: "message", clientMsgId: "key", seq: 1, authorId: account, body: "", createdAt: now.value,
+            deletedAt: now.value)
+
+        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: [live], canSend: true)
+        #expect(store.viewer != nil)
+
+        store.closeViewerUnlessVisible(in: [deleted], canSend: true)
+        #expect(store.viewer == nil)
+
+        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: [live], canSend: false)
+        #expect(store.viewer == nil)
+    }
+
     @Test func anUnavailableImageLinkIsAskedForAgainTwiceBeforeItFails() async throws {
         let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
         let calls = CounterBox()

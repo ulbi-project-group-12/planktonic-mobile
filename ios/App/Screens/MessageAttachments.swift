@@ -189,13 +189,6 @@ private struct FileCard: View {
     }
 }
 
-/// One opening of the lightbox. A fresh token every time lets the same image be opened again.
-struct AttachmentLightboxSelection: Identifiable {
-    let id = UUID()
-    let images: [FeedAttachment]
-    let initialFileID: String
-}
-
 /// An image of a message full screen (UL-616): horizontal paging between the message's images,
 /// pinch and double-tap zoom, VoiceOver zoom actions, and the original as an attachment download.
 struct AttachmentLightbox: View {

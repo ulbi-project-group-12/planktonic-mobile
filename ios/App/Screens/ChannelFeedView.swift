@@ -78,8 +78,6 @@ private struct FeedContent: View {
     @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
-    /// The image shown full screen.
-    @State private var lightbox: AttachmentLightboxSelection?
     /// A downloaded file in Quick Look or the share sheet.
     @State private var filePresentation: DownloadPresentation?
     @State private var downloadFailed = false
@@ -110,7 +108,7 @@ private struct FeedContent: View {
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
-        .fullScreenCover(item: $lightbox) { selection in
+        .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments)
                 .coversFeed(navigation)
         }
@@ -230,6 +228,8 @@ private struct FeedContent: View {
         .onChange(of: feed.messages.last?.seq, initial: true) { _, _ in
             newestChanged(using: proxy)
         }
+        .onChange(of: feed.messages) { _, _ in closeEndedViewer() }
+        .onChange(of: feed.canSend, initial: true) { _, _ in closeEndedViewer() }
         // A sheet over the feed hides it as much as leaving the app does.
         .onChange(
             of: scenePhase == .active && !navigation.feedIsCovered, initial: true
@@ -355,11 +355,22 @@ private struct FeedContent: View {
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
     }
 
+    private var lightbox: Binding<AttachmentLightboxSelection?> {
+        Binding(
+            get: { attachments?.viewer },
+            set: { attachments?.viewer = $0 })
+    }
+
+    private func closeEndedViewer() {
+        attachments?.closeViewerUnlessVisible(in: feed.messages, canSend: feed.canSend)
+    }
+
     /// Opens one ready image full screen, paging through the ready images of its message.
     private func openImage(_ attachment: FeedAttachment, of message: FeedMessage) {
         let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
         guard images.contains(where: { $0.fileId == attachment.fileId }) else { return }
-        lightbox = AttachmentLightboxSelection(images: images, initialFileID: attachment.fileId)
+        attachments?.viewer = AttachmentLightboxSelection(
+            messageID: message.id, images: images, initialFileID: attachment.fileId)
     }
 
     /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it

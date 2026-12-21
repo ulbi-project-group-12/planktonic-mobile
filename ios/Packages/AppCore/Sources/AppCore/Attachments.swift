@@ -117,6 +117,20 @@ public struct SignedAttachmentLinks: Equatable, Sendable {
     }
 }
 
+public struct AttachmentLightboxSelection: Identifiable, Sendable {
+    public let id: UUID
+    public let messageID: String
+    public let images: [FeedAttachment]
+    public let initialFileID: String
+
+    public init(id: UUID = UUID(), messageID: String, images: [FeedAttachment], initialFileID: String) {
+        self.id = id
+        self.messageID = messageID
+        self.images = images
+        self.initialFileID = initialFileID
+    }
+}
+
 public enum SignedFileLink: Equatable, Sendable {
     case signed(SignedAttachmentLinks)
     case unavailable
@@ -222,6 +236,7 @@ private struct SendableImage: @unchecked Sendable {
 public final class AttachmentStore {
     public private(set) var images: [AttachmentImageKey: AttachmentImageState] = [:]
     public private(set) var downloadStates: [String: AttachmentDownloadState] = [:]
+    public var viewer: AttachmentLightboxSelection?
     var cachedLinkCountForTests: Int { linkCache.count }
 
     public let accountID: String
@@ -438,6 +453,17 @@ public final class AttachmentStore {
 
     private func invalidateLink(for fileID: String) {
         linkCache[fileID] = nil
+    }
+
+    public func closeViewerUnlessVisible(in messages: [FeedMessage], canSend: Bool) {
+        guard let selection = viewer else { return }
+        guard canSend,
+            let message = messages.first(where: { $0.id == selection.messageID }),
+            message.deletedAt == nil
+        else {
+            viewer = nil
+            return
+        }
     }
 
     /// Loads and caches an image, downsampled with ImageIO before it reaches memory as a bitmap.
@@ -692,6 +718,7 @@ public final class AttachmentStore {
         failedLinkIDs = []
         images = [:]
         downloadStates = [:]
+        viewer = nil
         try? FileManager.default.removeItem(at: cacheRoot)
     }
 }
