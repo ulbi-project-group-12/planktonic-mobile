@@ -14,6 +14,8 @@
 //   APIClient package (ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
 //   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
 //   ios/Makefile.
+//   Every `oneOf` gets the case `unknown` for the variants added to the API later
+//   (addSwiftUnknownVariant, UL-798), as the Kotlin unions do.
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker. Its input goes through
@@ -451,6 +453,101 @@ function postProcessKotlin(spec) {
   for (const name of readdirSync(apis)) checkNoAny(name, readFileSync(join(apis, name), 'utf8'));
 }
 
+/**
+ * The Swift twin of addUnknownVariant (UL-798): every generated `oneOf` enum gets the case
+ * `unknown(OpenAPIObjectContainer)`, which keeps a JSON object none of the known variants reads.
+ * Without it swift-openapi-generator throws `failedToDecodeOneOfSchema`, so one variant added to
+ * the API later would fail the whole response (a list of citations, signed files, a task's
+ * `thread`) in every installed app. The known variants are still tried first and in order, so
+ * they read as before; anything but an object still fails. Idempotent; other code is untouched.
+ *
+ * @param {string} source a generated Swift file
+ * @returns {string}
+ */
+export function addSwiftUnknownVariant(source) {
+  return source.replace(SWIFT_ONE_OF, (match, indent, tries, error) => {
+    if (tries.includes('self = .unknown(')) return match;
+    const i = indent;
+    return [
+      `${i}/// An object none of the cases above reads: one added to the API after this build.`,
+      `${i}case unknown(OpenAPIRuntime.OpenAPIObjectContainer)`,
+      `${i}public init(from decoder: any Swift.Decoder) throws {`,
+      `${i}    var errors: [any Swift.Error] = []`,
+      tries +
+        `${i}    do {`,
+      `${i}        self = .unknown(try .init(from: decoder))`,
+      `${i}        return`,
+      `${i}    } catch {`,
+      `${i}        errors.append(error)`,
+      `${i}    }`,
+      `${i}    throw Swift.DecodingError.failedToDecodeOneOfSchema(`,
+      `${error}${i}    )`,
+      `${i}}`,
+      `${i}public func encode(to encoder: any Swift.Encoder) throws {`,
+      `${i}    switch self {`,
+      `${i}    case let .unknown(value):`,
+      `${i}        try value.encode(to: encoder)`,
+      '',
+    ].join('\n');
+  });
+}
+
+/**
+ * The decoder and the start of the encoder of a generated `oneOf` without a discriminator.
+ * Groups: the indentation, the attempts at the known variants, the arguments of the error.
+ */
+const SWIFT_ONE_OF = new RegExp(
+  [
+    String.raw`^( *)public init\(from decoder: any Swift\.Decoder\) throws \{\n`,
+    String.raw`\1    var errors: \[any Swift\.Error\] = \[\]\n`,
+    String.raw`((?:\1    .*\n)*?)`,
+    String.raw`\1    throw Swift\.DecodingError\.failedToDecodeOneOfSchema\(\n`,
+    String.raw`((?:\1        .*\n)*?)`,
+    String.raw`\1    \)\n\1\}\n`,
+    String.raw`\1public func encode\(to encoder: any Swift\.Encoder\) throws \{\n`,
+    String.raw`\1    switch self \{\n`,
+  ].join(''),
+  'gm',
+);
+
+/**
+ * Throws when a generated Swift union can still fail a response on a variant added later: a
+ * `oneOf` addSwiftUnknownVariant did not patch (the generator changed its output), or a `oneOf`
+ * with a discriminator (`unknownOneOfDiscriminator`). An `anyOf` is not checked: it is a struct
+ * of optional variants, and the API's are `ErrorParams` (a string or a number) and error bodies,
+ * whose generic error variant reads any error (rule 4 of normalizeSpec).
+ *
+ * @param {string} name the file @param {string} source a processed generated Swift file
+ */
+export function checkSwiftUnionsPatched(name, source) {
+  const count = (/** @type {string} */ text) => source.split(text).length - 1;
+  const oneOf = count('throw Swift.DecodingError.failedToDecodeOneOfSchema(');
+  const patched = count('self = .unknown(try .init(from: decoder))');
+  if (oneOf !== patched) {
+    throw new Error(
+      `${name}: ${oneOf} generated oneOf unions, but only ${patched} got the case unknown (addSwiftUnknownVariant)`,
+    );
+  }
+  if (source.includes('unknownOneOfDiscriminator')) {
+    throw new Error(
+      `${name}: a oneOf with a discriminator has no case unknown yet (addSwiftUnknownVariant)`,
+    );
+  }
+}
+
+/** Applies addSwiftUnknownVariant and checkSwiftUnionsPatched to every generated Swift file. */
+function postProcessSwift() {
+  const dir = join(root, SWIFT_OUTPUT);
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.swift')) continue;
+    const path = join(dir, name);
+    const source = readFileSync(path, 'utf8');
+    const out = addSwiftUnknownVariant(source);
+    if (out !== source) writeFileSync(path, out);
+    checkSwiftUnionsPatched(name, out);
+  }
+}
+
 /** @param {unknown} value @returns {unknown} */
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
@@ -570,6 +667,7 @@ function main() {
   const outputs = [];
   if (platform !== 'android') {
     generateSwift(normalized);
+    postProcessSwift();
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
