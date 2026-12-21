@@ -208,6 +208,29 @@ struct MessageFeedTests {
         #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 9)
     }
 
+    @Test func aReconnectDuringARereadRoundGrantsAnotherRound() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: false))
+            }
+            if path.hasPrefix(messagesPath + "?afterSeq=") { return (200, #"{"messages":[],"hasMore":false}"#) }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        await feed.loadLatest()
+        #expect(await eventually { clock.waiting == 1 })
+        #expect(await feed.catchUp())
+        for (pause, count) in [(2, 1), (5, 2), (10, 3), (2, 4)] {
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+            #expect(await eventually { clock.waiting == 1 })
+        }
+    }
+
     @Test func pendingImageRereadsAreBounded() async {
         let transport = ScriptedTransport { path, _, _ in
             if path.contains("aroundSeq=11") || path == messagesPath {

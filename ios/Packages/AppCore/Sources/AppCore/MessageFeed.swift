@@ -1369,7 +1369,12 @@ public final class MessageFeed {
     }
 
     private func settlePendingAttachments() async {
-        defer { attachmentSettling = nil }
+        defer {
+            attachmentSettling = nil
+            // A reconnect or revisit during this round may have added budget. It gets its own
+            // delayed round here rather than being lost because the old task was still active.
+            scheduleAttachmentSettling()
+        }
         for pause in Self.attachmentSettlePauses {
             await clock.pause(until: clock.now + pause)
             guard !Task.isCancelled, !retired else { return }
