@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AiRequestCreate429Response {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AiRequestCreate429Response
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AiRequestCreate429Response
 
     @JvmInline
     value class RateLimitedResponseValue(val value: RateLimitedResponse) : AiRequestCreate429Response

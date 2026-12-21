@@ -235,7 +235,8 @@ struct OutboxRetryTests {
         let first = try #require(device.app.feed().send("first").id)
         #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] && device.clock.waiting == 1 })
         let second = try #require(device.app.feed().send("second").id)
-        #expect(device.app.feed().outbox.map(\.delivery) == [.failed, .sending])
+        // Failed too, with Retry and Delete: the server's time is long (UL-824).
+        #expect(device.app.feed().outbox.map(\.delivery) == [.failed, .failed])
         #expect(device.clock.waiting == 1)
         device.clock.advance(by: .seconds(59))
         #expect(await device.server.posts.count == 1)

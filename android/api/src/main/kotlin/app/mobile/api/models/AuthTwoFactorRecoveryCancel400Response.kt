@@ -53,7 +53,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AuthTwoFactorRecoveryCancel400Response {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AuthTwoFactorRecoveryCancel400Response
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AuthTwoFactorRecoveryCancel400Response
 
     @JvmInline
     value class AuthGithubComplete400ResponseAnyOf1Value(val value: AuthGithubComplete400ResponseAnyOf1) : AuthTwoFactorRecoveryCancel400Response

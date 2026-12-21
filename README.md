@@ -43,9 +43,10 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are
   in `normalizeSpec` (`scripts/gen-mobile.mjs`).
 - **Unions in Kotlin** (`oneOf`, `anyOf`, UL-782): a sealed interface with one wrapper class per
-  variant, read in the document's order, plus `Unknown`, which keeps the JSON of an object no variant
+  variant, read in the document's order, plus `Unknown`, which keeps the JSON object no variant
   reads. A `when` over a union always decides what `Unknown` looks like, as for an unknown enum value.
-  A known variant with a missing or wrong field is `Unknown` too.
+  A known variant with a missing or wrong field is `Unknown` too. A variant told apart by a boolean
+  (a task's `thread`) refuses the other value (UL-799).
 - **Empty answers in Kotlin** (UL-815): a successful answer without any field returns `Unit` and its
   body is not read. A method with `kotlin.Any` fails the generation: Retrofit could not send it.
 

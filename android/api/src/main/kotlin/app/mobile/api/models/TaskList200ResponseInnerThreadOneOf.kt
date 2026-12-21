@@ -30,7 +30,7 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param channelId
- * @param readable
+ * @param readable Always true in this variant.
  * @param rootId
  */
 @Serializable
@@ -40,6 +40,7 @@ data class TaskList200ResponseInnerThreadOneOf (
     @Contextual @SerialName(value = "channelId")
     val channelId: java.util.UUID,
 
+    /* Always true in this variant. */
     @SerialName(value = "readable")
     val readable: kotlin.Boolean,
 
@@ -47,6 +48,9 @@ data class TaskList200ResponseInnerThreadOneOf (
     val rootId: java.util.UUID
 
 ) {
+    init {
+        require(readable == true) { "readable must be true in this variant" }
+    }
 
 
 }
