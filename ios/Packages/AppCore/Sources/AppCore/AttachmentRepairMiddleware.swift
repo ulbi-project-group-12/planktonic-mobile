@@ -104,7 +104,7 @@ struct AttachmentRepairMiddleware: ClientMiddleware {
     }
 
     private static func integer(_ value: Any?) -> Int? {
-        guard let value, !(value is Bool), let number = value as? NSNumber else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         let double = number.doubleValue
         guard double.rounded() == double, double >= 0, double <= Double(Int.max) else { return nil }
         return number.intValue
