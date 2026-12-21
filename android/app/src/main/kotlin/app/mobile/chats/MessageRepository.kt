@@ -318,12 +318,24 @@ class MessageRepository @Inject constructor(
         write { dao.replaceMembers(slug, members.map { MemberEntity(slug, it.userId.toString(), it.name) }) }
     }
 
-    /** Reads the newest page; throws when the request fails. The settlement repair runs afterwards, apart. */
-    suspend fun refreshLatest(channelId: String) = signIns.bound {
+    /**
+     * Reads the newest page and returns its place; throws when the request fails. The settlement repair
+     * runs afterwards, apart.
+     */
+    suspend fun refreshLatest(channelId: String): SeqRange? = signIns.bound {
+        var read: SeqRange? = null
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, failures ->
-            storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures)
+            val rows = page.messages.map(::entityFromWire)
+            storeNewest(channelId, rows, page.hasMore, failures)
+            read = placeOf(rows)
         }
         schedulePendingAttachmentsRepair(channelId)
+        read
+    }
+
+    private fun placeOf(rows: List<MessageEntity>): SeqRange? {
+        val seqs = rows.mapNotNull { it.seq }
+        return SeqRange(seqs.minOrNull() ?: return null, seqs.max())
     }
 
     /** The same for rows that reached Room from a page read before the last reconnect. */
@@ -385,7 +397,7 @@ class MessageRepository @Inject constructor(
      * otherwise keep "preparing" for good. At most [PENDING_REPAIR_PAGES] pages, and a failed page
      * ends the pass rather than asking again: the next open or catch-up retries, never a loop.
      */
-    private suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
+    suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
         val targets = pendingAttachmentTargets(rows)
         if (targets.isEmpty()) return@bound emptyList()
         val id = UUID.fromString(channelId)
@@ -509,15 +521,19 @@ class MessageRepository @Inject constructor(
         return true
     }
 
-    /** Reads the page before the oldest stored message; throws when the request fails. */
-    suspend fun loadOlder(channelId: String) = signIns.bound {
+    /** Reads the page before the oldest stored message and returns its place; throws when the request fails. */
+    suspend fun loadOlder(channelId: String): SeqRange? = signIns.bound {
+        var read: SeqRange? = null
         val oldest = dao.minSeq(channelId) ?: return@bound refreshLatest(channelId)
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString()) } }) { page, _ ->
             // The run was replaced or extended meanwhile: the page is not the one before it.
             if (dao.minSeq(channelId) == oldest) {
-                store(withLiveChanges(page.messages.map(::entityFromWire)), ChannelHistoryEntity(channelId, page.hasMore))
+                val rows = page.messages.map(::entityFromWire)
+                store(withLiveChanges(rows), ChannelHistoryEntity(channelId, page.hasMore))
+                read = placeOf(rows)
             }
         }
+        read
     }
 
     /** The first seq and the end of Room's gapless run, when the channel is loaded at all. */
@@ -999,7 +1015,11 @@ class MessageRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.readMissed(channelId: String) {
-        val synced = syncedSeq(dao.seqs(channelId)) ?: return refreshLatest(channelId)
+        val synced = syncedSeq(dao.seqs(channelId))
+        if (synced == null) {
+            refreshLatest(channelId)
+            return
+        }
         val id = UUID.fromString(channelId)
         reading(
             channelId,

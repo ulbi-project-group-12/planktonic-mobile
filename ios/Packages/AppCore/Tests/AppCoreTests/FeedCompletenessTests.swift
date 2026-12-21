@@ -1199,6 +1199,21 @@ struct FeedCompletenessTests {
         #expect(await rereads() == 2)
     }
 
+    @Test func aFeedThatIsNotListedLearnsOfTheConnectionToo() async {
+        let feed = await openWindow()
+        store.apply(.reconnecting)
+        await server.delete(70)
+        await server.list(false)
+        await store.connect()
+        #expect(!feed.canSend)
+        #expect(await rereads() == 0)
+
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 1)
+    }
+
     @Test func aFeedOpenedWithoutTheSocketWaitsForItToo() async {
         store.apply(.reconnecting)
         let feed = await open(120)

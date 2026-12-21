@@ -150,13 +150,18 @@ fun ChannelFeedRoute(channelId: String) {
     val viewModel: FeedViewModel = viewModel(key = "feed:$channelId")
     // Restored across rotation, new when this destination is entered again.
     val visitId = rememberSaveable(channelId) { UUID.randomUUID().toString() }
-    LaunchedEffect(channelId, visitId) { viewModel.open(channelId, visitId) }
     // Back in the foreground: read what arrived meanwhile. The first start is the open above.
     var started by remember { mutableStateOf(false) }
     LifecycleStartEffect(viewModel) {
         viewModel.setReadingActive(true)
         if (started) viewModel.refresh() else started = true
         onStopOrDispose { viewModel.setReadingActive(false) }
+    }
+    // The view model outlives the visit. In the background the connection itself ends.
+    DisposableEffect(viewModel, visitId) {
+        viewModel.open(channelId, visitId)
+        viewModel.noteShown()
+        onDispose { viewModel.noteHidden() }
     }
     val items by viewModel.items.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMoreBefore.collectAsStateWithLifecycle()
