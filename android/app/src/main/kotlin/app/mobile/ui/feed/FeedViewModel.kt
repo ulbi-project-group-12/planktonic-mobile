@@ -115,6 +115,8 @@ private data class PresentedWindow(
     /** The connection drops counted when the page with its end was read. */
     val endReadAt: Int,
     val joined: Boolean = false,
+    /** The same through every change of this window; another jump or visit makes a new one. */
+    val identity: Any = Any(),
 )
 
 /** Whether [rows] are one contiguous run containing the window's whole seq range. */
@@ -1204,19 +1206,42 @@ class FeedViewModel @Inject constructor(
     }
 
     private var windowAttachmentRepair: Job? = null
+    private var repairedWindow: Any? = null
+    private var repairAgain = false
 
+    /**
+     * One re-read of the detached window at a time. Asked for while one is running, which may be about
+     * to fail, it makes one more pass after it, however often it was asked, unless that window is gone.
+     */
     private fun repairWindowAttachmentsLater(id: String) {
-        if (windowAttachmentRepair?.isActive == true) return
-        windowAttachmentRepair = viewModelScope.launch { repairWindowAttachments(id) }
+        val window = detachedWindow()?.identity ?: return
+        if (windowAttachmentRepair?.isActive == true) {
+            if (repairedWindow === window) {
+                repairAgain = true
+                return
+            }
+            windowAttachmentRepair?.cancel()
+        }
+        repairedWindow = window
+        repairAgain = false
+        windowAttachmentRepair = viewModelScope.launch {
+            do {
+                repairAgain = false
+                repairWindowAttachments(id, window)
+                // The window first: a pass over one that is gone leaves the flag to its successor.
+            } while (detachedWindow()?.identity === window && repairAgain)
+        }
     }
+
+    private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }
 
     /**
      * A `file:ready` missed while a detached window was open never repeats: re-read the pages of its
      * still-PENDING rows once, bounded inside [MessageRepository.readPendingAttachmentRows]. Only rows
      * the window already shows change; fresh pages need nothing, so this runs on reconnect only.
      */
-    private suspend fun repairWindowAttachments(id: String) {
-        val presented = windowState.value?.takeUnless { it.joined } ?: return
+    private suspend fun repairWindowAttachments(id: String, window: Any) {
+        val presented = detachedWindow()?.takeIf { it.identity === window } ?: return
         val rows = try {
             messages.readPendingAttachmentRows(id, presented.window.messages)
         } catch (cancelled: CancellationException) {
@@ -1226,7 +1251,7 @@ class FeedViewModel @Inject constructor(
         }
         if (rows.isEmpty()) return
         joinMutex.withLock {
-            val current = windowState.value?.takeUnless { it.joined } ?: return
+            val current = detachedWindow()?.takeIf { it.identity === window } ?: return
             val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
             if (updated != current.window) windowState.value = current.copy(window = updated)
         }

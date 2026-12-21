@@ -197,6 +197,143 @@ class FeedViewModelTest {
         assertEquals(480, settled.height)
     }
 
+    private val realtime = FakeRealtime()
+
+    private fun reconnect() {
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+    }
+
+    private fun setAttachment(seq: Long, status: String) {
+        val index = api.server.indexOfFirst { it.seq == "$seq" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = UUID(0, seq), height = null, mime = "image/png", name = "image.png",
+                    propertySize = 12_345, status = status, width = null,
+                ),
+            ),
+        )
+    }
+
+    /** A detached window at 50 with a PENDING file, and its re-read of a reconnect held until [release]. */
+    private suspend fun kotlinx.coroutines.test.TestScope.heldWindowRepair(release: CompletableDeferred<Unit>): FeedViewModel {
+        api.seed(300)
+        setAttachment(50, "PENDING")
+        setAttachment(150, "PENDING")
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        api.listArgs.clear()
+        api.beforeList = { _, _, aroundSeq -> if (aroundSeq == "50") release.await() }
+        reconnect()
+        advanceUntilIdle()
+        assertEquals(1, windowRepairs(50))
+        return viewModel
+    }
+
+    private fun windowRepairs(seq: Long) = api.listArgs.count { it.third == "$seq" }
+
+    private fun FeedViewModel.attachmentStatus(seq: Long) =
+        items.value.orEmpty().first { it.body == "m$seq" }.attachments.single().status
+
+    @Test
+    fun aReconnectDuringAFailingWindowRereadMakesOneMorePass() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50" && windowRepairs(50) == 1) java.io.IOException("offline") else null }
+        setAttachment(50, "READY")
+
+        reconnect()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("READY", viewModel.attachmentStatus(50))
+        assertEquals(2, windowRepairs(50))
+    }
+
+    @Test
+    fun reconnectsDuringAWindowRereadMakeOneMorePassAndNoLoop() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+
+        repeat(4) { reconnect() }
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        // The file stays PENDING, and nothing asks again until the next reconnect.
+        assertEquals("PENDING", viewModel.attachmentStatus(50))
+        assertEquals(2, windowRepairs(50))
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50") java.io.IOException("offline") else null }
+        reconnect()
+        advanceUntilIdle()
+        assertEquals(3, windowRepairs(50))
+    }
+
+    @Test
+    fun anotherWindowDropsTheRememberedRereadAndGetsItsOwn() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        reconnect()
+
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(150))
+        setAttachment(150, "READY")
+        // The re-read of the window before is still out: this one does not wait for it.
+        reconnect()
+        advanceUntilIdle()
+        assertEquals("READY", viewModel.attachmentStatus(150))
+
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, windowRepairs(50))
+    }
+
+    @Test
+    fun aRememberedRereadDoesNotGoOnToAnotherWindow() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        reconnect()
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        api.listArgs.clear()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        // It was read after the reconnect, so it lacks nothing.
+        assertEquals(0, api.listArgs.count { it.third != null })
+    }
+
+    @Test
+    fun aRememberedWindowRereadEndsWithTheVisitTheAccountAndTheScreen() = runTest {
+        val ends = listOf<suspend (FeedViewModel) -> Unit>(
+            { it.open(channel, "another visit") },
+            { tokens.save(null) },
+            { it.viewModelScope.cancel() },
+        )
+        for ((index, end) in ends.withIndex()) {
+            api.server.clear()
+            api.beforeList = null
+            tokens.save(app.mobile.auth.Tokens("access$index", "refresh$index"))
+            val release = CompletableDeferred<Unit>()
+            val viewModel = heldWindowRepair(release)
+            reconnect()
+
+            end(viewModel)
+            advanceUntilIdle()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("end $index", 1, windowRepairs(50))
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
     @Test
     fun scrollingUpLoadsTheOlderPage() = runTest {
         api.seed(5)
