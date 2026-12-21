@@ -286,6 +286,7 @@ public final class Outbox {
             // The user asked for it not to go: only a Retry sends it now.
             entries[index].retryAt = nil
             try? save(entries[index])
+            dropIdlePause(channelID)
             return false
         }
         entries.remove(at: index)

@@ -548,4 +548,73 @@ struct OutboxDeadlineTests {
             }
         }
     }
+
+    /// The app itself writes when it stored a wait: the dates of a real 429, moved three days ahead as
+    /// a wrong clock would have written them, hold no longer than the server said.
+    @Test func theAppStoresWhenItWroteAWait() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: "600")
+        await device.server.fail([.limited], in: World.general)
+        let id = try #require(device.app.feed().send("limited").id)
+        #expect(await until {
+            device.app.feed().outbox.map(\.delivery) == [.failed]
+                && device.app.session.outbox?.pausedChannels == [World.general]
+        })
+        func ahead(_ date: Date) -> Date { date.addingTimeInterval(3 * 86_400) }
+        var record = try #require(device.files.first)
+        record.retryAt = record.retryAt.map(ahead)
+        record.serverUntil = record.serverUntil.map(ahead)
+        record.savedAt = record.savedAt.map(ahead)
+        try device.app.storage.save(record)
+        let limit = try #require(device.app.storage.loadLimit())
+        try device.app.storage.saveLimit(
+            SendLimit(
+                signIn: limit.signIn, until: ahead(limit.until), channels: limit.channels?.mapValues(ahead),
+                savedAt: limit.savedAt.map(ahead)))
+        await device.restart()
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        #expect(try #require(device.files.first?.retryAt?.timeIntervalSinceNow) < 601)
+        #expect(try #require(device.app.storage.loadLimit()?.channels?[World.general]?.timeIntervalSinceNow) < 601)
+        device.clock.advance(by: .seconds(601))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// Seven tries of a message that is then removed are not the new one's: it gets all eight.
+    @Test func aMessageWrittenAfterADeleteGetsAllItsTries() async throws {
+        let device = await Device.started()
+        let tries = Outbox.maxAttempts
+        await device.server.fail(Array(repeating: .unavailable, count: 2 * tries - 1), in: World.general)
+        /// Until the app has tried [id] [count] times, with the pauses between.
+        func fail(_ id: String, times count: Int) async {
+            for attempt in 1...count {
+                #expect(await until {
+                    await device.server.posts.count { $0.key == id } == attempt
+                        && device.app.feed().outbox.map(\.delivery) == [.failed]
+                        && device.app.session.outbox?.pausedChannels == (attempt < tries ? [World.general] : [])
+                })
+                if attempt < count { device.clock.advance(by: .seconds(10 << (attempt - 1))) }
+            }
+        }
+        let old = try #require(device.app.feed().send("old").id)
+        await fail(old, times: tries - 1)
+        #expect(device.app.feed().discard(old))
+        let new = try #require(device.app.feed().send("new").id)
+        await fail(new, times: tries)
+    }
+
+    /// The device could neither mark nor delete the message: it stays, and a new one does not wait for
+    /// the backoff that was its own.
+    @Test func aFailedDeleteEndsTheBackoffForANewMessage() async throws {
+        let device = await Device.started()
+        await device.server.fail([.unavailable], in: World.general)
+        let old = try #require(device.app.feed().send("old").id)
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        #expect(!device.app.feed().discard(old))
+        device.app.storage.faults.withLock { $0 = .init() }
+        let new = try #require(device.app.feed().send("new").id)
+        // Time stands still.
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+        #expect(await until { device.app.feed().outbox.map(\.clientMsgId) == [old] })
+    }
 }
