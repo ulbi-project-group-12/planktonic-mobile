@@ -25,8 +25,36 @@ struct ChannelFeedView: View {
                 ContentUnavailableView("Choose a channel", systemImage: "text.bubble")
             }
         }
-        .navigationTitle(directory.title(for: channelID) ?? "")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if directory.isArchived(channelID), !title.isEmpty {
+                ToolbarItem(placement: .principal) { ArchivedChannelTitle(name: title) }
+            }
+        }
+    }
+
+    private var title: String { directory.title(for: channelID) ?? "" }
+}
+
+/// An archived channel's name with the web's "Archived" mark on its own line, so that a long name
+/// cannot cut the mark off.
+private struct ArchivedChannelTitle: View {
+    let name: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(verbatim: name).font(.headline)
+            Label("Archived", systemImage: "archivebox")
+                .labelStyle(.titleAndIcon)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        // Two lines have to fit the bar, whose own title does not grow with the text size either.
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

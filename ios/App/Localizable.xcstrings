@@ -91,6 +91,16 @@
         }
       }
     },
+    "Archived": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Архив"
+          }
+        }
+      }
+    },
     "At least %lld characters.": {
       "localizations": {
         "ru": {
