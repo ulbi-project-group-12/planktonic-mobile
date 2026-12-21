@@ -433,7 +433,8 @@ class FeedViewModel @Inject constructor(
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
                     retryVisibleReads()
                     fileLinks?.retryFailed()
-                    channel.value?.let(::repairWindowAttachmentsLater)
+                    channel.value?.let(if (storedRepairOwed) ::repairAttachmentsLater else ::repairWindowAttachmentsLater)
+                    storedRepairOwed = false
                 }
                 previous = state
             }
@@ -1234,12 +1235,25 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    /** A page came in between the catch-up and the connected state: Room's rows wait for the latter. */
+    private var storedRepairOwed = false
+
     /**
-     * The page now in the window was asked for before the connection dropped, so the reconnect's re-read
-     * did not see its rows. Still away, the next reconnect does.
+     * The page that came in was asked for before the connection dropped, so the reconnect's re-read may
+     * not have seen its rows.
      */
     private fun repairIfReadAcrossADrop(id: String, readAt: Int) {
-        if (readAt != connectionDrops && connection.value == ConnectionState.CONNECTED) repairWindowAttachmentsLater(id)
+        if (readAt == connectionDrops) return
+        if (connection.value == ConnectionState.CONNECTED) repairAttachmentsLater(id) else storedRepairOwed = true
+    }
+
+    /** Where the rows are: in the detached window, or in Room when there is none or it has joined. */
+    private fun repairAttachmentsLater(id: String) {
+        if (detachedWindow() != null) {
+            repairWindowAttachmentsLater(id)
+        } else {
+            viewModelScope.launch { messages.repairPendingAttachments(id) }
+        }
     }
 
     private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }
@@ -1277,7 +1291,9 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 if (presented == null || presented.joined) {
+                    val readAt = connectionDrops
                     messages.loadOlder(id)
+                    repairIfReadAcrossADrop(id, readAt)
                 } else {
                     loadWindowOlder(id, presented.window, generation, navigation)
                 }

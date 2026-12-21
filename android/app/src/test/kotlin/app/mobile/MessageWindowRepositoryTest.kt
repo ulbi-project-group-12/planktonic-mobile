@@ -332,6 +332,28 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aNewRunKeepsWhatAStoredFileHasSettled() = runTest {
+        api.seed(5)
+        messages.refreshLatest(channel)
+        api.server += (6L..20L).map { serverMessage(it) }
+        fun file(status: String) = MessagesList200ResponseMessagesInnerAttachmentsInner(
+            fileId = UUID(0, 20), height = null, mime = "image/png", name = "p.png",
+            propertySize = 12, status = status, width = null,
+        )
+        val last = api.server.last()
+        // Stored past the end of the run, as an own message is, and settled there.
+        dao.upsert(listOf(messages.entityFromWire(last.copy(attachments = listOf(file("READY"))))))
+        api.server[api.server.lastIndex] = last.copy(attachments = listOf(file("PENDING")))
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq != null) IOException("offline") else null }
+
+        messages.refreshLatest(channel)
+        runCurrent()
+
+        assertEquals("the page replaced the run", listOf(18L, 19L, 20L), dao.seqs(channel).sorted())
+        assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 20L }.attachments().single().status)
+    }
+
+    @Test
     fun signOutCancelsTheRunningRepair() = runTest {
         storePendingFirst()
         var cancelled = false

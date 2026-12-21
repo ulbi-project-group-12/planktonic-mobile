@@ -326,6 +326,9 @@ class MessageRepository @Inject constructor(
         schedulePendingAttachmentsRepair(channelId)
     }
 
+    /** The same for rows that reached Room from a page read before the last reconnect. */
+    suspend fun repairPendingAttachments(channelId: String) = signIns.boundOr(Unit) { schedulePendingAttachmentsRepair(channelId) }
+
     /** One channel's running settlement repair, and whether another one was asked for meanwhile. */
     private class RepairRun {
         lateinit var job: Job

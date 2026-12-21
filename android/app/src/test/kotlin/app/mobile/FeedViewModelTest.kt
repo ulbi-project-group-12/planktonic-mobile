@@ -294,7 +294,13 @@ class FeedViewModelTest {
     }
 
     /** [read] asks for the page with the PENDING file at [seq]; its answer waits while the connection drops. */
-    private suspend fun kotlinx.coroutines.test.TestScope.settledAcrossADrop(seq: Long, viewModel: FeedViewModel, read: () -> Unit) {
+    private suspend fun kotlinx.coroutines.test.TestScope.settledAcrossADrop(
+        seq: Long,
+        viewModel: FeedViewModel,
+        whileOut: () -> Unit = ::reconnect,
+        afterwards: () -> Unit = {},
+        read: () -> Unit,
+    ) {
         setAttachment(seq, "PENDING")
         val release = CompletableDeferred<Unit>()
         var held = false
@@ -308,13 +314,58 @@ class FeedViewModelTest {
         advanceUntilIdle()
         assertTrue(held)
         setAttachment(seq, "READY")
-        reconnect()
+        whileOut()
         advanceUntilIdle()
         release.complete(Unit)
         advanceUntilIdle()
+        afterwards()
+        advanceUntilIdle()
 
-        assertTrue(viewModel.windowActive.value)
         assertEquals("READY", viewModel.attachmentStatus(seq))
+    }
+
+    @Test
+    fun anOlderPageReadAcrossADropIsRereadInRoom() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        settledAcrossADrop(297, viewModel) { viewModel.loadOlder() }
+        // This one comes in before the state says connected again.
+        settledAcrossADrop(
+            294,
+            viewModel,
+            whileOut = { realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING },
+            afterwards = { realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED },
+        ) { viewModel.loadOlder() }
+        assertFalse(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun anOlderPageThatFollowsItsJoinedWindowToRoomIsRereadThere() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(240)
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        val older = viewModel.items.value.orEmpty().minOf { it.seq!! } - 1
+
+        settledAcrossADrop(
+            older,
+            viewModel,
+            whileOut = {
+                var pages = 0
+                while (viewModel.hasMoreAfter.value && pages++ < 5) {
+                    viewModel.loadNewer()
+                    testScheduler.advanceUntilIdle()
+                }
+                assertFalse("the window joined Room", viewModel.hasMoreAfter.value)
+                reconnect()
+            },
+        ) { viewModel.loadOlder() }
     }
 
     @Test
@@ -325,10 +376,12 @@ class FeedViewModelTest {
         advanceUntilIdle()
 
         settledAcrossADrop(150, viewModel) { viewModel.jumpTo(150) }
+        assertTrue(viewModel.windowActive.value)
         val older = viewModel.items.value.orEmpty().minOf { it.seq!! } - 1
         settledAcrossADrop(older, viewModel) { viewModel.loadOlder() }
         val newer = viewModel.items.value.orEmpty().maxOf { it.seq!! } + 1
         settledAcrossADrop(newer, viewModel) { viewModel.loadNewer() }
+        assertTrue(viewModel.windowActive.value)
     }
 
     @Test
