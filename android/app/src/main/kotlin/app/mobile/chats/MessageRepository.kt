@@ -410,7 +410,9 @@ class MessageRepository @Inject constructor(
         if (rows.isEmpty()) return
         write {
             runMutex.withLock {
-                if (removals == removals(channelId)) store(rows)
+                // A newer page may have replaced the run meanwhile: a row it dropped would come back
+                // beside the new run, with a gap between them that nothing fills.
+                if (removals == removals(channelId)) store(rows.filter { storedCopy(it)?.seq != null })
             }
         }
     }
@@ -476,7 +478,7 @@ class MessageRepository @Inject constructor(
                 // First load, also below an own message sent meanwhile, or a page that does not reach
                 // the run: start from it. Live messages newer than the page stay, and so do newer
                 // copies of its own messages.
-                val newest = rows.map { newerStored(it) ?: it }
+                val newest = rows.map { newerStored(it) ?: withStoredSettlements(it) }
                 dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
             // An answer older than the run that replaced what it was asked for.
@@ -1037,7 +1039,7 @@ class MessageRepository @Inject constructor(
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
     private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
-        val fresh = rows.map(::withRememberedSettlements).filter { newerStored(it) == null }
+        val fresh = rows.map(::withRememberedSettlements).filter { newerStored(it) == null }.map { withStoredSettlements(it) }
         if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
     }
 
@@ -1064,6 +1066,16 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun newerStored(row: MessageEntity): MessageEntity? {
         return storedCopy(row)?.takeIf { it.status == MessageStatus.SENT && isStaleCopy(it, row) }
+    }
+
+    /**
+     * Under [runMutex]: [row] with the files the stored copy has settled. The server settles a file once
+     * and for good without a new message version, so a page still saying PENDING was read before that.
+     */
+    private suspend fun withStoredSettlements(row: MessageEntity): MessageEntity {
+        if (row.attachments().none { it.status == ATTACHMENT_PENDING }) return row
+        val settled = storedCopy(row)?.attachments().orEmpty().filter { it.status != ATTACHMENT_PENDING }
+        return withFileSettlements(row, settled.associate { it.fileId.lowercase() to FileSettlement(it.status, it.width, it.height) })
     }
 
     private suspend fun storedCopy(row: MessageEntity): MessageEntity? =

@@ -284,6 +284,54 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aRepairPageOlderThanANewRunBringsNothingBack() = runTest {
+        storePendingFirst()
+        val release = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, aroundSeq -> if (aroundSeq != null) release.await() }
+        messages.refreshLatest(channel)
+        runCurrent()
+        assertEquals(1, repairReads)
+
+        // More than a page was missed: the newest page replaces the run while the repair is out.
+        api.server += (6L..20L).map { serverMessage(it) }
+        messages.refreshLatest(channel)
+        assertEquals(listOf(18L, 19L, 20L), dao.seqs(channel).sorted())
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(18L, 19L, 20L), dao.seqs(channel).sorted())
+    }
+
+    @Test
+    fun aPageReadBeforeTheFileSettledDoesNotPutPendingBack() = runTest {
+        api.seed(3)
+        setFirstAttachment("PENDING")
+        messages.refreshLatest(channel)
+        runCurrent()
+        // The re-read that would hide it for a moment fails.
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq != null) IOException("offline") else null }
+        val release = CompletableDeferred<Unit>()
+        var held = false
+        api.afterList = {
+            if (!held) {
+                held = true
+                release.await()
+            }
+        }
+        val late = async { messages.refreshLatest(channel) }
+        runCurrent()
+        setFirstAttachment("READY")
+        messages.refreshLatest(channel)
+        assertEquals("READY", firstAttachmentStatus())
+
+        release.complete(Unit)
+        late.await()
+        runCurrent()
+
+        assertEquals("READY", firstAttachmentStatus())
+    }
+
+    @Test
     fun signOutCancelsTheRunningRepair() = runTest {
         storePendingFirst()
         var cancelled = false
