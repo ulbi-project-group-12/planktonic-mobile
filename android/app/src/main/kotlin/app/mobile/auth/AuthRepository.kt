@@ -410,9 +410,11 @@ class AuthRepository @Inject constructor(
             val explicit = appLanguage.explicitChoice
             val current = appLanguage.current()
             val synced = appLanguage.lastSynced()
-            // A language set for this app since the marker, or without one yet, is the user's.
-            val setSince = explicit && (synced == null || appLanguage.lastSyncedExplicit() == false)
-            val pickedInSettings = setSince || (synced != null && current != synced)
+            val syncedExplicit = appLanguage.lastSyncedExplicit()
+            // Without a marker yet, a language set for this app is the user's. Later, so is setting or
+            // clearing one, even when the language stays the same; an old marker cannot tell.
+            val pickedInSettings =
+                if (synced == null) explicit else current != synced || (syncedExplicit != null && syncedExplicit != explicit)
             if (current != saved && pickedInSettings) return@write current
             // Only while it is still the stored one: a newer load or save brings its own.
             if (users.observe().first()?.locale != saved) return@write null

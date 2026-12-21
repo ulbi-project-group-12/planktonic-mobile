@@ -444,17 +444,21 @@ class LanguageSyncTest {
         meApi.answer = { me(verified = true, locale = "ru") }
         signIn()
         appLanguage.applied.clear()
-        // Between this sync's read of the profile and its lock, an account with the same language signs in and picks another.
+        // Between this sync's read of the profile and its lock, another account signs in, whose app language
+        // is in sync and differs from the profile's: this sync must not apply the profile's to it.
         users.onRead = {
             users.onRead = {}
             store.save(Tokens("b1", "s1"))
             appLanguage.current = "en"
+            appLanguage.markSynced("en", explicit = true)
         }
 
         repository.syncSystemLanguage()
 
         assertEquals("en", appLanguage.current())
         assertTrue(appLanguage.applied.isEmpty())
+        assertEquals("en", appLanguage.lastSynced())
+        assertTrue(usersApi.sent.isEmpty())
     }
 
     @Test
@@ -676,6 +680,55 @@ class LanguageSyncTest {
 
         assertTrue("the old language is not sent", usersApi.sent.isEmpty())
         assertEquals("ru", appLanguage.current())
+        assertEquals("ru", users.user.value?.locale)
+    }
+
+    @Test
+    fun goingBackToTheDeviceLanguageIsAChoiceToo() = runTest {
+        for (oldMarker in listOf(false, true)) {
+            meApi.answer = { me(verified = true, locale = "ru") }
+            signIn()
+            assertEquals(true, appLanguage.lastSyncedExplicit())
+            // Changed elsewhere since: the answer of a name save brings "en" and does not apply it.
+            usersApi.answer = { me(verified = true, locale = it.locale?.value ?: "en") }
+            repository.updateProfile(name = "Ada")
+            usersApi.sent.clear()
+            appLanguage.applied.clear()
+            // Cleared in the settings: the device is Russian, so the language stays the same.
+            appLanguage.explicitChoice = false
+            if (oldMarker) appLanguage.syncedExplicit = null
+
+            repeat(2) { repository.syncSystemLanguage() }
+            assertEquals("old marker $oldMarker", if (oldMarker) emptyList() else listOf(UsersUpdateMeRequest.Locale.RU), usersApi.sent.map { it.locale })
+            assertEquals("old marker $oldMarker", if (oldMarker) listOf("en") else emptyList(), appLanguage.applied)
+
+            // Changed on another device later: that one wins here, and is not sent back.
+            meApi.answer = { me(verified = true, locale = "en") }
+            val sent = usersApi.sent.size
+            repeat(2) { repository.refreshProfile() }
+            assertEquals("en", appLanguage.current())
+            assertEquals(sent, usersApi.sent.size)
+        }
+    }
+
+    @Test
+    fun aReturnToTheAppRightAfterASignInIsNotLostWithTheFormerWorker() = runTest {
+        signIn()
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        ProfileLanguageSync(repository, backgroundScope).start(owner.lifecycle)
+        runCurrent()
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+
+        // The worker has not seen the new sign-in yet when the pick and the return to the app come.
+        repository.beginSession(Tokens("b1", "s1"))
+        appLanguage.current = "ru"
+        owner.registry.currentState = Lifecycle.State.STARTED
+        runCurrent()
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.RU), usersApi.sent.map { it.locale })
         assertEquals("ru", users.user.value?.locale)
     }
 }

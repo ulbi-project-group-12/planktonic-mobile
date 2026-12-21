@@ -29,9 +29,14 @@ class ProfileLanguageSync @Inject constructor(
         if (started) return
         started = true
         val foregrounds = Channel<Unit>(Channel.CONFLATED)
+        val first = repository.signIn
         scope.launch {
             // A sync of an ended sign-in is given up, so the next account's never waits for its request.
-            repository.signIns.collectLatest { for (foreground in foregrounds) repository.syncSystemLanguage() }
+            repository.signIns.collectLatest { signIn ->
+                // The former worker may have taken this account's return to the app with it.
+                if (signIn != first) foregrounds.trySend(Unit)
+                for (foreground in foregrounds) repository.syncSystemLanguage()
+            }
         }
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {

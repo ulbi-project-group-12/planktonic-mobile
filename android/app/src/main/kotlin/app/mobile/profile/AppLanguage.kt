@@ -30,8 +30,9 @@ interface AppLanguage {
     fun lastSynced(): String?
 
     /**
-     * Whether the app had a language of its own ([explicitChoice]) at that sync: one set since is the
-     * user's, even if it is the language the device already gave. Null for a marker of an older version.
+     * Whether the app had a language of its own ([explicitChoice]) at that sync. The app itself
+     * never clears it, so one set or cleared since is the user's doing, even when the language stays
+     * the same. Null for a marker of an older version.
      */
     fun lastSyncedExplicit(): Boolean?
 
