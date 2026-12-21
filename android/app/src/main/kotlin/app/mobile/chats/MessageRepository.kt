@@ -22,7 +22,11 @@ import app.mobile.data.local.encodeAttachments
 import app.mobile.data.local.toLocal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -322,33 +326,54 @@ class MessageRepository @Inject constructor(
         schedulePendingAttachmentsRepair(channelId)
     }
 
-    private val repairJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-    private val repairJobsLock = Any()
+    /** One channel's running settlement repair, and whether another one was asked for meanwhile. */
+    private class RepairRun {
+        lateinit var job: Job
+        var again = false
+    }
+
+    /** Guards [repairRuns] and what is in them. */
+    private val repairLock = Any()
+    private val repairRuns = mutableMapOf<String, RepairRun>()
 
     /**
      * Starts the settlement repair of one channel as its own coroutine, so opening or catching up a
      * channel neither waits for it nor stays unfinished until it is done. The coroutine keeps the
      * caller's dispatcher and sign-in binding but not its job — only sign-out cancels it, through the
-     * map below — and one channel never has two of them at once.
+     * map above — and one channel never has two of them at once. Asked for while one is running, which
+     * may be about to fail, it makes one more pass after it, however often it was asked; a pass never
+     * asks for the next one itself.
      */
     private suspend fun SignedIn.schedulePendingAttachmentsRepair(channelId: String) {
         val key = channelId.lowercase()
-        synchronized(repairJobsLock) {
-            if (repairJobs[key]?.isActive == true) return
-            val job = kotlinx.coroutines.CoroutineScope(
-                kotlin.coroutines.coroutineContext.minusKey(kotlinx.coroutines.Job),
-            ).launch {
-                try {
-                    repairStoredPendingAttachments(channelId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Best-effort: the next open or catch-up runs another pass.
-                }
+        val scope = CoroutineScope(currentCoroutineContext().minusKey(Job))
+        val run = synchronized(repairLock) {
+            repairRuns[key]?.let { running ->
+                running.again = true
+                return
             }
-            repairJobs[key] = job
-            job.invokeOnCompletion { repairJobs.remove(key, job) }
+            RepairRun().also { run ->
+                run.job = scope.launch(start = CoroutineStart.LAZY) {
+                    do {
+                        try {
+                            repairStoredPendingAttachments(channelId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Best-effort: the next open or catch-up runs another pass.
+                        }
+                    } while (goesAgain(key, run))
+                }
+                repairRuns[key] = run
+            }
         }
+        run.job.invokeOnCompletion { synchronized(repairLock) { repairRuns.remove(key, run) } }
+        run.job.start()
+    }
+
+    /** Takes the request made during the pass; without one [run] ends here, so a later request starts anew. */
+    private fun goesAgain(key: String, run: RepairRun): Boolean = synchronized(repairLock) {
+        run.again.also { again -> if (again) run.again = false else repairRuns.remove(key, run) }
     }
 
     /**
@@ -970,7 +995,7 @@ class MessageRepository @Inject constructor(
                 if (missed.hasMore) messagesApi { messagesList(id) } else missed.copy(hasMore = true)
             },
         ) { page, failures -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures) }
-        repairStoredPendingAttachments(channelId)
+        schedulePendingAttachmentsRepair(channelId)
     }
 
     /** Every feed loaded here catches up; one that fails does not stop the others. */
@@ -1047,10 +1072,7 @@ class MessageRepository @Inject constructor(
     /** Unsent messages go with the account: they were written as the user who signed out. */
     override suspend fun onSignOut() {
         scheduler.cancelAll()
-        synchronized(repairJobsLock) {
-            repairJobs.values.forEach { it.cancel() }
-            repairJobs.clear()
-        }
+        synchronized(repairLock) { repairRuns.values.toList().also { repairRuns.clear() } }.forEach { it.job.cancel() }
         runMutex.withLock {
             withContext(NonCancellable) {
                 signOuts += 1

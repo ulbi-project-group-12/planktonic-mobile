@@ -30,6 +30,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -171,43 +172,129 @@ class MessageWindowRepositoryTest {
         }
     }
 
-    @Test
-    fun twoOverlappingRepairsOfOneChannelReadOnce() = runTest {
-        api.seed(5)
-        val fileId = UUID.randomUUID()
+    private fun setFirstAttachment(status: String) {
         val index = api.server.indexOfFirst { it.seq == "1" }
         api.server[index] = api.server[index].copy(
             attachments = listOf(
                 MessagesList200ResponseMessagesInnerAttachmentsInner(
-                    fileId = fileId, height = null, mime = "image/png", name = "p.png",
-                    propertySize = 12, status = "PENDING", width = null,
+                    fileId = UUID(0, 1), height = null, mime = "image/png", name = "p.png",
+                    propertySize = 12, status = status, width = null,
                 ),
             ),
         )
+    }
+
+    private suspend fun firstAttachmentStatus() =
+        messages.observeConfirmed(channel).first().first { it.body == "m1" }.attachments().single().status
+
+    private val repairReads get() = api.listArgs.count { it.third != null }
+
+    /** The oldest message is stored with a PENDING file, and the newest page does not hold it. */
+    private suspend fun TestScope.storePendingFirst() {
+        api.seed(5)
+        setFirstAttachment("PENDING")
         messages.refreshLatest(channel)
         messages.loadOlder(channel)
+        runCurrent()
+        api.listArgs.clear()
+    }
 
+    @Test
+    fun repairsOfOneChannelNeverOverlap() = runTest {
+        storePendingFirst()
         val release = CompletableDeferred<Unit>()
-        val previous = api.beforeList
-        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
-            previous?.invoke(afterSeq, beforeSeq, aroundSeq)
-            if (aroundSeq != null) release.await()
+        var out = 0
+        var most = 0
+        api.beforeList = { _, _, aroundSeq ->
+            if (aroundSeq != null) {
+                out += 1
+                most = maxOf(most, out)
+                release.await()
+                out -= 1
+            }
         }
-        try {
+
+        messages.refreshLatest(channel)
+        runCurrent()
+        messages.refreshLatest(channel)
+        // The catch-up goes the same way: it neither waits for the re-read nor starts a second one.
+        val catchUp = async { messages.catchUp(channel) }
+        runCurrent()
+        assertTrue(catchUp.isCompleted)
+        assertEquals(1, repairReads)
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, most)
+    }
+
+    @Test
+    fun aRepairAskedForDuringAFailingOneRunsAfterIt() = runTest {
+        storePendingFirst()
+        val release = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, aroundSeq -> if (aroundSeq != null) release.await() }
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq != null && repairReads == 1) IOException("offline") else null }
+
+        messages.refreshLatest(channel)
+        runCurrent()
+        setFirstAttachment("READY")
+        messages.refreshLatest(channel)
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals("READY", firstAttachmentStatus())
+        assertEquals(2, repairReads)
+    }
+
+    @Test
+    fun repairsAskedForMeanwhileMakeOneMorePassAndNoLoop() = runTest {
+        storePendingFirst()
+        for (offline in listOf(true, false)) {
             api.listArgs.clear()
-            val first = async { messages.refreshLatest(channel) }
-            val second = async { messages.refreshLatest(channel) }
-            runCurrent()
-            first.await()
-            second.await()
+            val release = CompletableDeferred<Unit>()
+            api.beforeList = { _, _, aroundSeq -> if (aroundSeq != null) release.await() }
+            api.listFailureFor = { _, _, aroundSeq -> if (offline && aroundSeq != null) IOException("offline") else null }
+
+            repeat(4) {
+                messages.refreshLatest(channel)
+                runCurrent()
+            }
             release.complete(Unit)
             runCurrent()
 
-            assertEquals(1, api.listArgs.count { it.third != null })
-        } finally {
-            api.beforeList = previous
-            release.complete(Unit)
+            // The network keeps failing, or the file stays PENDING: neither asks again by itself.
+            assertEquals("offline=$offline", 2, repairReads)
+            assertEquals("PENDING", firstAttachmentStatus())
+
+            messages.refreshLatest(channel)
+            runCurrent()
+            assertEquals("offline=$offline, the next open starts anew", 3, repairReads)
         }
+    }
+
+    @Test
+    fun signOutCancelsTheRunningRepair() = runTest {
+        storePendingFirst()
+        var cancelled = false
+        api.beforeList = { _, _, aroundSeq ->
+            if (aroundSeq != null) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled = true
+                }
+            }
+        }
+        messages.refreshLatest(channel)
+        runCurrent()
+        assertEquals(1, repairReads)
+        assertFalse(cancelled)
+
+        messages.onSignOut()
+        runCurrent()
+
+        assertTrue(cancelled)
+        assertEquals(1, repairReads)
     }
 
     @Test
