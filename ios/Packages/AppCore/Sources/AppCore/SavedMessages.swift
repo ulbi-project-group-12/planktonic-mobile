@@ -507,19 +507,31 @@ public final class SavedMessagesList {
     /// before the event cannot bring them back; a read started after it is trusted again.
     public func forget(channels: [String]) {
         let now = SavedOrder.next()
-        forget(channels: Dictionary(channels.map { ($0, now) }, uniquingKeysWith: { first, _ in first }))
+        drop(channels: Dictionary(channels.map { ($0, now) }, uniquingKeysWith: { first, _ in first }))
     }
 
     /// The same for channels a channel list no longer named, each with the moment that answer came.
     /// The list is applied later: entries read again in between stay. A read that overlaps the
-    /// answer may be the older of the two, so there the loss wins.
+    /// answer may be the older of the two, so there the loss wins, and one read, started after the
+    /// answer, settles it: it brings the rows back if access has returned. Only rows really taken
+    /// off cost that read, so a list that names the same losses again asks for nothing.
     func forget(channels lost: [String: Int]) {
-        guard !retired, !lost.isEmpty else { return }
+        if drop(channels: lost) { refetch() }
+    }
+
+    /// Whether any shown row went.
+    @discardableResult
+    private func drop(channels lost: [String: Int]) -> Bool {
+        guard !retired, !lost.isEmpty else { return false }
         for (channelID, lostAt) in lost {
             let id = channelID.lowercased()
             channelRemovedAt[id] = max(lostAt, channelRemovedAt[id] ?? 0)
         }
-        items?.removeAll { isLost($0.channelID) }
+        guard let shown = items else { return false }
+        let left = shown.filter { !isLost($0.channelID) }
+        guard left.count < shown.count else { return false }
+        items = left
+        return true
     }
 
     private func isLost(_ channelID: String) -> Bool {
