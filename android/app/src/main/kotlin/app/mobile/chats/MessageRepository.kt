@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -313,12 +314,41 @@ class MessageRepository @Inject constructor(
         write { dao.replaceMembers(slug, members.map { MemberEntity(slug, it.userId.toString(), it.name) }) }
     }
 
-    /** Reads the newest page; throws when the request fails. */
+    /** Reads the newest page; throws when the request fails. The settlement repair runs afterwards, apart. */
     suspend fun refreshLatest(channelId: String) = signIns.bound {
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, failures ->
             storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures)
         }
-        repairStoredPendingAttachments(channelId)
+        schedulePendingAttachmentsRepair(channelId)
+    }
+
+    private val repairJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val repairJobsLock = Any()
+
+    /**
+     * Starts the settlement repair of one channel as its own coroutine, so opening or catching up a
+     * channel neither waits for it nor stays unfinished until it is done. The coroutine keeps the
+     * caller's dispatcher and sign-in binding but not its job — only sign-out cancels it, through the
+     * map below — and one channel never has two of them at once.
+     */
+    private suspend fun SignedIn.schedulePendingAttachmentsRepair(channelId: String) {
+        val key = channelId.lowercase()
+        synchronized(repairJobsLock) {
+            if (repairJobs[key]?.isActive == true) return
+            val job = kotlinx.coroutines.CoroutineScope(
+                kotlin.coroutines.coroutineContext.minusKey(kotlinx.coroutines.Job),
+            ).launch {
+                try {
+                    repairStoredPendingAttachments(channelId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort: the next open or catch-up runs another pass.
+                }
+            }
+            repairJobs[key] = job
+            job.invokeOnCompletion { repairJobs.remove(key, job) }
+        }
     }
 
     /**
@@ -1017,6 +1047,10 @@ class MessageRepository @Inject constructor(
     /** Unsent messages go with the account: they were written as the user who signed out. */
     override suspend fun onSignOut() {
         scheduler.cancelAll()
+        synchronized(repairJobsLock) {
+            repairJobs.values.forEach { it.cancel() }
+            repairJobs.clear()
+        }
         runMutex.withLock {
             withContext(NonCancellable) {
                 signOuts += 1
@@ -1061,24 +1095,29 @@ class MessageRepository @Inject constructor(
         /** The page size of a settlement re-read, centred on its target. */
         private const val PENDING_REPAIR_PAGE_LIMIT = 100
 
+        /** Rows below its target that one page still covers: the target plus 49 reach the page's size/2. */
+        private const val PENDING_REPAIR_PAGE_REACH = PENDING_REPAIR_PAGE_LIMIT / 2 - 1
+
         /** How many pages one pass re-reads at most, however many rows are still waiting. */
         internal const val PENDING_REPAIR_PAGES = 4
 
         /**
          * The around-seq targets covering the rows with a still-PENDING attachment in as few pages as
-         * possible, lowest first, at most [PENDING_REPAIR_PAGES]. One page reaches half its size past
-         * its target, so a close row needs no page of its own.
+         * possible, newest first, at most [PENDING_REPAIR_PAGES]. The newest rows go first so files
+         * stuck for good cannot starve recent ones of the bounded pages, and because one page reaches
+         * its target plus half its size minus one more rows, a close row needs no page of its own.
          */
         internal fun pendingAttachmentTargets(rows: List<MessageEntity>): List<Long> {
             val seqs = rows.filter { row -> row.seq != null && row.attachments().any { it.status == ATTACHMENT_PENDING } }
-                .mapNotNull { it.seq }.distinct().sorted()
+                .mapNotNull { it.seq }.distinct().sortedDescending()
             val targets = mutableListOf<Long>()
-            var coveredThrough = Long.MIN_VALUE
+            var lastTarget: Long? = null
             for (seq in seqs) {
-                if (seq <= coveredThrough) continue
+                val last = lastTarget
+                if (last != null && seq >= last - PENDING_REPAIR_PAGE_REACH) continue
                 if (targets.size >= PENDING_REPAIR_PAGES) break
                 targets += seq
-                coveredThrough = seq + PENDING_REPAIR_PAGE_LIMIT / 2
+                lastTarget = seq
             }
             return targets
         }

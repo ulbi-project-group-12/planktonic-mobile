@@ -44,7 +44,7 @@ class MessageWindowRepositoryTest {
     private val channel = CHANNEL.toString()
 
     @Test
-    fun pendingRepairTargetsCoverCloseRowsWithOnePageAndStayBounded() {
+    fun pendingRepairTargetsPreferTheNewestRowsAndShareClosePages() {
         fun row(seq: Long, status: String = "PENDING") = MessageEntity(
             authorId = "a",
             clientMsgId = "c$seq",
@@ -63,16 +63,111 @@ class MessageWindowRepositoryTest {
             ),
         )
 
-        // Rows nearer to a target than half a page are covered by its page: one read settles them all.
-        val close = MessageRepository.pendingAttachmentTargets(listOf(row(10), row(20), row(55)))
-        assertEquals(listOf(10L), close)
+        // Rows within 49 below a target are covered by its page: one read settles them all,
+        // and the newest of them owns the target so stuck files cannot starve recent ones.
+        assertEquals(listOf(55L), MessageRepository.pendingAttachmentTargets(listOf(row(10), row(20), row(55))))
 
-        // However many rows still wait, one pass never asks for more than the bounded count.
+        // The page reaches its target plus 49 rows: 60 - 49 = 11, so the row at 10 needs its own.
+        assertEquals(listOf(60L, 10L), MessageRepository.pendingAttachmentTargets(listOf(row(10), row(60))))
+        assertEquals(listOf(59L), MessageRepository.pendingAttachmentTargets(listOf(row(10), row(59))))
+
+        // However many rows still wait, one pass never asks for more than the bounded count,
+        // and the newest ones win.
         val spread = (1L..20L).map { row(it * 1_000) }
-        assertEquals(MessageRepository.PENDING_REPAIR_PAGES, MessageRepository.pendingAttachmentTargets(spread).size)
+        assertEquals(
+            listOf(20_000L, 19_000L, 18_000L, 17_000L),
+            MessageRepository.pendingAttachmentTargets(spread),
+        )
 
         // Settled rows and rows without attachments ask for nothing.
         assertEquals(emptyList<Long>(), MessageRepository.pendingAttachmentTargets(listOf(row(7, status = "READY"))))
+    }
+
+    @Test
+    fun theRepairDoesNotMakeTheMainReadWait() = runTest {
+        api.seed(5)
+        val fileId = UUID.randomUUID()
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId, height = null, mime = "image/png", name = "p.png",
+                    propertySize = 12, status = "PENDING", width = null,
+                ),
+            ),
+        )
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val release = CompletableDeferred<Unit>()
+        val previous = api.beforeList
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            previous?.invoke(afterSeq, beforeSeq, aroundSeq)
+            if (aroundSeq != null) release.await()
+        }
+        try {
+            val indexNow = api.server.indexOfFirst { it.seq == "1" }
+            api.server[indexNow] = api.server[indexNow].copy(
+                attachments = listOf(
+                    MessagesList200ResponseMessagesInnerAttachmentsInner(
+                        fileId = fileId, height = 480, mime = "image/png", name = "p.png",
+                        propertySize = 12, status = "READY", width = 640,
+                    ),
+                ),
+            )
+
+            // The newest page is read and stored even though the repair's around-read still hangs.
+            val refresh = async { messages.refreshLatest(channel) }
+            runCurrent()
+            assertTrue(refresh.isCompleted)
+            assertEquals("PENDING", messages.observeConfirmed(channel).first().first { it.body == "m1" }.attachments().single().status)
+
+            release.complete(Unit)
+            runCurrent()
+            assertEquals("READY", messages.observeConfirmed(channel).first().first { it.body == "m1" }.attachments().single().status)
+        } finally {
+            api.beforeList = previous
+            release.complete(Unit)
+        }
+    }
+
+    @Test
+    fun twoOverlappingRepairsOfOneChannelReadOnce() = runTest {
+        api.seed(5)
+        val fileId = UUID.randomUUID()
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId, height = null, mime = "image/png", name = "p.png",
+                    propertySize = 12, status = "PENDING", width = null,
+                ),
+            ),
+        )
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val release = CompletableDeferred<Unit>()
+        val previous = api.beforeList
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            previous?.invoke(afterSeq, beforeSeq, aroundSeq)
+            if (aroundSeq != null) release.await()
+        }
+        try {
+            api.listArgs.clear()
+            val first = async { messages.refreshLatest(channel) }
+            val second = async { messages.refreshLatest(channel) }
+            runCurrent()
+            first.await()
+            second.await()
+            release.complete(Unit)
+            runCurrent()
+
+            assertEquals(1, api.listArgs.count { it.third != null })
+        } finally {
+            api.beforeList = previous
+            release.complete(Unit)
+        }
     }
 
     @Test
