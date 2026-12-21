@@ -134,11 +134,21 @@ class AttachmentDownloader @Inject constructor(
     }
 
     companion object {
-        private val UNSAFE_NAME_CHARS = Regex("[\\p{Cntrl}\\\\/]")
+        private val UNSAFE_NAME_CHARS = Regex("[\\p{Cntrl}\\p{Cf}\\\\/]")
+        private val EXTENSION = Regex("\\.\\w{1,10}$")
+        private const val MAX_NAME_LENGTH = 80
 
-        /** A display name, never a path: separators, controls, leading dots and excess length go. */
+        /**
+         * A display name, never a path: separators, controls, bidi and other format characters,
+         * leading dots and excess length go. A real extension survives the cut, so a long-named
+         * image still opens as one.
+         */
         fun sanitiseFileName(name: String): String {
-            val clean = name.replace(UNSAFE_NAME_CHARS, "_").trim().trimStart('.').take(80).trim()
+            var clean = name.replace(UNSAFE_NAME_CHARS, "_").trim().trimStart('.').trim()
+            if (clean.isEmpty()) return "attachment"
+            if (clean.length <= MAX_NAME_LENGTH) return clean
+            val extension = EXTENSION.find(clean)?.value.orEmpty()
+            clean = clean.take(MAX_NAME_LENGTH - extension.length).trimEnd('.', ' ') + extension
             return clean.ifEmpty { "attachment" }
         }
     }
