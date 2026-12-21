@@ -16,6 +16,7 @@ import app.mobile.files.AttachmentSessionCleanup
 import app.mobile.files.DOWNLOAD_IN_USE_MS
 import app.mobile.files.DOWNLOAD_MAX_AGE_MS
 import app.mobile.files.FileLinkRepository
+import app.mobile.files.StoredDownload
 import app.mobile.data.Clock
 import coil3.ColorImage
 import coil3.ImageLoader
@@ -264,6 +265,34 @@ class AttachmentDownloaderTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun aFileFromTheFutureCountsAsUsedNow() = runBlocking {
+        val store = signedInStore()
+        val file = stored("${store.current.signIn}/${UUID.randomUUID()}/ahead.pdf", -DOWNLOAD_MAX_AGE_MS)
+        val before = System.currentTimeMillis()
+
+        downloader(store, this).cleanUp()
+
+        assertTrue("it is not old", file.exists())
+        assertTrue(file.lastModified() in before - 1_000..System.currentTimeMillis())
+    }
+
+    @Test
+    fun aFileUsedSinceItWasListedIsNotDeleted() = runBlocking {
+        val store = signedInStore()
+        val downloader = downloader(store, this)
+        val file = stored("${store.current.signIn}/${UUID.randomUUID()}/report.pdf", DOWNLOAD_MAX_AGE_MS)
+        val listed = StoredDownload(file, file.length(), file.lastModified())
+        // A tap whose job is over by now.
+        assertTrue(file.setLastModified(System.currentTimeMillis()))
+
+        downloader.deleteUnlessUsed(listed)
+        assertTrue(file.exists())
+
+        downloader.deleteUnlessUsed(listed.copy(usedAt = file.lastModified()))
+        assertTrue("not used since", !file.exists())
     }
 
     @Test

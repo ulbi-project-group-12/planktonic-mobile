@@ -133,17 +133,21 @@ class AttachmentDownloader @Inject constructor(
         val signIn = signIns.current?.toString() ?: return
         withContext(Dispatchers.IO) {
             val stored = directory.walkTopDown().filter { it.isFile }.map { file ->
+                // Stored while the phone's clock was ahead: its age counts from now, or it would stay until then.
+                val now = System.currentTimeMillis()
+                if (file.lastModified() > now) file.setLastModified(now)
                 StoredDownload(file, file.length(), file.lastModified(), current = file.signInFolder() == signIn)
             }.toList()
-            for (old in downloadsToDelete(stored, System.currentTimeMillis())) {
-                // Asked for since it was listed: the job marks it as used, or writes it anew.
-                unlessActive(old.file) { if (old.file.lastModified() == old.usedAt) old.file.delete() }
-            }
+            downloadsToDelete(stored, System.currentTimeMillis()).forEach(::deleteUnlessUsed)
             // Deleting a folder that is not empty does nothing.
             directory.walkBottomUp().filter { it.isDirectory && it != directory && it.name != signIn }
                 .forEach { folder -> unlessActive(folder) { folder.delete() } }
         }
     }
+
+    /** Asked for since it was listed, a file stays: the job marks it as used, or writes it anew. */
+    internal fun deleteUnlessUsed(old: StoredDownload) =
+        unlessActive(old.file) { if (old.file.lastModified() == old.usedAt) old.file.delete() }
 
     private fun File.signInFolder(): String = relativeTo(directory).invariantSeparatorsPath.substringBefore('/')
 
