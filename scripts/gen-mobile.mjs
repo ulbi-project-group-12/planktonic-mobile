@@ -575,14 +575,14 @@ function refuseHiddenTags(spec, union, seen) {
 
 /**
  * @param {any[]} a a variant with fields @param {any[]} b another variant
- * @returns {boolean} b is not an object, or both require a string enum and share none of its values
+ * @returns {boolean} a never reads a value of b: b is not an object, or a requires a string enum and
+ *   shares none of its values with b
  */
 function toldApart(a, b) {
   if (b.some(({ type }) => type !== undefined && type !== 'object')) return true;
   return requiredBy(a).some((name) => {
     const [one, two] = [declared(a, name), declared(b, name)];
     return (
-      requiredBy(b).includes(name) &&
       one.length > 0 &&
       two.length > 0 &&
       [...one, ...two].every(isStringEnum) &&
@@ -1052,9 +1052,12 @@ function main() {
   }
   const normalized = 'openapi/openapi.mobile.json';
   const normalizedAndroid = 'openapi/openapi.mobile.android.json';
-  const spec = markBooleanTags(
-    normalizeSpec(JSON.parse(readFileSync(join(root, values.spec), 'utf8'))),
-  );
+  const document = JSON.parse(readFileSync(join(root, values.spec), 'utf8'));
+  // 3.1 has other forms for the same schemas (`const`, a list of types), which the rules here miss.
+  if (!/^3\.0\./.test(document.openapi)) {
+    throw new Error(`gen-mobile reads OpenAPI 3.0.x, but the document is ${document.openapi}`);
+  }
+  const spec = markBooleanTags(normalizeSpec(document));
   mkdirSync(dirname(join(root, normalized)), { recursive: true });
   writeFileSync(join(root, normalized), `${JSON.stringify(spec, null, 2)}\n`);
   console.log(`gen-mobile: ${relative(root, join(root, values.spec))} -> ${normalized}`);

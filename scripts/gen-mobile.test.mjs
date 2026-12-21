@@ -1,10 +1,12 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   addSwiftUnknownVariant,
   addUnknownVariant,
@@ -655,16 +657,61 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
     assert.throws(() => mark(variant(nullable, id), variant(tag(false))), refused);
   });
 
+  it('fails the run when a string field does not tell the variants apart', () => {
+    const kind = (/** @type {string[]} */ ...values) => ({
+      kind: { type: 'string', enum: values },
+    });
+    const shared = [variant(yes, kind('a', 'b')), variant(tag(false), kind('b'))];
+    // Not normalized: that would open the enum of two values.
+    const schemas = { Yes: tag(true), Thread: { oneOf: shared } };
+    assert.throws(() => markBooleanTags({ components: { schemas } }), refused);
+    // Required, but one of the variants does not say what it is.
+    const undeclared = (/** @type {any} */ readable) => ({
+      ...variant(readable),
+      required: ['readable', 'kind'],
+    });
+    assert.throws(() => mark(undeclared(yes), variant(tag(false), kind('b'))), refused);
+    assert.throws(() => mark(variant(yes, kind('a')), undeclared(tag(false))), refused);
+  });
+
+  it('fails the run when both variants are wrapped in allOf, which has no type', () => {
+    const wrapped = (/** @type {boolean} */ value) => ({ allOf: [variant(tag(value), id)] });
+    assert.throws(() => mark(wrapped(true), wrapped(false)), refused);
+  });
+
   it('is accepted when no check is needed', () => {
     const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
     mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
     mark({ allOf: [variant(yes, id)] }, variant(tag(true)));
     mark({ oneOf: [variant(yes, id), variant(tag(true))] }, variant(tag(true)));
     mark(variant(yes, id), { type: 'string' });
+    // The other variant may leave the string out: the first one requires it.
+    const optional = { ...variant(tag(false), kind('B')), required: ['readable'] };
+    mark(variant(yes, kind('A')), optional);
+    // The ways to read one variant are not compared with each other.
+    const other = { type: 'object', properties: { more: { type: 'string' } } };
+    mark({ oneOf: [variant(tag(true), id), other] }, variant(tag(true)));
     // Alone in its union, optional, or either value: it tells nothing apart.
     mark(variant(yes, id));
     mark({ type: 'object', properties: { readable: yes, ...id } }, variant(tag(false)));
     mark({ allOf: [variant({ type: 'boolean' }, id)] }, variant(tag(false)));
+    mark(variant({ oneOf: [tag(true), tag(false)] }, id), variant(tag(false)));
+  });
+});
+
+describe('the version of the document (UL-832)', () => {
+  it('fails the run when it is not 3.0', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gen-mobile-'));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const path = join(dir, 'openapi.json');
+    writeFileSync(path, JSON.stringify({ openapi: '3.1.0', paths: {} }));
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const script = join(root, 'scripts/gen-mobile.mjs');
+    const args = [script, '--platform', 'ios', '--spec', relative(root, path)];
+    // An empty PATH: a run that is not refused must not find a generator.
+    const run = spawnSync(process.execPath, args, { encoding: 'utf8', env: { PATH: dir } });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /OpenAPI 3\.0\.x, but the document is 3\.1\.0/);
   });
 });
 
