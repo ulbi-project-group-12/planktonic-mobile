@@ -919,7 +919,38 @@ describe('checkSwiftBooleanTags (UL-826)', () => {
     const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
     const path = new URL('../openapi/openapi.json', import.meta.url);
     const spec = normalizeSpec(JSON.parse(readFileSync(path, 'utf8')));
-    assert.ok(sources.some((source) => source.includes('must be true in this variant')));
     checkSwiftBooleanTagsPatched(spec, sources);
+
+    // Each variant as `its fields: its checks`, from the document and from the code of its struct.
+    /** @type {Set<any>} */
+    const variants = new Set();
+    JSON.stringify(spec, (_, node) => {
+      for (const schema of [node?.oneOf, node?.anyOf].filter(Array.isArray).flat()) {
+        variants.add(schema.$ref ? spec.components.schemas[schema.$ref.split('/').pop()] : schema);
+      }
+      return node;
+    });
+    const expected = [...variants].flatMap(({ properties = {}, required = [] }) => {
+      const checks = Object.entries(properties)
+        .filter(([name, { type, enum: values }]) => {
+          return type === 'boolean' && values?.length === 1 && required.includes(name);
+        })
+        .map(([name, property]) => `guard self.${name} == ${property.enum[0]} else {`);
+      return checks.length ? [`${Object.keys(properties).sort()}: ${checks.sort()}`] : [];
+    });
+    const actual = sources.flatMap((source) => {
+      const lines = source.split('\n');
+      return lines.flatMap((line, start) => {
+        const indent = /^( *)public struct /.exec(line)?.[1];
+        if (indent === undefined) return [];
+        const body = lines.slice(start, lines.indexOf(`${indent}}`, start));
+        const own = body.filter((text) => /^ */.exec(text)?.[0].length === indent.length + 8);
+        const checks = own.map((text) => text.trim()).filter((text) => text.startsWith('guard '));
+        const fields = own.flatMap((text) => /^ +case (\w+)$/.exec(text)?.[1] ?? []);
+        return checks.length ? [`${fields.sort()}: ${checks.sort()}`] : [];
+      });
+    });
+    assert.ok(expected.length > 0);
+    assert.deepEqual(actual.sort(), expected.sort());
   });
 });
