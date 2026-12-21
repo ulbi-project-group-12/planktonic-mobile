@@ -342,6 +342,24 @@ class AttachmentUiTest {
     }
 
     @Test
+    fun aRefreshStillOutShowsNoFailureUntilItAnswersWithoutHelp() {
+        imageLoader(failVariant = "/")
+        failingFeedSetup()
+        show()
+        settle()
+
+        // The load failed and the new link is on its way: the image may still come.
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+
+        ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v0", refreshes = 2)))
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
     fun aNewLinkStillLoadingShowsNoFailure() {
         imageLoader(holdVariant = "v1", failVariant = "v0")
         failingFeedSetup()

@@ -273,6 +273,17 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun theCatchUpAloneSettlesAStoredPendingFile() = runTest {
+        storePendingFirst()
+        setFirstAttachment("READY")
+
+        messages.catchUp(channel)
+        runCurrent()
+
+        assertEquals("READY", firstAttachmentStatus())
+    }
+
+    @Test
     fun signOutCancelsTheRunningRepair() = runTest {
         storePendingFirst()
         var cancelled = false
