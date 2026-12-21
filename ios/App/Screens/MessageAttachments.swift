@@ -407,8 +407,11 @@ private struct ZoomableImage: View {
                 .offset(shownScale > 1 ? clamped(dragged, in: container) : .zero)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .gesture(magnification)
-                .highPriorityGesture(pan(in: container), isEnabled: shownScale > 1)
+                // While zoomed, one gesture does both: a pan that wins alone would refuse the next
+                // pinch. It comes before the pager's swipe, which works only at scale 1. The settled
+                // scale decides, so the gestures never change in the middle of a pinch.
+                .gesture(magnification, isEnabled: scale == 1)
+                .highPriorityGesture(pan(in: container).simultaneously(with: magnification), isEnabled: scale > 1)
                 .onTapGesture(count: 2) {
                     withAnimation {
                         scale = scale > 1 ? 1 : 2
