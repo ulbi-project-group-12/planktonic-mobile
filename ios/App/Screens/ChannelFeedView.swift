@@ -343,13 +343,11 @@ private struct FeedContent: View {
                 attachments: attachments,
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
+                menuContent: AnyView(messageMenuItems(for: message)),
                 canRetry: feed.canSend,
                 onRetry: { feed.retry(message.clientMsgId) },
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
-                .contextMenu {
-                    pinMenuItems(for: message)
-                    saveMenuItems(for: message)
-                }
+                .contextMenu { messageMenuItems(for: message) }
         }
         .id(message.id)
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
@@ -380,6 +378,10 @@ private struct FeedContent: View {
         Task {
             do {
                 let url = try await attachments.download(attachment)
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    downloadFailed = true
+                    return
+                }
                 filePresentation = DownloadPresentation(url: url, title: attachment.displayName)
             } catch {
                 if !(error is CancellationError) { downloadFailed = true }
@@ -560,6 +562,11 @@ private struct FeedContent: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func messageMenuItems(for message: FeedMessage) -> some View {
+        pinMenuItems(for: message)
+        saveMenuItems(for: message)
     }
 
     private func setSaved(_ saved: Bool, _ message: FeedMessage) {
@@ -945,6 +952,7 @@ private struct MessageRow: View {
     let attachments: AttachmentStore?
     let openImage: (FeedAttachment) -> Void
     let download: (FeedAttachment) -> Void
+    let menuContent: AnyView
     let canRetry: Bool
     let onRetry: () -> Void
     let onDiscard: () -> Void
@@ -983,7 +991,7 @@ private struct MessageRow: View {
                     .opacity(message.delivery == .sent ? 1 : 0.6)
                 if !message.attachments.isEmpty {
                     MessageAttachments(
-                        attachments: message.attachments, store: attachments,
+                        attachments: message.attachments, store: attachments, menuContent: menuContent,
                         onOpenImage: openImage, onDownload: download)
                         .padding(.top, 2)
                 }

@@ -1002,6 +1002,16 @@
         }
       }
     },
+    "Retry loading image %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить загрузку изображения %@"
+          }
+        }
+      }
+    },
     "Returns to the newest messages": {
       "localizations": {
         "ru": {

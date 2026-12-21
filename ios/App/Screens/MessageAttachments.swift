@@ -10,6 +10,7 @@ import UIKit
 struct MessageAttachments: View {
     let attachments: [FeedAttachment]
     let store: AttachmentStore?
+    let menuContent: AnyView
     let onOpenImage: (FeedAttachment) -> Void
     let onDownload: (FeedAttachment) -> Void
 
@@ -17,9 +18,12 @@ struct MessageAttachments: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(attachments) { attachment in
                 if attachment.isInlineImage {
-                    FeedImage(attachment: attachment, store: store) { onOpenImage(attachment) }
+                    FeedImage(attachment: attachment, store: store, menuContent: menuContent) { onOpenImage(attachment) }
                 } else {
-                    FileCard(attachment: attachment, state: store?.downloadStates[attachment.fileId]) {
+                    FileCard(
+                        attachment: attachment, state: store?.downloadStates[attachment.fileId],
+                        menuContent: menuContent
+                    ) {
                         onDownload(attachment)
                     }
                 }
@@ -60,6 +64,7 @@ private struct ReservedImageBox: Layout {
 private struct FeedImage: View {
     let attachment: FeedAttachment
     let store: AttachmentStore?
+    let menuContent: AnyView
     let open: () -> Void
 
     private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .feed) }
@@ -72,8 +77,20 @@ private struct FeedImage: View {
     var body: some View {
         let box = imageBox(attachment)
         ReservedImageBox(maxWidth: box.maxWidth, aspect: box.aspect) {
-            if attachment.status == .rejected || imageFailed {
+            if attachment.status == .rejected {
                 unavailableImage
+            } else if imageFailed {
+                if let store {
+                    Button {
+                        Task { await store.loadImage(for: attachment, use: .feed) }
+                    } label: {
+                        unavailableImage
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "Retry loading image \(attachment.displayName)"))
+                } else {
+                    unavailableImage
+                }
             } else {
                 Button(action: open) {
                     ZStack {
@@ -104,6 +121,7 @@ private struct FeedImage: View {
         .overlay {
             RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
         }
+        .contextMenu { menuContent }
         .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed)
@@ -130,6 +148,7 @@ private struct FeedImage: View {
 private struct FileCard: View {
     let attachment: FeedAttachment
     let state: AttachmentDownloadState?
+    let menuContent: AnyView
     let download: () -> Void
 
     private var sizeText: String {
@@ -170,6 +189,7 @@ private struct FileCard: View {
             RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
         }
         .frame(maxWidth: 384, alignment: .leading)
+        .contextMenu { menuContent }
         .disabled(downloading)
         .accessibilityLabel(String(localized: "Download \(attachment.displayName)"))
         .accessibilityValue(sizeText)
@@ -270,6 +290,10 @@ struct AttachmentLightbox: View {
         Task {
             do {
                 let url = try await store.download(attachment, asAttachment: true)
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    downloadFailed = true
+                    return
+                }
                 downloadPresentation = DownloadPresentation(url: url, title: attachment.displayName, kind: .share)
             } catch {
                 if !(error is CancellationError) { downloadFailed = true }
@@ -294,11 +318,19 @@ private struct LightboxPage: View {
             if let image = state?.image {
                 ZoomableImage(image: image, name: attachment.displayName)
             } else if failed {
-                Text("The image could not be loaded. You can still download the original.")
-                    .font(.callout)
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(28)
+                VStack(spacing: 14) {
+                    Text("The image could not be loaded. You can still download the original.")
+                        .font(.callout)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    if let store {
+                        Button("Try again") {
+                            Task { await store.loadImage(for: attachment, use: .fullScreen) }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(28)
             } else {
                 ProgressView()
                     .controlSize(.large)
