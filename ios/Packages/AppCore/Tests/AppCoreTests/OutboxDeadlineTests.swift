@@ -312,7 +312,7 @@ struct OutboxDeadlineTests {
     /// A 503 that names a wait holds a Retry in its channel, also after a restart, and no other channel.
     @Test func aRetryWaitsForTheTimeOfA503() async throws {
         let device = await Device.started()
-        await device.server.unavailable(header: "30")
+        await device.server.retryAfter("30", on: 503)
         await device.server.fail([.unavailable], in: World.general)
         let id = try #require(device.app.feed().send("unavailable").id)
         #expect(await until {
@@ -393,5 +393,109 @@ struct OutboxDeadlineTests {
         #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
         device.clock.advance(by: .seconds(10))
         #expect(await until { await device.server.rows.map(\.key) == [new] })
+    }
+
+    /// A refusal is about its message: a wait it names holds nothing.
+    @Test func aRefusalThatNamesAWaitHoldsNothing() async throws {
+        let device = await Device.started()
+        await device.server.retryAfter("600", on: 400)
+        await device.server.fail([.refused], in: World.general)
+        _ = try #require(device.app.feed().send("refused").id)
+        #expect(await until { device.app.feed().outbox.map(\.delivery) == [.failed] })
+        let next = try #require(device.app.feed().send("next").id)
+        #expect(await until { await device.server.rows.map(\.key) == [next] })
+        #expect(device.app.storage.loadLimit() == nil)
+    }
+
+    /// Written under a long wait of its channel: failed at once, with Retry and Delete, and after a
+    /// restart. The app sends it when the wait is over, in its order, also behind a Retry.
+    @Test func aMessageWrittenUnderALongWaitCanBeRemoved() async throws {
+        let device = await Device.started()
+        await device.server.limit(body: #","retryAfterMs":600000"#, header: "600")
+        await device.server.fail([.limited], in: World.general)
+        let first = try #require(device.app.feed().send("first").id)
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        device.app.feed().retry(first)
+        let second = try #require(device.app.feed().send("second").id)
+        let third = try #require(device.app.feed().send("third").id)
+        // The Retry shows as before; what is new can be removed.
+        #expect(device.app.feed().outbox.map(\.delivery) == [.sending, .failed, .failed])
+        #expect(device.files.last?.retryAt != nil)
+        #expect(device.app.feed().discard(second))
+        await device.restart()
+        #expect(await until { device.app.session.outbox?.pausedChannels == [World.general] })
+        #expect(device.app.unsent().map(\.delivery) == [.sending, .failed])
+        let fourth = try #require(device.app.feed().send("fourth").id)
+        #expect(device.app.unsent().map(\.delivery) == [.sending, .failed, .failed])
+        #expect(device.app.feed().discard(third))
+        device.clock.advance(by: .seconds(600))
+        #expect(await until { await device.server.rows.map(\.key) == [first, fourth] })
+    }
+
+    /// `limit.wait` written while the clock was three days ahead: no wait gets longer than it was, and
+    /// none starts over at the next start.
+    @Test func aClockSetBackDoesNotStretchAWait() async throws {
+        let device = await Device.started()
+        let savedAt = Date.now.addingTimeInterval(3 * 86_400)
+        try device.app.storage.saveLimit(
+            SendLimit(
+                signIn: #require(device.app.tokens.session?.key), until: savedAt.addingTimeInterval(5),
+                channels: [World.general: savedAt.addingTimeInterval(36_000), World.random: savedAt.addingTimeInterval(5)],
+                savedAt: savedAt))
+        for _ in 1...3 {
+            await device.restart()
+            let limit = try #require(device.app.storage.loadLimit())
+            #expect(limit.until.timeIntervalSinceNow < 6)
+            #expect((limit.channels?[World.random]?.timeIntervalSinceNow ?? 0) < 6)
+            let long = try #require(limit.channels?[World.general])
+            #expect(long.timeIntervalSinceNow > 35_000 && long.timeIntervalSinceNow < 36_001)
+        }
+        let id = try #require(device.app.feed(World.random).send("soon").id)
+        device.clock.advance(by: .seconds(6))
+        #expect(await until { await device.server.rows.map(\.key) == [id] })
+    }
+
+    /// A time that is over leaves `limit.wait`: with the next success, or at the next start.
+    @Test(arguments: [false, true]) func aPassedTimeLeavesTheFile(atTheNextStart: Bool) async throws {
+        let device = await Device.started()
+        if atTheNextStart {
+            let past = Date.now.addingTimeInterval(-1)
+            try device.app.storage.saveLimit(
+                SendLimit(signIn: #require(device.app.tokens.session?.key), until: past, channels: [World.general: past]))
+            await device.restart()
+        } else {
+            await device.server.fail([.limited], in: World.general)
+            _ = try #require(device.app.feed().send("limited").id)
+            #expect(await until { device.clock.waiting == 1 })
+            #expect(device.app.storage.loadLimit()?.channels?.count == 1)
+            device.clock.advance(by: .seconds(10))
+            #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
+        }
+        #expect(device.app.storage.loadLimit()?.channels == [:])
+    }
+
+    /// The time on a record of UL-823 is taken once: then `limit.wait` has it, also without the record,
+    /// and what the record says no longer counts.
+    @Test func theTimeOfAnOldRecordMovesToTheFile() async throws {
+        let device = await Device.started()
+        let key = device.app.tokens.session?.key
+        func record(_ id: String, _ channel: String, failed: Bool) -> StoredMessage {
+            let until = Date.now.addingTimeInterval(600)
+            return StoredMessage(
+                clientMsgId: id, channelId: channel, authorId: World.ada, signIn: key, body: "old", createdAt: .now,
+                failed: failed, retryAt: failed ? until : nil, serverUntil: until)
+        }
+        let old = ClientMessageID.make()
+        try device.app.storage.save(record(old, World.general, failed: true))
+        await device.restart()
+        #expect(device.app.feed().discard(old))
+        await device.restart()
+        _ = try #require(device.app.feed().send("new").id)
+        #expect(await waitsTenMinutes(device))
+
+        let stale = ClientMessageID.make()
+        try device.app.storage.save(record(stale, World.random, failed: false))
+        await device.restart()
+        #expect(await until { await device.server.rows.map(\.key) == [stale] })
     }
 }

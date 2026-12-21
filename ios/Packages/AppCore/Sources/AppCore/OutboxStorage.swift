@@ -43,6 +43,9 @@ public struct SendLimit: Codable, Equatable, Sendable {
     let until: Date
     /// By channel id; nil in a file of before UL-824.
     var channels: [String: Date]? = nil
+    /// When this was written: no more than `until - savedAt` was left then, so a clock set back since
+    /// cannot make a wait longer. Nil in a file of before UL-824.
+    var savedAt: Date? = nil
 }
 
 /// Messages of one sign-in that must never be sent, whatever their records say (UL-822): removed by

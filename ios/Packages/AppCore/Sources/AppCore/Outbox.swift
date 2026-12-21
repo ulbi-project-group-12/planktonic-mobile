@@ -98,9 +98,12 @@ public final class Outbox {
         for id in revoked {
             do { try storage?.delete(id) } catch { kept.insert(id) }
         }
-        if let limit = storage?.loadLimit(), limit.signIn == signIn {
-            if limit.until > .now { limitedUntil = clock.now + Self.left(until: limit.until, atMost: Self.sharedHold) }
-            for (channelID, until) in limit.channels ?? [:] { restoreServerTime(until, of: channelID) }
+        let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
+        if let limit {
+            limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
+            for (channelID, until) in limit.channels ?? [:] {
+                restoreServerTime(until, savedAt: limit.savedAt, of: channelID)
+            }
         }
         for record in (storage?.load() ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
             guard !revoked.contains(record.clientMsgId) else { continue }
@@ -117,8 +120,10 @@ public final class Outbox {
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending),
                 restored: true)
             // From before UL-824, when only the records had it; before UL-823 as the whole `retryAt`.
-            if let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil) {
-                restoreServerTime(until, of: record.channelId)
+            if limit?.channels == nil,
+                let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil)
+            {
+                restoreServerTime(until, savedAt: nil, of: record.channelId)
             }
             if marksUnreadable {
                 // It may have been removed: the user decides.
@@ -132,6 +137,9 @@ public final class Outbox {
             }
             entries.append(entry)
         }
+        // With what is left now: a wait does not start over at each start, passed ones go, and those of
+        // the records no longer need them.
+        if limit != nil || !serverUntil.isEmpty { saveLimit() }
         self.revoked = kept
         if !marksUnreadable, let marks, marks != RevokedMessages(signIn: signIn, clientMsgIds: kept) {
             try? storage?.saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: kept))
@@ -154,18 +162,23 @@ public final class Outbox {
         if feeds[feed.channelID]?.feed === feed { feeds[feed.channelID] = nil }
     }
 
-    /// Stores [body] as "sending"; `startSending` then sends it.
+    /// Stores [body] as "sending"; `startSending` then sends it. While its channel is paused and the
+    /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824).
     func add(_ body: String, to channelID: String, evenIfNotStored: Bool) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
         // The clock can stand still or go back between two messages.
         let createdAt = entries.last.map { max(.now, $0.message.createdAt.addingTimeInterval(0.001)) } ?? .now
-        let entry = Entry(
+        var entry = Entry(
             channelID: channelID,
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
                 delivery: .sending),
             restored: false)
+        if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
+            entry.message.delivery = .failed
+            (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
+        }
         do {
             try save(entry)
         } catch {
@@ -199,8 +212,8 @@ public final class Outbox {
         [serverUntil[channelID], limitedUntil].compactMap { $0 }.filter { $0 > clock.now }.max()
     }
 
-    private func restoreServerTime(_ date: Date, of channelID: String) {
-        let until = clock.now + Self.left(until: date, atMost: Self.longestWait)
+    private func restoreServerTime(_ date: Date, savedAt: Date?, of channelID: String) {
+        let until = clock.now + Self.left(until: date, savedAt: savedAt, atMost: Self.longestWait)
         serverUntil[channelID] = max(until, serverUntil[channelID] ?? until)
     }
 
@@ -209,9 +222,10 @@ public final class Outbox {
         Date.now.addingTimeInterval(Self.seconds(instant - clock.now))
     }
 
-    /// What is left until [date], from 0 to [atMost].
-    private static func left(until date: Date, atMost: Duration) -> Duration {
-        min(.milliseconds((max(0, date.timeIntervalSinceNow) * 1000).rounded(.up)), atMost)
+    /// What is left until [date], from 0 to [atMost], and no more than was left at [savedAt].
+    private static func left(until date: Date, savedAt: Date? = nil, atMost: Duration) -> Duration {
+        let left = min(date.timeIntervalSinceNow, savedAt.map(date.timeIntervalSince) ?? .infinity)
+        return min(.milliseconds((max(0, left) * 1000).rounded(.up)), atMost)
     }
 
     /// Marks a failed message of [channelID] "sending" again; false when it is not failed (already
@@ -379,8 +393,9 @@ public final class Outbox {
                     await clock.pause(until: limit)
                     guard !retired else { return }
                 } else {
-                    // From here on it is this channel's too, stored with its messages.
+                    // From here on it is this channel's too, also after a restart.
                     serverUntil[channelID] = limit
+                    saveLimit()
                     fail(retryAt: date(limit), attempts: attempts[channelID, default: 0]) { $0.channelID == channelID }
                     pause(channelID, until: limit)
                 }
@@ -394,6 +409,8 @@ public final class Outbox {
                 // A retry may have been pressed, or the message confirmed or forgotten, meanwhile.
                 confirm([key], in: channelID)
                 resetCount(channelID)
+                // Its time is over.
+                if serverUntil.removeValue(forKey: channelID) != nil { saveLimit() }
                 if let message = MessageFeed.message(stored) {
                     feeds[channelID]?.feed?.showStored(message, restored: entry.restored)
                 }
@@ -466,8 +483,15 @@ public final class Outbox {
             let shared = clock.now + min(asked, Self.sharedHold)
             limitedUntil = max(shared, limitedUntil ?? shared)
         }
+        saveLimit()
+    }
+
+    /// The shared limit and the times of the channels, as far as they are ahead.
+    private func saveLimit() {
+        let savedAt = Date.now
         let channels = serverUntil.filter { $0.value > clock.now }.mapValues(date)
-        try? storage?.saveLimit(SendLimit(signIn: signIn, until: limitedUntil.map(date) ?? .now, channels: channels))
+        try? storage?.saveLimit(
+            SendLimit(signIn: signIn, until: limitedUntil.map(date) ?? savedAt, channels: channels, savedAt: savedAt))
     }
 
     /// One pause per channel; a later one never ends it sooner.
