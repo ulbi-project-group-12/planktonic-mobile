@@ -6,6 +6,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.Configuration
+import app.mobile.files.AttachmentSessionCleanup
 import app.mobile.push.MessageNotifications
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -37,6 +38,9 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
     @Inject
     lateinit var languageSync: ProfileLanguageSync
 
+    @Inject
+    lateinit var attachmentCleanup: AttachmentSessionCleanup
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
 
@@ -57,6 +61,7 @@ class MobileApplication : Application(), Configuration.Provider, SingletonImageL
         languageSync.start()
         MessageNotifications.createChannel(this)
         push.start()
+        attachmentCleanup.start()
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) = push.onForeground()

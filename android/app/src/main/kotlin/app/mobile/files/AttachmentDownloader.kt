@@ -40,7 +40,8 @@ sealed interface AttachmentDownloadState {
 /**
  * Downloads through `GET /files/:fileId/download`, then fetches the short-lived storage URL with a
  * bare OkHttp client: the session interceptor is not part of it and no authorization header can leak
- * to the storage host. Files live in the app's cache under a sanitised name and are deleted on sign-out.
+ * to the storage host. Files live in the app's cache under a sanitised name, in a folder per sign-in, so
+ * a late job of an ended one never touches the next one's; they are deleted when the session ends.
  */
 @Singleton
 class AttachmentDownloader @Inject constructor(
@@ -73,6 +74,9 @@ class AttachmentDownloader @Inject constructor(
         val signIn = signIns.current ?: return
         val jobKey = "$signIn:$id"
         if (!synchronized(activeLock) { activeJobs.add(jobKey) }) return
+        val folder = File(directory, signIn.toString())
+        // Beside the file folders, whose names are bare ids: no attachment can have this path.
+        val temporary = File(folder, "$id.download")
         applicationScope.launch {
             try {
                 if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Loading)) return@launch
@@ -80,7 +84,7 @@ class AttachmentDownloader @Inject constructor(
                     val signed = signIns.bound(signIn) {
                         filesApi { filesDownload(UUID.fromString(id), FileDownloadDisposition.ATTACHMENT) }
                     }
-                    val target = targetFile(id, fileName)
+                    val target = File(File(folder, id), sanitiseFileName(fileName))
                     val call = storageClient.newCall(Request.Builder().url(signed.url.toString()).get().build())
                     synchronized(activeLock) { activeCalls[jobKey] = call }
                     try {
@@ -89,7 +93,6 @@ class AttachmentDownloader @Inject constructor(
                                 if (!response.isSuccessful) throw IOException("storage answered ${response.code}")
                                 val body = response.body
                                 target.parentFile?.mkdirs()
-                                val temporary = File(target.parentFile, "$signIn.download")
                                 temporary.outputStream().use { output -> body.byteStream().copyTo(output) }
                                 if (target.exists() && !target.delete()) throw IOException("download target is busy")
                                 if (!temporary.renameTo(target)) throw IOException("download could not be stored")
@@ -104,7 +107,7 @@ class AttachmentDownloader @Inject constructor(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    File(File(directory, id), "$signIn.download").delete()
+                    temporary.delete()
                     writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed)
                 }
             } finally {
@@ -112,8 +115,6 @@ class AttachmentDownloader @Inject constructor(
             }
         }
     }
-
-    private fun targetFile(id: String, fileName: String) = File(File(directory, id), sanitiseFileName(fileName))
 
     private fun updateState(id: String, state: AttachmentDownloadState) {
         statesFlow.update { it + (id to state) }
