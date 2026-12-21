@@ -200,6 +200,11 @@ Versions without a path in their filter leave its links to the browser.
   OkHttp instances for storage, so the session token never reaches that host. Sign-out clears the
   links, downloaded files and image caches, and so does a session that ends on its own (a rejected
   refresh), at once (`files/AttachmentSessionCleanup.kt`); the other caches wait for the next sign-in.
+  Old downloads go when the app starts and after each download (`files/AttachmentCleanup.kt`): files
+  not opened for 7 days, then the longest unused ones above 200 MB in total, and what an earlier sign-in
+  left. A file downloaded or opened in the last 24 hours always stays, since another app may still be
+  reading it, and so does one being downloaded. The viewer zooms around the touched point and keeps
+  the image to its edges (`ui/feed/ImageZoom.kt`).
 - **Realtime** (UL-518): `realtime/RealtimeClient.kt` is a small Socket.IO 4 client over OkHttp's
   WebSocket (`/socket.io/?EIO=4&transport=websocket`, handshake `auth.token` = the access token).
   It is up while the app is in the foreground, has a network and a session
