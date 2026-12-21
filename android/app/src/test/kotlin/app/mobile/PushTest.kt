@@ -101,6 +101,68 @@ class PushTest {
     }
 
     @Test
+    fun aSessionReplacedByAnotherRegistersTheDeviceForTheNewOne() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val sessions = mutableListOf<String>()
+        val recording = object : PushDevicesApi {
+            override suspend fun register(body: RegisterPushDeviceRequest): PushDeviceResponse {
+                sessions += store.current.tokens.accessToken
+                return api.register(body)
+            }
+        }
+        val registrar = PushRegistrar(source, SessionApi(recording), store.signIns, state, "1.2.3", backgroundScope)
+        registrar.start()
+        runCurrent()
+
+        // As AuthRepository.beginSession: the hooks, then the new pair, never signed out in between.
+        store.signIns.change {
+            registrar.onSignOut()
+            store.save(Tokens("a2", "r2"))
+        }
+        runCurrent()
+
+        assertEquals(listOf("a", "a2"), sessions)
+        assertEquals(listOf("fcm-1", "fcm-2"), api.registered.map { it.token })
+    }
+
+    @Test
+    fun aTokenRefreshDoesNotRegisterAgain() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        registrar(store).start()
+        runCurrent()
+
+        assertTrue(store.rotate("r", Tokens("a2", "r2")))
+        runCurrent()
+
+        assertEquals(1, api.registered.size)
+    }
+
+    @Test
+    fun theHourlyLimitOnReturningIsPerSignIn() = runTest {
+        val store = MemoryTokenStore(Tokens("a", "r"))
+        val registrar = PushRegistrar(source, SessionApi(api), store.signIns, state, "1.2.3", backgroundScope, clock = { 0L })
+        registrar.start()
+        runCurrent()
+        registrar.onForeground()
+        runCurrent()
+        assertEquals(1, api.registered.size)
+
+        api.answer = { throw IOException("offline") }
+        store.save(Tokens("a2", "r2"))
+        runCurrent()
+        assertEquals(2, api.registered.size)
+
+        // The new account's registration failed: the last one's must not hold the retry up.
+        api.answer = { PushDeviceResponse("019a8f00-0000-7000-8000-000000000001") }
+        registrar.onForeground()
+        runCurrent()
+        assertEquals(3, api.registered.size)
+        registrar.onForeground()
+        runCurrent()
+        assertEquals(3, api.registered.size)
+    }
+
+    @Test
     fun aNewTokenIsSentEvenUnchanged() = runTest(UnconfinedTestDispatcher()) {
         val registrar = registrar(MemoryTokenStore(Tokens("a", "r")))
 
