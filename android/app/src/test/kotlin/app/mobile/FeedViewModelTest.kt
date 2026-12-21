@@ -405,9 +405,10 @@ class FeedViewModelTest {
             end(viewModel)
             // Not until idle: a re-read that goes on would never be.
             testScheduler.advanceTimeBy(300_000)
-
-            assertEquals("end $index", 1, windowRepairs(150))
+            val asked = windowRepairs(150)
             viewModel.viewModelScope.cancel()
+
+            assertEquals("end $index", 1, asked)
         }
     }
 
