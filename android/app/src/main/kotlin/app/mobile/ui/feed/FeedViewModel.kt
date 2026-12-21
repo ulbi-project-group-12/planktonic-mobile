@@ -1241,15 +1241,14 @@ class FeedViewModel @Inject constructor(
 
     /**
      * The page that came in was asked for before the connection dropped, so the reconnect's re-read may
-     * not have seen its rows.
+     * not have seen its rows. [inRoom]: where it was written; a window's page is there once it has joined.
      */
-    private fun repairIfReadAcrossADrop(id: String, readAt: Int) {
+    private fun repairIfReadAcrossADrop(id: String, readAt: Int, inRoom: Boolean = detachedWindow() == null) {
         if (readAt == connectionDrops) return
         when {
             connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
-            detachedWindow() != null -> repairWindowAttachmentsLater(id)
-            // No window, or one that has joined: its rows are in Room.
-            else -> repairStoredAttachmentsLater(id)
+            inRoom -> repairStoredAttachmentsLater(id)
+            else -> repairWindowAttachmentsLater(id)
         }
     }
 
@@ -1294,7 +1293,8 @@ class FeedViewModel @Inject constructor(
                 if (presented == null || presented.joined) {
                     val readAt = connectionDrops
                     messages.loadOlder(id)
-                    repairIfReadAcrossADrop(id, readAt)
+                    // Also when a window opened meanwhile.
+                    repairIfReadAcrossADrop(id, readAt, inRoom = true)
                 } else {
                     loadWindowOlder(id, presented.window, generation, navigation)
                 }

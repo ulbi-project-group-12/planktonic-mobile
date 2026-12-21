@@ -373,6 +373,37 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun anOlderPageThatReachedRoomAfterTheReconnectIsRereadThereUnderAWindow() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        setAttachment(297, "PENDING")
+        val release = CompletableDeferred<Unit>()
+        var held = false
+        api.afterList = {
+            if (!held) {
+                held = true
+                release.await()
+            }
+        }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        assertTrue(held)
+        setAttachment(297, "READY")
+        reconnect()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 297L }.attachments().single().status)
+    }
+
+    @Test
     fun pagesReadWithoutADropAskForNoReread() = runTest {
         api.seed(300)
         val viewModel = opened(realtime)
