@@ -461,7 +461,7 @@ class LanguageSyncTest {
         signIn()
         for (marker in listOf("en", "ru")) {
             appLanguage.current = "en"
-            appLanguage.markSynced(marker)
+            appLanguage.markSynced(marker, explicit = false)
             usersApi.sent.clear()
             // Right after the sync has compared the languages.
             appLanguage.afterRead = { appLanguage.current = "ru" }
@@ -588,5 +588,58 @@ class LanguageSyncTest {
         assertEquals("ru", users.user.value?.locale)
         assertEquals("ru", appLanguage.current())
         assertEquals(1, usersApi.sent.size)
+    }
+
+    /** The app follows an English device, and the stored profile got "ru" with the answer of a name save. */
+    private suspend fun followTheDeviceBesideARussianProfile() {
+        meApi.answer = { me(verified = true, locale = "en") }
+        signIn()
+        usersApi.answer = { me(verified = true, locale = it.locale?.value ?: "ru") }
+        repository.updateProfile(name = "Ada")
+        assertEquals("ru", users.user.value?.locale)
+        usersApi.sent.clear()
+    }
+
+    @Test
+    fun theDeviceLanguagePickedForTheAppAfterASyncIsSentOnce() = runTest {
+        followTheDeviceBesideARussianProfile()
+        // English in the settings: the same language, now set for the app.
+        appLanguage.explicitChoice = true
+
+        repeat(3) { repository.syncSystemLanguage() }
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertTrue(appLanguage.applied.isEmpty())
+
+        // Changed on another device later: that one wins here, and is not sent back.
+        meApi.answer = { me(verified = true, locale = "ru") }
+        repeat(2) { repository.refreshProfile() }
+        assertEquals("ru", appLanguage.current())
+        assertEquals(1, usersApi.sent.size)
+    }
+
+    @Test
+    fun theDeviceLanguagePickedForTheAppDuringALaterSyncIsSentByTheNextOne() = runTest {
+        followTheDeviceBesideARussianProfile()
+        appLanguage.afterRead = { appLanguage.explicitChoice = true }
+
+        repository.syncSystemLanguage()
+        assertTrue(appLanguage.applied.isEmpty())
+
+        repository.syncSystemLanguage()
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertEquals("en", appLanguage.current())
+    }
+
+    @Test
+    fun aMarkerOfAnOlderVersionStillLetsTheServersLanguageWin() = runTest {
+        followTheDeviceBesideARussianProfile()
+        // Set by an earlier sync or by the user: an old marker cannot tell.
+        appLanguage.explicitChoice = true
+        appLanguage.syncedExplicit = null
+
+        repository.syncSystemLanguage()
+
+        assertEquals("ru", appLanguage.current())
+        assertTrue(usersApi.sent.isEmpty())
     }
 }

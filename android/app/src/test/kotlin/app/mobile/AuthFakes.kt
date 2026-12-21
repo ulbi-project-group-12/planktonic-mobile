@@ -261,6 +261,7 @@ class FakeAppLanguage(
 ) : app.mobile.profile.AppLanguage {
     val applied = mutableListOf<String>()
     private var synced: String? = null
+    var syncedExplicit: Boolean? = null
 
     /** Runs after the next read of the language: what another thread does right then. */
     var afterRead: (() -> Unit)? = null
@@ -279,7 +280,10 @@ class FakeAppLanguage(
 
     override fun lastSynced(): String? = synced
 
-    override fun markSynced(language: String) {
+    override fun lastSyncedExplicit(): Boolean? = syncedExplicit
+
+    override fun markSynced(language: String, explicit: Boolean) {
         synced = language
+        syncedExplicit = explicit
     }
 }

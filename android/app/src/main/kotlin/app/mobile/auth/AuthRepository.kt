@@ -408,8 +408,9 @@ class AuthRepository @Inject constructor(
         val explicit = appLanguage.explicitChoice
         val current = appLanguage.current()
         val synced = appLanguage.lastSynced()
-        // Without a marker yet, a language set for this app in the system settings is the user's.
-        val pickedInSettings = if (synced == null) explicit else current != synced
+        // A language set for this app since the marker, or without one yet, is the user's.
+        val setSince = explicit && (synced == null || appLanguage.lastSyncedExplicit() == false)
+        val pickedInSettings = setSince || (synced != null && current != synced)
         if (current != saved && pickedInSettings) {
             writeAutomaticLocale(current)
         } else {
@@ -418,7 +419,7 @@ class AuthRepository @Inject constructor(
                 if (users.observe().first()?.locale != saved) return@write
                 // Picked in the settings since the check above: that choice stays, and the next sync sends it.
                 val unchanged = appLanguage.current() == current && appLanguage.explicitChoice == explicit
-                if (current == saved) appLanguage.markSynced(saved) else if (unchanged) applyProfileLanguage(saved)
+                if (current == saved) appLanguage.markSynced(saved, explicit) else if (unchanged) applyProfileLanguage(saved)
             }
         }
     }
@@ -426,8 +427,10 @@ class AuthRepository @Inject constructor(
     /** Called in [SignedIn.write], so a language never arrives after its account is gone. */
     private fun applyProfileLanguage(language: String?) {
         if (language == null || !AppLanguage.isKnown(language) || !appLanguage.perAppSupported) return
-        appLanguage.markSynced(language)
-        if (appLanguage.current() != language) appLanguage.apply(language)
+        val differs = appLanguage.current() != language
+        // Applying sets a language for the app: marked as such, so it is never taken for the user's pick.
+        appLanguage.markSynced(language, explicit = differs || appLanguage.explicitChoice)
+        if (differs) appLanguage.apply(language)
     }
 
     /**
@@ -448,7 +451,7 @@ class AuthRepository @Inject constructor(
                 automaticWriteGeneration.incrementAndGet()
                 users.replace(users.observe().first()?.copy(locale = answer.locale) ?: answer.toEntity())
                 // Picked again in the settings while this was out: the next sync sends the newer choice.
-                if (appLanguage.current() == language) applyProfileLanguage(answer.locale) else appLanguage.markSynced(language)
+                if (appLanguage.current() == language) applyProfileLanguage(answer.locale) else appLanguage.markSynced(language, appLanguage.explicitChoice)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
