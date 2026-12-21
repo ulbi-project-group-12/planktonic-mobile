@@ -7,13 +7,18 @@ import app.mobile.api.models.FileDownloadDisposition
 import app.mobile.api.models.FilesCreateUploadUrlRequest
 import app.mobile.api.models.FilesDownload200Response
 import app.mobile.api.models.FilesSignRequest
+import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentImageCacheSignOut
 import app.mobile.files.AttachmentLinkState
 import app.mobile.files.AttachmentSessionCleanup
+import app.mobile.files.DOWNLOAD_IN_USE_MS
+import app.mobile.files.DOWNLOAD_MAX_AGE_MS
 import app.mobile.files.FileLinkRepository
+import app.mobile.files.StoredDownload
 import app.mobile.data.Clock
 import coil3.ColorImage
 import coil3.ImageLoader
@@ -25,9 +30,13 @@ import coil3.memory.MemoryCache
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -67,8 +76,9 @@ class AttachmentDownloaderTest {
         requested = CountDownLatch(1)
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
-            requested.countDown()
+            // Before the signal: the test sets the next answer once it has seen this request.
             val current = answer
+            requested.countDown()
             if (current == null) {
                 release?.await(10, TimeUnit.SECONDS)
                 exchange.sendResponseHeaders(200, 0)
@@ -178,6 +188,32 @@ class AttachmentDownloaderTest {
         }
     }
 
+    @Test
+    fun aFileThatArrivesAfterItsSessionEndedIsNotPutInPlace() = runBlocking {
+        answer = null
+        release = CountDownLatch(1)
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val id = UUID.randomUUID()
+            // Replaced by the new one, if that were put in its place even for a moment.
+            val place = stored("${store.current.signIn}/$id/report.pdf", 0)
+            downloader(store, scope).download(id.toString(), "report.pdf", "application/pdf")
+            assertTrue("the storage request started", requested.await(5, TimeUnit.SECONDS))
+
+            // Its storage call escapes the sign-out's cancel.
+            store.save(null)
+            release?.countDown()
+            waitFor("the job to end") { scope.coroutineContext[Job]!!.children.none() }
+
+            assertEquals(listOf(place), storedFiles())
+            assertEquals("bytes", place.readText())
+        } finally {
+            release?.countDown()
+            scope.cancel()
+        }
+    }
+
     private fun storedFiles() = File(context.cacheDir, "attachments").walk().filter { it.isFile }.toList()
 
     private suspend fun AttachmentDownloader.ready(id: UUID): File {
@@ -221,6 +257,7 @@ class AttachmentDownloaderTest {
             val next = downloader(store, CoroutineScope(job + Dispatchers.Default))
             next.download(id.toString(), "report.pdf", "application/pdf")
             val file = next.ready(id)
+            assertTrue("the late job is still out", lateJob.children.any())
             release?.countDown()
             waitFor("the late job to end") { lateJob.children.none() }
 
@@ -230,6 +267,214 @@ class AttachmentDownloaderTest {
             release?.countDown()
             job.cancel()
             lateJob.cancel()
+        }
+    }
+
+    private fun stored(path: String, ageMs: Long) = File(context.cacheDir, "attachments/$path").apply {
+        parentFile!!.mkdirs()
+        writeText("bytes")
+        assertTrue(setLastModified(System.currentTimeMillis() - ageMs))
+    }
+
+    @Test
+    fun aLaunchDropsOldDownloadsAndTheFoldersOfEndedSignIns() = runBlocking {
+        val store = signedInStore()
+        val signIn = store.current.signIn
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val old = stored("$signIn/${UUID.randomUUID()}/old.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)
+            val unfinished = stored("$signIn/${UUID.randomUUID()}.download", DOWNLOAD_MAX_AGE_MS + 60_000)
+            val ended = stored("${signIn + 7}/${UUID.randomUUID()}/ended.pdf", DOWNLOAD_IN_USE_MS + 60_000)
+            val shared = stored("${signIn + 8}/${UUID.randomUUID()}/shared.pdf", 60_000)
+            val recent = stored("$signIn/${UUID.randomUUID()}/recent.pdf", DOWNLOAD_IN_USE_MS + 60_000)
+            val links = FileLinkRepository(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, Clock { 0L }, scope)
+
+            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), scope).start()
+
+            waitFor("the clean-up") { !old.parentFile!!.exists() && !unfinished.exists() && !ended.parentFile!!.parentFile!!.exists() }
+            assertEquals(setOf(shared, recent), storedFiles().toSet())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aRestoredSessionKeepsItsFilesOfTheLastProcess() = runBlocking {
+        // Signed in by this process, then loaded by the next one.
+        val secrets = MemorySecretFile()
+        EncryptedTokenStore(FakeCipher(), secrets).save(app.mobile.auth.Tokens("access", "refresh"))
+        val restored = EncryptedTokenStore(FakeCipher(), secrets)
+        assertEquals(0, restored.session.value?.signIn)
+        val kept = stored("1/${UUID.randomUUID()}/report.download", DOWNLOAD_IN_USE_MS + 60_000)
+        val old = stored("1/${UUID.randomUUID()}/old.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)
+        // Never finished, so nobody can be missing it.
+        val part = stored("1/${UUID.randomUUID()}.download", DOWNLOAD_IN_USE_MS + 60_000)
+
+        AttachmentDownloader(SessionApi(FakeFilesApi(now = { 0L })), SignIns(restored), context, this).cleanUp()
+
+        assertEquals(listOf(kept), storedFiles())
+        assertTrue(!old.exists() && !part.exists())
+    }
+
+    /** Calls [then] with every answer, in the very moment it is published. */
+    private fun CoroutineScope.onReady(downloader: AttachmentDownloader, id: UUID, then: (AttachmentDownloadState.Ready) -> Unit) =
+        launch(Dispatchers.Unconfined) {
+            downloader.states.map { it[id.toString()] }.distinctUntilChanged().collect { if (it is AttachmentDownloadState.Ready) then(it) }
+        }
+
+    @Test
+    fun aTapInTheMomentOfAnAnswerGetsItsOwn() = runBlocking {
+        answer = 200 to "bytes".toByteArray()
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = downloader(store, scope)
+            val id = UUID.randomUUID()
+            val answers = java.util.concurrent.atomic.AtomicInteger()
+            // After the downloaded file, and after the one that was there already.
+            scope.onReady(downloader, id) {
+                if (answers.incrementAndGet() < 3) downloader.download(id.toString(), "report.pdf", "application/pdf")
+            }
+
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+
+            waitFor("three answers") { answers.get() == 3 }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aJobThatEndsLeavesTheNextOneOfTheSameFileAtWork() = runBlocking {
+        answer = 200 to "bytes".toByteArray()
+        release = CountDownLatch(1)
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = downloader(store, scope)
+            val id = UUID.randomUUID()
+            val collector = scope.onReady(downloader, id) {
+                // Gone at once, so the next ask downloads it again, from a storage that hangs.
+                File(it.filePath).delete()
+                answer = null
+                requested = CountDownLatch(1)
+                downloader.download(id.toString(), "report.pdf", "application/pdf")
+            }
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+            waitFor("the first job to end") { answer == null && scope.coroutineContext[Job]!!.children.count { it != collector } == 1 }
+            assertTrue("the second one is out", requested.await(5, TimeUnit.SECONDS))
+            val target = stored("${store.current.signIn}/$id/report.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)
+            requested = CountDownLatch(1)
+
+            downloader.cleanUp()
+            assertTrue("still being downloaded", target.exists())
+
+            collector.cancel()
+            val jobs = scope.coroutineContext[Job]!!.children.filter { it != collector }.toList()
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+            assertEquals("no second download beside it", jobs, scope.coroutineContext[Job]!!.children.filter { it != collector }.toList())
+        } finally {
+            release?.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aFileFromTheFutureCountsAsUsedNow() = runBlocking {
+        val store = signedInStore()
+        val file = stored("${store.current.signIn}/${UUID.randomUUID()}/ahead.pdf", -DOWNLOAD_MAX_AGE_MS)
+        val before = System.currentTimeMillis()
+
+        downloader(store, this).cleanUp()
+
+        assertTrue("it is not old", file.exists())
+        assertTrue(file.lastModified() in before - 1_000..System.currentTimeMillis())
+    }
+
+    @Test
+    fun aFileUsedSinceItWasListedIsNotDeleted() = runBlocking {
+        val store = signedInStore()
+        val downloader = downloader(store, this)
+        val file = stored("${store.current.signIn}/${UUID.randomUUID()}/report.pdf", DOWNLOAD_MAX_AGE_MS)
+        val listed = StoredDownload(file, file.length(), file.lastModified())
+        // A tap whose job is over by now.
+        assertTrue(file.setLastModified(System.currentTimeMillis()))
+
+        downloader.deleteUnlessUsed(listed)
+        assertTrue(file.exists())
+
+        downloader.deleteUnlessUsed(listed.copy(usedAt = file.lastModified()))
+        assertTrue("not used since", !file.exists())
+    }
+
+    @Test
+    fun aDownloadCleansUpAfterItself() = runBlocking {
+        answer = 200 to "bytes".toByteArray()
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val old = stored("${store.current.signIn}/${UUID.randomUUID()}/old.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)
+            val downloader = downloader(store, scope)
+            val id = UUID.randomUUID()
+
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+
+            val file = downloader.ready(id)
+            waitFor("the clean-up") { !old.exists() }
+            assertTrue(file.exists())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aFileBeingDownloadedIsNotCleanedUp() = runBlocking {
+        answer = null
+        release = CountDownLatch(1)
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = downloader(store, scope)
+            val id = UUID.randomUUID()
+            val signIn = store.current.signIn
+            // As old as it gets, by a clock that was set forward for one.
+            val target = stored("$signIn/$id/report.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)
+            val temporary = stored("$signIn/$id.download", DOWNLOAD_MAX_AGE_MS + 60_000)
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+            assertTrue("the storage request started", requested.await(5, TimeUnit.SECONDS))
+
+            downloader.cleanUp()
+
+            assertEquals(setOf(target, temporary), storedFiles().toSet())
+        } finally {
+            release?.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun anOldFileAskedForAgainIsAnsweredAnewAndKept() = runBlocking {
+        answer = 200 to "bytes".toByteArray()
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val downloader = downloader(store, scope)
+            val id = UUID.randomUUID()
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+            val file = downloader.ready(id)
+            waitFor("the job to end") { scope.coroutineContext[Job]!!.children.none() }
+            val first = downloader.states.value[id.toString()]
+            assertTrue(file.setLastModified(System.currentTimeMillis() - DOWNLOAD_MAX_AGE_MS - 60_000))
+            // Another download would fail.
+            answer = 500 to byteArrayOf()
+
+            downloader.download(id.toString(), "report.pdf", "application/pdf")
+
+            waitFor("another answer") { downloader.states.value[id.toString()].let { it is AttachmentDownloadState.Ready && it != first } }
+            downloader.cleanUp()
+            assertEquals("bytes", file.readText())
+        } finally {
+            scope.cancel()
         }
     }
 

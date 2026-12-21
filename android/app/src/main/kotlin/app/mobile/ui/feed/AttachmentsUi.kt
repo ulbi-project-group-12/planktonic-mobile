@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,7 +81,6 @@ import app.mobile.files.SignedAttachmentLink
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import java.io.File
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** What attachment rows ask of the feed's attachment view model. */
@@ -92,14 +93,18 @@ data class AttachmentActions(
 /**
  * The load-failure budget of one image, shared by the feed row and the viewer page so both tell the
  * same story. The first load failure may ask for one re-sign. A new URL starts a load by itself and is
- * judged by that load's own result; when the URL stayed the same nothing loads again, so the end of
- * the asked round (the link state counts finished ones) is what shows the failure. Only a success or
+ * judged by that load's own result; when the URL stayed the same nothing loads again by itself, so the
+ * end of the asked round (the link state counts finished ones) is what shows the failure. Only a success or
  * the user's tap opens a new round, so a broken image can never loop `POST /files/sign`: a link
  * re-signed on reconnect is tried once, and its failure asks nothing.
  */
 private class ImageLoadState {
     private var refreshAskedAt by mutableIntStateOf(NOT_ASKED)
     private var failedUrl by mutableStateOf<String?>(null)
+
+    /** Counts the user's retries. The image is keyed by it: Coil loads an equal request only once. */
+    var retries by mutableIntStateOf(0)
+        private set
 
     /** Coil could not load [url]. [refreshes] is the link state's count of finished sign rounds. */
     fun onError(url: String, refreshes: Int, refreshFailed: Boolean, refresh: () -> Unit) {
@@ -115,9 +120,14 @@ private class ImageLoadState {
         failedUrl = null
     }
 
-    /** The user's tap is itself the refresh ask: it finishes, and the failure shows again unless loaded. */
+    /**
+     * The user's tap is itself the refresh ask, and loads the link at hand again, which may be all the
+     * server has: the failure shows once more when that load fails too and the round is over.
+     */
     fun onRetry(refreshes: Int, refresh: () -> Unit) {
         refreshAskedAt = refreshes
+        failedUrl = null
+        retries += 1
         refresh()
     }
 
@@ -249,16 +259,18 @@ private fun ImagePreview(
             else -> {
                 when {
                     linkState is AttachmentLinkState.Signed && source != null -> {
-                        AsyncImage(
-                            model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, source.url, source.variant),
-                            contentDescription = displayName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                            onSuccess = { loadState.onSuccess() },
-                            onError = {
-                                loadState.onError(source.url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
-                            },
-                        )
+                        key(loadState.retries) {
+                            AsyncImage(
+                                model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, source.url, source.variant),
+                                contentDescription = displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                                onSuccess = { loadState.onSuccess() },
+                                onError = {
+                                    loadState.onError(source.url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
+                                },
+                            )
+                        }
                         if (failureShown) ImageLoadFailedText()
                     }
                     linkState == AttachmentLinkState.Failed -> ImageLoadFailedText()
@@ -319,16 +331,18 @@ private fun FileCard(
 ) {
     val context = LocalContext.current
     val displayName = AttachmentDownloader.sanitiseFileName(attachment.name)
-    val readyFile = downloadState as? AttachmentDownloadState.Ready
     val loading = downloadState == AttachmentDownloadState.Loading
     val failed = downloadState is AttachmentDownloadState.Failed
     var waitingToOpen by remember(attachment.fileId) { mutableStateOf(false) }
     var openFailed by remember(attachment.fileId) { mutableStateOf(false) }
-    LaunchedEffect(readyFile?.filePath, waitingToOpen) {
-        val file = readyFile
-        if (waitingToOpen && file != null) {
+    // The state on record when the file was asked for: it is no answer to this ask.
+    var earlier by remember(attachment.fileId) { mutableStateOf<AttachmentDownloadState?>(null) }
+    LaunchedEffect(downloadState, waitingToOpen) {
+        val file = downloadState as? AttachmentDownloadState.Ready
+        if (waitingToOpen && file != null && file !== earlier) {
             if (!file.exists()) {
                 // Cache eviction is normal: the card downloads the file again instead of opening a hole.
+                earlier = file
                 actions.download(attachment)
             } else {
                 waitingToOpen = false
@@ -356,14 +370,10 @@ private fun FileCard(
                     onLongClickLabel = if (onLongPress != null) stringResource(R.string.feed_message_actions) else null,
                     onLongClick = onLongPress,
                 ) {
-                    val downloaded = downloadState as? AttachmentDownloadState.Ready
-                    if (downloaded != null && downloaded.exists()) {
-                        openFailed = !openAttachment(context, downloaded)
-                    } else {
-                        openFailed = false
-                        waitingToOpen = true
-                        actions.download(attachment)
-                    }
+                    openFailed = false
+                    earlier = downloadState
+                    waitingToOpen = true
+                    actions.download(attachment)
                 }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
@@ -465,36 +475,33 @@ internal fun ImageViewerDialog(
         var zoomed by remember { mutableStateOf(false) }
         var waitingDownload by remember { mutableStateOf<String?>(null) }
         var fileError by remember { mutableStateOf<ViewerFileError?>(null) }
-        // The failure on record when the file was asked for again: it says nothing about this try.
-        var earlierFailure by remember { mutableStateOf<AttachmentDownloadState.Failed?>(null) }
+        // The state on record when the file was asked for: it is no answer to this ask.
+        var earlier by remember { mutableStateOf<AttachmentDownloadState?>(null) }
 
         fun openOrDownload(attachment: MessageAttachment) {
             fileError = null
-            val known = downloadStates[attachment.fileId.lowercase()]
-            val downloaded = known as? AttachmentDownloadState.Ready
-            if (downloaded != null && downloaded.exists()) {
-                fileError = if (openAttachment(context, downloaded)) null else ViewerFileError.OPEN
-            } else {
-                earlierFailure = known as? AttachmentDownloadState.Failed
-                waitingDownload = attachment.fileId
-                actions.download(attachment)
-            }
+            earlier = downloadStates[attachment.fileId.lowercase()]
+            waitingDownload = attachment.fileId
+            actions.download(attachment)
         }
 
         LaunchedEffect(pagerState.currentPage) { zoomed = false }
         LaunchedEffect(downloadStates, waitingDownload) {
             val waiting = waitingDownload ?: return@LaunchedEffect
             val attachment = pages.firstOrNull { it.fileId.equals(waiting, ignoreCase = true) } ?: return@LaunchedEffect
-            when (val state = downloadStates[waiting.lowercase()]) {
+            val state = downloadStates[waiting.lowercase()]
+            if (state === earlier) return@LaunchedEffect
+            when (state) {
                 is AttachmentDownloadState.Ready -> {
                     if (state.exists()) {
                         waitingDownload = null
                         fileError = if (openAttachment(context, state)) null else ViewerFileError.OPEN
                     } else {
+                        earlier = state
                         actions.download(attachment)
                     }
                 }
-                is AttachmentDownloadState.Failed -> if (state !== earlierFailure) {
+                is AttachmentDownloadState.Failed -> {
                     waitingDownload = null
                     fileError = ViewerFileError.DOWNLOAD
                 }
@@ -580,8 +587,8 @@ private fun ZoomableImage(
     onZoomed: (Boolean) -> Unit,
 ) {
     LaunchedEffect(attachment.fileId) { actions.requestLink(attachment.fileId) }
-    var scale by remember(attachment.fileId) { mutableFloatStateOf(1f) }
-    var offset by remember(attachment.fileId) { mutableStateOf(Offset.Zero) }
+    var zoom by remember(attachment.fileId) { mutableStateOf(ImageZoom()) }
+    val scale = zoom.scale
     var layoutSize by remember(attachment.fileId) { mutableStateOf(IntSize.Zero) }
     val refreshes = (linkState as? AttachmentLinkState.Signed)?.refreshes ?: 0
     val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
@@ -589,26 +596,19 @@ private fun ZoomableImage(
     val url = (linkState as? AttachmentLinkState.Signed)?.link?.let { it.previewUrl ?: it.url }
     val failureShown = loadState.showsFailure(url, refreshes)
 
-    fun coerceOffset(value: Offset, atScale: Float): Offset {
-        if (atScale <= 1f || layoutSize == IntSize.Zero) return Offset.Zero
-        val width = layoutSize.width.toFloat()
-        val height = layoutSize.height.toFloat()
-        val imageRatio = if (attachment.width != null && attachment.height != null && attachment.width > 0 && attachment.height > 0) {
+    var loadedRatio by remember(attachment.fileId) { mutableStateOf<Float?>(null) }
+
+    /** A function: the gesture handlers keep what they saw first, and the ratio may come with the image. */
+    fun imageRatio(): Float? =
+        if (attachment.width != null && attachment.height != null && attachment.width > 0 && attachment.height > 0) {
             attachment.width.toFloat() / attachment.height.toFloat()
         } else {
-            width / height
+            loadedRatio
         }
-        val layoutRatio = width / height
-        val baseWidth = if (imageRatio >= layoutRatio) width else height * imageRatio
-        val baseHeight = if (imageRatio >= layoutRatio) width / imageRatio else height
-        val maxX = max(0f, (baseWidth * atScale - width) / 2f)
-        val maxY = max(0f, (baseHeight * atScale - height) / 2f)
-        return Offset(value.x.coerceIn(-maxX, maxX), value.y.coerceIn(-maxY, maxY))
-    }
 
-    fun zoomTo(target: Float) {
-        scale = target.coerceIn(1f, 5f)
-        offset = coerceOffset(offset, scale)
+    /** Without a point of its own, around the middle of the screen. */
+    fun zoomTo(target: Float, focus: Offset = Offset(layoutSize.width / 2f, layoutSize.height / 2f), pan: Offset = Offset.Zero) {
+        zoom = zoom.zoomedTo(target, focus, pan, layoutSize, imageRatio())
     }
 
     LaunchedEffect(scale) { onZoomed(scale > 1.01f) }
@@ -616,17 +616,13 @@ private fun ZoomableImage(
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { layoutSize = it }
+                .onSizeChanged {
+                    layoutSize = it
+                    zoom = zoom.within(it, imageRatio())
+                }
                 .pointerInput(attachment.fileId) {
                     detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2f
-                            }
-                        },
+                        onDoubleTap = { tapped -> zoomTo(if (zoom.scale > 1f) 1f else 2f, tapped) },
                     )
                 }
                 .pointerInput(attachment.fileId) {
@@ -638,15 +634,13 @@ private fun ZoomableImage(
                             val event = awaitPointerEvent()
                             consumed = event.changes.any { it.isConsumed }
                             if (!consumed) {
-                                val zoom = event.calculateZoom()
-                                val pan = event.calculatePan()
-                                val scaleNow = scale
+                                val zoomChange = event.calculateZoom()
+                                // Where the fingers were before this event; none once the last one is up.
+                                val centroid = event.calculateCentroid(useCurrent = false)
                                 // At 1x a one-finger horizontal drag belongs to the pager. A pinch,
                                 // or any pan once zoomed, is the image's gesture instead.
-                                if (zoom != 1f || scaleNow > 1f) {
-                                    val next = (scaleNow * zoom).coerceIn(1f, 5f)
-                                    scale = next
-                                    offset = coerceOffset(if (next == 1f) Offset.Zero else offset + pan, next)
+                                if (centroid.isSpecified && (zoomChange != 1f || zoom.scale > 1f)) {
+                                    zoomTo(zoom.scale * zoomChange, centroid, event.calculatePan())
                                     event.changes.forEach { change ->
                                         if (change.positionChanged()) change.consume()
                                     }
@@ -661,23 +655,30 @@ private fun ZoomableImage(
             when {
                 attachment.status == "REJECTED" || linkState == AttachmentLinkState.Unavailable -> ViewerLoadFailed()
                 linkState is AttachmentLinkState.Signed && url != null -> {
-                    AsyncImage(
-                        model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, "preview"),
-                        contentDescription = AttachmentDownloader.sanitiseFileName(attachment.name),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offset.x,
-                                translationY = offset.y,
-                            ),
-                        onSuccess = { loadState.onSuccess() },
-                        onError = {
-                            loadState.onError(url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
-                        },
-                    )
+                    key(loadState.retries) {
+                        AsyncImage(
+                            model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, "preview"),
+                            contentDescription = AttachmentDownloader.sanitiseFileName(attachment.name),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = zoom.offset.x,
+                                    translationY = zoom.offset.y,
+                                ),
+                            onSuccess = { loaded ->
+                                loadState.onSuccess()
+                                val drawn = loaded.result.image
+                                if (drawn.width > 0 && drawn.height > 0) loadedRatio = drawn.width.toFloat() / drawn.height
+                                zoom = zoom.within(layoutSize, imageRatio())
+                            },
+                            onError = {
+                                loadState.onError(url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
+                            },
+                        )
+                    }
                     if (failureShown) {
                         ViewerLoadFailed(
                             onRetry = { loadState.onRetry(refreshes) { actions.refreshLink(attachment.fileId) } },
@@ -709,7 +710,7 @@ private fun ZoomableImage(
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.semantics { contentDescription = "${(scale * 100).roundToInt()}%" },
             )
-            TextButton(onClick = { zoomTo(scale * 1.35f) }, enabled = scale < 5f, modifier = Modifier.semantics { contentDescription = zoomInLabel }) {
+            TextButton(onClick = { zoomTo(scale * 1.35f) }, enabled = scale < MAX_IMAGE_SCALE, modifier = Modifier.semantics { contentDescription = zoomInLabel }) {
                 Text("+", color = Color.White, style = MaterialTheme.typography.titleLarge)
             }
         }
