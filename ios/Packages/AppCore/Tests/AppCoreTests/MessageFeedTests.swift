@@ -257,9 +257,12 @@ struct MessageFeedTests {
 
     @Test func aCatchUpRestartsPendingImageRereadsInAHistoryWindow() async {
         let ready = Flag()
+        let answered = Flag()
         let transport = ScriptedTransport { path, _, _ in
             if path.contains("aroundSeq=11") || path == messagesPath {
-                return (200, imagePage(seq: 11, ready: await ready.raised > 0))
+                let settled = await ready.raised > 0
+                await answered.raise()
+                return (200, imagePage(seq: 11, ready: settled))
             }
             return (200, members)
         }
@@ -270,9 +273,7 @@ struct MessageFeedTests {
         for (pause, count) in [(2, 2), (5, 3), (10, 4)] {
             #expect(await eventually { clock.waiting == 1 })
             clock.advance(by: .seconds(pause))
-            #expect(await eventually {
-                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
-            })
+            #expect(await eventually { await answered.raised == count })
         }
         #expect(await eventually { clock.waiting == 0 })
         _ = await ready.raise()
@@ -281,10 +282,51 @@ struct MessageFeedTests {
         #expect(await eventually { clock.waiting == 1 })
         clock.advance(by: .seconds(2))
 
-        #expect(await eventually {
-            await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 5
-        })
-        #expect(feed.messages.first?.attachments.first?.status == .ready)
+        #expect(await eventually { await MainActor.run { feed.messages.first?.attachments.first?.status == .ready } })
+        #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 5)
+    }
+
+    /// Asked for before the worker settled the image, answered after a re-read showed it settled.
+    @Test func anOlderPageDoesNotPutASettledImageBackToPending() async {
+        for (status, settled) in [("READY", FeedAttachmentStatus.ready), ("REJECTED", .rejected)] {
+            let slow = Flag()
+            let asked = Flag()
+            let transport = ScriptedTransport { path, _, _ in
+                if path.contains("aroundSeq=11") {
+                    return (200, imagePage(seq: 11, ready: true)
+                        .replacingOccurrences(of: "READY", with: status))
+                }
+                if path == messagesPath {
+                    if await asked.raise() == 2 { await slow.untilRaised() }
+                    return (200, imagePage(seq: 11, ready: false))
+                }
+                return (200, members)
+            }
+            let clock = ManualClock()
+            let feed = attachmentFeed(transport, clock: clock)
+            await feed.loadLatest()
+            let older = Task { await feed.loadLatest() }
+            #expect(await eventually { await asked.raised == 2 })
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(2))
+            #expect(await eventually {
+                await MainActor.run { feed.messages.first?.attachments.first?.status == settled }
+            })
+
+            await slow.raise()
+            #expect(await older.value)
+
+            #expect(feed.messages.first?.attachments.first?.status == settled)
+        }
+    }
+
+    @Test func settlementsAreRememberedUpToTheirLimit() {
+        var memory = AttachmentSettlementMemory(limit: 2)
+        for file in ["a", "b", "b", "c"] { memory.remember(.rejected, for: file) }
+
+        #expect(memory["a"] == nil)
+        #expect(memory["b"] == .rejected)
+        #expect(memory["c"] == .rejected)
     }
 
 
@@ -366,15 +408,17 @@ struct MessageFeedTests {
         #expect(firstRound[1].contains("aroundSeq=120"))
         #expect(firstRound[2].contains("aroundSeq=60"))
 
+        #expect(await eventually { clock.waiting == 1 })
         clock.advance(by: .seconds(5))
         #expect(await eventually {
             await transport.sent.filter { $0.path.contains("aroundSeq=") }.count == 6
         })
+        #expect(await eventually { clock.waiting == 1 })
         clock.advance(by: .seconds(10))
         #expect(await eventually {
             await transport.sent.filter { $0.path.contains("aroundSeq=") }.count == 9
         })
-        #expect(feed.messages.last?.attachments.first?.status == .ready)
+        #expect(await eventually { await MainActor.run { feed.messages.last?.attachments.first?.status == .ready } })
     }
 
     @Test func pendingImagesCoveredByOnePageShareItsReadInThatRound() async {

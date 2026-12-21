@@ -102,6 +102,23 @@ public enum AttachmentSettlement: Equatable, Sendable {
     case rejected
 }
 
+/// Settlements by file id, so an answer read before one cannot bring PENDING back. The oldest are
+/// forgotten past the limit.
+struct AttachmentSettlementMemory {
+    private var settlements: [String: AttachmentSettlement] = [:]
+    private var order: [String] = []
+    private let limit: Int
+
+    init(limit: Int) { self.limit = limit }
+
+    subscript(fileID: String) -> AttachmentSettlement? { settlements[fileID] }
+
+    mutating func remember(_ settlement: AttachmentSettlement, for fileID: String) {
+        if settlements.updateValue(settlement, forKey: fileID) == nil { order.append(fileID) }
+        if order.count > limit { settlements[order.removeFirst()] = nil }
+    }
+}
+
 /// The signed links of one file. They live in memory only and are never written or logged.
 public struct SignedAttachmentLinks: Equatable, Sendable {
     public let url: URL

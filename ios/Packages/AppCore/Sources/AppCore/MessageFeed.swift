@@ -150,9 +150,10 @@ public final class MessageFeed {
     private static let pendingChangesLimit = 500
     /// `file:ready` settlements, remembered by file id because the worker can finish before the
     /// row carrying the attachment arrives (UL-616). Bounded like pendingChanges.
-    private var attachmentSettlements: [String: AttachmentSettlement] = [:]
-    private var attachmentSettlementOrder: [String] = []
-    private static let attachmentSettlementsLimit = 500
+    private var attachmentSettlements = AttachmentSettlementMemory(limit: 500)
+    /// Images a page showed settled: an older page that answers later still says PENDING. Apart from
+    /// the events, so a long history cannot push out one whose message is still on its way.
+    private var pageSettlements = AttachmentSettlementMemory(limit: 1000)
     private var readTracker: ChannelReadTracker?
     private var readingActive = true
     private var highestArrivalSeq: Int64?
@@ -1146,11 +1147,7 @@ public final class MessageFeed {
     /// as it arrives instead of staying PENDING.
     public func settleAttachment(fileID: String, messageID: String, settlement: AttachmentSettlement) {
         guard !retired else { return }
-        if attachmentSettlements[fileID] == nil { attachmentSettlementOrder.append(fileID) }
-        attachmentSettlements[fileID] = settlement
-        while attachmentSettlementOrder.count > Self.attachmentSettlementsLimit {
-            attachmentSettlements.removeValue(forKey: attachmentSettlementOrder.removeFirst())
-        }
+        attachmentSettlements.remember(settlement, for: fileID)
         guard let messageIndex = messages.firstIndex(where: { $0.id == messageID }) else { return }
         let message = messages[messageIndex]
         guard let attachmentIndex = message.attachments.firstIndex(where: { $0.fileId == fileID }),
@@ -1161,11 +1158,24 @@ public final class MessageFeed {
         merge([message.replacingAttachments(attachments)])
     }
 
+    private func rememberSettledImages(of message: FeedMessage) {
+        for attachment in message.attachments where attachment.isInlineImage {
+            switch attachment.status {
+            case .ready:
+                pageSettlements.remember(
+                    .ready(width: attachment.width, height: attachment.height), for: attachment.fileId)
+            case .rejected: pageSettlements.remember(.rejected, for: attachment.fileId)
+            case .pending, .unknown: break
+            }
+        }
+    }
+
     private func applyingKnownSettlements(to message: FeedMessage) -> FeedMessage {
         var attachments = message.attachments
         var changed = false
         for index in attachments.indices {
-            guard let settlement = attachmentSettlements[attachments[index].fileId],
+            let fileID = attachments[index].fileId
+            guard let settlement = attachmentSettlements[fileID] ?? pageSettlements[fileID],
                 let settled = attachments[index].applying(settlement)
             else { continue }
             attachments[index] = settled
@@ -1438,6 +1448,7 @@ public final class MessageFeed {
     private func merge(_ incoming: [FeedMessage], askedAt: Int? = nil) {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for var message in incoming {
+            rememberSettledImages(of: message)
             if let change = pendingChanges.removeValue(forKey: message.id), change.version > message.version {
                 message = change
             }
