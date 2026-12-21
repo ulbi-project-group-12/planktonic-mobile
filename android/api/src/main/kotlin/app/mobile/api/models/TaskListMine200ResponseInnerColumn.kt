@@ -29,14 +29,22 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param status
+ * @param category
+ * @param id
+ * @param name
  */
 @Serializable
 
-data class AuthConfirmPasswordReset200Response (
+data class TaskListMine200ResponseInnerColumn (
 
-    @SerialName(value = "status")
-    val status: kotlin.String
+    @SerialName(value = "category")
+    val category: kotlin.String,
+
+    @Contextual @SerialName(value = "id")
+    val id: java.util.UUID,
+
+    @SerialName(value = "name")
+    val name: kotlin.String
 
 ) {
 

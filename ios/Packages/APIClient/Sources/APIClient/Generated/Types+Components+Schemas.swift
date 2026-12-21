@@ -686,6 +686,21 @@ extension Components {
                 case storeUrl
             }
         }
+        /// - Remark: Generated from `#/components/schemas/EmailVerificationConfirmResponse`.
+        public struct EmailVerificationConfirmResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/EmailVerificationConfirmResponse/status`.
+            public var status: Swift.String
+            /// Creates a new `EmailVerificationConfirmResponse`.
+            ///
+            /// - Parameters:
+            ///   - status:
+            public init(status: Swift.String) {
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case status
+            }
+        }
         /// Stable machine code of an error. Clients translate it; `message` is the English fallback.
         ///
         /// - Remark: Generated from `#/components/schemas/ErrorCode`.
@@ -829,6 +844,7 @@ extension Components {
             case project_memberListForbidden = "project.member_list_forbidden"
             case project_memberAddForbidden = "project.member_add_forbidden"
             case project_memberRemoveForbidden = "project.member_remove_forbidden"
+            case project_memberRoleChangeForbidden = "project.member_role_change_forbidden"
             case project_memberNotFound = "project.member_not_found"
             case project_leaveForbidden = "project.leave_forbidden"
             case project_alreadyMember = "project.already_member"
@@ -1457,6 +1473,21 @@ extension Components {
                 case rpId
                 case timeout
                 case userVerification
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse`.
+        public struct PasswordResetConfirmResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PasswordResetConfirmResponse/status`.
+            public var status: Swift.String
+            /// Creates a new `PasswordResetConfirmResponse`.
+            ///
+            /// - Parameters:
+            ///   - status:
+            public init(status: Swift.String) {
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case status
             }
         }
         /// - Remark: Generated from `#/components/schemas/PushConfigResponse`.

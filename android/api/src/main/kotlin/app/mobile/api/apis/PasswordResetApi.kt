@@ -10,16 +10,16 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AuthAppleSignIn429Response
-import app.mobile.api.models.AuthConfirmPasswordReset200Response
 import app.mobile.api.models.AuthConfirmPasswordResetRequest
 import app.mobile.api.models.AuthRequestPasswordReset202Response
 import app.mobile.api.models.AuthRequestPasswordResetRequest
+import app.mobile.api.models.PasswordResetConfirmResponse
 
 interface PasswordResetApi {
     /**
      * POST api/auth/password-reset/confirm
      * Reset the password with the emailed token
-     * Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed.
+     * Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
      * Responses:
      *  - 200: Password reset; every session was revoked
      *  - 400: Password fails the policy
@@ -28,10 +28,10 @@ interface PasswordResetApi {
      *  - 503: Password reset is unavailable
      *
      * @param authConfirmPasswordResetRequest 
-     * @return [AuthConfirmPasswordReset200Response]
+     * @return [PasswordResetConfirmResponse]
      */
     @POST("api/auth/password-reset/confirm")
-    suspend fun authConfirmPasswordReset(@Body authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest): AuthConfirmPasswordReset200Response
+    suspend fun authConfirmPasswordReset(@Body authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest): PasswordResetConfirmResponse
 
     /**
      * POST api/auth/password-reset/request

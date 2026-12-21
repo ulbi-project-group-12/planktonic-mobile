@@ -451,6 +451,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "project.member_remove_forbidden")
     PROJECT_PERIOD_MEMBER_REMOVE_FORBIDDEN("project.member_remove_forbidden"),
 
+    @SerialName(value = "project.member_role_change_forbidden")
+    PROJECT_PERIOD_MEMBER_ROLE_CHANGE_FORBIDDEN("project.member_role_change_forbidden"),
+
     @SerialName(value = "project.member_not_found")
     PROJECT_PERIOD_MEMBER_NOT_FOUND("project.member_not_found"),
 
