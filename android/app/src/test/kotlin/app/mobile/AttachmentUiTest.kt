@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageStatus
@@ -252,6 +253,26 @@ class AttachmentUiTest {
             },
         ).performClick()
         compose.waitForIdle()
+    }
+
+    @Test
+    fun aSwipedPageSurvivesRecreation() {
+        imageLoader()
+        val first = image.copy(fileId = "00000000-0000-4000-8000-0000000000c1", name = "one.png")
+        val restoration = StateRestorationTester(compose)
+        ui = FeedUi(listOf(message(1, listOf(first, image))), attachmentLinks = listOf(first, image).associate { it.fileId to link("v1") })
+        show(restoration)
+        openImage("pic.png")
+        compose.onNodeWithText("2 of 2").assertExists()
+        compose.onNode(androidx.compose.ui.test.hasScrollToIndexAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()))
+            .performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        compose.onNodeWithText("1 of 2").assertExists()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("1 of 2").assertExists()
     }
 
     @Test

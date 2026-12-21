@@ -433,7 +433,8 @@ class FeedViewModel @Inject constructor(
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
                     retryVisibleReads()
                     fileLinks?.retryFailed()
-                    channel.value?.let(if (storedRepairOwed) ::repairAttachmentsLater else ::repairWindowAttachmentsLater)
+                    channel.value?.let(::repairWindowAttachmentsLater)
+                    if (storedRepairOwed) channel.value?.let(::repairStoredAttachmentsLater)
                     storedRepairOwed = false
                 }
                 previous = state
@@ -1244,16 +1245,16 @@ class FeedViewModel @Inject constructor(
      */
     private fun repairIfReadAcrossADrop(id: String, readAt: Int) {
         if (readAt == connectionDrops) return
-        if (connection.value == ConnectionState.CONNECTED) repairAttachmentsLater(id) else storedRepairOwed = true
+        when {
+            connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
+            detachedWindow() != null -> repairWindowAttachmentsLater(id)
+            // No window, or one that has joined: its rows are in Room.
+            else -> repairStoredAttachmentsLater(id)
+        }
     }
 
-    /** Where the rows are: in the detached window, or in Room when there is none or it has joined. */
-    private fun repairAttachmentsLater(id: String) {
-        if (detachedWindow() != null) {
-            repairWindowAttachmentsLater(id)
-        } else {
-            viewModelScope.launch { messages.repairPendingAttachments(id) }
-        }
+    private fun repairStoredAttachmentsLater(id: String) {
+        viewModelScope.launch { messages.repairPendingAttachments(id) }
     }
 
     private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }

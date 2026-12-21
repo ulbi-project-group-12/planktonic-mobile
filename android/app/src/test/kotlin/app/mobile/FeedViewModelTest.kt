@@ -8,6 +8,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.attachments
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
@@ -340,6 +341,58 @@ class FeedViewModelTest {
             afterwards = { realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED },
         ) { viewModel.loadOlder() }
         assertFalse(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun anOlderPageInRoomIsRereadAlsoWhenAWindowOpenedMeanwhile() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        setAttachment(100, "PENDING")
+        setAttachment(297, "PENDING")
+        val release = CompletableDeferred<Unit>()
+        api.afterList = { if (!release.isCompleted) release.await() }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        release.complete(Unit)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(100))
+        setAttachment(100, "READY")
+        setAttachment(297, "READY")
+
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("READY", viewModel.attachmentStatus(100))
+        assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 297L }.attachments().single().status)
+    }
+
+    @Test
+    fun pagesReadWithoutADropAskForNoReread() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        api.listArgs.clear()
+        setAttachment(297, "PENDING")
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(297))
+        assertEquals("Room's page", 0, api.listArgs.count { it.third != null })
+
+        setAttachment(150, "PENDING")
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(150))
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        // Only the jump's own page.
+        assertEquals("the window's pages", 1, api.listArgs.count { it.third != null })
     }
 
     @Test
