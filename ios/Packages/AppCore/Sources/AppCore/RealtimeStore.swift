@@ -327,6 +327,9 @@ public final class RealtimeStore {
     /// Every connect: events sent while the socket was down are lost, so the lists and the open
     /// feeds are fetched again.
     func connected() async {
+        // It waits its turn behind the events before it: when its socket has dropped meanwhile, or the
+        // app left, the next connection catches up.
+        guard socketUp else { return }
         refused = false
         cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
@@ -372,7 +375,7 @@ public final class RealtimeStore {
         // after what the catch-up brings: live events do not wait for that.
         if feedsMissedEvents {
             feedsMissedEvents = false
-            for feed in directory.openFeeds { feed.noteReconnected() }
+            directory.noteReconnected()
         }
         let complete = await withTaskGroup(of: Bool.self) { group in
             for feed in directory.openFeeds {
@@ -406,9 +409,10 @@ public final class RealtimeStore {
     }
 
     private func connectionLost() {
+        socketUp = false
         cancelCatchUpTasks()
         feedsMissedEvents = false
-        for feed in directory.openFeeds { feed.noteDisconnected() }
+        directory.noteDisconnected()
     }
 
     private func cancelCatchUpTasks() {

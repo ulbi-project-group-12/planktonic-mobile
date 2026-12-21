@@ -251,7 +251,7 @@ struct FeedCompletenessTests {
         #expect(await server.posts == 1)
         // Nothing is asked in a channel the server refuses.
         let pages = await server.pages
-        await store.connected()
+        await store.connect()
         #expect(store.state == .connected)
         await pass(seconds: 5)
         #expect(await server.pages == pages)
@@ -575,7 +575,7 @@ struct FeedCompletenessTests {
         let feed = await open()
         await server.post(2)
         await server.fail("afterSeq", times: 2)
-        await store.connected()
+        await store.connect()
         #expect(seqs(feed) == [1, 2, 3])
         #expect(await pass(upTo: 10) { seqs(feed) == [1, 2, 3, 4, 5] })
     }
@@ -792,7 +792,7 @@ struct FeedCompletenessTests {
         await server.post(by: reconnect ? ada : grace)
         let held = await server.hold("afterSeq")
         let fetching = Task {
-            if reconnect { await store.connected() } else { await directory.load(workspace: "team") }
+            if reconnect { await store.connect() } else { await directory.load(workspace: "team") }
         }
         #expect(await pass(upTo: 3) { await held.reached.raised == 1 })
         await server.fail("aroundSeq", times: 1)
@@ -837,7 +837,7 @@ struct FeedCompletenessTests {
         }
         #expect(await eventually { await held.reached.raised == 1 })
         await server.post(by: ada)
-        await store.connected()
+        await store.connect()
         await held.release.raise()
         _ = await navigating.value
         #expect(feed.hasNewer || feed.messages.last?.seq == 101)
@@ -1032,7 +1032,7 @@ struct FeedCompletenessTests {
         await server.hide(80)
         let pages = await server.pages
 
-        await store.connected()
+        await store.connect()
 
         #expect(await eventually { await differs(feed).isEmpty })
         #expect(feed.messages.first { $0.seq == 60 }?.body == "v2")
@@ -1064,7 +1064,7 @@ struct FeedCompletenessTests {
         await server.edit(30)
         await server.delete(40)
         let pages = await server.pages
-        await store.connected()
+        await store.connect()
         #expect(await eventually { await differs(feed).isEmpty })
         #expect(seqs(feed) == Array(21...120))
         await pass(seconds: 100)
@@ -1081,7 +1081,7 @@ struct FeedCompletenessTests {
         #expect(await eventually { await held.reached.raised == 1 })
         await server.edit(60)
         await server.delete(70)
-        await store.connected()
+        await store.connect()
         await held.release.raise()
         #expect(await jumping.value)
         #expect(await eventually { await differs(feed).isEmpty })
@@ -1093,7 +1093,7 @@ struct FeedCompletenessTests {
         store.apply(.reconnecting)
         await server.delete(70)
         await server.fail("afterSeq=49", times: 4)
-        await store.connected()
+        await store.connect()
         var asked: [Int] = []
         for second in 0..<20 {
             await quiet(rounds: 6)
@@ -1143,7 +1143,7 @@ struct FeedCompletenessTests {
         let feed = await openWindow()
         await server.delete(70)
         await server.fail("afterSeq=49", times: 100)
-        await store.connected()
+        await store.connect()
         #expect(await eventually { clock.waiting == 1 })
         await end(kind, feed)
         #expect(await eventually { clock.waiting == 0 })
@@ -1159,7 +1159,7 @@ struct FeedCompletenessTests {
         let feed = await openWindow()
         await server.delete(70)
         let held = await server.hold("afterSeq=49")
-        await store.connected()
+        await store.connect()
         #expect(await eventually { await held.reached.raised == 1 })
         await end(kind, feed)
         await held.release.raise()
@@ -1168,9 +1168,66 @@ struct FeedCompletenessTests {
         #expect(await rereads() == 1)
         guard kind == .drop else { return }
         // The next connection asks anew.
-        await store.connected()
+        await store.connect()
         #expect(await eventually { await differs(feed).isEmpty })
         #expect(await rereads() == 2)
+    }
+
+    /// The lists miss the channel while its rows are read again, and name it before the socket is back.
+    @Test func aFeedThatIsNotListedLearnsOfTheDropToo() async {
+        let feed = await openWindow()
+        await server.delete(70)
+        let held = await server.hold("afterSeq=49")
+        await store.connect()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.list(false)
+        await directory.load(workspace: "team")
+        #expect(!feed.canSend)
+
+        store.apply(.reconnecting)
+        await held.release.raise()
+        await quiet()
+        #expect(await differs(feed) == [70])
+
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(feed.canSend)
+        await pass(seconds: 70)
+        #expect(await rereads() == 1)
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 2)
+    }
+
+    @Test func aFeedOpenedWithoutTheSocketWaitsForItToo() async {
+        store.apply(.reconnecting)
+        let feed = await open(120)
+        await feed.loadOlder()
+        #expect(seqs(feed) == Array(21...120))
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(feed.canSend)
+        await pass(seconds: 70)
+        #expect(await server.asked.count { $0.contains("afterSeq=20") } == 0)
+        await store.connect()
+        #expect(await eventually { await server.asked.count { $0.contains("afterSeq=20") } == 1 })
+    }
+
+    /// Its turn came behind slow events, when that socket was gone already.
+    @Test(arguments: [RereadEnd.drop, .background]) func aLateConnectWithoutItsSocketAsksNothing(kind: RereadEnd) async {
+        let feed = await openWindow()
+        await server.delete(70)
+        store.apply(.connected)
+        await end(kind, feed)
+        let (asked, state) = (await server.asked.count, store.state)
+        await store.connected()
+        await pass(seconds: 3)
+        #expect(await server.asked.count == asked)
+        #expect(store.state == state)
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
     }
 
     /// The re-read holds up neither the connection nor its events, and does not undo them.
@@ -1178,7 +1235,7 @@ struct FeedCompletenessTests {
         let feed = await openWindow()
         await server.edit(60)
         let held = await server.hold("afterSeq=49")
-        await store.connected()
+        await store.connect()
         #expect(await eventually { await held.reached.raised == 1 })
         await server.edit(60)
         await server.delete(61)
@@ -1213,7 +1270,7 @@ struct FeedCompletenessTests {
                 // While the lists miss the channel, its events may stop.
                 if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
             case 5: await directory.load(workspace: "team")
-            case 6: await store.connected()
+            case 6: await store.connect()
             case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
             case 8: _ = await feed.jumpToLatest()
             case 9: await feed.loadNewer()

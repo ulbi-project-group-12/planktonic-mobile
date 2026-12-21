@@ -185,7 +185,7 @@ public final class MessageFeed {
     private var returns = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
-    /// The socket went down while rows waited: its next connection asks for them.
+    /// The socket is down: its next connection asks for the rows that wait.
     private var verificationPaused = false
     var unverifiedSeqsForTests: Set<Int64> { unverified }
     private var verification: Task<Void, Never>?
@@ -827,7 +827,6 @@ public final class MessageFeed {
     func resume() {
         guard !available, !retired else { return }
         available = true
-        verificationPaused = false
         returns += 1
         unverified = Set(messages.compactMap(\.seq))
         // Off screen nothing is fetched: the next visit loads the newest page anyway.

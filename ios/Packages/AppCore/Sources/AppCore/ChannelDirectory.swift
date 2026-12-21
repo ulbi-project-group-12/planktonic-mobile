@@ -102,6 +102,8 @@ public final class ChannelDirectory {
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// The socket is down: also for a feed made meanwhile.
+    @ObservationIgnored private var disconnected = false
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
     @ObservationIgnored private var unavailable: Set<String> = []
@@ -392,6 +394,7 @@ public final class ChannelDirectory {
             })
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
+        if disconnected { feed.noteDisconnected() }
         feeds[id] = feed
         return feed
     }
@@ -399,6 +402,18 @@ public final class ChannelDirectory {
     /// The open feeds, for a catch-up after a reconnect (UL-506). Ones whose channel is not listed
     /// are left out: the server refuses them, and they catch up when it returns.
     public var openFeeds: [MessageFeed] { feeds.values.filter(\.canSend) }
+
+    /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be
+    /// listed again before the socket is back.
+    func noteDisconnected() {
+        disconnected = true
+        for feed in feeds.values { feed.noteDisconnected() }
+    }
+
+    func noteReconnected() {
+        disconnected = false
+        for feed in feeds.values { feed.noteReconnected() }
+    }
 
     /// The feed of [channelID] if it is open and its channel available.
     public func openFeed(_ channelID: String) -> MessageFeed? {
