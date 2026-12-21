@@ -44,7 +44,12 @@ data class SignedAttachmentLink(
 sealed interface AttachmentLinkState {
     data object Loading : AttachmentLinkState
 
-    data class Signed(val link: SignedAttachmentLink, val refreshFailed: Boolean = false) : AttachmentLinkState
+    data class Signed(
+        val link: SignedAttachmentLink,
+        val refreshFailed: Boolean = false,
+        /** Finished sign rounds for this file, failed ones included: the image rows key their retry budget on it. */
+        val refreshes: Int = 0,
+    ) : AttachmentLinkState
 
     /** PENDING while the worker prepares it, or unavailable after its retries. */
     data object Unavailable : AttachmentLinkState
@@ -204,10 +209,14 @@ class FileLinkRepository @Inject constructor(
                 signIns.boundOr(Unit, signIn) {
                     write {
                         val current = states.value[id]
+                        val finishedRounds = ((current as? AttachmentLinkState.Signed)?.refreshes ?: 0) + 1
                         val outcome =
                             if (result == AttachmentLinkState.Failed && current is AttachmentLinkState.Signed) {
-                                // A refresh failure must not blank an image whose old bytes or link can still be shown.
-                                current.copy(refreshFailed = true)
+                                // A refresh failure must not blank an image whose old bytes or link can still be shown;
+                                // the round still counts, so the rows learn that the asked refresh is over.
+                                current.copy(refreshFailed = true, refreshes = finishedRounds)
+                            } else if (result is AttachmentLinkState.Signed) {
+                                result.copy(refreshes = finishedRounds)
                             } else {
                                 result
                             }

@@ -89,7 +89,7 @@ class AttachmentUiTest {
         attachments = attachments,
     )
 
-    private fun link(variant: String) = AttachmentLinkState.Signed(
+    private fun link(variant: String, refreshes: Int = 1, refreshFailed: Boolean = false) = AttachmentLinkState.Signed(
         SignedAttachmentLink(
             url = "https://objects.example/$variant/original",
             thumbUrl = "https://objects.example/$variant/thumb",
@@ -97,33 +97,54 @@ class AttachmentUiTest {
             freshUntilElapsedRealtimeMs = Long.MAX_VALUE,
             signIn = 1,
         ),
+        refreshFailed = refreshFailed,
+        refreshes = refreshes,
     )
 
     private class VariantFetcher(
         private val uri: coil3.Uri,
         private val holdVariant: String?,
+        private val failVariant: String?,
+        private val failDelayMs: Long,
+        private val fetches: MutableMap<String, Int>,
     ) : Fetcher {
         override suspend fun fetch(): ImageFetchResult {
-            if (holdVariant != null && uri.toString().contains(holdVariant)) {
+            val url = uri.toString()
+            fetches[url] = (fetches[url] ?: 0) + 1
+            if (holdVariant != null && url.contains(holdVariant)) {
                 CompletableDeferred<Unit>().await()
+            }
+            if (failVariant != null && url.contains(failVariant)) {
+                if (failDelayMs > 0) kotlinx.coroutines.delay(failDelayMs)
+                throw java.io.IOException("storage answered 403")
             }
             return ImageFetchResult(ColorImage(0xFFFF0000.toInt(), 200, 150), false, DataSource.NETWORK)
         }
 
-        class Factory(private val holdVariant: String?) : Fetcher.Factory<coil3.Uri> {
+        class Factory(
+            private val holdVariant: String?,
+            private val failVariant: String?,
+            private val failDelayMs: Long,
+            private val fetches: MutableMap<String, Int>,
+        ) : Fetcher.Factory<coil3.Uri> {
             override fun create(data: coil3.Uri, options: Options, imageLoader: ImageLoader): Fetcher =
-                VariantFetcher(data, holdVariant)
+                VariantFetcher(data, holdVariant, failVariant, failDelayMs, fetches)
         }
     }
 
-    private fun imageLoader(holdVariant: String? = null) {
+    private val fetches = mutableMapOf<String, Int>()
+
+    private fun imageLoader(holdVariant: String? = null, failVariant: String? = null, failDelayMs: Long = 0) {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(context).components {
-                add(VariantFetcher.Factory(holdVariant))
+                add(VariantFetcher.Factory(holdVariant, failVariant, failDelayMs, fetches))
             }.build(),
         )
     }
+
+    /** What a refresh answer brings, as the real repository would write it; tests override. */
+    private var refreshResult: (Int) -> Unit = {}
 
     private fun show(restoration: StateRestorationTester? = null) {
         linkCalls = 0
@@ -141,7 +162,10 @@ class AttachmentUiTest {
                         actions = app.mobile.ui.feed.MessageActions(onEdit = { editCalls++ }),
                         attachmentActions = AttachmentActions(
                             requestLink = { linkCalls++ },
-                            refreshLink = { refreshCalls++ },
+                            refreshLink = {
+                                refreshCalls++
+                                refreshResult(refreshCalls)
+                            },
                         ),
                     )
                 }
@@ -245,6 +269,140 @@ class AttachmentUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("Edit").assertExists()
+    }
+
+    /** Lets real loader threads run alongside the compose clock, as the reviewer's probes did. */
+    private fun settle(rounds: Int = 50) {
+        repeat(rounds) {
+            compose.mainClock.advanceTimeBy(100)
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+    }
+
+    private fun failingFeedSetup(variant: String = "v0", refreshes: Int = 1, refreshFailed: Boolean = false) {
+        ui = FeedUi(
+            listOf(message(1, listOf(image))),
+            attachmentLinks = mapOf(image.fileId to link(variant, refreshes = refreshes, refreshFailed = refreshFailed)),
+        )
+    }
+
+    @Test
+    fun aBrokenFeedImageAsksOneRefreshThenShowsFailure() {
+        imageLoader(failVariant = "/")
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n))) }
+        show()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
+    fun aSlowlyBrokenFeedImageDoesNotLoopEither() {
+        imageLoader(failVariant = "/", failDelayMs = 50)
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n))) }
+        show()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
+    fun aRefreshWithTheSameUrlStillShowsFailure() {
+        imageLoader(failVariant = "/")
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v0", refreshes = 1 + n))) }
+        show()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
+    fun aFailedRefreshShowsFailureAndTapRetriesOnceMore() {
+        imageLoader(failVariant = "/")
+        failingFeedSetup(refreshFailed = true)
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n, refreshFailed = true))) }
+        show()
+        settle()
+
+        // The refresh budget is already used: the failure shows without any further sign request.
+        assertEquals(0, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists().performClick()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
+    fun aReSignedLinkAfterReconnectIsTriedOnceWithoutNewBudget() {
+        imageLoader(failVariant = "/")
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n))) }
+        show()
+        settle()
+        assertEquals(1, refreshCalls)
+
+        // A reconnect re-signs the link: one new load is allowed, but it must not ask again.
+        ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("reconnect", refreshes = 3)))
+        settle()
+
+        assertEquals(1, fetches["https://objects.example/reconnect/thumb"] ?: 0)
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    /** The feed uses the thumb (small box at the test density), the viewer the preview: fail that only. */
+    private fun openViewerWithBrokenPreview() {
+        imageLoader(failVariant = "preview")
+        failingFeedSetup()
+        show()
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun aBrokenViewerImageAsksOneRefreshThenShowsFailure() {
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n))) }
+        openViewerWithBrokenPreview()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("download the original", substring = true).assertExists()
+    }
+
+    @Test
+    fun aViewerRefreshWithTheSameUrlStillShowsFailure() {
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v0", refreshes = 1 + n))) }
+        openViewerWithBrokenPreview()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("download the original", substring = true).assertExists()
+    }
+
+    @Test
+    fun aViewerFailureRetriedByTapAsksOnceMore() {
+        imageLoader(failVariant = "preview")
+        failingFeedSetup(refreshFailed = true)
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n, refreshFailed = true))) }
+        show()
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        settle()
+
+        assertEquals(0, refreshCalls)
+        compose.onNodeWithText("download the original", substring = true).assertExists()
+        compose.onNodeWithText("Try again").performClick()
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("download the original", substring = true).assertExists()
     }
 
     @Test
