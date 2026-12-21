@@ -687,6 +687,39 @@ struct RealtimeStoreTests {
         #expect(feed.messages.last?.attachments.map(\.fileId) == [file])
     }
 
+    @Test func attachmentsThatAreNoListDoNotDropTheirMessage() async {
+        let (store, _, feed) = await openChannel(server())
+        func odd(_ message: String) -> String { message.dropLast() + #", "attachments": {}}"# }
+
+        await store.handle(event("message:new", #"{"message":\#(odd(wireMessage(seq: 11, body: "live")))}"#))
+        #expect(feed.messages.last?.body == "live")
+        await store.handle(event("message:updated", #"{"message":\#(odd(wireMessage(seq: 5, body: "fixed", edited: true)))}"#))
+        #expect(feed.messages.first { $0.seq == 5 }?.body == "fixed")
+        await store.handle(event("message:deleted", #"{"message":\#(odd(wireMessage(seq: 6, body: "", deleted: true)))}"#))
+        #expect(feed.messages.first { $0.seq == 6 }?.deletedAt != nil)
+    }
+
+    /// Unanswered, the check is asked again with the rest of the catch-up.
+    @Test func theOpenViewerIsCheckedAfterEveryReconnectUntilAnswered() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(server(), tokens))
+        await directory.load(workspace: "team")
+        let checks = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            checkViewer: { checks.next() > 0 },
+            token: { "a1" }, refreshToken: {})
+
+        await store.start()
+
+        #expect(await eventually { await store.state == .connected })
+        #expect(checks.value == 2)
+        await store.stop()
+    }
+
     @Test func malformedFileReadyPayloadsAreIgnored() async {
         let (store, _, feed) = await openChannel(server())
         let file = "00000000-0000-4000-8000-000000000205"

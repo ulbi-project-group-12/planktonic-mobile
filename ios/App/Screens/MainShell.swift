@@ -506,6 +506,8 @@ private struct WindowEnd: UIViewRepresentable {
     final class Probe: UIView {
         private let onEnd: @MainActor @Sendable () -> Void
         private var watching = false
+        /// By scene, not in the view: see `didMoveToWindow`.
+        private static var observers: [ObjectIdentifier: any NSObjectProtocol] = [:]
 
         init(onEnd: @escaping @MainActor @Sendable () -> Void) {
             self.onEnd = onEnd
@@ -516,15 +518,26 @@ private struct WindowEnd: UIViewRepresentable {
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
 
         /// The observer outlives this view on purpose: the view may be gone before the scene says it
-        /// ended. It holds no view, and there is one per window and sign-in.
+        /// ended. It goes when it fires, or when the next sign-in in this window takes its place.
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard !watching, let scene = window?.windowScene else { return }
             watching = true
-            NotificationCenter.default.addObserver(
+            let id = ObjectIdentifier(scene)
+            Self.stopWatching(id)
+            Self.observers[id] = NotificationCenter.default.addObserver(
                 forName: UIScene.didDisconnectNotification, object: scene, queue: .main
             ) { [onEnd] _ in
-                MainActor.assumeIsolated { onEnd() }
+                MainActor.assumeIsolated {
+                    Self.stopWatching(id)
+                    onEnd()
+                }
+            }
+        }
+
+        private static func stopWatching(_ scene: ObjectIdentifier) {
+            if let observer = observers.removeValue(forKey: scene) {
+                NotificationCenter.default.removeObserver(observer)
             }
         }
     }

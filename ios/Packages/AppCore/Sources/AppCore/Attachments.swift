@@ -140,15 +140,18 @@ public struct AttachmentLightboxSelection: Identifiable, Sendable {
     /// The viewer belongs to the sign-in, which several windows share: only this channel shows it.
     public let channelID: String
     public let messageID: String
+    public let seq: Int64
     public let images: [FeedAttachment]
     public let initialFileID: String
 
     public init(
-        id: UUID = UUID(), channelID: String, messageID: String, images: [FeedAttachment], initialFileID: String
+        id: UUID = UUID(), channelID: String, messageID: String, seq: Int64, images: [FeedAttachment],
+        initialFileID: String
     ) {
         self.id = id
         self.channelID = channelID
         self.messageID = messageID
+        self.seq = seq
         self.images = images
         self.initialFileID = initialFileID
     }
@@ -324,10 +327,10 @@ public final class AttachmentStore {
     private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
     private var imageAccesses: [AttachmentImageKey: Int] = [:]
     private var imageByteCounts: [AttachmentImageKey: Int] = [:]
-    /// What one window shows, with how many views show it.
+    /// What one window shows: its images, with how many views show each, and its open channel.
     private struct Window {
         var images: [AttachmentImageKey: Int] = [:]
-        var channels: [String: Int] = [:]
+        var channel: String?
     }
 
     /// Nothing asks again for an image that leaves the cache under its view, so images on screen are
@@ -571,19 +574,20 @@ public final class AttachmentStore {
         if message.deletedAt != nil { viewer = nil }
     }
 
-    /// A feed of this channel is on screen in [window] until `feedDisappeared`.
-    public func feedAppeared(_ channelID: String, window: UUID) {
+    /// [window] shows this channel until it shows another one or `channelLeft`. A feed that only
+    /// disappears (a rotation rebuilds it, a cover may hide it) has not left.
+    public func channelOpened(_ channelID: String, window: UUID) {
         guard active else { return }
-        windows[window, default: Window()].channels[channelID.lowercased(), default: 0] += 1
+        windows[window, default: Window()].channel = channelID.lowercased()
+        closeViewerWithoutFeed()
     }
 
-    /// [left]: the window went elsewhere. The viewer closes with the last feed of its channel, so it
-    /// does not open again on return. A rotation only rebuilds the feed and keeps it.
-    public func feedDisappeared(_ channelID: String, window: UUID, left: Bool) {
-        let channel = channelID.lowercased()
-        guard let views = windows[window]?.channels[channel] else { return }
-        windows[window]?.channels[channel] = views > 1 ? views - 1 : nil
-        if left { closeViewerWithoutFeed() }
+    /// The window went elsewhere. The viewer closes when the last window leaves its channel, so it
+    /// does not open again on return.
+    public func channelLeft(_ channelID: String, window: UUID) {
+        guard windows[window]?.channel == channelID.lowercased() else { return }
+        windows[window]?.channel = nil
+        closeViewerWithoutFeed()
     }
 
     /// The window is gone: releases whatever its views still hold.
@@ -596,7 +600,7 @@ public final class AttachmentStore {
 
     private func closeViewerWithoutFeed() {
         guard let channel = viewer?.channelID.lowercased(),
-            !windows.values.contains(where: { $0.channels[channel] != nil })
+            !windows.values.contains(where: { $0.channel == channel })
         else { return }
         viewer = nil
     }
@@ -619,6 +623,28 @@ public final class AttachmentStore {
         windows[window]?.images[key] = views > 1 ? views - 1 : nil
         if use == .fullScreen { evictUnusedFullScreenImages() }
         enforceImageCacheLimits()
+    }
+
+    /// After a reconnect: asks whether the message of the open viewer was deleted meanwhile. A history
+    /// window is not read again then, and the message may have left the feed. Only its tombstone
+    /// closes the viewer; an answer without the message proves nothing. False: ask again later.
+    public func checkViewer() async -> Bool {
+        guard active, let selection = viewer else { return true }
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: selection.channelID),
+                query: .init(aroundSeq: String(selection.seq), limit: "1")
+            ).ok.body.json
+            let deleted = page.messages.contains {
+                $0.id.caseInsensitiveCompare(selection.messageID) == .orderedSame && $0.deletedAt != nil
+            }
+            if deleted, viewer?.id == selection.id { viewer = nil }
+            return true
+        } catch {
+            // A refusal stays one (the channel lists handle lost access); the rest may pass.
+            guard let status = error.apiError?.status else { return false }
+            return (400..<500).contains(status) && status != 429
+        }
     }
 
     /// Loads and caches an image, downsampled with ImageIO before it reaches memory as a bitmap.
@@ -676,8 +702,10 @@ public final class AttachmentStore {
 
     private func finishImageWaiter(_ waiter: UUID, for key: AttachmentImageKey, loadGeneration: Int) {
         removeImageWaiter(waiter, for: key)
-        // task.value has returned for this waiter, so this is the completed fetch, never a newer one.
-        if (imageLoadGenerations[key] ?? 0) == loadGeneration { imageTasks[key] = nil }
+        // The new generation keeps the other waiters of this fetch away from a retry the first starts.
+        guard (imageLoadGenerations[key] ?? 0) == loadGeneration else { return }
+        imageTasks[key] = nil
+        imageLoadGenerations[key, default: 0] += 1
     }
 
     private func cancelImageWaiter(_ waiter: UUID, for key: AttachmentImageKey, loadGeneration: Int) {

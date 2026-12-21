@@ -175,6 +175,8 @@ public final class RealtimeStore {
     /// Asks for the profile again; used while [currentUserID] is still nil.
     @ObservationIgnored private let loadUser: () async -> Void
     @ObservationIgnored private let retryAttachments: () async -> Void
+    /// Whether the open viewer's message was deleted while the socket was down; false: not answered.
+    @ObservationIgnored private let checkViewer: @MainActor @Sendable () async -> Bool
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -197,12 +199,14 @@ public final class RealtimeStore {
         timing: RealtimeSocket.Timing = .live,
         currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
         retryAttachments: @escaping () async -> Void = {},
+        checkViewer: @escaping @MainActor @Sendable () async -> Bool = { true },
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
         self.currentUserID = currentUserID
         self.loadUser = loadUser
         self.retryAttachments = retryAttachments
+        self.checkViewer = checkViewer
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -345,6 +349,7 @@ public final class RealtimeStore {
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
             }
+            group.addTask { [checkViewer] in await checkViewer() }
             var all = true
             for await done in group where !done { all = false }
             return all

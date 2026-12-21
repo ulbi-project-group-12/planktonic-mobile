@@ -238,16 +238,18 @@ private struct FeedContent: View {
         }
         .onAppear {
             onScreen = true
-            attachments?.feedAppeared(feed.channelID, window: navigation.windowID)
+            attachments?.channelOpened(feed.channelID, window: navigation.windowID)
         }
         .onDisappear {
             onScreen = false
             if visiting { feed.endVisit() }
             visiting = false
-            // A rotation rebuilds this view but keeps the channel; a link may leave it.
-            let left = navigation.section != .chats
+            // Under a cover or in a rotation this view may go while the channel stays open.
+            if navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
-            attachments?.feedDisappeared(feed.channelID, window: navigation.windowID, left: left)
+            {
+                attachments?.channelLeft(feed.channelID, window: navigation.windowID)
+            }
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }
@@ -374,9 +376,9 @@ private struct FeedContent: View {
     /// Opens one ready image full screen, paging through the ready images of its message.
     private func openImage(_ attachment: FeedAttachment, of message: FeedMessage) {
         let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
-        guard images.contains(where: { $0.fileId == attachment.fileId }) else { return }
+        guard let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
         attachments?.viewer = AttachmentLightboxSelection(
-            channelID: feed.channelID, messageID: message.id, images: images, initialFileID: attachment.fileId)
+            channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
     }
 
     /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it

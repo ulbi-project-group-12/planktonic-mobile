@@ -86,6 +86,9 @@ private actor SpyNetwork: AttachmentNetwork {
 
     private(set) var dataRequests: [Sent] = []
     private(set) var downloadRequests: [Sent] = []
+    /// The temporary file handed over last.
+    private(set) var downloaded: URL?
+    private var held: Flag?
     var data: Data
     var downloadData: Data
 
@@ -99,13 +102,17 @@ private actor SpyNetwork: AttachmentNetwork {
         return (data, AttachmentNetworkResponse(statusCode: 200))
     }
 
+    func hold(until flag: Flag) { held = flag }
+
     func setData(_ data: Data) {
         self.data = data
     }
 
     func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
         downloadRequests.append(Sent(url: request.url?.absoluteString ?? "", authorization: request.value(forHTTPHeaderField: "Authorization")))
+        if let held { await held.untilRaised() }
         let target = FileManager.default.temporaryDirectory.appendingPathComponent("spy-download-\(UUID().uuidString)")
+        downloaded = target
         try downloadData.write(to: target)
         return (target, AttachmentNetworkResponse(statusCode: 200))
     }
@@ -254,7 +261,7 @@ private func pixel(_ n: Int) -> FeedAttachment {
 
 private func viewerOfPixelOne() -> AttachmentLightboxSelection {
     AttachmentLightboxSelection(
-        channelID: feedChannel, messageID: "message", images: [pixel(1)], initialFileID: pixel(1).fileId)
+        channelID: feedChannel, messageID: "message", seq: 11, images: [pixel(1)], initialFileID: pixel(1).fileId)
 }
 
 @MainActor
@@ -555,7 +562,7 @@ struct AttachmentStoreTests {
         let attachment = FeedAttachment(
             fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
             status: .ready, width: 1, height: 1)
-        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", seq: 11, images: [attachment], initialFileID: fileOne)
 
         store.retire()
 
@@ -575,14 +582,14 @@ struct AttachmentStoreTests {
             id: "message", clientMsgId: "key", seq: 1, authorId: account, body: "", createdAt: now.value,
             deletedAt: now.value)
 
-        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", seq: 11, images: [attachment], initialFileID: fileOne)
         store.closeViewerUnlessVisible(in: feedChannel, messages: [live], canSend: true)
         #expect(store.viewer != nil)
 
         store.closeViewerUnlessVisible(in: feedChannel, messages: [deleted], canSend: true)
         #expect(store.viewer == nil)
 
-        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", seq: 11, images: [attachment], initialFileID: fileOne)
         store.closeViewerUnlessVisible(in: feedChannel, messages: [live], canSend: false)
         #expect(store.viewer == nil)
     }
@@ -595,7 +602,7 @@ struct AttachmentStoreTests {
             fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
             status: .ready, width: 1, height: 1)
 
-        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", seq: 11, images: [attachment], initialFileID: fileOne)
         store.closeViewerUnlessVisible(in: feedChannel, messages: [], canSend: true)
 
         #expect(store.viewer != nil)
@@ -736,7 +743,7 @@ struct AttachmentStoreTests {
         store.fullScreenImageByteLimit = 0
         let images = (1...6).map(pixel)
         let selection = AttachmentLightboxSelection(
-            channelID: feedChannel, messageID: "message", images: images, initialFileID: images[0].fileId)
+            channelID: feedChannel, messageID: "message", seq: 11, images: images, initialFileID: images[0].fileId)
         store.viewer = selection
         var kept: [FeedAttachment] = []
         for index in Array(0...5) + [4, 3, 2, 1, 0] {
@@ -791,23 +798,138 @@ struct AttachmentStoreTests {
     }
 
     @Test func theViewerClosesWhenTheLastWindowLeavesItsChannel() {
+        let other = "0190f5c4-0000-7000-8000-0000000000c2"
         let store = imageStore(SpyNetwork(data: pngData()))
         store.viewer = viewerOfPixelOne()
-        store.feedAppeared(feedChannel, window: windowOne)
-        store.feedAppeared(feedChannel.uppercased(), window: windowTwo)
+        store.channelOpened(feedChannel, window: windowOne)
+        store.channelOpened(feedChannel.uppercased(), window: windowTwo)
 
-        store.feedDisappeared(feedChannel, window: windowOne, left: true)
+        store.channelLeft(feedChannel, window: windowOne)
         #expect(store.viewer != nil)
-
-        // A rotation rebuilds the feed, in either order.
-        store.feedDisappeared(feedChannel, window: windowTwo, left: false)
-        store.feedAppeared(feedChannel, window: windowTwo)
-        store.feedAppeared(feedChannel, window: windowTwo)
-        store.feedDisappeared(feedChannel, window: windowTwo, left: false)
+        // A rotation rebuilds the feed: it opens again without having left.
+        store.channelOpened(feedChannel, window: windowTwo)
         #expect(store.viewer != nil)
-
-        store.feedDisappeared(feedChannel, window: windowTwo, left: true)
+        store.channelLeft(feedChannel, window: windowTwo)
         #expect(store.viewer == nil)
+
+        // Another channel in the same window: its feed may appear before this one disappears.
+        store.channelOpened(feedChannel, window: windowOne)
+        store.viewer = viewerOfPixelOne()
+        store.channelOpened(other, window: windowOne)
+        #expect(store.viewer == nil)
+        store.viewer = AttachmentLightboxSelection(
+            channelID: other, messageID: "message", seq: 11, images: [pixel(1)], initialFileID: pixel(1).fileId)
+        store.channelLeft(feedChannel, window: windowOne)
+        #expect(store.viewer != nil)
+    }
+
+    /// The message of an open viewer, deleted while the socket was down.
+    @Test func aCheckAfterAReconnectClosesTheViewerOfADeletedMessage() async {
+        func row(id: String, deleted: Bool) -> String {
+            let deletedAt = deleted ? #""2026-12-10T10:05:00.000Z""# : "null"
+            return #"{"id":"\#(id)","seq":"11","channelId":"\#(feedChannel)","authorId":"\#(account)","clientMsgId":"\#(id)","body":"","createdAt":"2026-12-10T10:00:00.000Z","version":2,"editedAt":null,"deletedAt":\#(deletedAt),"deletedByModerator":false}"#
+        }
+        let mine = "0190f5c4-0000-7000-9000-000000000011"
+        let next = "0190f5c4-0000-7000-9000-000000000012"
+        func page(_ rows: String) -> (Int, String) { (200, #"{"messages":[\#(rows)],"hasMore":false}"#) }
+        // The answer, whether the check is over, whether the viewer stays.
+        let cases: [((Int, String), Bool, Bool)] = [
+            (page(row(id: mine, deleted: true)), true, false),
+            (page(row(id: mine, deleted: false)), true, true),
+            (page(""), true, true),
+            (page(row(id: next, deleted: true)), true, true),
+            ((503, #"{"statusCode":503,"message":"try later"}"#), false, true),
+            ((403, #"{"statusCode":403,"message":"no"}"#), true, true),
+        ]
+        for (answer, answered, stays) in cases {
+            let transport = ScriptedTransport { path, _, _ in
+                path.contains("aroundSeq=11") ? answer : (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            let store = store(transport, root: testRoot(), now: DateBox(.now))
+            store.viewer = AttachmentLightboxSelection(
+                channelID: feedChannel, messageID: mine, seq: 11, images: [pixel(1)], initialFileID: pixel(1).fileId)
+            #expect(await store.checkViewer() == answered)
+            #expect((store.viewer != nil) == stays)
+        }
+    }
+
+    /// Two rows waited for a fetch that failed. The one told first retries at once; the other, told
+    /// after that, must leave the retry alone.
+    @Test func aLateWaiterOfAFailedFetchLeavesTheRetryAlone() async {
+        let network = StubbornImageNetwork(data: Data("not an image".utf8))
+        let store = imageStore(network)
+        var ended = 0
+        func waitAndRetryFirst() async {
+            await store.loadImage(for: pixel(1), use: .feed)
+            ended += 1
+            if ended == 1 { await store.loadImage(for: pixel(1), use: .feed) }
+        }
+        let rows = [Task { await waitAndRetryFirst() }, Task { await waitAndRetryFirst() }]
+        #expect(await eventually { await MainActor.run { store.imageWaiterCountForTests == 2 } })
+        #expect(await eventually { await network.waiting == 1 })
+        await network.answerFirst()
+        #expect(await eventually { await MainActor.run { ended == 2 } })
+        #expect(await eventually { await network.waiting == 1 })
+
+        // A third row joins the retry instead of fetching beside it.
+        let third = Task { await store.loadImage(for: pixel(1), use: .feed) }
+        #expect(await eventually { await MainActor.run { store.imageWaiterCountForTests == 2 } })
+        await quiet(rounds: 5)
+        #expect(await network.waiting == 1)
+
+        while await network.waiting > 0 { await network.answerFirst() }
+        for row in rows { await row.value }
+        _ = await third.value
+    }
+
+    /// The storage client hands over a file in the system's temporary folder.
+    @Test func aDownloadThatFailsLaterLeavesNoTemporaryFile() async throws {
+        func file(size: Int) -> FeedAttachment {
+            FeedAttachment(fileId: fileOne, name: "report.pdf", mime: "application/pdf", size: size, status: .ready)
+        }
+        let transport = ScriptedTransport { _, _, _ in
+            (200, #"{"url":"https://storage.test/download?sig=1","expiresAt":"2027-12-10T10:00:00.000Z"}"#)
+        }
+        // The cache folder cannot be made: a file stands in its place.
+        let blocked = testRoot()
+        try Data().write(to: blocked)
+        defer { try? FileManager.default.removeItem(at: blocked) }
+        for (root, attachment) in [(blocked, file(size: 16)), (testRoot(), file(size: 1))] {
+            let network = SpyNetwork()
+            let store = store(transport, root: root, network: network, now: DateBox(.now))
+            await #expect(throws: (any Error).self) { try await store.download(attachment) }
+            let temporary = try #require(await network.downloaded)
+            #expect(!FileManager.default.fileExists(atPath: temporary.path))
+        }
+
+        // Signed out while the file was on its way.
+        let network = SpyNetwork()
+        let release = Flag()
+        await network.hold(until: release)
+        let store = store(transport, root: testRoot(), network: network, now: DateBox(.now))
+        let download = Task { try await store.download(file(size: 16)) }
+        #expect(await eventually { await network.downloadRequests.count == 1 })
+        store.retire()
+        await release.raise()
+        await #expect(throws: (any Error).self) { try await download.value }
+        let temporary = try #require(await network.downloaded)
+        #expect(!FileManager.default.fileExists(atPath: temporary.path))
+    }
+
+    /// Never a silent success: the caller hears of it, and the next try finishes the job.
+    @Test func aFailedRemovalOfDownloadsIsReportedAndCanBeRepeated() throws {
+        let files = FileManager.default
+        let root = testRoot()
+        let folder = root.appendingPathComponent("file", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: folder.appendingPathComponent("a.pdf"))
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+
+        #expect(!AttachmentStore.removeFiles(at: root))
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(AttachmentStore.removeFiles(at: root))
+        #expect(!files.fileExists(atPath: root.path))
+        #expect(AttachmentStore.removeFiles(at: root))
     }
 
     /// Its views may never hear that they disappeared.
@@ -819,7 +941,7 @@ struct AttachmentStoreTests {
             await store.loadImage(for: pixel(n), use: .feed)
         }
         store.viewer = viewerOfPixelOne()
-        store.feedAppeared(feedChannel, window: windowOne)
+        store.channelOpened(feedChannel, window: windowOne)
         store.imageAppeared(pixel(1), use: .fullScreen, window: windowOne)
         await store.loadImage(for: pixel(1), use: .fullScreen)
 
@@ -829,7 +951,7 @@ struct AttachmentStoreTests {
         #expect(Set(store.images.keys) == [.init(fileID: pixel(2).fileId, use: .feed)])
         // A late word from its views changes nothing.
         store.imageDisappeared(pixel(1), use: .feed, window: windowOne)
-        store.feedDisappeared(feedChannel, window: windowOne, left: true)
+        store.channelLeft(feedChannel, window: windowOne)
         #expect(store.images[.init(fileID: pixel(2).fileId, use: .feed)]?.image != nil)
     }
 
@@ -837,7 +959,7 @@ struct AttachmentStoreTests {
         let other = "0190f5c4-0000-7000-8000-0000000000c2"
         let store = imageStore(SpyNetwork(data: pngData()))
         store.viewer = AttachmentLightboxSelection(
-            channelID: feedChannel, messageID: "message", images: [pixel(1)], initialFileID: pixel(1).fileId)
+            channelID: feedChannel, messageID: "message", seq: 11, images: [pixel(1)], initialFileID: pixel(1).fileId)
 
         #expect(store.viewer(in: feedChannel.uppercased()) != nil)
         #expect(store.viewer(in: other) == nil)
@@ -969,7 +1091,7 @@ struct AttachmentStoreTests {
 
         #expect(await store.loadImage(for: attachment, use: .feed) != nil)
         #expect(await store.loadImage(for: attachment, use: .fullScreen) != nil)
-        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", seq: 11, images: [attachment], initialFileID: fileOne)
         store.viewer = nil
 
         #expect(store.images[.init(fileID: fileOne, use: .feed)]?.image != nil)

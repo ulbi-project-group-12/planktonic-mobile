@@ -73,6 +73,8 @@ private struct FeedImage: View {
     let menuContent: AnyView
     let open: () -> Void
     @Environment(\.displayScale) private var displayScale
+    /// A retry runs in the view's own task, so it ends with the row.
+    @State private var retries = 0
 
     private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .feed) }
     private var state: AttachmentImageState? { store?.images[key] }
@@ -87,9 +89,9 @@ private struct FeedImage: View {
             if attachment.status == .rejected {
                 unavailableImage
             } else if imageFailed {
-                if let store {
+                if store != nil {
                     Button {
-                        Task { await store.loadImage(for: attachment, use: .feed, displayScale: displayScale) }
+                        retries += 1
                     } label: {
                         unavailableImage
                     }
@@ -137,7 +139,7 @@ private struct FeedImage: View {
         // again when the row comes back.
         .onAppear { store?.imageAppeared(attachment, use: .feed, window: window) }
         .onDisappear { store?.imageDisappeared(attachment, use: .feed, window: window) }
-        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
+        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(retries)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed, displayScale: displayScale)
         }
@@ -338,6 +340,8 @@ private struct LightboxPage: View {
     /// The current page or next to it. The pager may keep other pages alive, so not `onAppear`:
     /// their images can be evicted, and load again once the reader comes near.
     let nearby: Bool
+    /// A retry runs in the page's own task, so it ends when the reader goes on.
+    @State private var retries = 0
 
     private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .fullScreen) }
     private var state: AttachmentImageState? { store?.images[key] }
@@ -356,10 +360,8 @@ private struct LightboxPage: View {
                         .font(.callout)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
-                    if let store {
-                        Button("Try again") {
-                            Task { await store.loadImage(for: attachment, use: .fullScreen) }
-                        }
+                    if store != nil {
+                        Button("Try again") { retries += 1 }
                         .buttonStyle(.bordered)
                     }
                 }
@@ -371,7 +373,7 @@ private struct LightboxPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(attachment.fileId)-\(nearby)") {
+        .task(id: "\(attachment.fileId)-\(nearby)-\(retries)") {
             guard nearby, let store else { return }
             await store.loadImage(for: attachment, use: .fullScreen)
         }
