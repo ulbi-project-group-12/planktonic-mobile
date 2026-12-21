@@ -584,6 +584,10 @@ describe('a oneOf that is not a schema (UL-825)', () => {
       [{ paths: { '/a': { get: { responses: { default: answer } } } } }, 2],
       [{ components: { schemas: { example: schema } } }, 1],
       [{ properties: { default: schema, 'x-a': schema, properties: schema } }, 3],
+      [{ patternProperties: { 'x-a': schema, default: schema } }, 2],
+      [{ $defs: { 'x-a': schema, example: schema } }, 2],
+      [{ callbacks: { 'x-a': { '{$url}': { post: answer } }, default: { '{$url}': answer } } }, 4],
+      [{ paths: { default: { get: answer }, 'x-a': { get: answer } } }, 2],
       [{ properties: { properties: { type: 'object', example: data } } }, 0],
     ])) {
       if (count === 0) checkSwiftUnionsPatched(spec, []);

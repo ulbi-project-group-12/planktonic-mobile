@@ -416,11 +416,20 @@ const DATA_KEYS = /^(?:x-.*|examples?|default|enum|const)$/;
  */
 const NAME_MAPS = {
   ...Object.fromEntries(
-    ['properties', 'schemas', 'parameters', 'headers', 'requestBodies', 'content'].map((key) => [
-      key,
-      /(?!)/,
-    ]),
+    [
+      'properties',
+      'patternProperties',
+      '$defs',
+      'schemas',
+      'parameters',
+      'headers',
+      'requestBodies',
+      'content',
+      'callbacks',
+    ].map((key) => [key, /(?!)/]),
   ),
+  // Here `x-` is always an extension: a path starts with a slash, an answer is a status.
+  paths: /^x-/,
   responses: /^x-/,
 };
 
