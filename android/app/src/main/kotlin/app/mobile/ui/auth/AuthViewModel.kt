@@ -13,6 +13,7 @@ import app.mobile.auth.GitHubStart
 import app.mobile.auth.GoogleOutcome
 import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.GoogleStart
+import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.OAuthRedirects
 import app.mobile.auth.PasskeyOutcome
 import app.mobile.auth.PasskeyPrompt
@@ -53,6 +54,7 @@ class AuthViewModel @Inject constructor(
     private val passkeys: PasskeyRepository,
     private val google: GoogleSignInRepository,
     private val apple: AppleSignIn,
+    private val linkedAccounts: LinkedAccounts,
     pendingInvite: PendingInvite,
 ) : ViewModel() {
     /** An invitation link waits for the sign-in (UL-515); the forms say so. */
@@ -127,8 +129,10 @@ class AuthViewModel @Inject constructor(
         if (redirects.pending.value == null) {
             github.forgetStale()
             apple.forgetStale()
+            linkedAccounts.forgetStale()
         }
-        // The browser sign-ins' redirect, also when it restarted the process.
+        viewModelScope.launch { repository.signIns.collect { if (it == null) linkedAccounts.forgetEndedSession() } }
+        // The browser flows' redirect, also when it restarted the process.
         viewModelScope.launch { redirects.pending.filterNotNull().collect { completeRedirect() } }
     }
 
@@ -280,6 +284,7 @@ class AuthViewModel @Inject constructor(
         val complete: suspend (String) -> AuthResult = when {
             github.isRedirectOfPendingFlow(uri) -> github::complete
             apple.isRedirectOfPendingFlow(uri) -> apple::complete
+            linkedAccounts.onRedirect(uri) -> return
             else -> {
                 // No tab open (the link restarted the app): what was stored is abandoned.
                 if (inBrowser == null && opening == null) {

@@ -1,14 +1,8 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
-import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AuthRepository
-import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthResult
-import app.mobile.auth.OAuthRedirects
-import app.mobile.auth.GitHubSignIn
-import app.mobile.auth.GoogleSignInRepository
-import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.PasskeyApi
 import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PasskeyOutcome
@@ -17,7 +11,6 @@ import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PasskeyStart
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
-import app.mobile.ui.auth.AuthViewModel
 import app.mobile.ui.auth.Notice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -166,17 +159,7 @@ class PasskeyTest {
         assertEquals(AuthResult.Unavailable, passkeys.register(PasskeyOutcome.Answered(ATTESTATION)))
     }
 
-    private fun viewModel() = AuthViewModel(
-        auth,
-        appLinksFor(),
-        SavedStateHandle(),
-        GitHubSignIn(FakeGitHubNativeApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
-        OAuthRedirects(),
-        passkeys,
-        GoogleSignInRepository(FakeGoogleApi(), store, auth, ""),
-        AppleSignIn(FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
-        app.mobile.workspace.PendingInvite(),
-    )
+    private fun viewModel() = authViewModel(auth, store, passkeys = passkeys)
 
     @Test
     fun theScreenPromptsThenSignsIn() = runTest {

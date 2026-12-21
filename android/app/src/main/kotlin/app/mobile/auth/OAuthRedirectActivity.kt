@@ -8,7 +8,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 /**
- * Receives the browser sign-ins' redirects (`<scheme>:/oauth/github?…` for GitHub, UL-514;
+ * Receives the browser flows' redirects (`<scheme>:/oauth/github?…` for GitHub sign-in, UL-514, and linking, UL-721;
  * `<scheme>:/oauth/apple?…` for Apple, UL-525), hands them to [OAuthRedirects] and brings the app's
  * activity back over the Custom Tab, which closes it. Nothing is checked here: each provider accepts
  * only the redirect of the flow it started.

@@ -309,7 +309,7 @@ class EditProfileScreenTest {
         compose.setContent {
             AppTheme {
                 Box(Modifier.fillMaxSize()) {
-                    ProfileMainScreen(user, "en", auth, onSignOut = {}, onEdit = onEdit, onSettings = onSettings)
+                    ProfileMainScreen(user, "en", auth, onSignOut = {}, onEdit = onEdit, onSettings = onSettings, onLinkedAccounts = {})
                     EnvironmentBadge(staging, AppVersion(1, 0, 0), Modifier.align(Alignment.TopEnd))
                 }
             }

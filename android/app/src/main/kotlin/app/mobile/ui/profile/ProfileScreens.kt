@@ -82,7 +82,7 @@ import app.mobile.ui.auth.rememberRetryCountdown
 import java.util.TimeZone
 
 /** Which of the profile tab's screens is up; saved, so rotation keeps the open editor. */
-private enum class ProfileScreen { MAIN, EDIT, SETTINGS }
+private enum class ProfileScreen { MAIN, EDIT, SETTINGS, LINKED_ACCOUNTS }
 
 /**
  * The profile tab (UL-713): the account with its edit action, the email confirmation and passkey
@@ -107,10 +107,12 @@ fun ProfileHome(user: User?, authViewModel: AuthViewModel, onSignOut: () -> Unit
                 screen = ProfileScreen.EDIT
             },
             onSettings = { screen = ProfileScreen.SETTINGS },
+            onLinkedAccounts = { screen = ProfileScreen.LINKED_ACCOUNTS },
         )
         // `current` is only EDIT with a loaded profile, so the user is never null here.
         ProfileScreen.EDIT -> user?.let { key(it.id) { EditProfileScreen(it, profileViewModel, onClose = { screen = ProfileScreen.MAIN }) } }
         ProfileScreen.SETTINGS -> SettingsScreen(profileViewModel, onBack = { screen = ProfileScreen.MAIN })
+        ProfileScreen.LINKED_ACCOUNTS -> LinkedAccountsScreen(viewModel<LinkedAccountsViewModel>().accounts, onBack = { screen = ProfileScreen.MAIN })
     }
 }
 
@@ -123,6 +125,7 @@ internal fun ProfileMainScreen(
     onSignOut: () -> Unit,
     onEdit: () -> Unit,
     onSettings: () -> Unit,
+    onLinkedAccounts: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -148,6 +151,7 @@ internal fun ProfileMainScreen(
                 }
                 if (user != null) OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.profile_edit)) }
                 OutlinedButton(onClick = onSettings, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.settings_title)) }
+                OutlinedButton(onClick = onLinkedAccounts, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.linked_accounts_title)) }
                 val notice by authViewModel.notice.collectAsStateWithLifecycle()
                 when (notice) {
                     Notice.EMAIL_CONFIRMED -> NoticeText(stringResource(R.string.verify_confirmed))
@@ -171,12 +175,12 @@ internal fun ProfileMainScreen(
 
 /** One line at any font size: a narrow bar would break a word letter by letter. */
 @Composable
-private fun BarTitle(text: Int) {
+internal fun BarTitle(text: Int) {
     Text(stringResource(text), maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Under the last control, so the "New message" button of the main screen never covers it. */
-private val BelowContent = 96.dp
+internal val BelowContent = 96.dp
 
 @Composable
 private fun NoticeText(text: String) {
@@ -330,9 +334,9 @@ internal fun EditProfileScreen(user: User, viewModel: ProfileViewModel, onClose:
     }
 }
 
-/** Scrolls to a message when [cause] brings it and lets TalkBack read it: Save may be far below it. */
+/** Scrolls to a message when [cause] brings it and lets TalkBack read it: the action may be far below it. */
 @Composable
-private fun Modifier.shownWith(cause: ProfileSaveState?, announced: Boolean = cause != null): Modifier {
+internal fun Modifier.shownWith(cause: Any?, announced: Boolean = cause != null): Modifier {
     val requester = remember { BringIntoViewRequester() }
     LaunchedEffect(cause) {
         if (cause != null) {

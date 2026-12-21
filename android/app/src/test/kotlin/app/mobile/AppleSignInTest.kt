@@ -1,7 +1,6 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
-import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AppleAndroidApi
 import app.mobile.auth.AppleAndroidCompleteRequest
 import app.mobile.auth.AppleAndroidStartRequest
@@ -12,13 +11,10 @@ import app.mobile.auth.AuthResult
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.GitHubStart
-import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.OAuthRedirects
-import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.Pkce
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
-import app.mobile.ui.auth.AuthViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -166,17 +162,7 @@ class AppleSignInTest {
     }
 
     private fun viewModel(github: GitHubSignIn = GitHubSignIn(FakeGitHubNativeApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev")) =
-        AuthViewModel(
-            auth,
-            appLinksFor(),
-            SavedStateHandle(),
-            github,
-            redirects,
-            PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, auth),
-            GoogleSignInRepository(FakeGoogleApi(), store, auth, ""),
-            apple,
-            app.mobile.workspace.PendingInvite(),
-        )
+        authViewModel(auth, store, github = github, redirects = redirects, apple = apple)
 
     @Test
     fun theScreenOpensAppleAndTheDeepLinkSignsIn() = runTest {
