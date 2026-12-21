@@ -343,6 +343,21 @@ struct AttachmentStoreTests {
         #expect(await transport.count("/api/files/sign") == 2)
     }
 
+
+    @Test func extremeImageProportionsStayInsideTheFeedBox() {
+        #expect(FeedAttachment.imageBoxSize(width: 1, height: 100_000) == (44, 320))
+        #expect(FeedAttachment.imageBoxSize(width: 100_000, height: 1) == (360, 44))
+    }
+
+    @Test func longFileNamesKeepTheirExtensionAndBidiMarksAreStripped() {
+        let long = String(repeating: "a", count: 260) + ".pdf"
+        let saved = AttachmentStore.sanitizedFileName(long)
+        #expect(saved.utf8.count <= 255)
+        #expect(saved.hasSuffix(".pdf"))
+        #expect(AttachmentStore.sanitizedFileName("rep\u{202E}ort.pdf") == "report.pdf")
+        #expect(AttachmentStore.displayFileName("rep\u{202E}ort\u{7}.pdf") == "report.pdf")
+    }
+
     @Test func imageBoxesAreReservedAtTheWebsSizeWithoutUpscaling() {
         #expect(FeedAttachment.imageBoxSize(width: 800, height: 600) == (360, 270))
         #expect(FeedAttachment.imageBoxSize(width: 200, height: 800) == (80, 320))

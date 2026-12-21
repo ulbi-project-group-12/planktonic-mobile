@@ -34,10 +34,7 @@ struct MessageAttachments: View {
 /// box, while a narrower feed keeps the original aspect ratio.
 private func imageBox(_ attachment: FeedAttachment) -> (maxWidth: CGFloat, aspect: CGFloat) {
     let size = FeedAttachment.imageBoxSize(width: attachment.width, height: attachment.height)
-    let known = (attachment.width ?? 0) > 0 && (attachment.height ?? 0) > 0
-    let width = CGFloat(known ? attachment.width! : 240)
-    let height = CGFloat(known ? attachment.height! : 180)
-    return (CGFloat(size.width), width / height)
+    return (CGFloat(size.width), CGFloat(size.width / size.height))
 }
 
 /// One child in exactly the box the web reserves: the calculated width unless the column is
@@ -82,7 +79,7 @@ private struct FeedImage: View {
                     ZStack {
                         Rectangle().fill(.fill.tertiary)
                         if let image = state?.image {
-                            Image(image, scale: 1, orientation: .up, label: Text(verbatim: attachment.name))
+                            Image(image, scale: 1, orientation: .up, label: Text(verbatim: attachment.displayName))
                                 .resizable()
                                 .scaledToFill()
                         } else {
@@ -100,7 +97,7 @@ private struct FeedImage: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(attachment.status != .ready)
-                .accessibilityLabel(String(localized: "Open image \(attachment.name)"))
+                .accessibilityLabel(String(localized: "Open image \(attachment.displayName)"))
             }
         }
         .clipShape(.rect(cornerRadius: 8))
@@ -117,7 +114,7 @@ private struct FeedImage: View {
         VStack(spacing: 5) {
             Image(systemName: "photo.badge.exclamationmark")
                 .foregroundStyle(.secondary)
-            Text(String(localized: "Image \(attachment.name) is unavailable"))
+            Text(String(localized: "Image \(attachment.displayName) is unavailable"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -126,7 +123,7 @@ private struct FeedImage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.fill.tertiary)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(String(localized: "Image \(attachment.name) is unavailable"))
+        .accessibilityLabel(String(localized: "Image \(attachment.displayName) is unavailable"))
     }
 }
 
@@ -148,7 +145,7 @@ private struct FileCard: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .frame(width: 24)
-                Text(verbatim: attachment.name)
+                Text(verbatim: attachment.displayName)
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -174,7 +171,7 @@ private struct FileCard: View {
         }
         .frame(maxWidth: 384, alignment: .leading)
         .disabled(downloading)
-        .accessibilityLabel(String(localized: "Download \(attachment.name)"))
+        .accessibilityLabel(String(localized: "Download \(attachment.displayName)"))
         .accessibilityValue(sizeText)
     }
 
@@ -241,7 +238,7 @@ struct AttachmentLightbox: View {
                 Spacer()
                 if let current {
                     HStack {
-                        Text(verbatim: current.name)
+                        Text(verbatim: current.displayName)
                             .font(.callout)
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -280,7 +277,7 @@ struct AttachmentLightbox: View {
         Task {
             do {
                 let url = try await store.download(attachment, asAttachment: true)
-                downloadPresentation = DownloadPresentation(url: url, title: attachment.name, kind: .share)
+                downloadPresentation = DownloadPresentation(url: url, title: attachment.displayName, kind: .share)
             } catch {
                 if !(error is CancellationError) { downloadFailed = true }
             }
@@ -302,7 +299,7 @@ private struct LightboxPage: View {
     var body: some View {
         ZStack {
             if let image = state?.image {
-                ZoomableImage(image: image, name: attachment.name)
+                ZoomableImage(image: image, name: attachment.displayName)
             } else if failed {
                 Text("The image could not be loaded. You can still download the original.")
                     .font(.callout)

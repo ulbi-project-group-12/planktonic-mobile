@@ -61,6 +61,8 @@ public struct FeedAttachment: Equatable, Identifiable, Sendable {
         ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime)
     }
 
+    public var displayName: String { AttachmentStore.displayFileName(name) }
+
     /// The copy of this attachment after its worker settlement, or nil when it no longer applies.
     public func applying(_ settlement: AttachmentSettlement) -> FeedAttachment? {
         guard status == .pending else { return nil }
@@ -86,7 +88,11 @@ public struct FeedAttachment: Equatable, Identifiable, Sendable {
         let sourceWidth = Double(known ? width! : 240)
         let sourceHeight = Double(known ? height! : 180)
         let scale = min(1, maxWidth / sourceWidth, maxHeight / sourceHeight)
-        return (max(1, (sourceWidth * scale).rounded()), max(1, (sourceHeight * scale).rounded()))
+        let shortestSide = 44.0
+        return (
+            min(maxWidth, max(shortestSide, (sourceWidth * scale).rounded())),
+            min(maxHeight, max(shortestSide, (sourceHeight * scale).rounded()))
+        )
     }
 }
 
@@ -557,27 +563,57 @@ public final class AttachmentStore {
     /// A file name that cannot leave its folder or become a path control. The server contract
     /// already refuses separators; this is the client-side defence for a hostile or broken peer.
     public nonisolated static func sanitizedFileName(_ name: String) -> String {
-        let scalars = name.unicodeScalars.compactMap { scalar -> Character? in
-            guard scalar != "/", scalar != "\\", !CharacterSet.controlCharacters.contains(scalar) else { return nil }
-            return Character(scalar)
-        }
-        var cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = visibleFileName(name).trimmingCharacters(in: .whitespacesAndNewlines)
         while cleaned.hasPrefix(".") { cleaned.removeFirst() }
         if cleaned.isEmpty { return "attachment" }
         // The contract counts characters; APFS counts the bytes of one path component.
-        if cleaned.utf8.count > 255 {
-            var capped = ""
-            var bytes = 0
-            for character in cleaned {
-                let width = character.utf8.count
-                if bytes + width > 255 { break }
-                capped.append(character)
-                bytes += width
-            }
-            cleaned = capped
-        }
+        if cleaned.utf8.count > 255 { cleaned = cappedFileName(cleaned) }
         return cleaned.isEmpty ? "attachment" : cleaned
     }
+
+    public nonisolated static func displayFileName(_ name: String) -> String {
+        let cleaned = visibleFileName(name).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "attachment" : cleaned
+    }
+
+    private nonisolated static func visibleFileName(_ name: String) -> String {
+        let scalars = name.unicodeScalars.compactMap { scalar -> Character? in
+            guard scalar != "/", scalar != "\\", !CharacterSet.controlCharacters.contains(scalar),
+                !isBidiControl(scalar)
+            else { return nil }
+            return Character(scalar)
+        }
+        return String(scalars)
+    }
+
+    private nonisolated static func isBidiControl(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value == 0x061c || (0x202a...0x202e).contains(scalar.value)
+            || (0x2066...0x2069).contains(scalar.value)
+    }
+
+    private nonisolated static func cappedFileName(_ name: String) -> String {
+        if let dot = name.lastIndex(of: "."), name.index(after: dot) < name.endIndex {
+            let suffix = name[dot...]
+            if suffix.utf8.count < 255 {
+                let stem = byteCapped(String(name[..<dot]), bytes: 255 - suffix.utf8.count)
+                if !stem.isEmpty { return stem + suffix }
+            }
+        }
+        return byteCapped(name, bytes: 255)
+    }
+
+    private nonisolated static func byteCapped(_ name: String, bytes limit: Int) -> String {
+        var capped = ""
+        var bytes = 0
+        for character in name {
+            let width = character.utf8.count
+            if bytes + width > limit { break }
+            capped.append(character)
+            bytes += width
+        }
+        return capped
+    }
+
 
     private nonisolated static func safePathComponent(_ value: String) -> String {
         let allowed = value.unicodeScalars.map { scalar -> Character in

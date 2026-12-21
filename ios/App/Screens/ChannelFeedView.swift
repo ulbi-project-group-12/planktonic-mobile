@@ -369,7 +369,7 @@ private struct FeedContent: View {
         Task {
             do {
                 let url = try await attachments.download(attachment)
-                filePresentation = DownloadPresentation(url: url, title: attachment.name)
+                filePresentation = DownloadPresentation(url: url, title: attachment.displayName)
             } catch {
                 if !(error is CancellationError) { downloadFailed = true }
             }
