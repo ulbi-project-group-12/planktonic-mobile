@@ -75,13 +75,16 @@ private actor SavedPages {
 private actor ChannelAccess {
     private(set) var lost = false
     func lose() { lost = true }
+    func regain() { lost = false }
 }
 
 /// A workspace with [savedChannel], its saved ids and writes in [backend], and its workspace
-/// "Saved" pages in [pages]. Endpoints a test does not care about answer empty but validly.
+/// "Saved" pages in [pages]. [conversation]: [otherChannel] is listed as that ("DM", "GROUP"), and
+/// [access] is about it instead. Endpoints a test does not care about answer empty but validly.
 private func workspaceServer(
     backend: SavedBackend, pages: SavedPages, listGate: AnswerGate? = nil, idsGate: AnswerGate? = nil,
-    membersGate: AnswerGate? = nil, access: ChannelAccess? = nil
+    membersGate: AnswerGate? = nil, access: ChannelAccess? = nil,
+    channelsGate: AnswerGate? = nil, directGate: AnswerGate? = nil, conversation: String? = nil
 ) -> SavedTransport {
     SavedTransport { method, path in
         if method == "GET", path.hasPrefix(savedListPath) {
@@ -111,10 +114,20 @@ private func workspaceServer(
             case "/api/workspaces/\(savedSlug)/projects":
                 return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
             case "/api/workspaces/\(savedSlug)/projects/BE/channels":
-                if let access, await access.lost { return (200, "[]") }
+                // As for the "Saved" pages: read now, delivered when the gate opens.
+                let lost = conversation == nil ? await access?.lost ?? false : false
+                if let channelsGate { await channelsGate.wait() }
+                if lost { return (200, "[]") }
                 return (200, #"[{"id":"\#(savedChannel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
-            case "/api/workspaces/\(savedSlug)/direct-messages", "/api/workspaces/\(savedSlug)/group-conversations":
-                return (200, "[]")
+            case "/api/workspaces/\(savedSlug)/direct-messages":
+                if let directGate { await directGate.wait() }
+                if conversation != "DM" { return (200, "[]") }
+                if let access, await access.lost { return (200, "[]") }
+                return (200, #"[{"channelId":"\#(otherChannel)","peer":{"userId":"\#(savedAuthor)","name":"Ada","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+            case "/api/workspaces/\(savedSlug)/group-conversations":
+                if conversation != "GROUP" { return (200, "[]") }
+                if let access, await access.lost { return (200, "[]") }
+                return (200, #"[{"channelId":"\#(otherChannel)","participants":[{"userId":"\#(savedAuthor)","name":"Ada","active":true}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
             case savedMessagesPath:
                 return (200, #"{"messages":[],"hasMore":false}"#)
             case savedPinsPath:
@@ -976,6 +989,309 @@ struct SavedMessagesLiveListTests {
 
         #expect(list.items?.first?.channelName == "renamed")
         #expect(list.items?.first?.message.version == version)
+    }
+
+    /// The feed's removal succeeded, the message was saved again elsewhere, and a page read after
+    /// that brought it. [tapFirst]: the page came while the row was already hidden by its removal.
+    @Test(arguments: [true, false])
+    func aSaveAgainElsewhereBeforeAFailedRemovalKeepsTheRow(tapFirst: Bool) async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let client = testClient(workspaceServer(backend: backend, pages: pages))
+        let store = ChannelSavedMessages(client: client, channelID: savedChannel)
+        let list = SavedMessagesList(client: client, workspaceSlug: savedSlug, channelSaves: { _ in store })
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let first = Task { try await store.setSaved(false, messageID: item.id) }
+        try await savedEventually { await backend.isHolding }
+        var behind = [Task { tapFirst ? try await list.remove(item) : try await store.setSaved(false, messageID: item.id) }]
+        try #require(await queuedWritesEventually(store, equals: 1))
+        await backend.holdWrite()
+        await backend.release()
+        try await savedEventually { await backend.order.count == 1 }
+        try await savedEventually { await backend.isHolding }
+
+        await list.catchUp()
+        if !tapFirst {
+            behind.append(Task { try await list.remove(item) })
+            try #require(await queuedWritesEventually(store, equals: 1))
+        }
+        #expect(list.items == [])
+        await pages.setFailing(true)
+        await backend.setFailing()
+        await backend.release()
+        try await first.value
+        for removal in behind {
+            await #expect(throws: (any Error).self) { try await removal.value }
+        }
+
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+    }
+
+    @Test func aPageReadBeforeTheFeedsRemovalDoesNotUndoIt() async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let gate = AnswerGate()
+        let client = testClient(workspaceServer(backend: backend, pages: pages, listGate: gate))
+        let store = ChannelSavedMessages(client: client, channelID: savedChannel)
+        let list = SavedMessagesList(client: client, workspaceSlug: savedSlug, channelSaves: { _ in store })
+        await list.load()
+        let item = try #require(list.items?.first)
+
+        await backend.holdWrite()
+        let first = Task { try await store.setSaved(false, messageID: item.id) }
+        try await savedEventually { await backend.isHolding }
+        let second = Task { try await list.remove(item) }
+        try #require(await queuedWritesEventually(store, equals: 1))
+        await gate.holdNextAnswer()
+        let read = Task { await list.catchUp() }
+        try await savedEventually { await gate.isHolding }
+        await backend.holdWrite()
+        await backend.release()
+        try await savedEventually { await backend.order.count == 1 }
+        try await savedEventually { await backend.isHolding }
+        await gate.release()
+        await read.value
+
+        await pages.setFailing(true)
+        await backend.setFailing()
+        await backend.release()
+        try await first.value
+        await #expect(throws: (any Error).self) { try await second.value }
+        #expect(list.items == [])
+    }
+
+    /// The channel list was read without access and still waits for the conversations when access
+    /// returns and "Saved" is read again. [removing]: the row is hidden by a removal that then fails.
+    @Test(arguments: [false, true])
+    func aChannelListReadBeforeAccessReturnedKeepsTheRow(removing: Bool) async throws {
+        let backend = SavedBackend([4])
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let access = ChannelAccess()
+        let directGate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(backend: backend, pages: pages, access: access, directGate: directGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+        let item = try #require(list.items?.first)
+        var removal: Task<Void, any Error>?
+        if removing {
+            await backend.setFailing()
+            await backend.holdWrite()
+            removal = Task { try await list.remove(item) }
+            try await savedEventually { await backend.isHolding }
+        }
+
+        await access.lose()
+        await directGate.holdNextAnswer()
+        let answers = directory.listAnswers
+        let reload = Task { await directory.load(workspace: savedSlug) }
+        // The projects, their channels and the groups have answered; the direct messages have not.
+        try await savedEventually { directory.listAnswers == answers + 3 }
+        try await savedEventually { await directGate.isHolding }
+        await access.regain()
+        await list.catchUp()
+        await pages.setFailing(true)
+        await directGate.release()
+        _ = await reload.value
+        if let removal {
+            await backend.release()
+            await #expect(throws: (any Error).self) { try await removal.value }
+        }
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+
+        // Lost again, unseen: the lists no longer named the channel, and it still leaves.
+        await access.lose()
+        await directory.load(workspace: savedSlug)
+        #expect(list.items == [])
+    }
+
+    @Test func aSavedReadThatOverlapsTheChannelListDoesNotKeepALostRow() async throws {
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let access = ChannelAccess()
+        let channelsGate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(backend: SavedBackend(), pages: pages, access: access, channelsGate: channelsGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+
+        await access.lose()
+        await channelsGate.holdNextAnswer()
+        let reload = Task { await directory.load(workspace: savedSlug) }
+        try await savedEventually { await channelsGate.isHolding }
+        // Started after the reload but before its channels answered: either may be the older one.
+        await list.catchUp()
+        #expect(list.items?.count == 1)
+        // The read that settles it fails, so only the loss decides.
+        await pages.setFailing(true)
+        await channelsGate.release()
+        _ = await reload.value
+        try await savedEventually { list.loadFailure != nil }
+
+        #expect(list.items == [])
+    }
+
+    /// `channel:removed` came and its reload read the channels without access; access returned and
+    /// "Saved" was opened again before that old answer arrived.
+    @Test func aRowTakenOffByAnOldChannelListComesBackAfterOneRead() async throws {
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let access = ChannelAccess()
+        let channelsGate = AnswerGate()
+        let (store, directory) = await makeWorld(
+            workspaceServer(backend: SavedBackend(), pages: pages, access: access, channelsGate: channelsGate))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+
+        await access.lose()
+        await channelsGate.holdNextAnswer()
+        let removed = Task {
+            await store.handle(liveEvent("channel:removed", #"{"channelIds":["\#(savedChannel)"]}"#))
+        }
+        try await savedEventually { await channelsGate.isHolding }
+        #expect(list.items == [])
+        await access.regain()
+        await list.load()
+        #expect(list.items?.count == 1)
+        let reads = await pages.reads.count
+        await channelsGate.release()
+        await removed.value
+
+        try await savedEventually { await pages.reads.count > reads && !list.loading }
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+        await directory.load(workspace: savedSlug)
+        for _ in 0..<1_000 { await Task.yield() }
+        #expect(await pages.reads.count == reads + 1)
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+    }
+
+    enum LossRead: CaseIterable { case withoutTheRow, failed, stale, signedOut, otherWorkspace }
+
+    /// The read after a real loss, however it ends, brings nothing back and is not repeated.
+    @Test(arguments: LossRead.allCases)
+    func aRealLossCostsOneReadAndStaysGone(_ outcome: LossRead) async throws {
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4))],"nextCursor":null}"#])
+        let access = ChannelAccess()
+        let gate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(backend: SavedBackend(), pages: pages, listGate: gate, access: access))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+        let reads = await pages.reads.count
+
+        await access.lose()
+        if outcome == .withoutTheRow { await pages.set(#"{"items":[],"nextCursor":null}"#) }
+        if outcome == .failed { await pages.setFailing(true) }
+        await gate.holdNextAnswer()
+        await directory.load(workspace: savedSlug)
+        #expect(list.items == [])
+        try await savedEventually { await gate.isHolding }
+        if outcome == .stale { list.forget(channels: [savedChannel]) }
+        if outcome == .signedOut { directory.reset() }
+        if outcome == .otherWorkspace { await directory.load(workspace: "other") }
+        await gate.release()
+        if !list.retired {
+            try await savedEventually { !list.loading }
+            await directory.load(workspace: savedSlug)
+            await directory.load(workspace: savedSlug)
+        }
+        for _ in 0..<1_000 { await Task.yield() }
+
+        #expect(list.items == [])
+        #expect(await pages.reads.count == reads + 1)
+    }
+
+    /// A conversation is lost as of its own list's answer: a "Saved" read started after that keeps
+    /// the row, although the project's channels answered later still. A loss after it removes the row.
+    @Test(arguments: ["DM", "GROUP"])
+    func aLostConversationIsDatedByItsOwnList(kind: String) async throws {
+        let pages = SavedPages([
+            nil: #"{"items":[\#(itemJSON(4, channel: otherChannel, type: kind, name: nil))],"nextCursor":null}"#
+        ])
+        let access = ChannelAccess()
+        let channelsGate = AnswerGate()
+        let (_, directory) = await makeWorld(
+            workspaceServer(
+                backend: SavedBackend(), pages: pages, access: access, channelsGate: channelsGate, conversation: kind))
+        let list = try #require(directory.savedMessages())
+        await list.load()
+
+        await access.lose()
+        await channelsGate.holdNextAnswer()
+        let answers = directory.listAnswers
+        let reload = Task { await directory.load(workspace: savedSlug) }
+        // The projects and both conversation lists have answered; the project's channels have not.
+        try await savedEventually { directory.listAnswers == answers + 3 }
+        try await savedEventually { await channelsGate.isHolding }
+        await access.regain()
+        await list.catchUp()
+        await pages.setFailing(true)
+        await channelsGate.release()
+        _ = await reload.value
+        #expect(list.items?.map(\.id) == [savedMessageID(4)])
+
+        await access.lose()
+        await directory.load(workspace: savedSlug)
+        #expect(list.items == [])
+    }
+
+    @Test func aRemovalIsForgottenOnceItsQueueEnds() async throws {
+        let backend = SavedBackend([4])
+        let store = ChannelSavedMessages(client: testClient(savedServer(backend)), channelID: savedChannel)
+        await backend.holdWrite()
+        let first = Task { try await store.setSaved(false, messageID: savedMessageID(4)) }
+        try await savedEventually { await backend.isHolding }
+        let second = Task { try await store.setSaved(false, messageID: savedMessageID(4)) }
+        try #require(await queuedWritesEventually(store, equals: 1))
+        await backend.holdWrite()
+        await backend.release()
+        try await first.value
+        #expect(store.queueRemoved(savedMessageID(4)))
+
+        await backend.release()
+        try await second.value
+        #expect(!store.queueRemoved(savedMessageID(4)))
+    }
+
+    /// [readFirst]: the page was read before the removal and is no newer than the hidden row, which
+    /// stays whole. Otherwise the page is the newer read, and only the newer message stays over it.
+    @Test(arguments: [true, false])
+    func aHiddenRowKeepsWhatIsNewerThanThePage(readFirst: Bool) async throws {
+        let backend = SavedBackend([4])
+        let version = readFirst ? 1 : 2
+        let pages = SavedPages([nil: #"{"items":[\#(itemJSON(4, name: "shown", body: "shown", version: version))],"nextCursor":null}"#])
+        let gate = AnswerGate()
+        let list = standAloneList(testClient(workspaceServer(backend: backend, pages: pages, listGate: gate)))
+        await list.load()
+        let item = try #require(list.items?.first)
+        await pages.set(#"{"items":[\#(itemJSON(4, name: "page", body: "page", version: 1))],"nextCursor":null}"#)
+        await backend.setFailing()
+        await backend.holdWrite()
+
+        let read: Task<Void, Never>
+        let removal: Task<Void, any Error>
+        if readFirst {
+            await gate.holdNextAnswer()
+            read = Task { await list.catchUp() }
+            try await savedEventually { await gate.isHolding }
+            removal = Task { try await list.remove(item) }
+            try await savedEventually { await backend.isHolding }
+            await gate.release()
+        } else {
+            removal = Task { try await list.remove(item) }
+            try await savedEventually { await backend.isHolding }
+            read = Task { await list.catchUp() }
+        }
+        await read.value
+        await pages.setFailing(true)
+        await backend.release()
+        _ = await removal.result
+
+        let row = try #require(list.items?.first)
+        #expect(row.channelName == (readFirst ? "shown" : "page"))
+        #expect(row.message.body == "shown")
+        #expect(row.message.version == version)
     }
 
     @Test func namesAnsweredAfterTheListRetiredAreDropped() async throws {

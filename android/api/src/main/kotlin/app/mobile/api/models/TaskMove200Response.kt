@@ -23,13 +23,13 @@
 
 package app.mobile.api.models
 
-import app.mobile.api.models.BoardColumnList200ResponseInner
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
 import app.mobile.api.models.TaskList200ResponseInnerChecklistInner
 import app.mobile.api.models.TaskList200ResponseInnerFilesInner
 import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
 import app.mobile.api.models.TaskList200ResponseInnerThread
+import app.mobile.api.models.TaskListMine200ResponseInnerColumn
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -66,7 +66,7 @@ data class TaskMove200Response (
     val author: InviteList200ResponseInnerCreatedBy,
 
     @SerialName(value = "column")
-    val column: BoardColumnList200ResponseInner,
+    val column: TaskListMine200ResponseInnerColumn,
 
     @Contextual @SerialName(value = "createdAt")
     val createdAt: java.time.OffsetDateTime,

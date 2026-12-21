@@ -116,7 +116,6 @@ src/main/kotlin/app/mobile/api/models/AuthCompleteGithubLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400Response.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNative400ResponseAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthCompleteGithubNativeRequest.kt
-src/main/kotlin/app/mobile/api/models/AuthConfirmPasswordReset200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthConfirmPasswordResetRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonation200Response.kt
 src/main/kotlin/app/mobile/api/models/AuthExchangeImpersonationRequest.kt
@@ -180,7 +179,6 @@ src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLink401Response.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequest.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf.kt
 src/main/kotlin/app/mobile/api/models/AuthVerifyEmailLinkRequestAnyOf1.kt
-src/main/kotlin/app/mobile/api/models/BoardColumnList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200Response.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200ResponseColumnsInner.kt
 src/main/kotlin/app/mobile/api/models/BoardGet200ResponseColumnsInnerTasksInner.kt
@@ -210,6 +208,7 @@ src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/DecisionList200ResponseInnerSourceMessage.kt
 src/main/kotlin/app/mobile/api/models/DndGet200Response.kt
 src/main/kotlin/app/mobile/api/models/DndSetRequest.kt
+src/main/kotlin/app/mobile/api/models/EmailVerificationConfirmResponse.kt
 src/main/kotlin/app/mobile/api/models/ErrorCode.kt
 src/main/kotlin/app/mobile/api/models/FileDownloadDisposition.kt
 src/main/kotlin/app/mobile/api/models/FilesCreateUploadUrl201Response.kt
@@ -260,6 +259,7 @@ src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsPubKeyCredParamsInne
 src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsRp.kt
 src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsUser.kt
 src/main/kotlin/app/mobile/api/models/PasskeyRequestOptions.kt
+src/main/kotlin/app/mobile/api/models/PasswordResetConfirmResponse.kt
 src/main/kotlin/app/mobile/api/models/PinsList200Response.kt
 src/main/kotlin/app/mobile/api/models/PinsList200ResponsePinsInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectAddMemberRequest.kt
@@ -312,6 +312,9 @@ src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf.kt
 src/main/kotlin/app/mobile/api/models/TaskList200ResponseInnerThreadOneOf1.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskListEvents200ResponseEventsInner.kt
+src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInnerColumn.kt
+src/main/kotlin/app/mobile/api/models/TaskListMine200ResponseInnerProject.kt
 src/main/kotlin/app/mobile/api/models/TaskMentions200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/TaskMove200Response.kt
 src/main/kotlin/app/mobile/api/models/TaskMoveRequest.kt

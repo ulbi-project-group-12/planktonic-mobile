@@ -105,6 +105,10 @@ public final class ChannelDirectory {
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
     @ObservationIgnored private var unavailable: Set<String> = []
+    /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
+    /// "Saved" list may still show its rows, and that request's answer says when it was lost.
+    @ObservationIgnored private var listSources: [String: ListSource] = [:]
+    private enum ListSource { case project(String), directMessages, groups }
     /// Saved-mark stores by channel id, lowercased. They outlive individual feeds: the Saved
     /// screen and every incarnation of a channel's feed share one per-message write queue.
     @ObservationIgnored private var savedStores: [String: ChannelSavedMessages] = [:]
@@ -112,6 +116,8 @@ public final class ChannelDirectory {
     @ObservationIgnored private var ledgers: [String: UnreadLedger] = [:]
     /// Counts handled messages, so a list answer knows which came after its request.
     @ObservationIgnored private var eventClock = 0
+    /// Answers of the lists' requests so far; tests wait on it.
+    @ObservationIgnored private(set) var listAnswers = 0
     @ObservationIgnored private var loadsInFlight = 0
     /// The one reload somebody asked for (an uncertain count or own message), not started yet.
     /// `askedAt` is the load generation then: an answer to a later request settles it as well.
@@ -178,6 +184,7 @@ public final class ChannelDirectory {
             retireFeeds()
             conversationNames = [:]
             conversationMembers = [:]
+            listSources = [:]
             ledgers = [:]
             dropWantedReload()
             archivedChannels = []
@@ -191,32 +198,34 @@ public final class ChannelDirectory {
         let startedScope = scope
         do {
             let client = self.client
-            async let projectList = client.projectList(path: .init(slug: slug)).ok.body.json
-            async let directMessages = client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
-            async let groups = client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
+            async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
+            async let directMessages = answered { try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json }
+            async let groups = answered { try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json }
 
-            let listed = try await projectList
+            let (listed, projectsAnsweredAt) = try await projectList
             let channels = try await withThrowingTaskGroup(
-                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)]).self
+                of: (index: Int, summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int).self
             ) { group in
                 for (index, project) in listed.enumerated() {
                     group.addTask {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
+                            let answeredAt = await self.noteAnswer()
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
                             return (
                                 index: index, summaries: answer.compactMap(Self.summaryWithUnread), archived: archived,
-                                filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState))
+                                filter: answer.compactMap(Self.channelSummary), states: answer.compactMap(Self.unreadState),
+                                answeredAt: answeredAt)
                         } catch let error where error.apiError?.status == 404 {
                             // Deleted, or the membership ended, since the project list: skip it.
-                            return (index: index, summaries: [], archived: [], filter: [], states: [])
+                            return (index: index, summaries: [], archived: [], filter: [], states: [], answeredAt: await self.noteAnswer())
                         }
                     }
                 }
-                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)])] = [:]
+                var byIndex: [Int: (summaries: [(ChannelSummary, ChannelUnread)], archived: [String], filter: [ChannelSummary], states: [(String, ChannelUnread)], answeredAt: Int)] = [:]
                 for try await result in group {
-                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states)
+                    byIndex[result.index] = (result.summaries, result.archived, result.filter, result.states, result.answeredAt)
                 }
                 return byIndex
             }
@@ -235,7 +244,7 @@ public final class ChannelDirectory {
                 for (channelID, state) in entries.states { unread[channelID.lowercased()] = state }
                 archived.formUnion(entries.archived)
             }
-            let (dms, groupList) = try await (directMessages, groups)
+            let ((dms, directAnsweredAt), (groupList, groupsAnsweredAt)) = try await (directMessages, groups)
             let loadedConversations =
                 dms.map {
                     Conversation(
@@ -296,7 +305,25 @@ public final class ChannelDirectory {
             conversations = loadedConversations
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
-            savedMessagesList?.forget(channels: lost)
+            for (projectID, named) in channelsForFilter {
+                for channel in named { listSources[channel.id.lowercased()] = .project(projectID) }
+            }
+            for conversation in loadedConversations {
+                listSources[conversation.id.lowercased()] = conversation.isGroup ? .groups : .directMessages
+            }
+            let projectAnsweredAt = Dictionary(
+                listed.enumerated().map { ($1.id, channels[$0]?.answeredAt ?? projectsAnsweredAt) },
+                uniquingKeysWith: { first, _ in first })
+            let listedIDs = Set(listedNow.map { $0.lowercased() })
+            savedMessagesList?.forget(
+                channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
+                    switch source {
+                    // A project that is gone itself: the project list said so.
+                    case .project(let id): projectAnsweredAt[id] ?? projectsAnsweredAt
+                    case .directMessages: directAnsweredAt
+                    case .groups: groupsAnsweredAt
+                    }
+                })
             // An archived channel is still listed and stays as it is.
             // A missing channel may be back in the next answer, so its feed only waits, with the
             // draft and the unsent messages. `channel:removed` ends it.
@@ -328,6 +355,19 @@ public final class ChannelDirectory {
             loadFailure = WorkspaceFailure(error)
             return false
         }
+    }
+
+    /// A list request's answer with the moment it came: what it says was read before that.
+    private func answered<Answer: Sendable>(
+        _ request: @Sendable () async throws -> Answer
+    ) async throws -> (Answer, Int) {
+        let answer = try await request()
+        return (answer, noteAnswer())
+    }
+
+    private func noteAnswer() -> Int {
+        listAnswers += 1
+        return SavedOrder.next()
     }
 
     /// The feed of [channelID] in the current workspace, made once and kept while the workspace is.
@@ -592,6 +632,7 @@ public final class ChannelDirectory {
         retireFeeds()
         conversationNames = [:]
         conversationMembers = [:]
+        listSources = [:]
         ledgers = [:]
         dropWantedReload()
         archivedChannels = []

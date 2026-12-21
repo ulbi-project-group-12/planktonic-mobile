@@ -191,6 +191,15 @@ Versions without a path in their filter leave its links to the browser.
   duplicate. Bodies render like the web's `<Markdown softBreaks>` (`ui/markdown`, parsed with
   JetBrains markdown): GFM, newlines as breaks, raw HTML dropped, links only for
   http/https/mailto, images never loaded but kept as links, nesting cut at 20 levels.
+- **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
+  Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
+  `file:ready` settles a pending image even when its event beat the message row. Ready images ask
+  `POST /files/sign` in one short batch, keep the links in memory only, and open in a pager with
+  zoom. Other files download through the api into cache storage under a sanitised name and open
+  through the cache-only FileProvider or the share sheet. Coil and the download client use bare
+  OkHttp instances for storage, so the session token never reaches that host. Sign-out clears the
+  links, downloaded files and image caches, and so does a session that ends on its own (a rejected
+  refresh), at once (`files/AttachmentSessionCleanup.kt`); the other caches wait for the next sign-in.
 - **Realtime** (UL-518): `realtime/RealtimeClient.kt` is a small Socket.IO 4 client over OkHttp's
   WebSocket (`/socket.io/?EIO=4&transport=websocket`, handshake `auth.token` = the access token).
   It is up while the app is in the foreground, has a network and a session

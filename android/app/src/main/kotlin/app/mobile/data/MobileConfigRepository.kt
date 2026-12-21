@@ -1,5 +1,6 @@
 package app.mobile.data
 
+import android.os.SystemClock
 import app.mobile.api.apis.MobileConfigApi
 import app.mobile.data.local.MobileConfigDao
 import app.mobile.data.local.MobileConfigEntity
@@ -51,4 +52,7 @@ class OfflineFirstMobileConfigRepository @Inject constructor(
 /** Wall-clock milliseconds; a seam for tests. */
 fun interface Clock {
     fun now(): Long
+
+    /** Monotonic milliseconds for short-lived freshness windows; wall-clock changes must not move them. */
+    fun elapsedRealtime(): Long = SystemClock.elapsedRealtime()
 }

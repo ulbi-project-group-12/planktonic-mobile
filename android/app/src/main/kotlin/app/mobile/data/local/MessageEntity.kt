@@ -44,6 +44,8 @@ data class MessageEntity(
     val deletedByModerator: Boolean,
     val version: Int,
     val status: MessageStatus,
+    /** Serialized [MessageAttachment] metadata; never a signed link. */
+    val attachmentsJson: String? = null,
 )
 
 /** Whether older messages exist on the server before the oldest one stored. */
@@ -68,6 +70,10 @@ abstract class MessageDao {
 
     @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' ORDER BY createdAt")
     abstract suspend fun pending(channelId: String): List<MessageEntity>
+
+    /** The confirmed rows of a channel; the repair of missed `file:ready` events scans them. */
+    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'SENT'")
+    abstract suspend fun sent(channelId: String): List<MessageEntity>
 
     @Query("SELECT DISTINCT channelId FROM messages WHERE authorId = :authorId AND status = 'PENDING'")
     abstract suspend fun pendingChannels(authorId: String): List<String>

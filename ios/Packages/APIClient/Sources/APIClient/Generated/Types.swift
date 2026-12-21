@@ -290,7 +290,7 @@ public protocol APIProtocol: Sendable {
     func authPasskeyDelete(_ input: Operations.AuthPasskeyDelete.Input) async throws -> Operations.AuthPasskeyDelete.Output
     /// Reset the password with the emailed token
     ///
-    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed.
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
     ///
     /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
     /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
@@ -705,6 +705,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/members/{userId}/role`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/role/patch(Workspace_changeMemberRole)`.
     func workspaceChangeMemberRole(_ input: Operations.WorkspaceChangeMemberRole.Input) async throws -> Operations.WorkspaceChangeMemberRole.Output
+    /// The caller's open tasks across the projects of the workspace («My work»)
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/my-tasks`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/my-tasks/get(Task_listMine)`.
+    func taskListMine(_ input: Operations.TaskListMine.Input) async throws -> Operations.TaskListMine.Output
     /// List the workspace members who are online now
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/presence`.
@@ -799,6 +804,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/members/{userId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/delete(Project_removeMember)`.
     func projectRemoveMember(_ input: Operations.ProjectRemoveMember.Input) async throws -> Operations.ProjectRemoveMember.Output
+    /// Change a project member role
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/members/{userId}/role`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/role/patch(Project_changeMemberRole)`.
+    func projectChangeMemberRole(_ input: Operations.ProjectChangeMemberRole.Input) async throws -> Operations.ProjectChangeMemberRole.Output
     /// Get the standup settings of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
@@ -1481,7 +1491,7 @@ extension APIProtocol {
     }
     /// Reset the password with the emailed token
     ///
-    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed.
+    /// Spends the one-time token, replaces the password and revokes every session of the account. Two-factor authentication, passkeys and linked external accounts survive, unless the address was never confirmed: then two-factor authentication and passkeys set up before are removed. A started two-factor recovery is cancelled.
     ///
     /// - Remark: HTTP `POST /api/auth/password-reset/confirm`.
     /// - Remark: Generated from `#/paths//api/auth/password-reset/confirm/post(Auth_confirmPasswordReset)`.
@@ -2530,6 +2540,19 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// The caller's open tasks across the projects of the workspace («My work»)
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/my-tasks`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/my-tasks/get(Task_listMine)`.
+    public func taskListMine(
+        path: Operations.TaskListMine.Input.Path,
+        headers: Operations.TaskListMine.Input.Headers = .init()
+    ) async throws -> Operations.TaskListMine.Output {
+        try await taskListMine(Operations.TaskListMine.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// List the workspace members who are online now
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/presence`.
@@ -2776,6 +2799,21 @@ extension APIProtocol {
         try await projectRemoveMember(Operations.ProjectRemoveMember.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Change a project member role
+    ///
+    /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/members/{userId}/role`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/role/patch(Project_changeMemberRole)`.
+    public func projectChangeMemberRole(
+        path: Operations.ProjectChangeMemberRole.Input.Path,
+        headers: Operations.ProjectChangeMemberRole.Input.Headers = .init(),
+        body: Operations.ProjectChangeMemberRole.Input.Body
+    ) async throws -> Operations.ProjectChangeMemberRole.Output {
+        try await projectChangeMemberRole(Operations.ProjectChangeMemberRole.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// Get the standup settings of a project
