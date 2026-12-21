@@ -16,7 +16,11 @@ import app.mobile.files.AttachmentSessionCleanup
 import app.mobile.files.FileLinkRepository
 import app.mobile.data.Clock
 import coil3.ColorImage
+import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.DelicateCoilApi
+import coil3.disk.DiskCache
+import coil3.disk.directory
 import coil3.memory.MemoryCache
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URI
 import java.time.OffsetDateTime
@@ -44,6 +49,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** The downloader talks to the storage host over real HTTP; a loopback server stands in for it. */
+@OptIn(DelicateCoilApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class AttachmentDownloaderTest {
@@ -139,7 +145,7 @@ class AttachmentDownloaderTest {
 
             downloader.download(id.toString(), "report.pdf", "application/pdf")
 
-            waitFor("the failure") { downloader.states.value[id.toString()] == AttachmentDownloadState.Failed }
+            waitFor("the failure") { downloader.states.value[id.toString()] is AttachmentDownloadState.Failed }
         } finally {
             scope.cancel()
         }
@@ -251,6 +257,50 @@ class AttachmentDownloaderTest {
             waitFor("the clean-up") { !file.exists() && images[image] == null && links.states.value.isEmpty() }
             assertTrue(downloader.states.value.isEmpty())
             assertEquals(emptyList<File>(), storedFiles())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun aDiskCacheThatCannotBeClearedStopsNothing() = runBlocking {
+        val real = DiskCache.Builder().directory(File(context.cacheDir, "full-disk")).build()
+        val disk = object : DiskCache by real {
+            override fun clear() = throw IOException("no space left on device")
+        }
+        SingletonImageLoader.setUnsafe(ImageLoader.Builder(context).diskCache(disk).build())
+        try {
+            val images = SingletonImageLoader.get(context).memoryCache!!
+            val image = MemoryCache.Key("1:file:thumb")
+            images[image] = MemoryCache.Value(ColorImage())
+
+            AttachmentImageCacheSignOut(context).onSignOut()
+
+            assertEquals(null, images[image])
+        } finally {
+            SingletonImageLoader.reset()
+        }
+    }
+
+    @Test
+    fun theCleanUpOfAnEndedSessionLeavesTheNextOneAlone() = runBlocking {
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val links = FileLinkRepository(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, Clock { 0L }, scope)
+            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), scope).start()
+            val images = SingletonImageLoader.get(context).memoryCache!!
+            val image = MemoryCache.Key("2:file:thumb")
+
+            store.signIns.change {
+                // Seen by the clean-up, which waits for its turn; by then somebody is signed in again.
+                store.rotate(store.current.tokens.refreshToken, null)
+                store.save(app.mobile.auth.Tokens("next-access", "next-refresh"))
+                images[image] = MemoryCache.Value(ColorImage())
+            }
+            delay(300)
+
+            assertTrue("the next session's cache stays", images[image] != null)
         } finally {
             scope.cancel()
         }

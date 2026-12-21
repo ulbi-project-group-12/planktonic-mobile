@@ -6,6 +6,7 @@ import coil3.imageLoader
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,7 +19,12 @@ class AttachmentImageCacheSignOut @Inject constructor(
         withContext(Dispatchers.IO) {
             val loader = context.imageLoader
             loader.memoryCache?.clear()
-            loader.diskCache?.clear()
+            try {
+                loader.diskCache?.clear()
+            } catch (_: IOException) {
+                // A full disk must stop neither the other hooks nor a sign-in. What is left is keyed by
+                // the ended sign-in, and the next session's start clears again.
+            }
         }
     }
 }
