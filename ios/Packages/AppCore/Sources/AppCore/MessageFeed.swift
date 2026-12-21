@@ -176,6 +176,8 @@ public final class MessageFeed {
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
+    /// `visits` counts open ones only, so it cannot tell a return from the first visit.
+    private var visitedBefore = false
     /// Events went past this feed, and no page has made up for them yet.
     private var behind = false
     /// How many times the channel came back to the lists.
@@ -308,7 +310,8 @@ public final class MessageFeed {
         // The screen was gone before its task started: nobody would end this visit.
         guard !Task.isCancelled else { return }
         visits += 1
-        if visits > 1 { grantAttachmentSettlingRound() }
+        if visitedBefore { grantAttachmentSettlingRound() }
+        visitedBefore = true
         // A channel opens at its newest row; a window says otherwise below.
         followsEnd = true
         // Rows seen beyond a gap are per-visit memory: a new visit starts with a clean stretch.

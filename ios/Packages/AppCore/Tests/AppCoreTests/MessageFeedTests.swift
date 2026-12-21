@@ -349,6 +349,30 @@ struct MessageFeedTests {
     }
 
 
+    @Test func aReturnToTheChannelGrantsOneMoreSmallRereadRound() async {
+        let transport = ScriptedTransport { path, _, _ in
+            path.hasPrefix(messagesPath) ? (200, imagePage(seq: 11, ready: false)) : (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+        func rereads(upTo end: Int) async {
+            for (pause, count) in [(2, end - 2), (5, end - 1), (10, end)] {
+                #expect(await eventually { clock.waiting == 1 })
+                clock.advance(by: .seconds(pause))
+                #expect(await eventually {
+                    await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+                })
+            }
+            #expect(await eventually { clock.waiting == 0 })
+        }
+
+        await feed.beginVisit(unread: nil)
+        await rereads(upTo: 3)
+        feed.endVisit()
+        await feed.beginVisit(unread: nil)
+        await rereads(upTo: 6)
+    }
+
     @Test func aStuckImageDoesNotRestartRereadsForEveryNewMessage() async {
         let file = probeFile(1)
         let row = pendingImageMessage(seq: 1, fileId: file)
