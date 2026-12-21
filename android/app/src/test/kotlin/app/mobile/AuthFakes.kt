@@ -261,9 +261,13 @@ class FakeAppLanguage(
 ) : app.mobile.profile.AppLanguage {
     val applied = mutableListOf<String>()
     private var synced: String? = null
+    var syncedExplicit: Boolean? = null
 
     /** Runs after the next read of the language: what another thread does right then. */
     var afterRead: (() -> Unit)? = null
+
+    /** Runs once, right after the next marker is stored and before its language is applied. */
+    var afterMark: (() -> Unit)? = null
 
     override fun current(): String = current.also {
         val then = afterRead
@@ -279,7 +283,13 @@ class FakeAppLanguage(
 
     override fun lastSynced(): String? = synced
 
-    override fun markSynced(language: String) {
+    override fun lastSyncedExplicit(): Boolean? = syncedExplicit
+
+    override fun markSynced(language: String, explicit: Boolean) {
         synced = language
+        syncedExplicit = explicit
+        val then = afterMark
+        afterMark = null
+        then?.invoke()
     }
 }

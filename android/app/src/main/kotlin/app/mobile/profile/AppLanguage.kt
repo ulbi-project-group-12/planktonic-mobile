@@ -29,7 +29,14 @@ interface AppLanguage {
      */
     fun lastSynced(): String?
 
-    fun markSynced(language: String)
+    /**
+     * Whether the app had a language of its own ([explicitChoice]) at that sync. The app itself
+     * never clears it, so one set or cleared since is the user's doing, even when the language stays
+     * the same. Null for a marker of an older version.
+     */
+    fun lastSyncedExplicit(): Boolean?
+
+    fun markSynced(language: String, explicit: Boolean)
 
     companion object {
         fun isKnown(language: String): Boolean = language == "en" || language == "ru"
@@ -86,11 +93,15 @@ class AndroidAppLanguage @Inject constructor(@ApplicationContext private val con
 
     override fun lastSynced(): String? = preferences.getString(SYNCED, null)
 
-    override fun markSynced(language: String) {
-        preferences.edit().putString(SYNCED, language).apply()
+    override fun lastSyncedExplicit(): Boolean? =
+        if (preferences.contains(SYNCED_EXPLICIT)) preferences.getBoolean(SYNCED_EXPLICIT, false) else null
+
+    override fun markSynced(language: String, explicit: Boolean) {
+        preferences.edit().putString(SYNCED, language).putBoolean(SYNCED_EXPLICIT, explicit).apply()
     }
 
     private companion object {
         const val SYNCED = "synced"
+        const val SYNCED_EXPLICIT = "synced_explicit"
     }
 }
