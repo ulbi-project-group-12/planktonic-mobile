@@ -27,17 +27,27 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// records of before UL-823, which took the whole `retryAt` for the server's; still written, for
     /// an app of before.
     var serverWait: Bool? = nil
-    /// The server's own wait for this channel after a 429, apart from the app's backoff (UL-823):
-    /// neither a Retry nor a restart sends before it, also when the message is "sending" again.
+    /// The server's own time for this channel, apart from the app's backoff (UL-823): neither a Retry
+    /// nor a restart sends before it, also when the message is "sending" again. `SendLimit.channels`
+    /// has it since UL-824, also without a message; here for an app of UL-823 and its records.
     var serverUntil: Date? = nil
+    /// With a time above: when this was written, as in `SendLimit`. Nil from before UL-824.
+    var savedAt: Date? = nil
 }
 
 /// The server's send limit is per user: after a 429 no channel of the sign-in sends before
-/// `until` (UL-823). Kept apart from the records, since the message that met it may be gone.
+/// `until` (UL-823), and a channel not before its own time, which may be later (UL-824). Kept apart
+/// from the records, since the message that met it may be gone.
 public struct SendLimit: Codable, Equatable, Sendable {
     /// `StoredSession.key`: the limit of another sign-in means nothing.
     let signIn: String
+    /// In the past when only `channels` say anything.
     let until: Date
+    /// By channel id; nil in a file of before UL-824.
+    var channels: [String: Date]? = nil
+    /// When this was written: no more than `until - savedAt` was left then, so a clock set back since
+    /// cannot make a wait longer. Nil in a file of before UL-824.
+    var savedAt: Date? = nil
 }
 
 /// Messages of one sign-in that must never be sent, whatever their records say (UL-822): removed by

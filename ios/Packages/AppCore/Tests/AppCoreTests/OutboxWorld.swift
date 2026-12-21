@@ -156,6 +156,8 @@ actor OutboxServer {
     private var holdingLimit = false
     /// What a 429 says about the wait: in the body, and in `Retry-After`.
     private(set) var limitWait: (body: String, header: String?) = (#","retryAfterMs":5000"#, "5")
+    /// `Retry-After` of the other errors, by status.
+    private(set) var retryAfter: [Int: String] = [:]
     /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
     private var allowance = Int.max
 
@@ -166,6 +168,7 @@ actor OutboxServer {
     func heal() { faults = []; channelFaults = [:]; allowance = .max }
     /// [body]: the fields after `message`, e.g. `,"retryAfterMs":60000`.
     func limit(body: String, header: String?) { limitWait = (body, header) }
+    func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
     func failProfile(_ fails: Bool) { profileFails = fails }
     func allow(_ count: Int) { allowance = count }
     func close(_ channel: String) { closed.insert(channel) }
@@ -316,6 +319,7 @@ private struct LifeTransport: ClientTransport {
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
         if status == 429 { response.headerFields[.retryAfter] = await server.limitWait.header }
+        if let header = await server.retryAfter[status] { response.headerFields[.retryAfter] = header }
         return (response, HTTPBody(Data(answer.utf8)))
     }
 }
