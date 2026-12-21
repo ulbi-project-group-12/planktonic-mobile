@@ -191,6 +191,8 @@ tab and layout switches and retires it with the workspace or the session.
   at the server's 200 UTF-16 code units.
 - Filters (project, channel, author, from/to dates) are a draft in the sheet until Done. Archived
   channels stay out of the sidebar but are offered in the channel filter and remain searchable.
+  An open one shows its name with "Archived" under it, and its composer is closed with the draft
+  kept (UL-774); both follow the channel lists.
 - Results page through the server's opaque cursor, deduplicating hits already shown. Fragments are
   concatenated as plain text for highlighting, never parsed as Markdown or HTML.
 - Choosing a hit uses the same `AppNavigation.open(channel:message:seq:)` jump as saved messages.

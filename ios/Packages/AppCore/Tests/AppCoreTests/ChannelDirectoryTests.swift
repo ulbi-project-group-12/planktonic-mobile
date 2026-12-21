@@ -11,6 +11,31 @@ private let groups = #"[{"channelId":"0190f5c4-0000-7000-8000-0000000000e1","par
 
 private let general = "0190f5c4-0000-7000-8000-0000000000c1"
 
+private let archived = "0190f5c4-0000-7000-8000-0000000000c3"
+
+/// The channel list of project BE as the test sets it; nil fails the request.
+private actor ChannelListAnswer {
+    private(set) var json: String?
+    init(_ json: String) { self.json = json }
+    func set(_ json: String?) { self.json = json }
+}
+
+private func channelJSON(_ name: String, archived isArchived: Bool) -> String {
+    let archivedAt = isArchived ? #""2026-11-01T10:00:00.000Z""# : "null"
+    return #"[{"id":"\#(archived)","name":"\#(name)","description":"","type":"PUBLIC","archivedAt":\#(archivedAt),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+}
+
+private func listServer(_ list: ChannelListAnswer) -> ScriptedTransport {
+    let base = workspaceServer()
+    return ScriptedTransport { path, authorization, body in
+        guard path == "/api/workspaces/team/projects/BE/channels" else {
+            return await base.answer(path, authorization, body)
+        }
+        guard let json = await list.json else { return (500, #"{"statusCode":500,"message":"Down"}"#) }
+        return (200, json)
+    }
+}
+
 /// One project channel whose counts the test decides per request (1, 2, ...).
 private func countingServer(
     _ id: String, _ unread: @escaping @Sendable (_ request: Int) async -> Int
@@ -90,6 +115,139 @@ struct ChannelDirectoryTests {
         #expect(directory.projects.allSatisfy { $0.channels.isEmpty })
         #expect(directory.unread(for: archivedID) == ChannelUnread(lastReadSeq: 5, unreadCount: 2, mentionCount: 1))
         #expect(directory.feed(for: archivedID, authorID: "00000000-0000-4000-8000-000000000001")?.unreadState == ChannelUnread(lastReadSeq: 5, unreadCount: 2, mentionCount: 1))
+    }
+
+    @Test func anArchivedChannelIsNamedAndMarked() async {
+        let transport = workspaceServer()
+        let directory = ChannelDirectory(client: client(transport, signedIn()))
+        await directory.load(workspace: "team")
+        let requests = await transport.sent.count
+
+        #expect(directory.title(for: archived) == "old")
+        #expect(directory.title(for: archived.uppercased()) == "old")
+        #expect(directory.isArchived(archived))
+        #expect(directory.title(for: general) == "general")
+        #expect(!directory.isArchived(general))
+        #expect(await transport.sent.count == requests)
+    }
+
+    @Test func theTitleFollowsAChannelArchivedWhileOpenAndBack() async {
+        let list = ChannelListAnswer(channelJSON("old", archived: false))
+        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == "old")
+        #expect(!directory.isArchived(archived))
+
+        await list.set(channelJSON("old", archived: true))
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == "old")
+        #expect(directory.isArchived(archived))
+
+        // Offline the last known name and mark stay.
+        await list.set(nil)
+        #expect(await directory.load(workspace: "team") == false)
+        #expect(directory.title(for: archived) == "old")
+        #expect(directory.isArchived(archived))
+
+        await list.set(channelJSON("renamed", archived: false))
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == "renamed")
+        #expect(!directory.isArchived(archived))
+    }
+
+    @Test(arguments: [false, true])
+    func aRemovedChannelLosesItsTitleBeforeAnyReload(isArchived: Bool) async {
+        let list = ChannelListAnswer(channelJSON("old", archived: isArchived))
+        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == "old")
+
+        directory.forget(channels: [archived.uppercased()])
+        #expect(directory.title(for: archived) == nil)
+        // The reload after the event fails: the name does not come back.
+        await list.set(nil)
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == nil)
+    }
+
+    @Test func aChannelMissingFromTheListLosesItsArchivedTitle() async {
+        let list = ChannelListAnswer(channelJSON("old", archived: true))
+        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == "old")
+
+        await list.set("[]")
+        await directory.load(workspace: "team")
+        #expect(directory.title(for: archived) == nil)
+        #expect(!directory.isArchived(archived))
+    }
+
+    @Test func anArchivedChannelSendsNothingAndKeepsTheDraft() async throws {
+        let list = ChannelListAnswer(channelJSON("old", archived: false))
+        let transport = listServer(list)
+        let directory = ChannelDirectory(client: client(transport, signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: archived, authorID: "00000000-0000-4000-8000-000000000001"))
+        feed.draft = "hello @Grace"
+        feed.recordMentionPick(label: "Grace", userId: "00000000-0000-4000-8000-000000000002")
+        let picks = feed.mentionPicks
+        #expect(directory.composerBlock(for: feed) == nil)
+
+        // Archived while open.
+        await list.set(channelJSON("old", archived: true))
+        await directory.load(workspace: "team")
+        #expect(directory.composerBlock(for: feed) == .archived)
+        #expect(directory.sendDraft(of: feed) == .refused)
+        #expect(directory.sendDraft(of: feed, evenIfNotStored: true) == .refused)
+        #expect(feed.timeline.isEmpty)
+        #expect(feed.draft == "hello @Grace")
+        #expect(feed.mentionPicks == picks)
+
+        // And back: the same feed, with the same draft, sends.
+        await list.set(channelJSON("old", archived: false))
+        await directory.load(workspace: "team")
+        #expect(directory.feed(for: archived, authorID: "00000000-0000-4000-8000-000000000001") === feed)
+        #expect(directory.composerBlock(for: feed) == nil)
+        #expect(feed.draft == "hello @Grace")
+        guard case .queued = directory.sendDraft(of: feed) else {
+            Issue.record("the draft was not sent")
+            return
+        }
+        #expect(feed.timeline.count == 1)
+    }
+
+    @Test func aFailedMessageOfAnArchivedChannelKeepsRetryAndDiscard() async throws {
+        let list = ChannelListAnswer(channelJSON("old", archived: false))
+        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: archived, authorID: "00000000-0000-4000-8000-000000000001"))
+        // This server has no message route: the send is refused with a 404.
+        let id = try #require(feed.enqueue("hello"))
+        await feed.deliver(id)
+        #expect(feed.outbox.map(\.delivery) == [.failed])
+
+        await list.set(channelJSON("old", archived: true))
+        await directory.load(workspace: "team")
+        #expect(directory.composerBlock(for: feed) == .archived)
+        // `canRetry` of the row.
+        #expect(feed.canSend)
+        #expect(feed.prepareRetry(id))
+        await feed.deliver(id)
+        #expect(feed.outbox.map(\.delivery) == [.failed])
+        #expect(feed.discard(id))
+        #expect(feed.outbox.isEmpty)
+    }
+
+    @Test func aLostChannelIsUnavailableEvenIfItWasArchived() async throws {
+        let list = ChannelListAnswer(channelJSON("old", archived: true))
+        let directory = ChannelDirectory(client: client(listServer(list), signedIn()), clock: ManualClock())
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: archived, authorID: "00000000-0000-4000-8000-000000000001"))
+        #expect(directory.composerBlock(for: feed) == .archived)
+
+        await list.set("[]")
+        await directory.load(workspace: "team")
+        #expect(directory.composerBlock(for: feed) == .unavailable)
     }
 
     @Test func liveUnreadCountersMoveForwardAndNeverBack() async {

@@ -156,12 +156,15 @@ public final class ChannelDirectory {
         projects.allSatisfy(\.channels.isEmpty) && conversations.isEmpty
     }
 
-    /// The name to show for a channel or conversation id, if it is listed.
+    /// The name to show for a channel or conversation id, if it is listed. An archived channel is
+    /// named too (`isArchived` marks it). After `channel:removed` a project channel has no name at
+    /// once; a conversation keeps its title until the next list without it.
     public func title(for id: String) -> String? {
-        for project in projects {
-            if let channel = project.channels.first(where: { $0.id == id }) { return channel.name }
+        let id = id.lowercased()
+        for channels in filterChannels.values {
+            if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
         }
-        return conversations.first { $0.id == id }?.title
+        return conversations.first { $0.id.lowercased() == id }?.title
     }
 
     /// True when the lists are at least as new as this request. A load that a newer one replaced
@@ -460,6 +463,26 @@ public final class ChannelDirectory {
     /// Whether the latest channel list marks the channel archived. Conversations cannot be archived.
     public func isArchived(_ channelID: String) -> Bool {
         archivedChannels.contains(channelID.lowercased())
+    }
+
+    /// Why nothing can be written in a channel now.
+    public enum ComposerBlock: Equatable, Sendable {
+        /// No list names the channel, or it was removed from the user.
+        case unavailable
+        case archived
+    }
+
+    /// Why the composer of [feed] is closed; nil while it is open. It follows the lists.
+    public func composerBlock(for feed: MessageFeed) -> ComposerBlock? {
+        if !feed.canSend { return .unavailable }
+        return isArchived(feed.channelID) ? .archived : nil
+    }
+
+    /// Sends the draft of [feed], unless its composer is closed. The draft itself stays: the caller
+    /// clears it once the message is queued.
+    public func sendDraft(of feed: MessageFeed, evenIfNotStored: Bool = false) -> MessageFeed.SendOutcome {
+        guard composerBlock(for: feed) == nil else { return .refused }
+        return feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored)
     }
 
     /// Every unread badge of the workspace together, for the app icon badge.

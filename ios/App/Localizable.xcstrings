@@ -91,6 +91,16 @@
         }
       }
     },
+    "Archived": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Архив"
+          }
+        }
+      }
+    },
     "At least %lld characters.": {
       "localizations": {
         "ru": {
@@ -1388,6 +1398,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сборка не настроена"
+          }
+        }
+      }
+    },
+    "This channel is archived. Sending messages is disabled.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал в архиве. Отправка сообщений отключена."
           }
         }
       }

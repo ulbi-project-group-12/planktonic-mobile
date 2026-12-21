@@ -18,15 +18,44 @@ struct ChannelFeedView: View {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
                 FeedContent(
                     feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID),
-                    archived: directory.isArchived(channelID), attachments: attachments, navigation: navigation)
+                    archived: directory.isArchived(channelID), directory: directory, attachments: attachments,
+                    navigation: navigation)
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
                 ContentUnavailableView("Choose a channel", systemImage: "text.bubble")
             }
         }
-        .navigationTitle(directory.title(for: channelID) ?? "")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if directory.isArchived(channelID), !title.isEmpty {
+                ToolbarItem(placement: .principal) { ArchivedChannelTitle(name: title) }
+            }
+        }
+    }
+
+    private var title: String { directory.title(for: channelID) ?? "" }
+}
+
+/// An archived channel's name with the web's "Archived" mark on its own line, so that a long name
+/// cannot cut the mark off.
+private struct ArchivedChannelTitle: View {
+    let name: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(verbatim: name).font(.headline)
+            Label("Archived", systemImage: "archivebox")
+                .labelStyle(.titleAndIcon)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        // Two lines have to fit the bar, whose own title does not grow with the text size either.
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -42,6 +71,8 @@ private struct FeedContent: View {
     let unread: ChannelUnread?
     /// An archived channel keeps its pins readable but takes no pin or save changes.
     let archived: Bool
+    /// Decides whether the composer is open.
+    let directory: ChannelDirectory
     /// The sign-in's attachment links, images and downloads.
     let attachments: AttachmentStore?
     /// A saved message to show (UL-605) arrives through here.
@@ -195,7 +226,7 @@ private struct FeedContent: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Composer(feed: feed, focused: $composing) { sentID in
+            Composer(feed: feed, directory: directory, focused: $composing) { sentID in
                 withAnimation { anchor = sentID }
             }
         }
@@ -1126,6 +1157,7 @@ private struct BlockView: View {
 
 private struct Composer: View {
     let feed: MessageFeed
+    let directory: ChannelDirectory
     let focused: FocusState<Bool>.Binding
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
@@ -1138,8 +1170,10 @@ private struct Composer: View {
         findMentionTrigger(feed.draft, caret: feed.draft.utf16.count)
     }
 
+    private var block: ChannelDirectory.ComposerBlock? { directory.composerBlock(for: feed) }
+
     private var suggestions: [MentionCandidate] {
-        guard let trigger else { return [] }
+        guard block != .archived, let trigger else { return [] }
         return filterMentionCandidates(feed.mentionCandidates, query: trigger.query, offerHere: feed.offersHere)
     }
 
@@ -1172,16 +1206,25 @@ private struct Composer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("People to mention")
             }
-            if !feed.canSend {
-                // The draft stays: the channel may come back.
+            // The draft stays in both cases: the channel may come back.
+            switch block {
+            case .unavailable:
                 Text("This channel is not available to you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .archived:
+                Label("This channel is archived. Sending messages is disabled.", systemImage: "lock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case nil:
+                EmptyView()
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $feed.draft, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
+                    // As on the web: an archived channel shows the draft but takes no typing.
+                    .disabled(block == .archived)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
@@ -1190,7 +1233,7 @@ private struct Composer: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
-                .disabled(!feed.canSend || !MessageFeed.fits(encodedDraft))
+                .disabled(block != nil || !MessageFeed.fits(encodedDraft))
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send")
             }
@@ -1210,6 +1253,16 @@ private struct Composer: View {
         .onChange(of: feed.draft) { _, _ in
             feed.pruneMentionPicks()
         }
+        .onChange(of: block) { _, block in
+            guard block == .archived else { return }
+            // The field may close under the reader's hands: say why.
+            focused.wrappedValue = false
+            #if os(iOS)
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: String(localized: "This channel is archived. Sending messages is disabled."))
+            #endif
+        }
         .alert("Couldn't save the message on this device.", isPresented: $notStored) {
             Button("Send anyway") { send(evenIfNotStored: true) }
             Button("Cancel", role: .cancel) {}
@@ -1228,7 +1281,7 @@ private struct Composer: View {
     }
 
     private func send(evenIfNotStored: Bool) {
-        switch feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored) {
+        switch directory.sendDraft(of: feed, evenIfNotStored: evenIfNotStored) {
         case .queued(let id):
             feed.draft = ""
             feed.mentionPicks = []
