@@ -364,6 +364,26 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun aFeedOpenedOnALiveConnectionIsNotReread() = runTest {
+        // As on a device: the feed learns the connection's state only after it was opened.
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(300)
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        testScheduler.advanceTimeBy(300_000)
+        val opening = api.listArgs.toList()
+        reconnect()
+        testScheduler.advanceTimeBy(300_000)
+        val reconnected = api.listArgs.drop(opening.size)
+        viewModel.viewModelScope.cancel()
+
+        // Only the newest page.
+        assertEquals(listOf(Triple(null, null, null)), opening)
+        assertTrue("a reconnect does read again", reconnected.any { it.third != null })
+    }
+
+    @Test
     fun aFailedWindowRereadIsRepeatedLessAndLess() = runTest {
         val viewModel = detachedWindow()
         change(130, deleted = true)
@@ -918,7 +938,11 @@ class FeedViewModelTest {
     fun aRememberedWindowRereadEndsWithTheVisitTheAccountAndTheScreen() = runTest {
         val ends = listOf<suspend (FeedViewModel) -> Unit>(
             { it.open(channel, "another visit") },
-            { tokens.save(null) },
+            {
+                // Without a session nothing is asked at all: the next user shows a re-read that goes on.
+                tokens.save(null)
+                tokens.save(Tokens("next access", "next refresh"))
+            },
             { it.viewModelScope.cancel() },
         )
         for ((index, end) in ends.withIndex()) {
@@ -930,12 +954,14 @@ class FeedViewModelTest {
             reconnect()
 
             end(viewModel)
-            advanceUntilIdle()
+            // Not until idle: a re-read that goes on may never be.
+            testScheduler.advanceTimeBy(300_000)
             release.complete(Unit)
-            advanceUntilIdle()
-
-            assertEquals("end $index", 2, windowRepairs(50))
+            testScheduler.advanceTimeBy(300_000)
+            val asked = windowRepairs(50)
             viewModel.viewModelScope.cancel()
+
+            assertEquals("end $index", 2, asked)
         }
     }
 
