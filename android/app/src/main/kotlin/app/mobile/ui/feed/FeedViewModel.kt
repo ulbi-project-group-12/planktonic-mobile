@@ -444,10 +444,13 @@ class FeedViewModel @Inject constructor(
                     rereads.coroutineContext.cancelChildren()
                 }
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
-                    connectionChanges += 1
                     retryVisibleReads()
                     fileLinks?.retryFailed()
-                    channel.value?.let(::rereadChannelLater)
+                    // A connection that was up already when this feed was made has missed nothing.
+                    if (previous != null) {
+                        connectionChanges += 1
+                        channel.value?.let(::rereadChannelLater)
+                    }
                 }
                 previous = state
             }
