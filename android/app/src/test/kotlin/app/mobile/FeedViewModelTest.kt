@@ -373,7 +373,9 @@ class FeedViewModelTest {
         backgroundScope.launch { viewModel.items.collect {} }
         testScheduler.advanceTimeBy(300_000)
         val opening = api.listArgs.toList()
-        reconnect()
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        testScheduler.runCurrent()
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
         testScheduler.advanceTimeBy(300_000)
         val reconnected = api.listArgs.drop(opening.size)
         viewModel.viewModelScope.cancel()
@@ -959,9 +961,12 @@ class FeedViewModelTest {
             release.complete(Unit)
             testScheduler.advanceTimeBy(300_000)
             val asked = windowRepairs(50)
+            val askedInRoom = windowRepairs(299)
             viewModel.viewModelScope.cancel()
 
             assertEquals("end $index", 2, asked)
+            // The same channel's stored rows are still wanted by its next visit, and by nobody else.
+            assertEquals("Room, end $index", if (index == 0) 1 else 0, askedInRoom)
         }
     }
 
