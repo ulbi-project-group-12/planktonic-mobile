@@ -857,6 +857,15 @@ class MessageRepository @Inject constructor(
      */
     suspend fun storeWindowAnswer(answer: MessageEntity, removals: Int) = storeAnswer(answer, removals)
 
+    /** A page read again: the copies that changed replace those of the rows still in Room, in one write. */
+    suspend fun storeReread(channelId: String, rows: List<MessageEntity>, removals: Int) {
+        runMutex.withLock {
+            if (removals != removals(channelId)) return
+            val changed = rows.filter { row -> storedCopy(row)?.let { it.seq != null && it != row } == true }
+            if (changed.isNotEmpty()) withContext(NonCancellable) { store(changed) }
+        }
+    }
+
     /** The server's copy of one message; one that left Room while the request was out does not come back. */
     private suspend fun storeAnswer(answer: MessageEntity, removals: Int = removals(answer.channelId)) {
         runMutex.withLock {

@@ -1147,6 +1147,8 @@ struct FeedCompletenessTests {
         #expect(await eventually { clock.waiting == 1 })
         await end(kind, feed)
         #expect(await eventually { clock.waiting == 0 })
+        // A page that comes in without the socket does not start it again.
+        if kind == .drop { await feed.loadOlder() }
         await pass(seconds: 70)
         #expect(await rereads() == 1)
     }
