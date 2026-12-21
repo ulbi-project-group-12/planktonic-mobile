@@ -1,6 +1,7 @@
 import APIClient
 import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 
 @testable import AppCore
@@ -197,13 +198,22 @@ private func cachedLinkCount(_ store: AttachmentStore) -> Int {
 private actor DecodeGate {
     private(set) var started = false
 
-    func run() async -> CGImage? {
+    func waitForCancellation() async {
         started = true
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(1))
         }
-        return nil
     }
+}
+
+private final class TestCGImage: @unchecked Sendable {
+    let image: CGImage?
+    init(_ image: CGImage?) { self.image = image }
+}
+
+private func decodedPNG() -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(pngData() as CFData, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }
 
 /// A small valid PNG, large enough only to prove that the bytes decode.
@@ -686,7 +696,11 @@ struct AttachmentStoreTests {
         let transport = signServer { now.value.addingTimeInterval(600) }
         let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
         let gate = DecodeGate()
-        store.decodeImageForTests = { _, _ in await gate.run() }
+        let decoded = TestCGImage(decodedPNG())
+        store.decodeImageForTests = { _, _ in
+            await gate.waitForCancellation()
+            return decoded.image
+        }
         let attachment = FeedAttachment(
             fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
             status: .ready, width: 1, height: 1)
