@@ -285,6 +285,7 @@
     <string name="feed_attachments">Файлы</string>
     <string name="feed_download_file">Скачать %1$s</string>
     <string name="feed_open_image">Открыть изображение %1$s</string>
+    <string name="feed_message_actions">Действия с сообщением</string>
     <string name="feed_image_processing">Готовим превью…</string>
     <string name="feed_image_unavailable">Изображение %1$s недоступно</string>
     <string name="feed_download_original">Скачать оригинал</string>

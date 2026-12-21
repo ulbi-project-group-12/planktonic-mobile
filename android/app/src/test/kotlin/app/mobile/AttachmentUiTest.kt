@@ -406,6 +406,38 @@ class AttachmentUiTest {
     }
 
     @Test
+    fun aLongPressOnAnImageWithoutAMenuIsNotOffered() {
+        imageLoader()
+        ui = FeedUi(
+            listOf(message(1, listOf(image), own = false)),
+            attachmentLinks = mapOf(image.fileId to link("v1")),
+        )
+        show()
+
+        val config = compose.onNodeWithContentDescription("pic.png").fetchSemanticsNode().config
+        assertTrue(
+            "an empty long-click action must not be offered to TalkBack",
+            config.none { it.key == androidx.compose.ui.semantics.SemanticsActions.OnLongClick },
+        )
+    }
+
+    @Test
+    fun aLongPressOnAnImageWithAMenuIsLabelled() {
+        imageLoader()
+        ui = FeedUi(
+            listOf(message(1, listOf(image), own = true)),
+            attachmentLinks = mapOf(image.fileId to link("v1")),
+        )
+        show()
+
+        val config = compose.onNodeWithContentDescription("pic.png").fetchSemanticsNode().config
+        val action = config.firstOrNull { it.key == androidx.compose.ui.semantics.SemanticsActions.OnLongClick }
+            ?.value as? androidx.compose.ui.semantics.AccessibilityAction<*>
+        assertTrue("the long press opens the message menu here, so it is offered", action != null)
+        assertTrue("and TalkBack can say what it does", !action?.label.isNullOrEmpty())
+    }
+
+    @Test
     fun imageLabelsCarryTheSanitisedName() {
         imageLoader()
         val tricky = image.copy(name = "pi\u202Ec.png")

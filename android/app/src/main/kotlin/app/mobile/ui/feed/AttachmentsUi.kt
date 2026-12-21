@@ -149,7 +149,7 @@ fun MessageAttachments(
     downloadStates: Map<String, AttachmentDownloadState>,
     actions: AttachmentActions,
     onOpenImage: (String) -> Unit = {},
-    onLongPress: () -> Unit = {},
+    onLongPress: (() -> Unit)? = null,
 ) {
     if (attachments.isEmpty()) return
     val filesLabel = stringResource(R.string.feed_attachments)
@@ -180,7 +180,7 @@ private fun ImagePreview(
     linkState: AttachmentLinkState?,
     actions: AttachmentActions,
     onOpen: () -> Unit,
-    onLongPress: () -> Unit,
+    onLongPress: (() -> Unit)?,
 ) {
     val ready = attachment.status == "READY"
     val unavailable = attachment.status == "REJECTED" || linkState == AttachmentLinkState.Unavailable
@@ -194,6 +194,7 @@ private fun ImagePreview(
     val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
     val loadState = rememberImageLoadState(attachment.fileId)
     val failureShown = linkState is AttachmentLinkState.Signed && loadState.showsFailure(refreshes)
+    val menuLabel = stringResource(R.string.feed_message_actions)
     Box(
         Modifier
             .widthIn(max = box.widthDp.dp)
@@ -205,6 +206,7 @@ private fun ImagePreview(
                 enabled = ready && !unavailable,
                 role = Role.Button,
                 onClickLabel = openLabel,
+                onLongClickLabel = if (onLongPress != null) menuLabel else null,
                 onLongClick = onLongPress,
             ) {
                 when {
@@ -299,7 +301,7 @@ private fun FileCard(
     attachment: MessageAttachment,
     downloadState: AttachmentDownloadState?,
     actions: AttachmentActions,
-    onLongPress: () -> Unit,
+    onLongPress: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val displayName = AttachmentDownloader.sanitiseFileName(attachment.name)
@@ -337,6 +339,7 @@ private fun FileCard(
                     enabled = enabled,
                     role = Role.Button,
                     onClickLabel = downloadLabel,
+                    onLongClickLabel = if (onLongPress != null) stringResource(R.string.feed_message_actions) else null,
                     onLongClick = onLongPress,
                 ) {
                     val downloaded = downloadState as? AttachmentDownloadState.Ready

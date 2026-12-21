@@ -931,7 +931,7 @@ private fun MessageView(
                     attachmentDownloads,
                     attachmentActions,
                     onOpenImage = onOpenImage,
-                    onLongPress = { if (hasMenu) menu = true },
+                    onLongPress = if (hasMenu) ({ menu = true }) else null,
                 )
             }
             when (item.status) {
