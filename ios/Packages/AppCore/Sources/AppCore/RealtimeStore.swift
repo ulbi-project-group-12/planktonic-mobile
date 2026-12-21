@@ -56,6 +56,16 @@ struct RealtimeAttachment: Decodable, Sendable {
     }
 }
 
+/// The attachments of a realtime message. Anything but a list counts as none: it must not take the
+/// message, or its deletion, down with it.
+struct RealtimeAttachments: Decodable, Sendable {
+    let entries: [RealtimeAttachment]
+
+    init(from decoder: any Decoder) {
+        entries = (try? [RealtimeAttachment](from: decoder)) ?? []
+    }
+}
+
 /// A message of a realtime event: `MessageResponse` (packages/contracts/src/message.ts).
 struct RealtimeMessage: Decodable, Sendable {
     let id: String
@@ -69,7 +79,7 @@ struct RealtimeMessage: Decodable, Sendable {
     let deletedAt: String?
     let deletedByModerator: Bool
     let version: Int
-    let attachments: [RealtimeAttachment]?
+    let attachments: RealtimeAttachments?
 
     var feedMessage: FeedMessage? {
         let dates = ServerDateTranscoder()
@@ -78,7 +88,7 @@ struct RealtimeMessage: Decodable, Sendable {
             id: id, clientMsgId: clientMsgId.lowercased(), seq: seq, authorId: authorId, body: body,
             createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
             deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
-            version: version, attachments: (attachments ?? []).compactMap(\.feedAttachment))
+            version: version, attachments: (attachments?.entries ?? []).compactMap(\.feedAttachment))
     }
 }
 
