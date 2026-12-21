@@ -266,6 +266,58 @@ class RealtimeSyncTest {
     }
 
     @Test
+    fun fileReadyForAnotherChannelDoesNotSettleTheRow() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+        api.server += live
+        sync.onEvent("message:new", json(live))
+        runCurrent()
+
+        val foreign = buildJsonObject {
+            put("channelId", java.util.UUID.randomUUID().toString())
+            put("messageId", live.id.toString())
+            put("fileId", fileId.toString())
+            put("status", "READY")
+            put("width", 640)
+            put("height", 480)
+        }
+        sync.onEvent("file:ready", foreign)
+        runCurrent()
+
+        val untouched = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("PENDING", untouched.status)
+
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 640, height = 480))
+        runCurrent()
+
+        val settled = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("READY", settled.status)
+    }
+
+    @Test
+    fun signOutForgetsARememberedSettlement() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(2)
+        val fileId = java.util.UUID.randomUUID()
+        val live = serverMessage(3, attachments = listOf(imageAttachment(fileId)))
+
+        // The event precedes its row, so it is only remembered, then the account ends.
+        sync.onEvent("file:ready", fileReadyEvent(live, fileId, "READY", width = 640, height = 480))
+        runCurrent()
+        messages.onSignOut()
+
+        // The next account reads the row fresh: nothing of the last one's settlement may show.
+        api.server += live
+        messages.refreshLatest(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.id == live.id.toString() }.attachments().single()
+        assertEquals("PENDING", stored.status)
+    }
+
+    @Test
     fun aFeedNeverOpenedIgnoresTheMessageButCountsIt() = runSyncTest { sync ->
         listed()
 

@@ -214,6 +214,31 @@ class FileLinkRepositoryTest {
     }
 
     @Test
+    fun signOutClearsEveryLinkStateAndStopsTheRetries() = runTest {
+        var now = 1_000_000L
+        val clock = Clock { now }
+        val api = FakeFilesApi(now = { now })
+        val links = repository(api, clock, this)
+
+        links.request(one.toString())
+        advanceUntilIdle()
+        assertTrue(links.states.value[one.toString()] is AttachmentLinkState.Signed)
+
+        // An unavailable answer has a retry scheduled; it must not fire after the account ends.
+        api.signAnswer = { emptyList() }
+        links.request(two.toString())
+        advanceUntilIdle()
+        assertEquals(AttachmentLinkState.Unavailable, links.states.value[two.toString()])
+        val requestsSoFar = api.signRequests.size
+
+        links.onSignOut()
+        assertTrue(links.states.value.isEmpty())
+        advanceUntilIdle()
+
+        assertEquals(requestsSoFar, api.signRequests.size)
+    }
+
+    @Test
     fun aQueuedSignDoesNotGoOutUnderANewAccount() = runTest {
         var now = 1_000_000L
         val clock = Clock { now }
