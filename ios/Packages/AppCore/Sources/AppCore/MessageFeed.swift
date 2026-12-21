@@ -180,10 +180,13 @@ public final class MessageFeed {
     private var visitedBefore = false
     /// Events went past this feed, and no page has made up for them yet.
     private var behind = false
-    /// How many times the channel came back to the lists.
+    /// How many times events may have gone past this feed: the channel came back to the lists, or the
+    /// socket connected again.
     private var returns = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
+    /// The socket went down while rows waited: its next connection asks for them.
+    private var verificationPaused = false
     var unverifiedSeqsForTests: Set<Int64> { unverified }
     private var verification: Task<Void, Never>?
     private var attachmentSettling: Task<Void, Never>?
@@ -502,6 +505,7 @@ public final class MessageFeed {
             windowLoadInProgress = false
             // Pages asked for while this one was on its way belong to the rows it replaces.
             beginNavigation()
+            cancelVerification()
             messages = []
             merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
             hasOlder = page.hasMore
@@ -690,12 +694,35 @@ public final class MessageFeed {
 
     // MARK: rows kept through an absence
 
+    /// The socket connected again: edits and deletions made while it was down did not come here, and
+    /// the catch-up reads only the newest messages. The rows it does not bring are read again after
+    /// it, once for this connection.
+    func noteReconnected() {
+        guard !retired else { return }
+        cancelVerification()
+        verificationPaused = false
+        returns += 1
+        unverified = Set(messages.compactMap(\.seq))
+    }
+
+    /// The socket went down: the next connection reads every row again.
+    func noteDisconnected() {
+        cancelVerification()
+        verificationPaused = true
+    }
+
+    /// An answer still on its way is dropped. The rows stay unverified while they are shown.
+    private func cancelVerification() {
+        verification?.cancel()
+        verification = nil
+    }
+
     /// Fetches the unverified rows again, a page at a time. On screen only: a visit starts it too.
     private func verifyRows() {
         guard verification == nil, needsVerification else { return }
         verification = Task { [weak self, clock] in
             var pause = Self.firstEndPause
-            while let fetched = await self?.verifyPage() {
+            while !Task.isCancelled, let fetched = await self?.verifyPage() {
                 if fetched {
                     pause = Self.firstEndPause
                 } else {
@@ -706,10 +733,12 @@ public final class MessageFeed {
         }
     }
 
-    private var needsVerification: Bool { !unverified.isEmpty && visits > 0 && canSend }
+    private var needsVerification: Bool { !unverified.isEmpty && !verificationPaused && visits > 0 && canSend }
 
     /// nil: nothing to do now. False: the server did not answer.
     private func verifyPage() async -> Bool? {
+        // Its place may be taken by the next one already.
+        guard !Task.isCancelled else { return nil }
         // A load under way can bring these rows itself, and checks again when it ends.
         guard endLoads == 0, needsVerification, let first = unverified.min() else {
             verification = nil
@@ -720,6 +749,7 @@ public final class MessageFeed {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(first - 1))
             ).ok.body.json
+            guard !Task.isCancelled else { return nil }
             let rows = page.messages.compactMap(Self.message)
             let loaded = Set(messages.compactMap(\.seq))
             // Only what is shown: this page says nothing about the end of the feed.
@@ -781,6 +811,7 @@ public final class MessageFeed {
     /// will ask for it again.
     public func endVisit() {
         visits = max(0, visits - 1)
+        if visits == 0 { cancelVerification() }
         readTracker?.retryFailed()
         checkEnd()
     }
@@ -796,6 +827,7 @@ public final class MessageFeed {
     func resume() {
         guard !available, !retired else { return }
         available = true
+        verificationPaused = false
         returns += 1
         unverified = Set(messages.compactMap(\.seq))
         // Off screen nothing is fetched: the next visit loads the newest page anyway.
@@ -821,7 +853,7 @@ public final class MessageFeed {
         mentionPicks = []
         endCheck?.cancel()
         endCheck = nil
-        verification?.cancel()
+        cancelVerification()
         attachmentSettling?.cancel()
         attachmentSettling = nil
         attachmentSettleAttempts = [:]
@@ -1036,6 +1068,7 @@ public final class MessageFeed {
                 // A gap: what was shown is no longer contiguous with the newest page.
                 beginNavigation()
                 ownership = historyGeneration
+                cancelVerification()
                 messages = []
                 merge(latest, askedAt: returnsAtRequest)
                 hasOlder = page.hasMore
@@ -1212,7 +1245,8 @@ public final class MessageFeed {
             endLoads -= 1
             checkEnd()
         }
-        // A history window is deliberately a snapshot; leaving it fetches the newest page.
+        // A history window does not follow the live end; leaving it fetches the newest page. Its own
+        // rows are read again beside the catch-up (`noteReconnected`).
         if hasNewer { return true }
         guard loadedOnce, let end = catchUpEnd else {
             return await loadLatest()
@@ -1324,6 +1358,7 @@ public final class MessageFeed {
         if hasNewer {
             // An own send belongs to the live end: writing leaves the history window. Keep the
             // stored copy even if that fetch fails, rather than losing it with the outbox row.
+            cancelVerification()
             messages = []
             hasOlder = true
             merge([message])
