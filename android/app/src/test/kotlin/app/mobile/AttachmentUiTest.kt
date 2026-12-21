@@ -145,11 +145,13 @@ class AttachmentUiTest {
 
     /** What a refresh answer brings, as the real repository would write it; tests override. */
     private var refreshResult: (Int) -> Unit = {}
+    private var downloadCalls = 0
 
     private fun show(restoration: StateRestorationTester? = null) {
         linkCalls = 0
         refreshCalls = 0
         editCalls = 0
+        downloadCalls = 0
         val content: @Composable () -> Unit = {
             AppTheme {
                 Box(Modifier.size(400.dp, 600.dp)) {
@@ -166,6 +168,7 @@ class AttachmentUiTest {
                                 refreshCalls++
                                 refreshResult(refreshCalls)
                             },
+                            download = { downloadCalls++ },
                         ),
                     )
                 }
@@ -435,6 +438,37 @@ class AttachmentUiTest {
             ?.value as? androidx.compose.ui.semantics.AccessibilityAction<*>
         assertTrue("the long press opens the message menu here, so it is offered", action != null)
         assertTrue("and TalkBack can say what it does", !action?.label.isNullOrEmpty())
+    }
+
+    @Test
+    fun aViewerFileThatVanishedFromTheCacheDownloadsAgain() {
+        imageLoader()
+        ui = FeedUi(
+            listOf(message(1, listOf(image))),
+            attachmentLinks = mapOf(image.fileId to link("v0")),
+            attachmentDownloads = mapOf(
+                image.fileId to app.mobile.files.AttachmentDownloadState.Ready("/no/such/file.png", "pic.png", "image/png"),
+            ),
+        )
+        show()
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Download original").performClick()
+        compose.waitForIdle()
+
+        assertTrue("an evicted file is downloaded again rather than opened as a hole", downloadCalls > 0)
+    }
+
+    @Test
+    fun theImageCacheKeyCarriesTheSignInNumber() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val signed = (link("v0") as AttachmentLinkState.Signed).link
+        val first = app.mobile.ui.feed.attachmentImageRequest(context, image, signed, "https://objects.example/x", "thumb")
+        val second = app.mobile.ui.feed.attachmentImageRequest(context, image, signed.copy(signIn = 2), "https://objects.example/x", "thumb")
+
+        org.junit.Assert.assertNotEquals(first.memoryCacheKey, second.memoryCacheKey)
+        org.junit.Assert.assertNotEquals(first.diskCacheKey, second.diskCacheKey)
     }
 
     @Test

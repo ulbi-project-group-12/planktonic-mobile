@@ -1,6 +1,13 @@
 package app.mobile
 
 import app.mobile.api.apis.MessagesApi
+import app.mobile.api.models.FilesSignRequest
+import app.mobile.api.models.FilesSign200ResponseFilesInnerOneOf
+import app.mobile.api.models.FilesSign200ResponseFilesInner
+import app.mobile.api.models.FilesSign200Response
+import app.mobile.api.models.FilesCreateUploadUrlRequest
+import app.mobile.api.models.FileDownloadDisposition
+import app.mobile.api.apis.FilesApi
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesForwardRequest
 import app.mobile.api.models.MessagesList200Response
@@ -329,4 +336,50 @@ class FakeMessageDao : MessageDao() {
     override suspend fun clearAllMembers() {
         members.value = emptyList()
     }
+}
+
+
+/**
+ * The file signing half of the api: batches are counted, answers and failures are steered.
+ * `now` is the server's clock, `time` the test's virtual time for observing retry delays.
+ */
+class FakeFilesApi(
+    private val now: () -> Long,
+    private val time: () -> Long = { 0L },
+) : FilesApi {
+    val signRequests = mutableListOf<List<UUID>>()
+    val signTimes = mutableListOf<Long>()
+    var signAnswer: suspend (List<UUID>) -> List<FilesSign200ResponseFilesInner> = { ids -> ids.map { signed(it) } }
+    var failures = 0
+    var failForever = false
+    var failure: Exception = java.io.IOException("offline")
+
+    fun signed(id: UUID) = FilesSign200ResponseFilesInner.FilesSign200ResponseFilesInnerOneOfValue(
+        FilesSign200ResponseFilesInnerOneOf(
+            id = id,
+            previewUrl = java.net.URI("https://objects.example/$id/preview"),
+            status = FilesSign200ResponseFilesInnerOneOf.Status.SIGNED,
+            thumbUrl = java.net.URI("https://objects.example/$id/thumb"),
+            url = java.net.URI("https://objects.example/$id/original"),
+        ),
+    )
+
+    override suspend fun filesSign(filesSignRequest: FilesSignRequest): FilesSign200Response {
+        signRequests += filesSignRequest.ids
+        signTimes += time()
+        if (failForever || failures > 0) {
+            if (failures > 0) failures -= 1
+            throw failure
+        }
+        return FilesSign200Response(
+            expiresAt = OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(now() + 600_000L), java.time.ZoneOffset.UTC),
+            files = signAnswer(filesSignRequest.ids),
+        )
+    }
+
+    override suspend fun filesComplete(fileId: UUID) = unused()
+
+    override suspend fun filesCreateUploadUrl(filesCreateUploadUrlRequest: FilesCreateUploadUrlRequest) = unused()
+
+    override suspend fun filesDownload(fileId: UUID, `as`: FileDownloadDisposition?) = unused()
 }

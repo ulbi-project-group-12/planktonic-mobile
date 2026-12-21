@@ -132,6 +132,46 @@ class MessageWindowRepositoryTest {
     }
 
     @Test
+    fun aChannelRemovedWhileTheRepairReadsKeepsNothing() = runTest {
+        api.seed(5)
+        val fileId = UUID.randomUUID()
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId, height = null, mime = "image/png", name = "p.png",
+                    propertySize = 12, status = "PENDING", width = null,
+                ),
+            ),
+        )
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val release = CompletableDeferred<Unit>()
+        val previous = api.beforeList
+        api.beforeList = { afterSeq, beforeSeq, aroundSeq ->
+            previous?.invoke(afterSeq, beforeSeq, aroundSeq)
+            if (aroundSeq != null) release.await()
+        }
+        try {
+            val refresh = async { messages.refreshLatest(channel) }
+            runCurrent()
+            refresh.await()
+
+            // The repair's around-read is still out when the channel goes: nothing of it may be stored.
+            messages.removeChannels(listOf(channel))
+            runCurrent()
+            release.complete(Unit)
+            runCurrent()
+
+            assertEquals(emptyList<MessageEntity>(), messages.observeConfirmed(channel).first())
+        } finally {
+            api.beforeList = previous
+            release.complete(Unit)
+        }
+    }
+
+    @Test
     fun twoOverlappingRepairsOfOneChannelReadOnce() = runTest {
         api.seed(5)
         val fileId = UUID.randomUUID()

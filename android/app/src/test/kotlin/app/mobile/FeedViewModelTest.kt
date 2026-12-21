@@ -85,6 +85,41 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun aReconnectRetriesFailedLinkSigns() = runTest {
+        api.seed(5)
+        val filesApi = FakeFilesApi(now = { 1_000_000L }, time = { testScheduler.currentTime })
+        val links = app.mobile.files.FileLinkRepository(
+            filesApi = SessionApi(filesApi),
+            signIns = tokens.signIns,
+            clock = Clock { 1_000_000L },
+            applicationScope = this,
+        )
+        val realtime = FakeRealtime()
+        workspaces.refresh()
+        val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }, fileLinks = links)
+        viewModel.open(channel)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        // Every sign attempt fails: the link ends in the failure state, asking nothing more.
+        filesApi.failures = 10
+        filesApi.failure = java.io.IOException("offline")
+        val fileId = UUID.randomUUID().toString()
+        links.request(fileId)
+        advanceUntilIdle()
+        assertEquals(app.mobile.files.AttachmentLinkState.Failed, links.states.value[fileId])
+        val signsBefore = filesApi.signRequests.size
+
+        filesApi.failures = 0
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        assertTrue("a reconnect retries the failed sign", filesApi.signRequests.size > signsBefore)
+        assertTrue(links.states.value[fileId] is app.mobile.files.AttachmentLinkState.Signed)
+    }
+
+    @Test
     fun fileReadySettlesAnImageInADetachedWindow() = runTest {
         api.seed(300)
         val fileId = UUID.randomUUID()

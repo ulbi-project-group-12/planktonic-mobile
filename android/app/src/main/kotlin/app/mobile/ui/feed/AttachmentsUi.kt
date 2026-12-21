@@ -279,7 +279,7 @@ private fun ImageLoadFailedText() {
  * One immutable file is one cache entry, whichever short-lived URL signed it. The sign-in keeps
  * another account from ever seeing it, and sign-out clears both caches.
  */
-private fun attachmentImageRequest(
+internal fun attachmentImageRequest(
     context: Context,
     attachment: MessageAttachment,
     link: SignedAttachmentLink,
