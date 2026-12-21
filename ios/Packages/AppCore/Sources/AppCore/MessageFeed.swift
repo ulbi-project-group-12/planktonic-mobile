@@ -1217,14 +1217,14 @@ public final class MessageFeed {
 
     /// Marks a failed message "sending" again; false when it is not failed (already on its way).
     func prepareRetry(_ clientMsgId: String) -> Bool {
-        canSend && unsent.prepareRetry(clientMsgId)
+        canSend && unsent.prepareRetry(clientMsgId, in: channelID)
     }
 
     /// Drops a failed message from the outbox. False when the device could not remove it: it stays,
     /// and the user is told.
     @discardableResult
     public func discard(_ clientMsgId: String) -> Bool {
-        unsent.discard(clientMsgId)
+        unsent.discard(clientMsgId, in: channelID)
     }
 
     /// Longest body (MESSAGE_BODY_MAX_LENGTH), counted as the server counts: UTF-16 units.

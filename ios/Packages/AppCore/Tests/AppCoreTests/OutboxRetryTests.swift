@@ -299,7 +299,8 @@ struct OutboxRetryTests {
         #expect(await until { device.app.unsent(World.random).map(\.delivery) == [.failed] && device.clock.waiting == 0 })
         await device.restart()
         device.clock.advance(by: .seconds(86_400))
-        await quiet(rounds: 5)
+        // Nothing paused or sending is left: nothing can go out any more (UL-823).
+        #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
         #expect(await device.server.posts.count == Outbox.maxAttempts + 1)
         #expect(device.app.unsent().map(\.delivery) == [.failed])
         #expect(device.app.unsent(World.random).map(\.delivery) == [.failed])
@@ -454,7 +455,8 @@ struct OutboxRetryTests {
         device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
         #expect(!device.app.feed().discard(id))
         device.clock.advance(by: .seconds(10))
-        await quiet(rounds: 5)
+        // The pause is over and its sender done (UL-823).
+        #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
         #expect(await device.server.posts.count == 1)
         #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
     }

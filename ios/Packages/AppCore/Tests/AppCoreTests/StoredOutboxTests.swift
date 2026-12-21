@@ -82,7 +82,7 @@ struct StoredOutboxTests {
         #expect(feed.timeline.map(\.delivery) == [.sent])
         #expect(device.files.isEmpty)
         await device.server.release()
-        await quiet(rounds: 5)
+        #expect(await until { device.app.session.outbox?.busyChannels.isEmpty == true })
         #expect(feed.timeline.map(\.clientMsgId) == [id])
         #expect(await device.server.bodies() == ["in flight"])
     }

@@ -79,6 +79,11 @@ final class DeviceStorage: OutboxStorage {
         try files.wipe()
     }
     func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
+    func loadLimit() -> SendLimit? { files.loadLimit() }
+    func saveLimit(_ limit: SendLimit) throws {
+        guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
+        try files.saveLimit(limit)
+    }
     func saveRevoked(_ revoked: RevokedMessages) throws {
         guard life.step(), !faults.withLock({ $0.revoke }) else { throw Broken() }
         try files.saveRevoked(revoked)
@@ -145,6 +150,10 @@ actor OutboxServer {
     private var holding = false
     /// nil: `hold` holds every channel.
     private var holdOnly: String?
+    /// Requests `hold` lets through before it holds.
+    private var holdSkips = 0
+    /// The next 429 travels until `release`, like a held answer.
+    private var holdingLimit = false
     /// What a 429 says about the wait: in the body, and in `Retry-After`.
     private(set) var limitWait: (body: String, header: String?) = (#","retryAfterMs":5000"#, "5")
     /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
@@ -162,9 +171,10 @@ actor OutboxServer {
     func close(_ channel: String) { closed.insert(channel) }
     func open(_ channel: String) { closed.remove(channel) }
     /// Message requests from now on are handled, and their answers travel until `release`.
-    func hold(only channel: String? = nil) { (holding, holdOnly) = (true, channel) }
+    func hold(only channel: String? = nil, after skips: Int = 0) { (holding, holdOnly, holdSkips) = (true, channel, skips) }
+    func holdLimit() { holdingLimit = true }
     func release() async {
-        (holding, holdOnly) = (false, nil)
+        (holding, holdOnly, holdingLimit) = (false, nil, false)
         for flag in held { await flag.raise() }
         held = []
     }
@@ -184,6 +194,13 @@ actor OutboxServer {
     private var limited: (Int, String) { (429, #"{"statusCode":429,"message":"Too many"\#(limitWait.body)}"#) }
 
     func event(_ row: Row) -> SocketEvent { SocketEvent(payload: #"["message:new",{"message":\#(Self.wire(row))}]"#)! }
+
+    /// Until `release`.
+    private func wait() async {
+        let flag = Flag()
+        held.append(flag)
+        await flag.untilRaised()
+    }
 
     private static let missing = (404, #"{"statusCode":404,"message":"Not found"}"#)
     private static let unavailable = (503, #"{"statusCode":503,"message":"Unavailable"}"#)
@@ -256,7 +273,12 @@ actor OutboxServer {
         case .offline?: throw URLError(.notConnectedToInternet)
         case .cancelled?: throw CancellationError()
         case .refused?: return (400, #"{"statusCode":400,"message":"Bad request"}"#)
-        case .limited?: return limited
+        case .limited?:
+            if holdingLimit {
+                holdingLimit = false
+                await wait()
+            }
+            return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
         if closed.contains(channel) { return Self.missing }
@@ -268,9 +290,7 @@ actor OutboxServer {
         }
         let row = known ?? rows[rows.count - 1]
         if holding, holdOnly == nil || holdOnly == channel {
-            let flag = Flag()
-            held.append(flag)
-            await flag.untilRaised()
+            if holdSkips > 0 { holdSkips -= 1 } else { await wait() }
         }
         if fault == .answerLost { return Self.unavailable }
         if fault == .cancelledAfter { throw CancellationError() }
