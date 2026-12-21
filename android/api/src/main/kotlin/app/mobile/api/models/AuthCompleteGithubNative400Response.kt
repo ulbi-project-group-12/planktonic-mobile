@@ -54,7 +54,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AuthCompleteGithubNative400Response {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AuthCompleteGithubNative400Response
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AuthCompleteGithubNative400Response
 
     @JvmInline
     value class AuthCompleteGithubNative400ResponseAnyOfValue(val value: AuthCompleteGithubNative400ResponseAnyOf) : AuthCompleteGithubNative400Response
