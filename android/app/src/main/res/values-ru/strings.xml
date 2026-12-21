@@ -290,6 +290,7 @@
     <string name="feed_download_original">Скачать оригинал</string>
     <string name="feed_close_image">Закрыть</string>
     <string name="feed_image_load_failed">Не удалось загрузить изображение. Оригинал можно скачать.</string>
+    <string name="feed_image_load_failed_retry">Не удалось загрузить изображение. Нажмите, чтобы попробовать ещё раз.</string>
     <string name="feed_image_counter">%1$d из %2$d</string>
     <string name="feed_downloading">Скачивание…</string>
     <string name="feed_download_failed">Не удалось скачать файл.</string>

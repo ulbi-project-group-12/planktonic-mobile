@@ -284,6 +284,7 @@
     <string name="feed_download_original">Download original</string>
     <string name="feed_close_image">Close</string>
     <string name="feed_image_load_failed">The image could not be loaded. You can still download the original.</string>
+    <string name="feed_image_load_failed_retry">The image could not be loaded. Tap to try again.</string>
     <string name="feed_image_counter">%1$d of %2$d</string>
     <string name="feed_downloading">Downloading…</string>
     <string name="feed_download_failed">The file could not be downloaded.</string>

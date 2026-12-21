@@ -32,6 +32,8 @@ data class SignedAttachmentLink(
     val thumbUrl: String?,
     val previewUrl: String?,
     val expiresAtMillis: Long,
+    /** The session generation that signed it; image cache keys are scoped by it. */
+    val signIn: Int,
 )
 
 /** What one attachment knows about its short-lived link. */
@@ -151,6 +153,7 @@ class FileLinkRepository @Inject constructor(
                                 thumbUrl = signed.thumbUrl?.toString(),
                                 previewUrl = signed.previewUrl?.toString(),
                                 expiresAtMillis = expiresAt,
+                                signIn = signIn,
                             ),
                         )
                     }

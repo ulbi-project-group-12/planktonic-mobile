@@ -237,6 +237,10 @@ fun ChannelFeed(
     attachmentActions: AttachmentActions = AttachmentActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
+    // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
+    // strings are what rotation restores. The row's disappearance closes it again.
+    var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedImageFileId by rememberSaveable { mutableStateOf<String?>(null) }
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
     // the page's focus too. Leaving the composition uncovers: nothing else would.
     val covered = deleting != null || !LocalWindowInfo.current.isWindowFocused
@@ -289,7 +293,13 @@ fun ChannelFeed(
                 else -> MessageList(
                     items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
                     onJumpToFirstUnread, onMarkAllRead,
-                    onEdit = actions.onEdit, onDelete = { deleting = it }, attachmentActions = attachmentActions,
+                    onEdit = actions.onEdit,
+                    onDelete = { deleting = it },
+                    attachmentActions = attachmentActions,
+                    onOpenImage = { item, fileId ->
+                        openedImageMessageKey = item.key
+                        openedImageFileId = fileId
+                    },
                 )
             }
         }
@@ -305,6 +315,32 @@ fun ChannelFeed(
             }
         }
         Composer(onSend, state.editing, state.unsentText, actions)
+    }
+
+    val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
+    val openedImages = openedMessage
+        ?.takeUnless { it.deleted }
+        ?.attachments
+        ?.filter { it.isImagePreview && it.status == "READY" }
+        .orEmpty()
+    val openedIndex = openedImages.indexOfFirst { it.fileId.equals(openedImageFileId, ignoreCase = true) }
+    if (openedImageMessageKey != null && (openedMessage == null || openedMessage.deleted || openedIndex < 0)) {
+        SideEffect {
+            openedImageMessageKey = null
+            openedImageFileId = null
+        }
+    } else if (openedMessage != null && openedIndex >= 0) {
+        ImageViewerDialog(
+            images = openedImages,
+            initialPage = openedIndex,
+            linkStates = state.attachmentLinks,
+            downloadStates = state.attachmentDownloads,
+            actions = attachmentActions,
+            onClose = {
+                openedImageMessageKey = null
+                openedImageFileId = null
+            },
+        )
     }
 }
 
@@ -435,6 +471,7 @@ private fun MessageList(
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
     attachmentActions: AttachmentActions,
+    onOpenImage: (FeedItem, String) -> Unit,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
@@ -663,7 +700,16 @@ private fun MessageList(
                     if (focusTarget) Modifier.focusRequester(focusRequester).focusable() else Modifier,
                 ) {
                     if (item.key == dividerKey) NewMessagesDivider(Modifier.onSizeChanged { dividerHeight = it.height })
-                    MessageView(item, onRetry, onEdit, onDelete, state.attachmentLinks, state.attachmentDownloads, attachmentActions)
+                    MessageView(
+                        item,
+                        onRetry,
+                        onEdit,
+                        onDelete,
+                        state.attachmentLinks,
+                        state.attachmentDownloads,
+                        attachmentActions,
+                        onOpenImage = { fileId -> onOpenImage(item, fileId) },
+                    )
                 }
             }
             if (state.hasMoreBefore || state.loadingOlder) {
@@ -826,6 +872,7 @@ private fun MessageView(
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
+    onOpenImage: (String) -> Unit = {},
 ) {
     val failed = item.status == MessageStatus.FAILED
     val hasMenu = item.canEdit || item.canDelete
@@ -878,7 +925,14 @@ private fun MessageView(
                 )
             } else {
                 Markdown(item.body)
-                MessageAttachments(item.attachments, attachmentLinks, attachmentDownloads, attachmentActions)
+                MessageAttachments(
+                    item.attachments,
+                    attachmentLinks,
+                    attachmentDownloads,
+                    attachmentActions,
+                    onOpenImage = onOpenImage,
+                    onLongPress = { if (hasMenu) menu = true },
+                )
             }
             when (item.status) {
                 MessageStatus.PENDING -> Text(
