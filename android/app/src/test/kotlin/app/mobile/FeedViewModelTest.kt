@@ -65,9 +65,9 @@ class FeedViewModelTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private suspend fun opened(): FeedViewModel {
+    private suspend fun opened(realtime: FakeRealtime = FakeRealtime()): FeedViewModel {
         workspaces.refresh()
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
     }
 
     @Test
@@ -114,6 +114,46 @@ class FeedViewModelTest {
         assertEquals("PENDING", before.status)
 
         messages.applyFileReady(channel, wire.id.toString(), fileId.toString(), "READY", width = 640, height = 480)
+        advanceUntilIdle()
+
+        val settled = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("READY", settled.status)
+        assertEquals(640, settled.width)
+        assertEquals(480, settled.height)
+    }
+
+    @Test
+    fun reconnectRereadsAPendingImageInADetachedWindow() = runTest {
+        api.seed(300)
+        val fileId = UUID.randomUUID()
+        val pending = MessagesList200ResponseMessagesInnerAttachmentsInner(
+            fileId = fileId,
+            height = null,
+            mime = "image/png",
+            name = "image.png",
+            propertySize = 12_345,
+            status = "PENDING",
+            width = null,
+        )
+        val index = api.server.indexOfFirst { it.seq == "50" }
+        api.server[index] = api.server[index].copy(attachments = listOf(pending))
+        val realtime = FakeRealtime()
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("PENDING", viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single().status)
+
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                pending.copy(status = "READY", width = 640, height = 480),
+            ),
+        )
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        advanceUntilIdle()
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
         advanceUntilIdle()
 
         val settled = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()

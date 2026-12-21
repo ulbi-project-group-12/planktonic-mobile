@@ -198,6 +198,55 @@ class RealtimeSyncTest {
     }
 
     @Test
+    fun openingRereadsAnOlderPageWithAPendingAttachment() = runSyncTest {
+        workspaces.refresh()
+        val fileId = java.util.UUID.randomUUID()
+        api.server += (1L..5L).map { seq ->
+            serverMessage(seq, attachments = if (seq == 1L) listOf(imageAttachment(fileId)) else null)
+        }
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(imageAttachment(fileId, status = "READY", width = 640, height = 480)),
+        )
+        api.listArgs.clear()
+        messages.refreshLatest(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.body == "m1" }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(640, stored.width)
+        assertEquals(1, api.listArgs.count { it.third == "1" })
+    }
+
+    @Test
+    fun catchUpRereadsAnOlderPageWithAPendingAttachment() = runSyncTest {
+        workspaces.refresh()
+        val fileId = java.util.UUID.randomUUID()
+        api.server += (1L..5L).map { seq ->
+            serverMessage(seq, attachments = if (seq == 1L) listOf(imageAttachment(fileId)) else null)
+        }
+        messages.refreshLatest(channel)
+        messages.loadOlder(channel)
+
+        val index = api.server.indexOfFirst { it.seq == "1" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(imageAttachment(fileId, status = "READY", width = 640, height = 480)),
+        )
+        api.server += serverMessage(6)
+        api.listArgs.clear()
+        messages.catchUp(channel)
+        runCurrent()
+
+        val stored = messages.observe(channel).first().first { it.body == "m1" }.attachments().single()
+        assertEquals("READY", stored.status)
+        assertEquals(480, stored.height)
+        assertEquals(1, api.listArgs.count { it.third == "1" })
+    }
+
+    @Test
     fun aSettledAttachmentIsNotChangedAgain() = runSyncTest { sync ->
         workspaces.refresh()
         loaded(2)

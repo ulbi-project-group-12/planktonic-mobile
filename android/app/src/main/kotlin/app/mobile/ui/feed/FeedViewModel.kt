@@ -431,6 +431,7 @@ class FeedViewModel @Inject constructor(
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
                     retryVisibleReads()
                     fileLinks?.retryFailed()
+                    channel.value?.let(::repairWindowAttachmentsLater)
                 }
                 previous = state
             }
@@ -1200,6 +1201,35 @@ class FeedViewModel @Inject constructor(
 
     private fun retryVisibleReads() {
         readTracker?.retryFailed()
+    }
+
+    private var windowAttachmentRepair: Job? = null
+
+    private fun repairWindowAttachmentsLater(id: String) {
+        if (windowAttachmentRepair?.isActive == true) return
+        windowAttachmentRepair = viewModelScope.launch { repairWindowAttachments(id) }
+    }
+
+    /**
+     * A `file:ready` missed while a detached window was open never repeats: re-read the pages of its
+     * still-PENDING rows once, bounded inside [MessageRepository.readPendingAttachmentRows]. Only rows
+     * the window already shows change; fresh pages need nothing, so this runs on reconnect only.
+     */
+    private suspend fun repairWindowAttachments(id: String) {
+        val presented = windowState.value?.takeUnless { it.joined } ?: return
+        val rows = try {
+            messages.readPendingAttachmentRows(id, presented.window.messages)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return
+        }
+        if (rows.isEmpty()) return
+        joinMutex.withLock {
+            val current = windowState.value?.takeUnless { it.joined } ?: return
+            val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
+            if (updated != current.window) windowState.value = current.copy(window = updated)
+        }
     }
 
     /** The page above the oldest shown message; one at a time, and only while there is more. */

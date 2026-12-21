@@ -19,7 +19,11 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.WindowChangeResult
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
+import app.mobile.data.local.encodeAttachments
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,6 +42,38 @@ class MessageWindowRepositoryTest {
     }
     private val messages = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, signedInStore().signIns)
     private val channel = CHANNEL.toString()
+
+    @Test
+    fun pendingRepairTargetsCoverCloseRowsWithOnePageAndStayBounded() {
+        fun row(seq: Long, status: String = "PENDING") = MessageEntity(
+            authorId = "a",
+            clientMsgId = "c$seq",
+            channelId = channel,
+            id = "id$seq",
+            seq = seq,
+            body = "m$seq",
+            createdAt = seq,
+            editedAt = null,
+            deleted = false,
+            deletedByModerator = false,
+            version = 1,
+            status = MessageStatus.SENT,
+            attachmentsJson = encodeAttachments(
+                listOf(MessageAttachment(fileId = "f$seq", mime = "image/png", name = "p.png", size = 1, status = status)),
+            ),
+        )
+
+        // Rows nearer to a target than half a page are covered by its page: one read settles them all.
+        val close = MessageRepository.pendingAttachmentTargets(listOf(row(10), row(20), row(55)))
+        assertEquals(listOf(10L), close)
+
+        // However many rows still wait, one pass never asks for more than the bounded count.
+        val spread = (1L..20L).map { row(it * 1_000) }
+        assertEquals(MessageRepository.PENDING_REPAIR_PAGES, MessageRepository.pendingAttachmentTargets(spread).size)
+
+        // Settled rows and rows without attachments ask for nothing.
+        assertEquals(emptyList<Long>(), MessageRepository.pendingAttachmentTargets(listOf(row(7, status = "READY"))))
+    }
 
     @Test
     fun anAroundReadAnswersTheWindowWithoutTouchingRoom() = runTest {

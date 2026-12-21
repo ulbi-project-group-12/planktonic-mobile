@@ -66,6 +66,8 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
     val createRequests = mutableListOf<MessagesCreateRequest>()
+    /** (afterSeq, beforeSeq, aroundSeq) of every list request. */
+    val listArgs = mutableListOf<Triple<String?, String?, String?>>()
 
     fun seed(count: Int) {
         server += (1L..count).map { serverMessage(it) }
@@ -78,6 +80,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         aroundSeq: String?,
         limit: String?,
     ): MessagesList200Response {
+        listArgs += Triple(afterSeq, beforeSeq, aroundSeq)
         beforeList?.invoke(afterSeq, beforeSeq, aroundSeq)
         listFailureFor?.invoke(afterSeq, beforeSeq, aroundSeq)?.let { throw it }
         listFailure?.let { throw it() }
@@ -208,6 +211,9 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun pending(channelId: String): List<MessageEntity> =
         messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING }.sortedBy { it.createdAt }
+
+    override suspend fun sent(channelId: String): List<MessageEntity> =
+        ordered(channelId).filter { it.status == MessageStatus.SENT }
 
     override suspend fun pendingChannels(authorId: String): List<String> =
         messages.value.filter { it.authorId == authorId && it.status == MessageStatus.PENDING }.map { it.channelId }.distinct()

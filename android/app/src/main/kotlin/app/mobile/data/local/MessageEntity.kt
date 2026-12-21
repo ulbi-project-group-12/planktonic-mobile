@@ -71,6 +71,10 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' ORDER BY createdAt")
     abstract suspend fun pending(channelId: String): List<MessageEntity>
 
+    /** The confirmed rows of a channel; the repair of missed `file:ready` events scans them. */
+    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'SENT'")
+    abstract suspend fun sent(channelId: String): List<MessageEntity>
+
     @Query("SELECT DISTINCT channelId FROM messages WHERE authorId = :authorId AND status = 'PENDING'")
     abstract suspend fun pendingChannels(authorId: String): List<String>
 

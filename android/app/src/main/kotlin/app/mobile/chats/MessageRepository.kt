@@ -318,6 +318,46 @@ class MessageRepository @Inject constructor(
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, failures ->
             storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures)
         }
+        repairStoredPendingAttachments(channelId)
+    }
+
+    /**
+     * Re-reads the pages holding rows with a still-PENDING attachment, without writing them:
+     * `file:ready` is delivered at most once, so a row stored or shown before a missed event would
+     * otherwise keep "preparing" for good. At most [PENDING_REPAIR_PAGES] pages, and a failed page
+     * ends the pass rather than asking again: the next open or catch-up retries, never a loop.
+     */
+    suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
+        val targets = pendingAttachmentTargets(rows)
+        if (targets.isEmpty()) return@bound emptyList()
+        val id = UUID.fromString(channelId)
+        val repaired = LinkedHashMap<String, MessageEntity>()
+        for (target in targets) {
+            val page = try {
+                messagesApi { messagesList(id, aroundSeq = target.toString(), limit = PENDING_REPAIR_PAGE_LIMIT.toString()) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                break
+            }
+            page.messages.forEach { wire ->
+                val row = entityFromWire(wire)
+                repaired[row.id ?: "${row.authorId}:${row.clientMsgId}"] = row
+            }
+        }
+        repaired.values.toList()
+    }
+
+    /** Best-effort after a successful read: the missed settlements of the stored rows reach Room. */
+    private suspend fun SignedIn.repairStoredPendingAttachments(channelId: String) {
+        val removals = removals(channelId)
+        val rows = readPendingAttachmentRows(channelId, dao.sent(channelId))
+        if (rows.isEmpty()) return
+        write {
+            runMutex.withLock {
+                if (removals == removals(channelId)) store(rows)
+            }
+        }
     }
 
     /**
@@ -900,6 +940,7 @@ class MessageRepository @Inject constructor(
                 if (missed.hasMore) messagesApi { messagesList(id) } else missed.copy(hasMore = true)
             },
         ) { page, failures -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures) }
+        repairStoredPendingAttachments(channelId)
     }
 
     /** Every feed loaded here catches up; one that fails does not stop the others. */
@@ -1016,6 +1057,31 @@ class MessageRepository @Inject constructor(
 
         private const val ATTACHMENT_PENDING = "PENDING"
         private const val SETTLED_FILES_LIMIT = 500
+
+        /** The page size of a settlement re-read, centred on its target. */
+        private const val PENDING_REPAIR_PAGE_LIMIT = 100
+
+        /** How many pages one pass re-reads at most, however many rows are still waiting. */
+        internal const val PENDING_REPAIR_PAGES = 4
+
+        /**
+         * The around-seq targets covering the rows with a still-PENDING attachment in as few pages as
+         * possible, lowest first, at most [PENDING_REPAIR_PAGES]. One page reaches half its size past
+         * its target, so a close row needs no page of its own.
+         */
+        internal fun pendingAttachmentTargets(rows: List<MessageEntity>): List<Long> {
+            val seqs = rows.filter { row -> row.seq != null && row.attachments().any { it.status == ATTACHMENT_PENDING } }
+                .mapNotNull { it.seq }.distinct().sorted()
+            val targets = mutableListOf<Long>()
+            var coveredThrough = Long.MIN_VALUE
+            for (seq in seqs) {
+                if (seq <= coveredThrough) continue
+                if (targets.size >= PENDING_REPAIR_PAGES) break
+                targets += seq
+                coveredThrough = seq + PENDING_REPAIR_PAGE_LIMIT / 2
+            }
+            return targets
+        }
 
         private fun MessagesList200ResponseMessagesInner.toEntity() = MessageEntity(
             authorId = authorId.toString(),
