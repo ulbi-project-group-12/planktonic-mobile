@@ -173,18 +173,25 @@ private actor BlockingImageNetwork: AttachmentNetwork {
 /// Ignores cancellation and answers in the order asked, one call at a time.
 private actor StubbornImageNetwork: AttachmentNetwork {
     private var held: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
     var waiting: Int { held.count }
     let data: Data
 
     init(data: Data) { self.data = data }
 
     func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
-        await withCheckedContinuation { held.append($0) }
+        if !isOpen { await withCheckedContinuation { held.append($0) } }
         return (data, AttachmentNetworkResponse(statusCode: 200))
     }
 
     func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
         throw AttachmentFailure.downloadFailed
+    }
+
+    /// Answers everything from now on.
+    func open() {
+        isOpen = true
+        while !held.isEmpty { answerFirst() }
     }
 
     func answerFirst() {
@@ -238,6 +245,11 @@ private actor DecodeGate {
     }
 }
 
+private actor SizeLog {
+    private(set) var sizes: [Int] = []
+    func add(_ size: Int) { sizes.append(size) }
+}
+
 private final class TestCGImage: @unchecked Sendable {
     let image: CGImage?
     init(_ image: CGImage?) { self.image = image }
@@ -262,6 +274,11 @@ private func pixel(_ n: Int) -> FeedAttachment {
 private func viewerOfPixelOne() -> AttachmentLightboxSelection {
     AttachmentLightboxSelection(
         channelID: feedChannel, messageID: "message", seq: 11, images: [pixel(1)], initialFileID: pixel(1).fileId)
+}
+
+@MainActor
+private func hasFailed(_ store: AttachmentStore, _ key: AttachmentImageKey) -> Bool {
+    if case .failed? = store.images[key] { true } else { false }
 }
 
 @MainActor
@@ -839,7 +856,10 @@ struct AttachmentStoreTests {
             (page(""), true, true),
             (page(row(id: next, deleted: true)), true, true),
             ((503, #"{"statusCode":503,"message":"try later"}"#), false, true),
-            ((403, #"{"statusCode":403,"message":"no"}"#), true, true),
+            ((403, #"{"statusCode":403,"message":"no"}"#), true, false),
+            ((404, #"{"statusCode":404,"code":"channel.not_found","message":"no"}"#), true, false),
+            // Not about the channel: a proxy, or a route missing during a deploy.
+            ((404, #"{"statusCode":404,"message":"Not found"}"#), true, true),
         ]
         for (answer, answered, stays) in cases {
             let transport = ScriptedTransport { path, _, _ in
@@ -851,6 +871,114 @@ struct AttachmentStoreTests {
             #expect(await store.checkViewer() == answered)
             #expect((store.viewer != nil) == stays)
         }
+    }
+
+    @Test func aLateRefusalLeavesANewerViewerOpen() async {
+        for answer in [(403, #"{"statusCode":403,"message":"no"}"#),
+            (404, #"{"statusCode":404,"code":"channel.not_found","message":"no"}"#)]
+        {
+            let asked = Flag()
+            let release = Flag()
+            let transport = ScriptedTransport { _, _, _ in
+                await asked.raise()
+                await release.untilRaised()
+                return answer
+            }
+            let store = store(transport, root: testRoot(), now: DateBox(.now))
+            store.viewer = viewerOfPixelOne()
+            let check = Task { await store.checkViewer() }
+            #expect(await eventually { await asked.raised == 1 })
+            store.viewer = viewerOfPixelOne()
+            await release.raise()
+            #expect(await check.value)
+            #expect(store.viewer != nil)
+        }
+    }
+
+    @Test func aRetiredStoreLoadsNoImage() async {
+        let network = SpyNetwork(data: pngData())
+        let store = imageStore(network)
+        store.retire()
+
+        #expect(await store.loadImage(for: pixel(1), use: .feed) == nil)
+
+        #expect(store.images.isEmpty)
+        #expect(await network.dataRequests.isEmpty)
+    }
+
+    /// The row left while its link was being signed, or during the quiet retries after "unavailable".
+    @Test func anUnavailableLinkForARowThatLeftIsNoFailure() async {
+        for leavesWhileSigning in [true, false] {
+            let asked = Flag()
+            let release = Flag()
+            let transport = ScriptedTransport { _, _, _ in
+                await asked.raise()
+                if leavesWhileSigning { await release.untilRaised() }
+                return (200, #"{"expiresAt":"2027-12-10T10:00:00.000Z","files":[{"id":"\#(pixel(1).fileId)","status":"unavailable"}]}"#)
+            }
+            let store = store(transport, root: testRoot(), now: DateBox(.now), batchWindow: .milliseconds(1))
+            let key = AttachmentImageKey(fileID: pixel(1).fileId, use: .feed)
+            let row = Task { await store.loadImage(for: pixel(1), use: .feed) }
+            #expect(await eventually { await asked.raised == 1 })
+            if !leavesWhileSigning { #expect(await eventually { await MainActor.run { hasFailed(store, key) } }) }
+
+            row.cancel()
+            #expect(await eventually { await MainActor.run { store.images[key] == nil } })
+            await release.raise()
+            _ = await row.value
+            await quiet(rounds: 5)
+
+            #expect(store.images[key] == nil)
+            store.reconnect()
+            await quiet(rounds: 5)
+            #expect(await asked.raised == 1)
+        }
+    }
+
+    /// Two windows, one on a display with more pixels, share the image of one file.
+    @Test func aDisplayWithMorePixelsLoadsALargerImageWithoutABlank() async {
+        let network = StubbornImageNetwork(data: pngData())
+        let store = imageStore(network)
+        let decoded = TestCGImage(decodedPNG())
+        let asked = SizeLog()
+        store.decodeImageForTests = { _, size in
+            await asked.add(size)
+            return decoded.image
+        }
+        let image = FeedAttachment(
+            fileId: fileOne, name: "a.png", mime: "image/png", size: 1, status: .ready, width: 200, height: 100)
+        let key = AttachmentImageKey(fileID: fileOne, use: .feed)
+        func load(_ scale: CGFloat) -> Task<CGImage?, Never> {
+            Task { await store.loadImage(for: image, use: .feed, displayScale: scale) }
+        }
+        let small = load(1)
+        #expect(await eventually { await network.waiting == 1 })
+        // Joins the smaller load, then asks for its own size.
+        let large = load(2)
+        #expect(await eventually { await MainActor.run { store.imageWaiterCountForTests == 2 } })
+        await network.answerFirst()
+        _ = await small.value
+        #expect(await eventually { await network.waiting == 1 })
+        #expect(store.images[key]?.image != nil)
+        await network.open()
+        #expect(await large.value != nil)
+
+        // Neither window asks again, nor does one with hardly more pixels.
+        for scale in [1, 2, 2.4] { _ = await load(scale).value }
+        #expect(await asked.sizes == [200, 400])
+        #expect(store.cachedImageBytesForTests == decoded.image.map { $0.bytesPerRow * $0.height })
+    }
+
+    @Test func aFailedLargerImageKeepsTheSmallerOne() async {
+        let network = StatusNetwork(statuses: [200, 500], data: pngData())
+        let store = imageStore(network)
+        let image = FeedAttachment(
+            fileId: fileOne, name: "a.png", mime: "image/png", size: 1, status: .ready, width: 200, height: 100)
+        await store.loadImage(for: image, use: .feed, displayScale: 1)
+        await store.loadImage(for: image, use: .feed, displayScale: 2)
+
+        #expect(await network.requests == 2)
+        #expect(store.images[.init(fileID: fileOne, use: .feed)]?.image != nil)
     }
 
     /// Two rows waited for a fetch that failed. The one told first retries at once; the other, told

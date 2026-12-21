@@ -327,6 +327,8 @@ public final class AttachmentStore {
     private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
     private var imageAccesses: [AttachmentImageKey: Int] = [:]
     private var imageByteCounts: [AttachmentImageKey: Int] = [:]
+    /// The longest side each decoded image was asked for, in pixels.
+    private var imagePixelTargets: [AttachmentImageKey: Int] = [:]
     /// What one window shows: its images, with how many views show each, and its open channel.
     private struct Window {
         var images: [AttachmentImageKey: Int] = [:]
@@ -666,16 +668,22 @@ public final class AttachmentStore {
     public func loadImage(
         for attachment: FeedAttachment, use: AttachmentImageUse, displayScale: CGFloat = 3
     ) async -> CGImage? {
+        guard active else { return nil }
         let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
+        let target = Self.pixelTarget(for: attachment, use: use, displayScale: displayScale)
         imageAttachments[key] = attachment
-        if let image = images[key]?.image {
+        if let image = images[key]?.image, !isTooSmall(key, for: target) {
             touchImage(key)
             return image
         }
         if let task = imageTasks[key] {
-            return await awaitImage(task, for: key, loadGeneration: imageLoadGenerations[key] ?? 0)
+            let image = await awaitImage(task, for: key, loadGeneration: imageLoadGenerations[key] ?? 0)
+            // The load under way may have been for a window with fewer pixels.
+            guard image != nil, isTooSmall(key, for: target), !Task.isCancelled else { return image }
+            return await loadImage(for: attachment, use: use, displayScale: displayScale)
         }
-        images[key] = .loading
+        // A smaller image stays on screen until the larger one is there.
+        if images[key]?.image == nil { images[key] = .loading }
         let generation = generation
         let loadGeneration = imageLoadGenerations[key] ?? 0
         let task = Task<CGImage?, Never> { [weak self] in
@@ -728,7 +736,8 @@ public final class AttachmentStore {
         task.cancel()
         imageTasks[key] = nil
         imageLoadGenerations[key, default: 0] += 1
-        if case .loading? = images[key] { images[key] = nil }
+        // Nobody waits any more: no spinner, and no failure for a reconnect to retry.
+        if images[key]?.image == nil { images[key] = nil }
     }
 
     private func imageWriteIsValid(key: AttachmentImageKey, generation: Int, loadGeneration: Int) -> Bool {
@@ -745,6 +754,7 @@ public final class AttachmentStore {
             do {
                 guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 let signed = try await signedLink(for: attachment.fileId)
+                guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 guard case .signed(let links) = signed else {
                     // The web shows the unavailable placeholder at once while its two quiet retries
                     // continue; a later success replaces it without moving the reserved box.
@@ -763,8 +773,7 @@ public final class AttachmentStore {
                 let (data, response) = try await network.data(for: request)
                 guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 if (200..<300).contains(response.statusCode) {
-                    let maxPixelSize = use == .feed
-                        ? Self.feedImagePixelTarget(for: attachment, displayScale: displayScale) : use.maxPixelSize
+                    let maxPixelSize = Self.pixelTarget(for: attachment, use: use, displayScale: displayScale)
                     let decoded: CGImage?
                     if let decodeImageForTests {
                         decoded = await decodeImageForTests(data, maxPixelSize)
@@ -776,7 +785,7 @@ public final class AttachmentStore {
                     guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                     if let image = decoded {
                         decodeFailedKeys.remove(key)
-                        storeLoadedImage(image, for: key)
+                        storeLoadedImage(image, for: key, pixelTarget: maxPixelSize)
                         return image
                     }
                     decodeFailedKeys.insert(key)
@@ -806,6 +815,19 @@ public final class AttachmentStore {
         let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 2
         let target = Int((max(box.width, box.height) * scale).rounded(.up))
         return min(AttachmentImageUse.fullScreen.maxPixelSize, max(1, target))
+    }
+
+    private nonisolated static func pixelTarget(
+        for attachment: FeedAttachment, use: AttachmentImageUse, displayScale: CGFloat
+    ) -> Int {
+        use == .feed ? feedImagePixelTarget(for: attachment, displayScale: displayScale) : use.maxPixelSize
+    }
+
+    /// Windows on two displays share one image: it only ever grows, and not for a small difference.
+    /// By the size asked for, since a small original never reaches it.
+    private func isTooSmall(_ key: AttachmentImageKey, for target: Int) -> Bool {
+        guard let loaded = imagePixelTargets[key] else { return false }
+        return target * 4 > loaded * 5
     }
 
     private nonisolated static func remoteImageURL(
@@ -840,8 +862,9 @@ public final class AttachmentStore {
         imageAccesses[key] = nextImageAccess
     }
 
-    private func storeLoadedImage(_ image: CGImage, for key: AttachmentImageKey) {
+    private func storeLoadedImage(_ image: CGImage, for key: AttachmentImageKey, pixelTarget: Int) {
         removeImageBytes(for: key)
+        imagePixelTargets[key] = pixelTarget
         images[key] = .loaded(image)
         let bytes = image.bytesPerRow * image.height
         imageByteCounts[key] = bytes
@@ -855,6 +878,8 @@ public final class AttachmentStore {
     }
 
     private func markImageFailed(_ key: AttachmentImageKey) {
+        // Only the larger copy failed.
+        guard images[key]?.image == nil else { return }
         removeImageBytes(for: key)
         images[key] = .failed
     }
@@ -890,6 +915,7 @@ public final class AttachmentStore {
         imageAttachments[key] = nil
         decodeFailedKeys.remove(key)
         removeImageBytes(for: key)
+        imagePixelTargets[key] = nil
         imageAccesses[key] = nil
         imageLoadGenerations[key, default: 0] += 1
     }
@@ -1102,6 +1128,7 @@ public final class AttachmentStore {
         imageLoadGenerations = [:]
         imageAccesses = [:]
         imageByteCounts = [:]
+        imagePixelTargets = [:]
         windows = [:]
         feedImageBytes = 0
         fullScreenImageBytes = 0

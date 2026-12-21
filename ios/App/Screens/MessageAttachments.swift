@@ -139,7 +139,7 @@ private struct FeedImage: View {
         // again when the row comes back.
         .onAppear { store?.imageAppeared(attachment, use: .feed, window: window) }
         .onDisappear { store?.imageDisappeared(attachment, use: .feed, window: window) }
-        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(retries)") {
+        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(retries)-\(displayScale)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed, displayScale: displayScale)
         }
