@@ -453,4 +453,140 @@ class LanguageSyncTest {
         assertEquals("en", appLanguage.current())
         assertTrue(appLanguage.applied.isEmpty())
     }
+
+    @Test
+    fun aLanguagePickedInTheSettingsDuringASyncStaysAndIsSentByTheNextOne() = runTest {
+        meApi.answer = { me(verified = true, locale = "en") }
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+        signIn()
+        for (marker in listOf("en", "ru")) {
+            appLanguage.current = "en"
+            appLanguage.markSynced(marker)
+            usersApi.sent.clear()
+            // Right after the sync has compared the languages.
+            appLanguage.afterRead = { appLanguage.current = "ru" }
+
+            repository.refreshProfile()
+            assertEquals("marker $marker", "ru", appLanguage.current())
+            assertTrue("marker $marker", appLanguage.applied.isEmpty())
+
+            repository.syncSystemLanguage()
+            assertEquals("marker $marker", listOf(UsersUpdateMeRequest.Locale.RU), usersApi.sent.map { it.locale })
+            assertEquals("marker $marker", "ru", users.user.value?.locale)
+        }
+    }
+
+    @Test
+    fun theDeviceLanguagePickedForTheAppDuringTheFirstSyncStays() = runTest {
+        meApi.answer = { me(verified = true, locale = "ru") }
+        usersApi.answer = { me(verified = true, locale = it.locale?.value) }
+        appLanguage.afterRead = { appLanguage.explicitChoice = true }
+
+        signIn()
+        assertTrue(appLanguage.applied.isEmpty())
+
+        repository.syncSystemLanguage()
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertEquals("en", appLanguage.current())
+    }
+
+    @Test
+    fun anAutomaticWriteOfTheFormerAccountDoesNotSkipTheNextOnes() = runTest {
+        appLanguage.current = "ru"
+        meApi.answer = { me(verified = true, locale = null) }
+        val former = CompletableDeferred<Unit>()
+        val next = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            if (usersApi.sent.size == 1) former.await() else next.await()
+            me(verified = true, locale = it.locale?.value)
+        }
+        val first = async { signIn() }
+        runCurrent()
+        val second = async { repository.beginSession(Tokens("b1", "s1")) }
+        runCurrent()
+        assertEquals("the next account's write is out too", 2, usersApi.sent.size)
+
+        // The end of the former one does not let a second write of the next account out.
+        former.complete(Unit)
+        first.await()
+        repository.syncSystemLanguage()
+        assertEquals(2, usersApi.sent.size)
+
+        next.complete(Unit)
+        second.await()
+        assertEquals("ru", users.user.value?.locale)
+    }
+
+    @Test
+    fun aReturnToTheAppDoesNotWaitForTheFormerAccountsWrite() = runTest {
+        signIn()
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        ProfileLanguageSync(repository, backgroundScope).start(owner.lifecycle)
+        usersApi.answer = {
+            if (usersApi.sent.size == 1) CompletableDeferred<Unit>().await()
+            me(verified = true, locale = it.locale?.value)
+        }
+        appLanguage.current = "ru"
+        owner.registry.currentState = Lifecycle.State.STARTED
+        runCurrent()
+        assertEquals("the former account's write is out", 1, usersApi.sent.size)
+
+        meApi.answer = { me(verified = true, locale = "ru") }
+        repository.beginSession(Tokens("b1", "s1"))
+        owner.registry.currentState = Lifecycle.State.CREATED
+        appLanguage.current = "en"
+        owner.registry.currentState = Lifecycle.State.STARTED
+        runCurrent()
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.RU, UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertEquals("en", users.user.value?.locale)
+    }
+
+    @Test
+    fun aLateAutomaticAnswerDoesNotUndoANewerProfile() = runTest {
+        meApi.answer = { me(verified = false, locale = "en") }
+        signIn()
+        val gate = CompletableDeferred<Unit>()
+        usersApi.answer = {
+            gate.await()
+            me(verified = false, locale = it.locale?.value)
+        }
+        appLanguage.current = "ru"
+        val sync = async { repository.syncSystemLanguage() }
+        runCurrent()
+
+        meApi.answer = { me(verified = true, locale = "en") }
+        assertEquals(AuthResult.Success, repository.confirmEmail("t"))
+        gate.complete(Unit)
+        sync.await()
+
+        assertEquals("the address stays confirmed", true, users.user.value?.emailVerified)
+        assertEquals("ru", users.user.value?.locale)
+    }
+
+    @Test
+    fun anAutomaticAnswerDuringALoadDropsOnlyTheLoadsLanguage() = runTest {
+        meApi.answer = { me(verified = false, locale = "en") }
+        signIn()
+        val gate = CompletableDeferred<Unit>()
+        meApi.answer = {
+            gate.await()
+            me(verified = true, locale = "en")
+        }
+        val confirmation = async { repository.confirmEmail("t") }
+        runCurrent()
+        usersApi.answer = { me(verified = false, locale = it.locale?.value) }
+        appLanguage.current = "ru"
+        repository.syncSystemLanguage()
+        gate.complete(Unit)
+        confirmation.await()
+
+        assertEquals("the confirmed address arrives", true, users.user.value?.emailVerified)
+        assertEquals("ru", users.user.value?.locale)
+        assertEquals("ru", appLanguage.current())
+        assertEquals(1, usersApi.sent.size)
+    }
 }

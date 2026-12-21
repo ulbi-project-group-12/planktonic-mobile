@@ -10,6 +10,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -28,7 +29,10 @@ class ProfileLanguageSync @Inject constructor(
         if (started) return
         started = true
         val foregrounds = Channel<Unit>(Channel.CONFLATED)
-        scope.launch { for (foreground in foregrounds) repository.syncSystemLanguage() }
+        scope.launch {
+            // A sync of an ended sign-in is given up, so the next account's never waits for its request.
+            repository.signIns.collectLatest { for (foreground in foregrounds) repository.syncSystemLanguage() }
+        }
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {

@@ -43,7 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -206,8 +206,8 @@ class AuthRepository @Inject constructor(
     // Saves out per sign-in: an overlapping load of the same account is dropped, but a save one
     // account has out never stands in the way of the next account's first load.
     private val explicitWritesInFlight = HashMap<Int, Int>()
-    // Automatic locale writes never wait for one another or for a manual save: the later one wins locally.
-    private val automaticLocaleWrite = AtomicBoolean(false)
+    // Sign-ins with an automatic locale write out: one at a time for each, and none waits for another's.
+    private val automaticWritesOut = ConcurrentHashMap.newKeySet<Int>()
     // Counts the automatic writes stored: a load asked before one may still carry the old language.
     private val automaticWriteGeneration = AtomicLong(0)
     // Loads in the order they were asked: one that answers after a later one was stored is dropped.
@@ -326,10 +326,11 @@ class AuthRepository @Inject constructor(
             write {
                 // A save started before or during this load can be newer than the answer: never undo it.
                 if (overlappedManualSave || profileWriteGeneration.get() != saves) return@write
-                if (automaticWriteGeneration.get() != automatic) return@write
                 if (load < lastLoadStored) return@write
                 lastLoadStored = load
-                val entity = me.toEntity()
+                var entity = me.toEntity()
+                // Only the language of this answer may be older than the automatic write; the rest is news.
+                if (automaticWriteGeneration.get() != automatic) entity = entity.copy(locale = users.observe().first()?.locale)
                 users.replace(entity)
                 loaded = entity
             }
@@ -404,16 +405,20 @@ class AuthRepository @Inject constructor(
             return
         }
         if (!AppLanguage.isKnown(saved) || !appLanguage.perAppSupported) return
+        val explicit = appLanguage.explicitChoice
         val current = appLanguage.current()
         val synced = appLanguage.lastSynced()
         // Without a marker yet, a language set for this app in the system settings is the user's.
-        val pickedInSettings = if (synced == null) appLanguage.explicitChoice else current != synced
+        val pickedInSettings = if (synced == null) explicit else current != synced
         if (current != saved && pickedInSettings) {
             writeAutomaticLocale(current)
         } else {
             write {
                 // Only while it is still the stored one: a newer load or save brings its own.
-                if (users.observe().first()?.locale == saved) applyProfileLanguage(saved)
+                if (users.observe().first()?.locale != saved) return@write
+                // Picked in the settings since the check above: that choice stays, and the next sync sends it.
+                val unchanged = appLanguage.current() == current && appLanguage.explicitChoice == explicit
+                if (current == saved) appLanguage.markSynced(saved) else if (unchanged) applyProfileLanguage(saved)
             }
         }
     }
@@ -428,19 +433,20 @@ class AuthRepository @Inject constructor(
     /**
      * Backfill and system-setting uploads are automatic: they do not advance the manual-save
      * generation and are dropped when a manual save is out or starts meanwhile. They also never
-     * wait for another automatic write, so a user's save is never queued behind them.
+     * wait for another automatic write, so a user's save is never queued behind them. Only the
+     * language of the answer is stored: a load may have brought a newer profile meanwhile.
      */
     private suspend fun SignedIn.writeAutomaticLocale(language: String) {
         // Before the check below: a save that starts right after the check still drops this answer.
         val saves = profileWriteGeneration.get()
         if (!AppLanguage.isKnown(language) || manualSaveOut(signIn)) return
-        if (!automaticLocaleWrite.compareAndSet(false, true)) return
+        if (!automaticWritesOut.add(signIn)) return
         try {
             val answer = usersApi { usersUpdateMe(UsersUpdateMeRequest(locale = updateLocale(language))) }
             write {
                 if (profileWriteGeneration.get() != saves) return@write
                 automaticWriteGeneration.incrementAndGet()
-                users.replace(answer.toEntity())
+                users.replace(users.observe().first()?.copy(locale = answer.locale) ?: answer.toEntity())
                 // Picked again in the settings while this was out: the next sync sends the newer choice.
                 if (appLanguage.current() == language) applyProfileLanguage(answer.locale) else appLanguage.markSynced(language)
             }
@@ -449,7 +455,7 @@ class AuthRepository @Inject constructor(
         } catch (_: Exception) {
             // Offline or refused: the next profile load or foreground sync may try again.
         } finally {
-            automaticLocaleWrite.set(false)
+            automaticWritesOut.remove(signIn)
         }
     }
 
