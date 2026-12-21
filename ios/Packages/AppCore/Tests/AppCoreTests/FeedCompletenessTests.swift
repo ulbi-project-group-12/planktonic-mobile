@@ -28,6 +28,8 @@ private actor ChannelServer {
     /// What the list adds to the real count.
     private var surplus = 0
     private(set) var asked: [String] = []
+    /// Rows left out of every answer, although nobody deleted them.
+    private var hidden: Set<Int> = []
     private var failures: [(part: String, left: Int)] = []
     private var holds: [(part: String, reached: Flag, release: Flag)] = []
     private let limit = 50
@@ -56,6 +58,7 @@ private actor ChannelServer {
     func edit(_ seq: Int) {
         if !rows[seq - 1].deleted { rows[seq - 1].version += 1 }
     }
+    func hide(_ seq: Int) { hidden.insert(seq) }
     func read(through seq: Int) { pointer = max(pointer, seq) }
     func list(_ listed: Bool) { self.listed = listed }
     func count(tooHighBy surplus: Int) { self.surplus = surplus }
@@ -95,6 +98,7 @@ private actor ChannelServer {
             path.components(separatedBy: name + "=").dropFirst().first.flatMap { Int($0.prefix { $0.isNumber }) }
         }
         let limit = number("limit") ?? limit
+        let rows = rows.filter { !hidden.contains($0.seq) }
         if let after = number("afterSeq") {
             let found = rows.filter { $0.seq > after }
             return page(found.prefix(limit), more: found.count > limit)
@@ -247,7 +251,7 @@ struct FeedCompletenessTests {
         #expect(await server.posts == 1)
         // Nothing is asked in a channel the server refuses.
         let pages = await server.pages
-        await store.connected()
+        await store.connect()
         #expect(store.state == .connected)
         await pass(seconds: 5)
         #expect(await server.pages == pages)
@@ -571,7 +575,7 @@ struct FeedCompletenessTests {
         let feed = await open()
         await server.post(2)
         await server.fail("afterSeq", times: 2)
-        await store.connected()
+        await store.connect()
         #expect(seqs(feed) == [1, 2, 3])
         #expect(await pass(upTo: 10) { seqs(feed) == [1, 2, 3, 4, 5] })
     }
@@ -788,7 +792,7 @@ struct FeedCompletenessTests {
         await server.post(by: reconnect ? ada : grace)
         let held = await server.hold("afterSeq")
         let fetching = Task {
-            if reconnect { await store.connected() } else { await directory.load(workspace: "team") }
+            if reconnect { await store.connect() } else { await directory.load(workspace: "team") }
         }
         #expect(await pass(upTo: 3) { await held.reached.raised == 1 })
         await server.fail("aroundSeq", times: 1)
@@ -833,7 +837,7 @@ struct FeedCompletenessTests {
         }
         #expect(await eventually { await held.reached.raised == 1 })
         await server.post(by: ada)
-        await store.connected()
+        await store.connect()
         await held.release.raise()
         _ = await navigating.value
         #expect(feed.hasNewer || feed.messages.last?.seq == 101)
@@ -1003,6 +1007,261 @@ struct FeedCompletenessTests {
         #expect(!feed.hasNewer)
     }
 
+    // MARK: 4. an open place in the history after a reconnect (UL-831)
+
+    /// The channel with 200 messages, open at 50...99.
+    private func openWindow() async -> MessageFeed {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 75))
+        #expect(seqs(feed) == Array(50...99) && feed.hasNewer)
+        return feed
+    }
+
+    /// How often the rows of that window were asked for again.
+    private func rereads() async -> Int { await server.asked.count { $0.contains("afterSeq=49") } }
+
+    @Test func aWindowIsReadAgainAfterAReconnect() async {
+        let feed = await openWindow()
+        for row in feed.messages[10...14] { feed.noteRow(row, shown: true) }
+        await pass(seconds: 3)
+        let (jumps, baseline, visible) = (feed.jumpToken, feed.arrivalBaseline, feed.visibleSeqs)
+        let (read, divider, pointer) = (feed.lastReadSeq, feed.firstUnreadSeq, await server.pointer)
+        store.apply(.reconnecting)
+        await server.edit(60)
+        await server.delete(70)
+        await server.hide(80)
+        let pages = await server.pages
+
+        await store.connect()
+
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(feed.messages.first { $0.seq == 60 }?.body == "v2")
+        #expect(feed.messages.first { $0.seq == 70 }?.deletedAt != nil)
+        // Missing from the answer is not deleted.
+        #expect(seqs(feed) == Array(50...99))
+        #expect(feed.messages.first { $0.seq == 80 }?.deletedAt == nil)
+        // Nothing moves the reader, and nothing is read for them.
+        #expect(feed.jumpToken == jumps && feed.arrivalBaseline == baseline && feed.visibleSeqs == visible)
+        #expect(!feed.followsEnd && feed.hasNewer && feed.newBelowCount == 0)
+        await pass(seconds: 100)
+        #expect(await server.pages == pages + 1)
+        #expect(feed.lastReadSeq == read && feed.firstUnreadSeq == divider)
+        #expect(await server.pointer == pointer)
+
+        await feed.loadOlder()
+        await feed.loadNewer()
+        #expect(seqs(feed) == Array(1...149))
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.last?.seq == 200 && !feed.hasNewer)
+    }
+
+    /// The reader paged down to the live end and went back up: the catch-up reads the newest page only.
+    @Test func olderRowsAboveTheLiveEndAreReadAgainToo() async {
+        let feed = await open(120)
+        await feed.loadOlder()
+        #expect(seqs(feed) == Array(21...120) && !feed.hasNewer)
+        store.apply(.reconnecting)
+        await server.edit(30)
+        await server.delete(40)
+        let pages = await server.pages
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(seqs(feed) == Array(21...120))
+        await pass(seconds: 100)
+        // What follows the last row, the newest page, and the rows above it.
+        #expect(await server.pages == pages + 3)
+    }
+
+    @Test func aWindowPageFromBeforeTheReconnectIsReadAgain() async {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 150))
+        store.apply(.reconnecting)
+        let held = await server.hold("aroundSeq=75")
+        let jumping = Task { await feed.jumpTo(seq: 75) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.edit(60)
+        await server.delete(70)
+        await store.connect()
+        await held.release.raise()
+        #expect(await jumping.value)
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(seqs(feed) == Array(50...99) && feed.hasNewer)
+    }
+
+    @Test func aFailedRereadIsTriedLessAndLess() async {
+        let feed = await openWindow()
+        store.apply(.reconnecting)
+        await server.delete(70)
+        await server.fail("afterSeq=49", times: 4)
+        await store.connect()
+        var asked: [Int] = []
+        for second in 0..<20 {
+            await quiet(rounds: 6)
+            while await rereads() > asked.count { asked.append(second) }
+            clock.advance(by: .seconds(1))
+        }
+        #expect(asked == [0, 1, 3, 7, 15])
+        #expect(await differs(feed).isEmpty)
+    }
+
+    /// Another try of the same connection's catch-up does not ask for the window once more.
+    @Test func aRepeatedCatchUpReadsTheWindowOnce() async {
+        let feed = await openWindow()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in try await Task.sleep(for: .milliseconds(1)) },
+                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        await server.delete(70)
+        await server.fail("/projects", times: 3)
+        await store.start()
+        #expect(await eventually { await store.state == .connected })
+        #expect(await eventually { await differs(feed).isEmpty })
+        await quiet()
+        #expect(await rereads() == 1)
+        await store.stop()
+    }
+
+    enum RereadEnd: CaseIterable { case drop, background, leave, otherWindow, removed, signOut }
+
+    private func end(_ kind: RereadEnd, _ feed: MessageFeed) async {
+        switch kind {
+        case .drop: store.apply(.reconnecting)
+        case .background: await store.stop()
+        case .leave: feed.endVisit()
+        case .otherWindow: #expect(await feed.jumpTo(seq: 150))
+        case .removed: directory.forget(channels: [channel])
+        case .signOut:
+            await store.reset()
+            directory.reset()
+        }
+    }
+
+    @Test(arguments: RereadEnd.allCases) func aRereadThatWaitsEnds(with kind: RereadEnd) async {
+        let feed = await openWindow()
+        await server.delete(70)
+        await server.fail("afterSeq=49", times: 100)
+        await store.connect()
+        #expect(await eventually { clock.waiting == 1 })
+        await end(kind, feed)
+        #expect(await eventually { clock.waiting == 0 })
+        // A page that comes in without the socket does not start it again.
+        if kind == .drop { await feed.loadOlder() }
+        await pass(seconds: 70)
+        #expect(await rereads() == 1)
+    }
+
+    /// The answer was given before the end, and comes after it.
+    @Test(arguments: [RereadEnd.drop, .background, .leave, .removed, .signOut])
+    func anAnswerAfterTheEndIsDropped(kind: RereadEnd) async {
+        let feed = await openWindow()
+        await server.delete(70)
+        let held = await server.hold("afterSeq=49")
+        await store.connect()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await end(kind, feed)
+        await held.release.raise()
+        await quiet()
+        #expect(await differs(feed) == [70])
+        #expect(await rereads() == 1)
+        guard kind == .drop else { return }
+        // The next connection asks anew.
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 2)
+    }
+
+    /// The lists miss the channel while its rows are read again, and name it before the socket is back.
+    @Test func aFeedThatIsNotListedLearnsOfTheDropToo() async {
+        let feed = await openWindow()
+        await server.delete(70)
+        let held = await server.hold("afterSeq=49")
+        await store.connect()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.list(false)
+        await directory.load(workspace: "team")
+        #expect(!feed.canSend)
+
+        store.apply(.reconnecting)
+        await held.release.raise()
+        await quiet()
+        #expect(await differs(feed) == [70])
+
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(feed.canSend)
+        await pass(seconds: 70)
+        #expect(await rereads() == 1)
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 2)
+    }
+
+    @Test func aFeedThatIsNotListedLearnsOfTheConnectionToo() async {
+        let feed = await openWindow()
+        store.apply(.reconnecting)
+        await server.delete(70)
+        await server.list(false)
+        await store.connect()
+        #expect(!feed.canSend)
+        #expect(await rereads() == 0)
+
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 1)
+    }
+
+    @Test func aFeedOpenedWithoutTheSocketWaitsForItToo() async {
+        store.apply(.reconnecting)
+        let feed = await open(120)
+        await feed.loadOlder()
+        #expect(seqs(feed) == Array(21...120))
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.list(true)
+        await directory.load(workspace: "team")
+        #expect(feed.canSend)
+        await pass(seconds: 70)
+        #expect(await server.asked.count { $0.contains("afterSeq=20") } == 0)
+        await store.connect()
+        #expect(await eventually { await server.asked.count { $0.contains("afterSeq=20") } == 1 })
+    }
+
+    /// Its turn came behind slow events, when that socket was gone already.
+    @Test(arguments: [RereadEnd.drop, .background]) func aLateConnectWithoutItsSocketAsksNothing(kind: RereadEnd) async {
+        let feed = await openWindow()
+        await server.delete(70)
+        store.apply(.connected)
+        await end(kind, feed)
+        let (asked, state) = (await server.asked.count, store.state)
+        await store.connected()
+        await pass(seconds: 3)
+        #expect(await server.asked.count == asked)
+        #expect(store.state == state)
+        await store.connect()
+        #expect(await eventually { await differs(feed).isEmpty })
+    }
+
+    /// The re-read holds up neither the connection nor its events, and does not undo them.
+    @Test func liveEventsGoBesideAReread() async {
+        let feed = await openWindow()
+        await server.edit(60)
+        let held = await server.hold("afterSeq=49")
+        await store.connect()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.edit(60)
+        await server.delete(61)
+        for seq in [60, 61] { await store.handle(server.change(seq)) }
+        #expect(await differs(feed).isEmpty)
+        await held.release.raise()
+        await quiet()
+        #expect(await differs(feed).isEmpty)
+        #expect(await rereads() == 1)
+    }
+
     // MARK: everything together
 
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
@@ -1026,7 +1285,7 @@ struct FeedCompletenessTests {
                 // While the lists miss the channel, its events may stop.
                 if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
             case 5: await directory.load(workspace: "team")
-            case 6: await store.connected()
+            case 6: await store.connect()
             case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
             case 8: _ = await feed.jumpToLatest()
             case 9: await feed.loadNewer()

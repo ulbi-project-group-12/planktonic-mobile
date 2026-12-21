@@ -130,7 +130,7 @@ struct RealtimeStoreTests {
             retryAttachments: { _ = retries.next() },
             token: { "a1" }, refreshToken: {})
 
-        await store.connected()
+        await store.connect()
 
         #expect(retries.value == 1)
     }
@@ -218,7 +218,7 @@ struct RealtimeStoreTests {
         #expect(await transport.count(pinsPath) == 1)
 
         await pinsDocument.set(pinList([5]))
-        await store.connected()
+        await store.connect()
 
         #expect(await eventually { await transport.count(pinsPath) == 2 })
         #expect(await eventually { await feed.pins.pins?.map(\.messageID) == [pinMessageID(5)] })
@@ -277,7 +277,7 @@ struct RealtimeStoreTests {
     @Test func everyConnectCatchesUpTheOpenFeeds() async {
         let transport = server { _ in (200, page(11...12, hasMore: false)) }
         let (store, _, feed) = await openChannel(transport)
-        await store.connected()
+        await store.connect()
         #expect(feed.messages.last?.seq == 12)
         #expect(store.state == .connected)
         #expect(await transport.count("/api/workspaces/team/projects") == 2)
@@ -288,7 +288,7 @@ struct RealtimeStoreTests {
         let transport = server(latest: latest) { _ in (200, page(11...60, hasMore: true)) }
         let (store, _, feed) = await openChannel(transport)
         await latest.set(page(101...150, hasMore: true))
-        await store.connected()
+        await store.connect()
         // `hasMore` after `afterSeq`: the newest page replaces the feed, with older ones to load.
         #expect(feed.messages.compactMap(\.seq) == Array(101...150).map { Int64($0) })
         #expect(feed.hasOlder)
@@ -304,7 +304,7 @@ struct RealtimeStoreTests {
         let messages = (others[..<4] + [edited, deleted] + others[4...]).joined(separator: ",")
         await latest.set(#"{"messages":[\#(messages)],"hasMore":false}"#)
         // Nothing was posted (`afterSeq` is empty), but the newest page shows the edit and the deletion.
-        await store.connected()
+        await store.connect()
         #expect(feed.messages[4].body == "fixed")
         #expect(feed.messages[4].version == 2)
         #expect(feed.messages[5].deletedAt != nil)
@@ -753,7 +753,7 @@ struct RealtimeStoreTests {
             token: { "a1" }, refreshToken: {})
 
         let connected = Task {
-            await store.connected()
+            await store.connect()
             await caughtUp.raise()
         }
         #expect(await eventually { await caughtUp.raised == 1 })
@@ -778,7 +778,7 @@ struct RealtimeStoreTests {
             checkViewer: { checks.next() < 0 },
             token: { "a1" }, refreshToken: {})
 
-        await store.connected()
+        await store.connect()
 
         #expect(await eventually { checks.value == 5 })
         await quiet(rounds: 5)

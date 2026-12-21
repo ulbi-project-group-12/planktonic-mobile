@@ -33,6 +33,7 @@ import app.mobile.files.AttachmentLinkState
 import app.mobile.files.FileLinkRepository
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
+import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -42,6 +43,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -291,6 +294,19 @@ class FeedViewModel @Inject constructor(
     /** The user's edits and deletions: what becomes of them is for nobody after a sign-out. */
     private val changes = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
 
+    /**
+     * The re-reads of the open channel after a reconnect; they end with the connection they were started for,
+     * and with the screen.
+     */
+    private val rereads = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+
+    /** Screens that show the feed: during a change of the layout the next one may come before the last one goes. */
+    private var screens = 0
+
+    /** This view model outlives its screen: until the next one, a re-read is only remembered in [rereadOwed]. */
+    private var offScreen = false
+    private var rereadOwed = false
+
     private val noticeState = MutableStateFlow<FeedNotice?>(null)
     val notice: StateFlow<FeedNotice?> = noticeState.asStateFlow()
 
@@ -381,6 +397,12 @@ class FeedViewModel @Inject constructor(
     /** A page that was out while the connection dropped says nothing about the messages after it. */
     private var connectionDrops = 0
 
+    /**
+     * Drops and reconnects together. A page asked for before the last of them may lack changes that were
+     * made until then: also one asked for without a connection, whose answer comes after the reconnect.
+     */
+    private var connectionChanges = 0
+
     /** A join and the answer to a window change take turns, so neither misses the other's copy. */
     private val joinMutex = Mutex()
 
@@ -429,13 +451,17 @@ class FeedViewModel @Inject constructor(
                 if (state != ConnectionState.CONNECTED) {
                     runIsCurrent = false
                     connectionDrops += 1
+                    connectionChanges += 1
+                    rereads.coroutineContext.cancelChildren()
                 }
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
                     retryVisibleReads()
                     fileLinks?.retryFailed()
-                    channel.value?.let(::repairWindowAttachmentsLater)
-                    if (storedRepairOwed) channel.value?.let(::repairStoredAttachmentsLater)
-                    storedRepairOwed = false
+                    // A connection that was up already when this feed was made has missed nothing.
+                    if (previous != null) {
+                        connectionChanges += 1
+                        channel.value?.let(::rereadChannelLater)
+                    }
                 }
                 previous = state
             }
@@ -511,6 +537,7 @@ class FeedViewModel @Inject constructor(
         if (activeVisitId == visitId && channel.value == channelId) return
         activeVisitId = visitId
         val switching = channel.value != channelId
+        if (switching) rereadOwed = false
         readTracker?.dispose(sending = true)
         readTracker = null
         trackerChannelId = null
@@ -682,11 +709,13 @@ class FeedViewModel @Inject constructor(
 
             val removals = messages.removals(id)
             var endReadAt: Int
+            var readAt: Int
             windowReads += 1
             reading = true
             var page: WindowPage
             while (true) {
                 endReadAt = connectionDrops
+                readAt = connectionChanges
                 page = try {
                     messages.readWindowAround(id, target, WINDOW_PAGE_LIMIT)
                 } catch (cancelled: CancellationException) {
@@ -767,7 +796,7 @@ class FeedViewModel @Inject constructor(
                 moveReaderTo(target)
                 joinShown(id)
             }
-            repairIfReadAcrossADrop(id, endReadAt)
+            rereadIfReadAcrossADrop(id, readAt, page.place())
             return true
         } finally {
             if (reading) endWindowRead()
@@ -884,8 +913,10 @@ class FeedViewModel @Inject constructor(
 
     private suspend fun fetchLatest(id: String): Boolean {
         val drops = connectionDrops
+        val readAt = connectionChanges
         return try {
-            messages.refreshLatest(id)
+            // Also the first page of a channel, which had no rows yet to read again at the reconnect.
+            rereadIfReadAcrossADrop(id, readAt, messages.refreshLatest(id))
             if (channel.value == id) {
                 if (drops == connectionDrops && connection.value == ConnectionState.CONNECTED) runIsCurrent = true
                 dropOutrunJoin(id)
@@ -975,6 +1006,8 @@ class FeedViewModel @Inject constructor(
     private fun clearNavigationState() {
         activeVisitId = null
         navigationGeneration += 1
+        rereads.coroutineContext.cancelChildren()
+        rereadOwed = false
         invalidateRefreshing()
         navigationLoadingState.value = false
         windowState.value = null
@@ -1208,81 +1241,143 @@ class FeedViewModel @Inject constructor(
         readTracker?.retryFailed()
     }
 
-    private var windowAttachmentRepair: Job? = null
-    private var repairedWindow: Any? = null
-    private var repairAgain = false
-
     /**
-     * One re-read of the detached window at a time. Asked for while one is running, which may be about
-     * to fail, it makes one more pass after it, however often it was asked, unless that window is gone.
+     * What changed while the connection was down is not repeated: edits, deletions and settled files.
+     * The rows of the open channel are read again: those of a detached window and Room's run, which the
+     * reader sees otherwise or comes to from the window. Neither waits for the other, whose pages may fail.
      */
-    private fun repairWindowAttachmentsLater(id: String) {
-        val window = detachedWindow()?.identity ?: return
-        if (windowAttachmentRepair?.isActive == true) {
-            if (repairedWindow === window) {
-                repairAgain = true
-                return
+    private fun rereadChannelLater(id: String) {
+        rereadOwed = offScreen
+        if (offScreen) return
+        detachedWindow()?.let { shown ->
+            val first = shown.window.firstSeq
+            val last = shown.window.endSeq
+            if (first != null && last != null) {
+                rereads.launch { rereadRows(id, SeqRange(first, last), shown.removals, shown.identity) }
             }
-            windowAttachmentRepair?.cancel()
         }
-        repairedWindow = window
-        repairAgain = false
-        windowAttachmentRepair = viewModelScope.launch {
-            do {
-                repairAgain = false
-                repairWindowAttachments(id, window)
-                // The window first: a pass over one that is gone leaves the flag to its successor.
-            } while (detachedWindow()?.identity === window && repairAgain)
+        val removals = messages.removals(id)
+        rereads.launch { retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals) } }
+    }
+
+    /** A screen shows the feed, after [open]. What it was not read again for meanwhile is read now. */
+    fun noteShown() {
+        screens += 1
+        offScreen = false
+        if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
+    }
+
+    /** The reader left the channel, or the screen is made anew: only the next one asks for more. */
+    fun noteHidden() {
+        screens -= 1
+        if (screens > 0) return
+        offScreen = true
+        if (rereads.coroutineContext.job.children.any { it.isActive }) rereadOwed = true
+        rereads.coroutineContext.cancelChildren()
+    }
+
+    /** Tries again after a growing pause until [block] gives an answer: the server or Room may fail. */
+    private suspend fun <T> retrying(block: suspend () -> T): T {
+        var pause = RealtimeSync.FIRST_SETTLE_PAUSE_MS
+        while (true) {
+            try {
+                return block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                delay(pause)
+                pause = minOf(pause * 2, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+            }
         }
     }
 
-    /** A page came in between the catch-up and the connected state: Room's rows wait for the latter. */
-    private var storedRepairOwed = false
-
     /**
-     * The page that came in was asked for before the connection dropped, so the reconnect's re-read may
-     * not have seen its rows. [inRoom]: where it was written; a window's page is there once it has joined.
-     * A detached window may show the same rows, so it is re-read in both cases, if any are still PENDING.
+     * Reads [range] again, a page at a time: first the page at the reader's place, then in turn the next one
+     * below and above it, [REREAD_PAGES] at most. In a longer run the rows furthest from the reader stay as
+     * they are. A page that fails is asked for again after a growing pause. It goes on as long as the rows
+     * are in Room or in the detached window [identity], wherever the reader jumps in the channel. Only rows
+     * that are here already change, and one missing from an answer stays: a deletion comes as a deleted copy.
      */
-    private fun repairIfReadAcrossADrop(id: String, readAt: Int, inRoom: Boolean = detachedWindow() == null) {
-        if (readAt == connectionDrops) return
-        when {
-            connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
-            else -> {
-                if (inRoom) repairStoredAttachmentsLater(id)
-                // Another channel may be open by now, and the window is that one's.
-                if (channel.value == id) repairWindowAttachmentsLater(id)
+    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, identity: Any? = null) {
+        suspend fun held(): Boolean = channel.value == id && removals == messages.removals(id) &&
+            ((identity != null && detachedWindow()?.identity === identity) ||
+                messages.seqRange(id)?.let { it.first <= range.last && it.last >= range.first } == true)
+
+        /** Null once nobody needs the rows any more. */
+        suspend fun read(request: suspend () -> WindowPage): WindowPage? = retrying {
+            if (held()) request().takeIf { storeReread(id, it.messages, removals, ::held) } else null
+        }
+
+        val place = if (range.last - range.first < WINDOW_PAGE_LIMIT) {
+            // One page has them all.
+            (range.first + range.last + 1) / 2
+        } else {
+            (firstVisibleSeq ?: jumpSeqState.value ?: range.last).coerceIn(range.first, range.last)
+        }
+        val start = read { messages.readWindowAround(id, place, WINDOW_PAGE_LIMIT) } ?: return
+        var above = start.messages.firstOrNull()?.seq?.takeIf { start.hasMoreBefore } ?: range.first
+        var below = start.messages.lastOrNull()?.seq?.takeIf { start.hasMoreAfter } ?: range.last
+        var pages = 1
+        while (pages < REREAD_PAGES && (below < range.last || above > range.first)) {
+            if (below < range.last) {
+                val page = read { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
+                below = page.messages.lastOrNull()?.seq ?: range.last
+                pages += 1
             }
+            if (pages < REREAD_PAGES && above > range.first) {
+                val page = read { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
+                above = page.messages.firstOrNull()?.seq ?: range.first
+                pages += 1
+            }
+        }
+        // Beyond the limit a file that has settled would stay "preparing": Room's rows have a repair of
+        // their own, those of a window only this one.
+        val left = detachedWindow()?.takeIf { it.identity === identity }?.window?.messages.orEmpty()
+            .filter { row -> row.seq.let { it != null && it in range && (it < above || it > below) } }
+        if (left.isNotEmpty()) {
+            retrying { if (held()) storeReread(id, messages.readPendingAttachmentRows(id, left), removals, ::held) }
         }
     }
 
-    private fun repairStoredAttachmentsLater(id: String) {
-        viewModelScope.launch { messages.repairPendingAttachments(id) }
+    /** Puts [rows] over the older copies in the detached window and in Room; false when nobody needs them. */
+    private suspend fun storeReread(id: String, rows: List<MessageEntity>, removals: Int, held: suspend () -> Boolean): Boolean =
+        joinMutex.withLock {
+            if (!held()) return false
+            messages.storeReread(id, rows, removals)
+            // Read after Room's write, which a live change may have overtaken.
+            detachedWindow()?.let { current ->
+                val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
+                if (updated != current.window) windowState.value = current.copy(window = updated)
+            }
+            true
+        }
+
+    /**
+     * The page at [place] was asked for at [readAt], before the connection dropped or came back, so
+     * the reconnect's re-read may not have seen its rows. Without a connection the next one reads them.
+     */
+    private fun rereadIfReadAcrossADrop(id: String, readAt: Int, place: SeqRange?) {
+        if (readAt == connectionChanges || connection.value != ConnectionState.CONNECTED) return
+        if (channel.value != id) {
+            // Another channel is open by now: only the files, which nothing else would settle.
+            viewModelScope.launch { messages.repairPendingAttachments(id) }
+            return
+        }
+        if (place == null) return
+        if (offScreen) {
+            rereadOwed = true
+            return
+        }
+        val window = detachedWindow()
+        val removals = window?.removals ?: messages.removals(id)
+        rereads.launch { rereadRows(id, place, removals, window?.identity) }
+    }
+
+    private fun WindowPage.place(): SeqRange? {
+        return SeqRange(messages.firstOrNull()?.seq ?: return null, messages.last().seq ?: return null)
     }
 
     private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }
-
-    /**
-     * A `file:ready` missed while a detached window was open never repeats: re-read the pages of its
-     * still-PENDING rows once, bounded inside [MessageRepository.readPendingAttachmentRows]. Only rows
-     * the window already shows change; a page read since the reconnect needs nothing.
-     */
-    private suspend fun repairWindowAttachments(id: String, window: Any) {
-        val presented = detachedWindow()?.takeIf { it.identity === window } ?: return
-        val rows = try {
-            messages.readPendingAttachmentRows(id, presented.window.messages)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return
-        }
-        if (rows.isEmpty()) return
-        joinMutex.withLock {
-            val current = detachedWindow()?.takeIf { it.identity === window } ?: return
-            val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
-            if (updated != current.window) windowState.value = current.copy(window = updated)
-        }
-    }
 
     /** The page above the oldest shown message; one at a time, and only while there is more. */
     fun loadOlder() {
@@ -1295,10 +1390,8 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 if (presented == null || presented.joined) {
-                    val readAt = connectionDrops
-                    messages.loadOlder(id)
-                    // Also when a window opened meanwhile.
-                    repairIfReadAcrossADrop(id, readAt, inRoom = true)
+                    val readAt = connectionChanges
+                    rereadIfReadAcrossADrop(id, readAt, messages.loadOlder(id))
                 } else {
                     loadWindowOlder(id, presented.window, generation, navigation)
                 }
@@ -1315,7 +1408,7 @@ class FeedViewModel @Inject constructor(
     private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int, navigation: Int) {
         val first = started.firstSeq ?: return
         val removals = messages.removals(id)
-        val readAt = connectionDrops
+        val readAt = connectionChanges
         windowReads += 1
         try {
             val page = messages.readWindowBefore(id, first, WINDOW_PAGE_LIMIT)
@@ -1334,7 +1427,7 @@ class FeedViewModel @Inject constructor(
                     messages.joinWindow(id, rows, page.hasMoreBefore, removals)
                 }
             }
-            repairIfReadAcrossADrop(id, readAt)
+            rereadIfReadAcrossADrop(id, readAt, page.place())
         } finally {
             endWindowRead()
         }
@@ -1354,6 +1447,7 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             windowReads += 1
             val endReadAt = connectionDrops
+            val readAt = connectionChanges
             try {
                 val page = messages.readWindowAfter(id, end, WINDOW_PAGE_LIMIT)
                 joinMutex.withLock {
@@ -1368,7 +1462,7 @@ class FeedViewModel @Inject constructor(
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = endReadAt)
                     joinShown(id)
                 }
-                repairIfReadAcrossADrop(id, endReadAt)
+                rereadIfReadAcrossADrop(id, readAt, page.place())
                 // The join took a while: an error since then belongs to a newer navigation or page.
                 if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                 newerFailedState.value = false
@@ -1577,6 +1671,9 @@ class FeedViewModel @Inject constructor(
         internal const val READ_PAUSE_MS = 1_000L
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
+
+        /** Pages that one re-read asks for at most: a long run must not be read whole on every reconnect. */
+        internal const val REREAD_PAGES = 10
 
         fun canSend(text: String) = text.isNotBlank() && text.length <= MESSAGE_BODY_MAX_LENGTH
 

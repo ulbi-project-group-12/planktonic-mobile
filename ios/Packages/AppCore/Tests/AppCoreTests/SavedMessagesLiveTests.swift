@@ -520,7 +520,7 @@ struct SavedMessagesLiveListTests {
 
         await pages.set(
             #"{"items":[\#(itemJSON(4, body: "fixed", edited: true, version: 2)),\#(itemJSON(3, deleted: true, version: 2))],"nextCursor":"\#(liveCursor)"}"#)
-        await store.connected()
+        await store.connect()
         try await savedEventually { await pages.reads.count >= 4 }
         try await savedEventually { !list.loading }
 
@@ -730,7 +730,7 @@ struct SavedMessagesLiveListTests {
         await list.load()
 
         await gate.holdNextAnswer()
-        let connect = Task { await store.connected() }
+        let connect = Task { await store.connect() }
         try await savedEventually { await gate.isHolding }
         var connected = false
         for _ in 0..<5_000 where !connected {

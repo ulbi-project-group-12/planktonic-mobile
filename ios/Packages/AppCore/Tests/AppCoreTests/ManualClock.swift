@@ -43,3 +43,11 @@ final class ManualClock: PauseClock, @unchecked Sendable {
         }
     }
 }
+
+extension RealtimeStore {
+    /// What the socket does on a CONNECT: first its status, then the catch-up.
+    func connect() async {
+        apply(.connected)
+        await connected()
+    }
+}
