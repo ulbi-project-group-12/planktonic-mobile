@@ -432,7 +432,6 @@ class FeedViewModelTest {
         testScheduler.advanceTimeBy(300_000)
         val askedOffScreen = api.listArgs.size - asked
         api.listFailure = null
-        // Rotation: the same visit in a new screen.
         viewModel.noteShown()
         testScheduler.advanceTimeBy(300_000)
         val deleted = viewModel.item(130).deleted
@@ -448,6 +447,26 @@ class FeedViewModelTest {
         assertTrue(deleted)
         assertEquals(2, askedAgain)
         assertEquals(2, askedInTheEnd)
+    }
+
+    /** Rotation: the last screen goes before the next one comes. */
+    @Test
+    fun aRereadThatWasOutWhenTheScreenWasMadeAnewIsAskedForAgain() = runTest {
+        val viewModel = detachedWindow()
+        viewModel.noteShown()
+        change(130, deleted = true)
+        val release = CompletableDeferred<Unit>()
+        api.beforeList = { _, _, aroundSeq -> if (aroundSeq == "150") release.await() }
+        reconnect()
+        advanceUntilIdle()
+
+        viewModel.noteHidden()
+        viewModel.noteShown()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.item(130).deleted)
+        assertEquals(2, windowRepairs(150))
     }
 
     /** When the layout changes, the next screen may come before the last one goes. */
@@ -524,10 +543,11 @@ class FeedViewModelTest {
         reconnect()
         testScheduler.advanceTimeBy(300_000)
         val tried = windowRepairs(150)
+        val deleted = messages.observe(channel).first().single { it.seq == 299L }.deleted
         viewModel.viewModelScope.cancel()
 
         assertTrue("$tried", tried > 2)
-        assertTrue(messages.observe(channel).first().single { it.seq == 299L }.deleted)
+        assertTrue(deleted)
     }
 
     @Test

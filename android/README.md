@@ -180,13 +180,15 @@ Versions without a path in their filter leave its links to the browser.
   history, and at zero it is "Back to latest". `FeedViewModel.jumpTo(seq)` is the one entry point for
   jumps; pins, saved messages, search and notifications are to use it. After a reconnect the rows
   of the open channel are read again once, in place, for the edits, deletions and settled files that were
-  missed (UL-831): those of a detached window, then Room's run. The page at the reader's place goes first,
+  missed (UL-831): those of a detached window and, independently, Room's run. The page at the reader's place goes first,
   then the next ones below and above it, one at a time and at most 10 pages of 100 rows for each of the
   two. In a stored run longer than about 1000 rows, those further than about 500 from the reader stay as
   they are until a reconnect near them: the text of a message deleted meanwhile stays readable there too.
   A page asked for before the reconnect whose answer comes after it is read again too. A failure is tried
-  again after a growing pause until the connection drops or the channel is left. Channels that are not
-  open are not read again. UL-833 covers both gaps.
+  again after a growing pause until the connection drops or the channel leaves the screen; a re-read that
+  was still owed then, or a reconnect meanwhile, is made up for when the feed is shown again (rotation
+  included). Files that settled in a window beyond the limit are asked for by themselves, up to 4 pages.
+  Channels that are not open are not read again. UL-833 covers both gaps.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach
