@@ -57,7 +57,9 @@ class AttachmentDownloader @Inject constructor(
     private val storageClient = OkHttpClient()
     private val statesFlow = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
     private val activeLock = Any()
-    private val activeJobs = mutableSetOf<String>()
+
+    /** The job at work on each file, by `<sign-in>:<id>`: it ends only its own entry. */
+    private val activeJobs = mutableMapOf<String, Any>()
     private val activeCalls = mutableMapOf<String, Call>()
 
     val states: StateFlow<Map<String, AttachmentDownloadState>> = statesFlow.asStateFlow()
@@ -72,7 +74,8 @@ class AttachmentDownloader @Inject constructor(
         }
         val signIn = signIns.current ?: return
         val jobKey = "$signIn:$id"
-        if (!synchronized(activeLock) { activeJobs.add(jobKey) }) return
+        val job = Any()
+        if (synchronized(activeLock) { activeJobs.putIfAbsent(jobKey, job) } != null) return
         val folder = File(directory, signIn.toString())
         // Beside the file folders, whose names are bare ids: no attachment can have this path.
         val temporary = File(folder, "$id.download")
@@ -80,7 +83,7 @@ class AttachmentDownloader @Inject constructor(
             try {
                 val known = states.value[id] as? AttachmentDownloadState.Ready
                 if (known != null && markUsed(File(known.filePath))) {
-                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Ready(known.filePath, known.fileName, known.mime))
+                    finish(signIn, id) { AttachmentDownloadState.Ready(known.filePath, known.fileName, known.mime) }
                     return@launch
                 }
                 if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Loading)) return@launch
@@ -96,26 +99,31 @@ class AttachmentDownloader @Inject constructor(
                             call.execute().use { response ->
                                 if (!response.isSuccessful) throw IOException("storage answered ${response.code}")
                                 val body = response.body
-                                target.parentFile?.mkdirs()
+                                folder.mkdirs()
                                 temporary.outputStream().use { output -> body.byteStream().copyTo(output) }
-                                if (target.exists() && !target.delete()) throw IOException("download target is busy")
-                                if (!temporary.renameTo(target)) throw IOException("download could not be stored")
                             }
                         }
                     } finally {
                         synchronized(activeLock) { activeCalls.remove(jobKey) }
                     }
-                    if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Ready(target.absolutePath, target.name, mime))) {
-                        target.delete()
+                    val stored = withContext(Dispatchers.IO) {
+                        // In turn with an account change: no whole file appears once its session has ended.
+                        finish(signIn, id) {
+                            target.parentFile?.mkdirs()
+                            if (target.exists() && !target.delete()) throw IOException("download target is busy")
+                            if (!temporary.renameTo(target)) throw IOException("download could not be stored")
+                            AttachmentDownloadState.Ready(target.absolutePath, target.name, mime)
+                        }
                     }
+                    if (!stored) temporary.delete()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     temporary.delete()
-                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed())
+                    finish(signIn, id) { AttachmentDownloadState.Failed() }
                 }
             } finally {
-                synchronized(activeLock) { activeJobs.remove(jobKey) }
+                synchronized(activeLock) { activeJobs.remove(jobKey, job) }
             }
             cleanUp()
         }
@@ -136,7 +144,11 @@ class AttachmentDownloader @Inject constructor(
                 // Stored while the phone's clock was ahead: its age counts from now, or it would stay until then.
                 val now = System.currentTimeMillis()
                 if (file.lastModified() > now) file.setLastModified(now)
-                StoredDownload(file, file.length(), file.lastModified(), current = file.signInFolder() == signIn)
+                // A session restored at launch is 0 whatever its number was before: all that is stored is its
+                // own, since a sign-out and a sign-in delete everything.
+                val own = signIn == "0" || file.signInFolder() == signIn
+                val whole = file.parentFile?.parentFile?.parentFile == directory
+                StoredDownload(file, file.length(), file.lastModified(), current = own && whole)
             }.toList()
             downloadsToDelete(stored, System.currentTimeMillis()).forEach(::deleteUnlessUsed)
             // Deleting a folder that is not empty does nothing.
@@ -165,6 +177,20 @@ class AttachmentDownloader @Inject constructor(
     private suspend fun writeStateIfCurrent(signIn: Int, id: String, state: AttachmentDownloadState): Boolean =
         signIns.boundOr(false, signIn) {
             write { updateState(id, state) }
+            true
+        }
+
+    /**
+     * The job's answer, unless the sign-in is over. The file is free again before anybody sees it, so an
+     * ask that follows at once is a new one; a file just stored or used is safe from [cleanUp] by its time.
+     */
+    private suspend fun finish(signIn: Int, id: String, answer: () -> AttachmentDownloadState): Boolean =
+        signIns.boundOr(false, signIn) {
+            write {
+                val state = answer()
+                synchronized(activeLock) { activeJobs.remove("$signIn:$id") }
+                updateState(id, state)
+            }
             true
         }
 

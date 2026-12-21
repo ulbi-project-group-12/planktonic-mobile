@@ -404,6 +404,42 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun aWindowOverTheSameRowsIsRereadWithRoom() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        setAttachment(297, "PENDING")
+        val older = CompletableDeferred<Unit>()
+        val window = CompletableDeferred<Unit>()
+        val answers = ArrayDeque(listOf(older, window))
+        api.afterList = { answers.removeFirstOrNull()?.await() }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        advanceUntilIdle()
+        viewModel.jumpTo(248)
+        advanceUntilIdle()
+        assertTrue("both are out", answers.isEmpty())
+        setAttachment(297, "READY")
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+        window.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        assertEquals("PENDING", viewModel.attachmentStatus(297))
+        api.listArgs.clear()
+
+        older.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("READY", viewModel.attachmentStatus(297))
+        assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 297L }.attachments().single().status)
+        assertEquals("one re-read each", 2, api.listArgs.size)
+    }
+
+    @Test
     fun pagesReadWithoutADropAskForNoReread() = runTest {
         api.seed(300)
         val viewModel = opened(realtime)

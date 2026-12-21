@@ -1242,13 +1242,16 @@ class FeedViewModel @Inject constructor(
     /**
      * The page that came in was asked for before the connection dropped, so the reconnect's re-read may
      * not have seen its rows. [inRoom]: where it was written; a window's page is there once it has joined.
+     * A detached window may show the same rows, so it is re-read in both cases, if any are still PENDING.
      */
     private fun repairIfReadAcrossADrop(id: String, readAt: Int, inRoom: Boolean = detachedWindow() == null) {
         if (readAt == connectionDrops) return
         when {
             connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
-            inRoom -> repairStoredAttachmentsLater(id)
-            else -> repairWindowAttachmentsLater(id)
+            else -> {
+                if (inRoom) repairStoredAttachmentsLater(id)
+                repairWindowAttachmentsLater(id)
+            }
         }
     }
 

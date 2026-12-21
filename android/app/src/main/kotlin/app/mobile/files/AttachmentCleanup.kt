@@ -7,7 +7,7 @@ internal data class StoredDownload(
     val file: File,
     val size: Long,
     val usedAt: Long,
-    /** In the folder of the sign-in of now; the app never opens a file of another one again. */
+    /** A whole file of the session of now, not a part of one and not of a session that has ended. */
     val current: Boolean = true,
 )
 
@@ -17,16 +17,15 @@ internal const val DOWNLOAD_MAX_AGE_MS = 7 * DOWNLOAD_IN_USE_MS
 internal const val DOWNLOADS_MAX_BYTES = 200L * 1024 * 1024
 
 /**
- * What to delete: files not used for [DOWNLOAD_MAX_AGE_MS], those of another sign-in, and then the
+ * What to delete: files not used for [DOWNLOAD_MAX_AGE_MS], those that are not [StoredDownload.current], and then the
  * longest unused ones until the rest fits [DOWNLOADS_MAX_BYTES]. A file used within
  * [DOWNLOAD_IN_USE_MS] stays even when that leaves too much.
  */
 internal fun downloadsToDelete(files: List<StoredDownload>, now: Long): List<StoredDownload> {
-    var left = files.sumOf { it.size }
-    return files.sortedBy { it.usedAt }.filter { file ->
-        val unusedFor = now - file.usedAt
-        val delete = unusedFor >= DOWNLOAD_IN_USE_MS &&
-            (!file.current || unusedFor >= DOWNLOAD_MAX_AGE_MS || left > DOWNLOADS_MAX_BYTES)
+    val (outdated, rest) = files.partition { now - it.usedAt >= if (it.current) DOWNLOAD_MAX_AGE_MS else DOWNLOAD_IN_USE_MS }
+    var left = rest.sumOf { it.size }
+    return outdated + rest.sortedBy { it.usedAt }.filter { file ->
+        val delete = left > DOWNLOADS_MAX_BYTES && now - file.usedAt >= DOWNLOAD_IN_USE_MS
         if (delete) left -= file.size
         delete
     }

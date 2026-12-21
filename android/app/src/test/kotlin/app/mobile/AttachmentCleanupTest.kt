@@ -37,6 +37,15 @@ class AttachmentCleanupTest {
     }
 
     @Test
+    fun whatMustGoAnywayMakesRoomFirst() {
+        val half = DOWNLOADS_MAX_BYTES / 2
+        assertEquals(
+            listOf("ended"),
+            deleted(file("own", 2 * DOWNLOAD_IN_USE_MS, half), file("ended", DOWNLOAD_IN_USE_MS, half + 1, current = false)),
+        )
+    }
+
+    @Test
     fun aFileUsedTodayStaysHoweverMuchThereIs() {
         assertEquals(emptyList<String>(), deleted(file("a", DOWNLOAD_IN_USE_MS - 1, DOWNLOADS_MAX_BYTES), file("b", 0, DOWNLOADS_MAX_BYTES)))
     }
