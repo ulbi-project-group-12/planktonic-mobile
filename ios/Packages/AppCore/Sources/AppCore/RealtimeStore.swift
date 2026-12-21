@@ -11,6 +11,61 @@ public enum ConnectionState: Equatable, Sendable {
     case offline
 }
 
+/// An attachment of a realtime message (`MessageAttachment` in packages/contracts/src/message.ts).
+struct RealtimeAttachment: Decodable, Sendable {
+    let fileId: String?
+    let name: String?
+    let mime: String?
+    let size: Int?
+    let status: String?
+    let width: Int?
+    let height: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case fileId, name, mime, size, status, width, height
+    }
+
+    init(from decoder: any Decoder) {
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            fileId = nil
+            name = nil
+            mime = nil
+            size = nil
+            status = nil
+            width = nil
+            height = nil
+            return
+        }
+        fileId = try? container.decode(String.self, forKey: .fileId)
+        name = try? container.decode(String.self, forKey: .name)
+        mime = try? container.decode(String.self, forKey: .mime)
+        size = try? container.decode(Int.self, forKey: .size)
+        status = try? container.decode(String.self, forKey: .status)
+        width = try? container.decode(Int.self, forKey: .width)
+        height = try? container.decode(Int.self, forKey: .height)
+    }
+
+    var feedAttachment: FeedAttachment? {
+        guard let fileId, UUID(uuidString: fileId) != nil, let name, let mime, let size, size >= 0,
+            let status
+        else { return nil }
+        return FeedAttachment(
+            fileId: fileId, name: name, mime: mime, size: size,
+            status: FeedAttachmentStatus(rawValue: status),
+            width: width.flatMap { $0 > 0 ? $0 : nil }, height: height.flatMap { $0 > 0 ? $0 : nil })
+    }
+}
+
+/// The attachments of a realtime message. Anything but a list counts as none: it must not take the
+/// message, or its deletion, down with it.
+struct RealtimeAttachments: Decodable, Sendable {
+    let entries: [RealtimeAttachment]
+
+    init(from decoder: any Decoder) {
+        entries = (try? [RealtimeAttachment](from: decoder)) ?? []
+    }
+}
+
 /// A message of a realtime event: `MessageResponse` (packages/contracts/src/message.ts).
 struct RealtimeMessage: Decodable, Sendable {
     let id: String
@@ -24,6 +79,7 @@ struct RealtimeMessage: Decodable, Sendable {
     let deletedAt: String?
     let deletedByModerator: Bool
     let version: Int
+    let attachments: RealtimeAttachments?
 
     var feedMessage: FeedMessage? {
         let dates = ServerDateTranscoder()
@@ -32,7 +88,7 @@ struct RealtimeMessage: Decodable, Sendable {
             id: id, clientMsgId: clientMsgId.lowercased(), seq: seq, authorId: authorId, body: body,
             createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
             deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
-            version: version)
+            version: version, attachments: (attachments?.entries ?? []).compactMap(\.feedAttachment))
     }
 }
 
@@ -77,6 +133,31 @@ private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
 }
+private struct FileReadyEventPayload: Decodable {
+    let channelId: String
+    let messageId: String
+    let fileId: String
+    let status: String
+    let width: Int?
+    let height: Int?
+
+    /// Same edge validation as `FileReadyEvent`: READY needs a positive upright size, REJECTED
+    /// carries none. An unknown newer status is ignored rather than guessed.
+    var settlement: AttachmentSettlement? {
+        guard UUID(uuidString: channelId) != nil, UUID(uuidString: messageId) != nil,
+            UUID(uuidString: fileId) != nil
+        else { return nil }
+        switch status {
+        case "READY":
+            guard let width, width > 0, let height, height > 0 else { return nil }
+            return .ready(width: width, height: height)
+        case "REJECTED":
+            guard width == nil, height == nil else { return nil }
+            return .rejected
+        default: return nil
+        }
+    }
+}
 
 /// Live updates for the signed-in user (UL-506): one socket while the app is in the foreground,
 /// events applied to the open feeds and lists, a catch-up over REST after every connect.
@@ -93,6 +174,11 @@ public final class RealtimeStore {
     @ObservationIgnored private let currentUserID: () -> String?
     /// Asks for the profile again; used while [currentUserID] is still nil.
     @ObservationIgnored private let loadUser: () async -> Void
+    @ObservationIgnored private let retryAttachments: () async -> Void
+    /// Whether the open viewer's message was deleted while the socket was down; false: not answered.
+    @ObservationIgnored private let checkViewer: @MainActor @Sendable () async -> Bool
+    /// Channel and message id of every live deletion, whether or not a feed has the message loaded.
+    @ObservationIgnored private let messageDeleted: @MainActor (String, String) -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -102,6 +188,8 @@ public final class RealtimeStore {
     /// A catch-up that failed (the api answered 503, the request timed out) is tried again on a
     /// backoff while the socket stays up, instead of waiting for the next CONNECT.
     @ObservationIgnored private var catchUpRetry: Task<Void, Never>?
+    /// At most one; it ends with the connection it was started for, and the next one checks anew.
+    @ObservationIgnored private var viewerCheck: Task<Void, Never>?
     @ObservationIgnored private let timing: RealtimeSocket.Timing
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
@@ -114,11 +202,17 @@ public final class RealtimeStore {
         apiBaseURL: URL, directory: ChannelDirectory, connector: any WebSocketConnector = URLSessionWebSocketConnector(),
         timing: RealtimeSocket.Timing = .live,
         currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
+        retryAttachments: @escaping () async -> Void = {},
+        checkViewer: @escaping @MainActor @Sendable () async -> Bool = { true },
+        messageDeleted: @escaping @MainActor (_ channelID: String, _ messageID: String) -> Void = { _, _ in },
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
         self.currentUserID = currentUserID
         self.loadUser = loadUser
+        self.retryAttachments = retryAttachments
+        self.checkViewer = checkViewer
+        self.messageDeleted = messageDeleted
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -161,7 +255,7 @@ public final class RealtimeStore {
     /// Signed out, or in the background: the socket closes (iOS would freeze it anyway).
     public func stop() async {
         running = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         pendingMessagesFlush?.cancel()
         pendingMessagesFlush = nil
         await socket?.stop()
@@ -198,7 +292,7 @@ public final class RealtimeStore {
     /// Signed out: the next sign-in starts from a fresh socket.
     public func reset() async {
         running = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         socketGeneration += 1
         pendingMessagesFlush?.cancel()
         pendingMessagesFlush = nil
@@ -214,7 +308,7 @@ public final class RealtimeStore {
         socketUp = status == .connected
         // The socket went down: its next CONNECT catches up anyway, and a retry now would show
         // "Updating…" (or even "connected") over a socket that is not there.
-        if !socketUp { cancelCatchUpRetry() }
+        if !socketUp { cancelCatchUpTasks() }
         switch status {
         case .connecting: state = .connecting
         // Every connect runs a catch-up, which ends in `.connected`: no connected→syncing blink.
@@ -232,11 +326,25 @@ public final class RealtimeStore {
     /// feeds are fetched again.
     func connected() async {
         refused = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
         if currentUserID() == nil { Task { await loadUser() } }
+        startViewerCheck()
         await catchUp(attempt: 1)
+    }
+
+    private static let viewerChecks = 5
+
+    /// Beside the catch-up: live events wait for that one, and one of them may close the viewer itself.
+    private func startViewerCheck() {
+        viewerCheck = Task { [checkViewer, timing] in
+            for attempt in 1...Self.viewerChecks {
+                if await checkViewer() || Task.isCancelled { return }
+                let pause = RealtimeSocket.backoff(attempt: attempt, random: timing.random())
+                do { try await timing.sleep(pause) } catch { return }
+            }
+        }
     }
 
     /// Lists and open feeds fetched again. Until the lists and every feed are complete the state stays
@@ -248,6 +356,7 @@ public final class RealtimeStore {
         state = .syncing
         var listed = true
         if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
+        await retryAttachments()
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
             feed.pins.refetch()
@@ -287,9 +396,11 @@ public final class RealtimeStore {
         }
     }
 
-    private func cancelCatchUpRetry() {
+    private func cancelCatchUpTasks() {
         catchUpRetry?.cancel()
         catchUpRetry = nil
+        viewerCheck?.cancel()
+        viewerCheck = nil
     }
 
     /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).
@@ -375,6 +486,7 @@ public final class RealtimeStore {
             pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
+            if event.name == "message:deleted" { messageDeleted(message.channelId, feed.id) }
             directory.savedMessagesList?.applyMessage(feed)
             if let open = directory.keptFeed(message.channelId) {
                 open.replace(feed)
@@ -387,6 +499,11 @@ public final class RealtimeStore {
             // An edit can remove a mention and a deletion always does: the server list is the
             // count that knows, so the badge cannot wait for a restart or a reconnect.
             await reloadLists()
+        case "file:ready":
+            guard let ready = try? event.argument(FileReadyEventPayload.self), let settlement = ready.settlement,
+                let feed = directory.keptFeed(ready.channelId)
+            else { return }
+            feed.settleAttachment(fileID: ready.fileId, messageID: ready.messageId, settlement: settlement)
         case "mention:new":
             guard let mention = try? event.argument(MentionEvent.self), let seq = Int64(mention.seq) else { return }
             directory.applyMention(channelID: mention.channelId, seq: seq)

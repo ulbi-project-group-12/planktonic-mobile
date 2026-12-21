@@ -1,5 +1,6 @@
 import AppCore
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// Signed in (UL-535): the navigation shell every screen from UL-504 on stands in. A compact
@@ -40,6 +41,9 @@ struct MainShell: View {
                     directory: directory, user: user, navigation: navigation
                 ) { showsCreate = true }
             }
+        }
+        .background {
+            WindowEnd { [weak session, id = navigation.windowID] in session?.attachments?.windowClosed(id) }
         }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)
@@ -120,7 +124,9 @@ private struct TabShell: View {
                         showsWorkspaceSwitcher: true, onCreateWorkspace: onCreateWorkspace
                     )
                     .navigationDestination(for: String.self) { channelID in
-                        ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
+                        ChannelFeedView(
+                            directory: directory, channelID: channelID, user: user,
+                            attachments: session.attachments, navigation: navigation)
                     }
                 }
             }
@@ -184,7 +190,9 @@ private struct SplitShell: View {
         } detail: {
             if navigation.section == .chats {
                 if let channelID = navigation.channelID {
-                    ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
+                    ChannelFeedView(
+                        directory: directory, channelID: channelID, user: user,
+                        attachments: session.attachments, navigation: navigation)
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }
@@ -485,6 +493,54 @@ private struct MainShellPreview: View {
 
 #Preview("iPad", traits: .landscapeLeft) {
     MainShellPreview().environment(\.horizontalSizeClass, .regular)
+}
+
+/// Runs [onEnd] when the window's scene ends. SwiftUI does not promise `onDisappear` then.
+private struct WindowEnd: UIViewRepresentable {
+    let onEnd: @MainActor @Sendable () -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe(onEnd: onEnd) }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        private let onEnd: @MainActor @Sendable () -> Void
+        private var watching = false
+        /// By scene, not in the view: see `didMoveToWindow`.
+        private static var observers: [ObjectIdentifier: any NSObjectProtocol] = [:]
+
+        init(onEnd: @escaping @MainActor @Sendable () -> Void) {
+            self.onEnd = onEnd
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
+
+        /// The observer outlives this view on purpose: the view may be gone before the scene says it
+        /// ended. It goes when it fires, or when the next sign-in in this window takes its place.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard !watching, let scene = window?.windowScene else { return }
+            watching = true
+            let id = ObjectIdentifier(scene)
+            Self.stopWatching(id)
+            Self.observers[id] = NotificationCenter.default.addObserver(
+                forName: UIScene.didDisconnectNotification, object: scene, queue: .main
+            ) { [onEnd] _ in
+                MainActor.assumeIsolated {
+                    Self.stopWatching(id)
+                    onEnd()
+                }
+            }
+        }
+
+        private static func stopWatching(_ scene: ObjectIdentifier) {
+            if let observer = observers.removeValue(forKey: scene) {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
 }
 
 /// Every sheet that can open over a channel carries this: what lies behind it is not being read.

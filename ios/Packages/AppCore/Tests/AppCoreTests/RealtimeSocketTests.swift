@@ -99,10 +99,12 @@ func refusingSocket(_ code: String) -> FakeSocket {
     }
 }
 
-/// Polls [condition] for up to two seconds.
+/// Polls [condition] 400 times, about two seconds on an idle machine. As in `quiet`, every round waits
+/// for a turn on the main actor: while other suites keep it busy, nothing awaited can happen either.
 func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
     for _ in 0..<400 {
         if await condition() { return true }
+        await MainActor.run {}
         try? await Task.sleep(for: .milliseconds(5))
     }
     return false

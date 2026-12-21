@@ -133,6 +133,8 @@ public final class SessionStore {
     /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
     /// first `user` of a sign-in, so there is never a user without it.
     public private(set) var outbox: Outbox?
+    /// The signed-in account's attachment links, images and downloads (UL-616), with the same lifetime.
+    public private(set) var attachments: AttachmentStore?
     /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
     public private(set) var destination: AppDestination?
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
@@ -153,6 +155,8 @@ public final class SessionStore {
     private let tokens: any TokenStore
     /// nil: unsent messages stay in memory (tests, previews).
     private let outboxStorage: (any OutboxStorage)?
+    /// Where attachment downloads go; wiped with every sign-in and sign-out.
+    private let attachmentsRoot: URL
     private let clock: any PauseClock
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
@@ -164,13 +168,16 @@ public final class SessionStore {
 
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
-        clock: any PauseClock = SystemPauseClock()
+        attachmentsRoot: URL = AttachmentStore.defaultCacheRoot, clock: any PauseClock = SystemPauseClock()
     ) {
         sessionClient = client
         self.tokens = tokens
         self.outboxStorage = outboxStorage
+        self.attachmentsRoot = attachmentsRoot
         self.clock = clock
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
+        // A sign-out that could not remove its downloads, or ended with the app, is made good here.
+        if tokens.tokens == nil { AttachmentStore.removeFiles(at: attachmentsRoot) }
     }
 
     public var user: CurrentUser? {
@@ -487,6 +494,12 @@ public final class SessionStore {
                 clock: clock)
             outbox?.resume()
         }
+        if attachments?.accountID != user.id {
+            attachments?.retire()
+            attachments = AttachmentStore(
+                client: client, accountID: user.id, cacheRoot: attachmentsRoot,
+                clearAtStart: true)
+        }
         state = .signedIn(user)
     }
 
@@ -495,6 +508,14 @@ public final class SessionStore {
         outbox?.retire()
         outbox = nil
         try? outboxStorage?.wipe()
+    }
+
+    /// Nothing downloaded or decoded for one account may be there for the next. The files go even if
+    /// no profile was ever loaded: an earlier run may have left them.
+    private func endAttachments() {
+        attachments?.retire()
+        attachments = nil
+        AttachmentStore.removeFiles(at: attachmentsRoot)
     }
 
     /// The one automatic profile write: backfills a missing locale with the app's language. Unlike
@@ -561,6 +582,7 @@ public final class SessionStore {
         twoFactorTicket = nil
         tokens.save(nil)
         endOutbox()
+        endAttachments()
         state = .signedOut
     }
 
@@ -608,6 +630,7 @@ public final class SessionStore {
         linkedAccounts = nil
         twoFactorTicket = nil
         endOutbox()
+        endAttachments()
         state = .signedOut
     }
 
@@ -631,6 +654,7 @@ public final class SessionStore {
         linkedAccounts = nil
         // Before the new pair: the app may have ended between the last sign-out and its wipe.
         endOutbox()
+        endAttachments()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         twoFactorTicket = nil

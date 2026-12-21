@@ -1002,6 +1002,16 @@
         }
       }
     },
+    "Retry loading image %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить загрузку изображения %@"
+          }
+        }
+      }
+    },
     "Returns to the newest messages": {
       "localizations": {
         "ru": {
@@ -3304,6 +3314,106 @@
           "stringUnit": {
             "state": "translated",
             "value": "Здесь по-прежнему выполнен вход как %@: это другой аккаунт."
+          }
+        }
+      }
+    },
+    "Closes the image": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрывает изображение"
+          }
+        }
+      }
+    },
+    "Couldn't download the file. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось скачать файл. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Download %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачать %@"
+          }
+        }
+      }
+    },
+    "Download original": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачать оригинал"
+          }
+        }
+      }
+    },
+    "Files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы"
+          }
+        }
+      }
+    },
+    "Image %@ is unavailable": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изображение %@ недоступно"
+          }
+        }
+      }
+    },
+    "Open image %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть изображение %@"
+          }
+        }
+      }
+    },
+    "Preparing image %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изображение %@ готовится"
+          }
+        }
+      }
+    },
+    "Preparing preview…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовим превью…"
+          }
+        }
+      }
+    },
+    "The image could not be loaded. You can still download the original.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить изображение. Оригинал можно скачать."
           }
         }
       }
