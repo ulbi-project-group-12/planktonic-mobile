@@ -16,8 +16,10 @@ import app.mobile.auth.AuthResult
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -442,8 +444,9 @@ class LanguageSyncTest {
         meApi.answer = { me(verified = true, locale = "ru") }
         signIn()
         appLanguage.applied.clear()
-        // Between this sync's checks and its lock, an account with the same language signs in and picks another.
-        appLanguage.afterRead = {
+        // Between this sync's read of the profile and its lock, an account with the same language signs in and picks another.
+        users.onRead = {
+            users.onRead = {}
             store.save(Tokens("b1", "s1"))
             appLanguage.current = "en"
         }
@@ -641,5 +644,38 @@ class LanguageSyncTest {
 
         assertEquals("ru", appLanguage.current())
         assertTrue(usersApi.sent.isEmpty())
+    }
+
+    @Test
+    fun savingTheLanguageTheDeviceGivesIsNotAChoiceForTheApp() = runTest {
+        meApi.answer = { me(verified = true, locale = "en") }
+        usersApi.answer = { me(verified = true, locale = it.locale?.value ?: "ru") }
+        signIn()
+        repository.updateProfile(locale = "en")
+        // Changed elsewhere since: the answer of a name save brings "ru" and does not apply it.
+        repository.updateProfile(name = "Ada")
+        assertEquals("ru", users.user.value?.locale)
+        usersApi.sent.clear()
+
+        appLanguage.explicitChoice = true
+        repeat(2) { repository.syncSystemLanguage() }
+
+        assertEquals(listOf(UsersUpdateMeRequest.Locale.EN), usersApi.sent.map { it.locale })
+        assertTrue(appLanguage.applied.isEmpty())
+    }
+
+    @Test
+    fun aSyncBesideOneThatIsApplyingALanguageDoesNotTakeTheOldOneForAPick() = runTest {
+        meApi.answer = { me(verified = true, locale = "en") }
+        signIn()
+        meApi.answer = { me(verified = true, locale = "ru") }
+        appLanguage.afterMark = { launch(start = CoroutineStart.UNDISPATCHED) { repository.syncSystemLanguage() } }
+
+        repository.refreshProfile()
+        runCurrent()
+
+        assertTrue("the old language is not sent", usersApi.sent.isEmpty())
+        assertEquals("ru", appLanguage.current())
+        assertEquals("ru", users.user.value?.locale)
     }
 }

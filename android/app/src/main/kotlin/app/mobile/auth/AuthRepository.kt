@@ -405,23 +405,24 @@ class AuthRepository @Inject constructor(
             return
         }
         if (!AppLanguage.isKnown(saved) || !appLanguage.perAppSupported) return
-        val explicit = appLanguage.explicitChoice
-        val current = appLanguage.current()
-        val synced = appLanguage.lastSynced()
-        // A language set for this app since the marker, or without one yet, is the user's.
-        val setSince = explicit && (synced == null || appLanguage.lastSyncedExplicit() == false)
-        val pickedInSettings = setSince || (synced != null && current != synced)
-        if (current != saved && pickedInSettings) {
-            writeAutomaticLocale(current)
-        } else {
-            write {
-                // Only while it is still the stored one: a newer load or save brings its own.
-                if (users.observe().first()?.locale != saved) return@write
-                // Picked in the settings since the check above: that choice stays, and the next sync sends it.
-                val unchanged = appLanguage.current() == current && appLanguage.explicitChoice == explicit
-                if (current == saved) appLanguage.markSynced(saved, explicit) else if (unchanged) applyProfileLanguage(saved)
-            }
+        // Decided in [write]: another sync's marker is never seen without the language it applies.
+        val picked: String? = write {
+            val explicit = appLanguage.explicitChoice
+            val current = appLanguage.current()
+            val synced = appLanguage.lastSynced()
+            // A language set for this app since the marker, or without one yet, is the user's.
+            val setSince = explicit && (synced == null || appLanguage.lastSyncedExplicit() == false)
+            val pickedInSettings = setSince || (synced != null && current != synced)
+            if (current != saved && pickedInSettings) return@write current
+            // Only while it is still the stored one: a newer load or save brings its own.
+            if (users.observe().first()?.locale != saved) return@write null
+            // Picked in the settings since the check above: that choice stays, and the next sync sends it.
+            val unchanged = appLanguage.current() == current && appLanguage.explicitChoice == explicit
+            if (current == saved) appLanguage.markSynced(saved, explicit) else if (unchanged) applyProfileLanguage(saved)
+            null
         }
+        // Outside it: a request never holds the lock.
+        if (picked != null) writeAutomaticLocale(picked)
     }
 
     /** Called in [SignedIn.write], so a language never arrives after its account is gone. */

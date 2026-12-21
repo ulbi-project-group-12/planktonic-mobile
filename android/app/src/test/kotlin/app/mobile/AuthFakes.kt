@@ -266,6 +266,9 @@ class FakeAppLanguage(
     /** Runs after the next read of the language: what another thread does right then. */
     var afterRead: (() -> Unit)? = null
 
+    /** Runs once, right after the next marker is stored and before its language is applied. */
+    var afterMark: (() -> Unit)? = null
+
     override fun current(): String = current.also {
         val then = afterRead
         afterRead = null
@@ -285,5 +288,8 @@ class FakeAppLanguage(
     override fun markSynced(language: String, explicit: Boolean) {
         synced = language
         syncedExplicit = explicit
+        val then = afterMark
+        afterMark = null
+        then?.invoke()
     }
 }
