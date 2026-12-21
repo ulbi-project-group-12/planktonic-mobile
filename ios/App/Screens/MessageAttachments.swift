@@ -342,7 +342,7 @@ private struct LightboxPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: attachment.fileId) {
+        .task(id: "\(attachment.fileId)-\(store?.imageCacheEpoch ?? 0)") {
             guard let store else { return }
             await store.loadImage(for: attachment, use: .fullScreen)
         }

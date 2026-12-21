@@ -594,6 +594,22 @@ struct AttachmentStoreTests {
         #expect(store.images[.init(fileID: ids[1], use: .feed)] == nil)
     }
 
+    @Test func memoryPressureEvictsFullScreenImagesAndLetsTheViewerReload() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+        #expect(await store.loadImage(for: attachment, use: .fullScreen) != nil)
+        let epoch = store.imageCacheEpoch
+
+        store.clearImagesForMemoryWarning()
+
+        #expect(store.images[.init(fileID: fileOne, use: .fullScreen)] == nil)
+        #expect(store.imageCacheEpoch > epoch)
+    }
+
     @Test func insecureImageLinksAreRefusedWhenHTTPIsNotAllowed() {
         #expect(AttachmentStore.remoteURL("http://storage.test/image.png", allowHTTP: false) == nil)
         #expect(AttachmentStore.remoteURL("https://storage.test/image.png", allowHTTP: false) != nil)

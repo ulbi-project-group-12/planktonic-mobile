@@ -691,8 +691,12 @@ public final class AttachmentStore {
     /// reserve. Keeping that reserve avoids blanking visible rows; anything evicted is re-asked
     /// through imageCacheEpoch if its row is still visible.
     public func clearImagesForMemoryWarning() {
+        let hadFullScreen = fullScreenImageBytes > 0 || images.keys.contains { $0.use == .fullScreen }
+            || imageTasks.keys.contains { $0.use == .fullScreen }
         evictFullScreenImages()
         trimImageCache(use: .feed, to: memoryWarningFeedByteLimit)
+        // A full-screen page can be the visible viewer itself, unlike a row evicted by the LRU cap.
+        if hadFullScreen { imageCacheEpoch += 1 }
     }
 
     private nonisolated static func downsample(data: Data, maxPixelSize: Int) -> CGImage? {
