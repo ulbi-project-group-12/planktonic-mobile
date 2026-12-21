@@ -406,6 +406,21 @@ class AttachmentUiTest {
     }
 
     @Test
+    fun imageLabelsCarryTheSanitisedName() {
+        imageLoader()
+        val tricky = image.copy(name = "pi\u202Ec.png")
+        ui = FeedUi(listOf(message(1, listOf(tricky))), attachmentLinks = mapOf(image.fileId to link("v0")))
+        show()
+
+        compose.onNodeWithContentDescription("pi_c.png").assertExists().performClick()
+        settle()
+
+        // The viewer caption shows the same cleaned name, never the raw one with its control character.
+        compose.onNodeWithText("pi_c.png").assertExists()
+        compose.onNodeWithText("pi\u202Ec.png").assertDoesNotExist()
+    }
+
+    @Test
     fun aLongPressOnAFileCardOpensTheMessageMenu() {
         val document = MessageAttachment(
             fileId = "00000000-0000-4000-8000-0000000000f2",

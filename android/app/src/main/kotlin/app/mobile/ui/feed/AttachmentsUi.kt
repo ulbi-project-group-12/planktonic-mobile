@@ -188,7 +188,8 @@ private fun ImagePreview(
         if (ready) actions.requestLink(attachment.fileId)
     }
     val box = attachmentImageBox(attachment.width, attachment.height)
-    val openLabel = stringResource(R.string.feed_open_image, attachment.name)
+    val displayName = AttachmentDownloader.sanitiseFileName(attachment.name)
+    val openLabel = stringResource(R.string.feed_open_image, displayName)
     val refreshes = (linkState as? AttachmentLinkState.Signed)?.refreshes ?: 0
     val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
     val loadState = rememberImageLoadState(attachment.fileId)
@@ -216,7 +217,7 @@ private fun ImagePreview(
     ) {
         when {
             unavailable -> Text(
-                stringResource(R.string.feed_image_unavailable, attachment.name),
+                stringResource(R.string.feed_image_unavailable, displayName),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -234,7 +235,7 @@ private fun ImagePreview(
                         val variant = if (large) "preview" else if (thumb != null) "thumb" else "original"
                         AsyncImage(
                             model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, variant),
-                            contentDescription = attachment.name,
+                            contentDescription = displayName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                             onSuccess = { loadState.onSuccess() },
@@ -492,7 +493,7 @@ internal fun ImageViewerDialog(
                 }
                 val current = pages.getOrNull(pagerState.currentPage)
                 Text(
-                    current?.name.orEmpty(),
+                    current?.let { AttachmentDownloader.sanitiseFileName(it.name) }.orEmpty(),
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
@@ -635,7 +636,7 @@ private fun ZoomableImage(
                     val url = linkState.link.previewUrl ?: linkState.link.url
                     AsyncImage(
                         model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, "preview"),
-                        contentDescription = attachment.name,
+                        contentDescription = AttachmentDownloader.sanitiseFileName(attachment.name),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
