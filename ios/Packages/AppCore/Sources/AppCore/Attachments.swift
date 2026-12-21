@@ -632,8 +632,8 @@ public final class AttachmentStore {
     }
 
     /// After a reconnect: asks whether the message of the open viewer was deleted meanwhile. A history
-    /// window is not read again then, and the message may have left the feed. Only its tombstone
-    /// closes the viewer; an answer without the message proves nothing. False: ask again later.
+    /// window is not read again then, and the message may have left the feed. Its tombstone or lost
+    /// access closes the viewer; an answer without the message proves nothing. False: ask again later.
     public func checkViewer() async -> Bool {
         guard active, let selection = viewer else { return true }
         do {
@@ -647,9 +647,15 @@ public final class AttachmentStore {
             if deleted, viewer?.id == selection.id { viewer = nil }
             return true
         } catch {
-            // A refusal stays one (the channel lists handle lost access); the rest may pass.
-            guard let status = error.apiError?.status else { return false }
-            return (400..<500).contains(status) && status != 429
+            guard let api = error.apiError else { return false }
+            // The lists may have failed to say it. A channel the reader may not see answers 404 with
+            // this code; any other 404 is not about the channel.
+            if api.status == 403 || (api.status == 404 && api.code == "channel.not_found"),
+                viewer?.id == selection.id
+            {
+                viewer = nil
+            }
+            return (400..<500).contains(api.status) && api.status != 429
         }
     }
 

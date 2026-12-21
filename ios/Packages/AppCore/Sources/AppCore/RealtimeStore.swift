@@ -188,6 +188,8 @@ public final class RealtimeStore {
     /// A catch-up that failed (the api answered 503, the request timed out) is tried again on a
     /// backoff while the socket stays up, instead of waiting for the next CONNECT.
     @ObservationIgnored private var catchUpRetry: Task<Void, Never>?
+    /// At most one; it ends with the connection it was started for, and the next one checks anew.
+    @ObservationIgnored private var viewerCheck: Task<Void, Never>?
     @ObservationIgnored private let timing: RealtimeSocket.Timing
     /// The socket's last status was `.connected`: only then may a catch-up end in `.connected`.
     @ObservationIgnored private var socketUp = false
@@ -253,7 +255,7 @@ public final class RealtimeStore {
     /// Signed out, or in the background: the socket closes (iOS would freeze it anyway).
     public func stop() async {
         running = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         pendingMessagesFlush?.cancel()
         pendingMessagesFlush = nil
         await socket?.stop()
@@ -290,7 +292,7 @@ public final class RealtimeStore {
     /// Signed out: the next sign-in starts from a fresh socket.
     public func reset() async {
         running = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         socketGeneration += 1
         pendingMessagesFlush?.cancel()
         pendingMessagesFlush = nil
@@ -306,7 +308,7 @@ public final class RealtimeStore {
         socketUp = status == .connected
         // The socket went down: its next CONNECT catches up anyway, and a retry now would show
         // "Updating…" (or even "connected") over a socket that is not there.
-        if !socketUp { cancelCatchUpRetry() }
+        if !socketUp { cancelCatchUpTasks() }
         switch status {
         case .connecting: state = .connecting
         // Every connect runs a catch-up, which ends in `.connected`: no connected→syncing blink.
@@ -324,11 +326,25 @@ public final class RealtimeStore {
     /// feeds are fetched again.
     func connected() async {
         refused = false
-        cancelCatchUpRetry()
+        cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
         if currentUserID() == nil { Task { await loadUser() } }
+        startViewerCheck()
         await catchUp(attempt: 1)
+    }
+
+    private static let viewerChecks = 5
+
+    /// Beside the catch-up: live events wait for that one, and one of them may close the viewer itself.
+    private func startViewerCheck() {
+        viewerCheck = Task { [checkViewer, timing] in
+            for attempt in 1...Self.viewerChecks {
+                if await checkViewer() || Task.isCancelled { return }
+                let pause = RealtimeSocket.backoff(attempt: attempt, random: timing.random())
+                do { try await timing.sleep(pause) } catch { return }
+            }
+        }
     }
 
     /// Lists and open feeds fetched again. Until the lists and every feed are complete the state stays
@@ -353,7 +369,6 @@ public final class RealtimeStore {
             for feed in directory.openFeeds {
                 group.addTask { await feed.catchUp() }
             }
-            group.addTask { [checkViewer] in await checkViewer() }
             var all = true
             for await done in group where !done { all = false }
             return all
@@ -381,9 +396,11 @@ public final class RealtimeStore {
         }
     }
 
-    private func cancelCatchUpRetry() {
+    private func cancelCatchUpTasks() {
         catchUpRetry?.cancel()
         catchUpRetry = nil
+        viewerCheck?.cancel()
+        viewerCheck = nil
     }
 
     /// `message:new` events whose own/foreign call waits for the profile refresh (UL-762).

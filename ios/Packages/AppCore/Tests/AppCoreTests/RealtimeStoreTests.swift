@@ -733,7 +733,59 @@ struct RealtimeStoreTests {
         #expect(attachments.viewer != nil)
     }
 
-    /// Unanswered, the check is asked again with the rest of the catch-up.
+    /// Live events wait for `connected()`, so a slow check must not be a part of it.
+    @Test func aSlowViewerCheckHoldsUpNothingAndEndsWithTheSignIn() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(server(), tokens))
+        await directory.load(workspace: "team")
+        let checks = Counter()
+        let release = Flag()
+        let caughtUp = Flag()
+        let cancelled = Flag()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            checkViewer: {
+                _ = checks.next()
+                await release.untilRaised()
+                if Task.isCancelled { await cancelled.raise() }
+                return false
+            },
+            token: { "a1" }, refreshToken: {})
+
+        let connected = Task {
+            await store.connected()
+            await caughtUp.raise()
+        }
+        #expect(await eventually { await caughtUp.raised == 1 })
+        #expect(await eventually { checks.value == 1 })
+
+        await store.reset()
+        await release.raise()
+        #expect(await eventually { await cancelled.raised == 1 })
+        await connected.value
+        await quiet(rounds: 5)
+        #expect(checks.value == 1)
+    }
+
+    @Test func anUnansweredViewerCheckGivesUpAfterAFewTries() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let checks = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!,
+            directory: ChannelDirectory(client: client(server(), tokens)), connector: FakeConnector([]),
+            timing: .init(
+                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            checkViewer: { checks.next() < 0 },
+            token: { "a1" }, refreshToken: {})
+
+        await store.connected()
+
+        #expect(await eventually { checks.value == 5 })
+        await quiet(rounds: 5)
+        #expect(checks.value == 5)
+    }
+
+    /// Unanswered, the check is asked again.
     @Test func theOpenViewerIsCheckedAfterEveryReconnectUntilAnswered() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
         let directory = ChannelDirectory(client: client(server(), tokens))
@@ -750,7 +802,7 @@ struct RealtimeStoreTests {
         await store.start()
 
         #expect(await eventually { await store.state == .connected })
-        #expect(checks.value == 2)
+        #expect(await eventually { checks.value == 2 })
         await store.stop()
     }
 

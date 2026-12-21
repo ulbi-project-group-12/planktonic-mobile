@@ -376,7 +376,8 @@ private struct FeedContent: View {
     /// Opens one ready image full screen, paging through the ready images of its message.
     private func openImage(_ attachment: FeedAttachment, of message: FeedMessage) {
         let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
-        guard let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
+        // Not while the lists miss the channel: the viewer was closed with its access.
+        guard feed.canSend, let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
         attachments?.viewer = AttachmentLightboxSelection(
             channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
     }
@@ -388,13 +389,15 @@ private struct FeedContent: View {
         Task {
             do {
                 let url = try await attachments.download(attachment)
+                // The reader went on: the file is there for the next tap.
+                guard onScreen else { return }
                 guard FileManager.default.fileExists(atPath: url.path) else {
                     downloadFailed = true
                     return
                 }
                 filePresentation = DownloadPresentation(url: url, title: attachment.displayName)
             } catch {
-                if !(error is CancellationError) { downloadFailed = true }
+                if onScreen, !(error is CancellationError) { downloadFailed = true }
             }
         }
     }
