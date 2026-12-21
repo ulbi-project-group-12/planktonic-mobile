@@ -5,6 +5,7 @@ import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesForwardRequest
 import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.chats.SendScheduler
 import app.mobile.realtime.ConnectionState
@@ -26,7 +27,13 @@ val CHANNEL: UUID = idOf("channel:general")
 val ME: UUID = idOf("user:Me")
 private val EPOCH: OffsetDateTime = OffsetDateTime.parse("2026-12-01T10:00:00Z")
 
-fun serverMessage(seq: Long, author: UUID = idOf("user:Ada"), body: String = "m$seq", clientMsgId: UUID = idOf("client:$seq")) =
+fun serverMessage(
+    seq: Long,
+    author: UUID = idOf("user:Ada"),
+    body: String = "m$seq",
+    clientMsgId: UUID = idOf("client:$seq"),
+    attachments: List<MessagesList200ResponseMessagesInnerAttachmentsInner>? = null,
+) =
     MessagesList200ResponseMessagesInner(
         authorId = author,
         body = body,
@@ -39,6 +46,7 @@ fun serverMessage(seq: Long, author: UUID = idOf("user:Ada"), body: String = "m$
         id = idOf("message:$seq"),
         seq = seq.toString(),
         version = 1,
+        attachments = attachments,
     )
 
 /**

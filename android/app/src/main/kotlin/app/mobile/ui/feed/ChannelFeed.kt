@@ -84,6 +84,8 @@ import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import app.mobile.data.local.MessageStatus
+import app.mobile.files.AttachmentDownloadState
+import app.mobile.files.AttachmentLinkState
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
@@ -128,6 +130,8 @@ data class FeedUi(
     val markAllOutcome: MarkAllOutcome? = null,
     /** Text that could not be stored: back into the composer. */
     val unsentText: String? = null,
+    val attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
+    val attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -176,12 +180,16 @@ fun ChannelFeedRoute(channelId: String) {
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
     val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
     val unsentText by viewModel.unsentText.collectAsStateWithLifecycle()
+    val attachmentLinks by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
+    val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
             firstUnreadToken, markAllOutcome, unsentText,
+            attachmentLinks = attachmentLinks,
+            attachmentDownloads = attachmentDownloads,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -202,6 +210,11 @@ fun ChannelFeedRoute(channelId: String) {
             onDismissNotice = viewModel::consumeNotice,
             onUnsentTextTaken = viewModel::consumeUnsentText,
         ),
+        attachmentActions = AttachmentActions(
+            requestLink = viewModel::requestAttachmentLink,
+            refreshLink = viewModel::refreshAttachmentLink,
+            download = viewModel::downloadAttachment,
+        ),
     )
 }
 
@@ -221,6 +234,7 @@ fun ChannelFeed(
     onMarkAllRead: () -> Unit = {},
     onFeedCovered: (Boolean) -> Unit = {},
     actions: MessageActions = MessageActions(),
+    attachmentActions: AttachmentActions = AttachmentActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
@@ -275,7 +289,7 @@ fun ChannelFeed(
                 else -> MessageList(
                     items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
                     onJumpToFirstUnread, onMarkAllRead,
-                    onEdit = actions.onEdit, onDelete = { deleting = it },
+                    onEdit = actions.onEdit, onDelete = { deleting = it }, attachmentActions = attachmentActions,
                 )
             }
         }
@@ -420,6 +434,7 @@ private fun MessageList(
     onMarkAllRead: () -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
+    attachmentActions: AttachmentActions,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
@@ -648,7 +663,7 @@ private fun MessageList(
                     if (focusTarget) Modifier.focusRequester(focusRequester).focusable() else Modifier,
                 ) {
                     if (item.key == dividerKey) NewMessagesDivider(Modifier.onSizeChanged { dividerHeight = it.height })
-                    MessageView(item, onRetry, onEdit, onDelete)
+                    MessageView(item, onRetry, onEdit, onDelete, state.attachmentLinks, state.attachmentDownloads, attachmentActions)
                 }
             }
             if (state.hasMoreBefore || state.loadingOlder) {
@@ -803,7 +818,15 @@ private fun NewMessagesPill(count: Int, backOnly: Boolean, onClick: () -> Unit, 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageView(item: FeedItem, onRetry: (FeedItem) -> Unit, onEdit: (FeedItem) -> Unit, onDelete: (FeedItem) -> Unit) {
+private fun MessageView(
+    item: FeedItem,
+    onRetry: (FeedItem) -> Unit,
+    onEdit: (FeedItem) -> Unit,
+    onDelete: (FeedItem) -> Unit,
+    attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
+    attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
+    attachmentActions: AttachmentActions = AttachmentActions(),
+) {
     val failed = item.status == MessageStatus.FAILED
     val hasMenu = item.canEdit || item.canDelete
     var menu by remember { mutableStateOf(false) }
@@ -855,6 +878,7 @@ private fun MessageView(item: FeedItem, onRetry: (FeedItem) -> Unit, onEdit: (Fe
                 )
             } else {
                 Markdown(item.body)
+                MessageAttachments(item.attachments, attachmentLinks, attachmentDownloads, attachmentActions)
             }
             when (item.status) {
                 MessageStatus.PENDING -> Text(

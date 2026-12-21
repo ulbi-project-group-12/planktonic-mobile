@@ -1,0 +1,145 @@
+package app.mobile.files
+
+import android.content.Context
+import app.mobile.api.apis.FilesApi
+import app.mobile.api.models.FileDownloadDisposition
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
+import app.mobile.auth.SignOutHook
+import app.mobile.di.ApplicationScope
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Where a file download stands for its card. [Ready] holds only the local path, never the signed URL. */
+sealed interface AttachmentDownloadState {
+    data object Idle : AttachmentDownloadState
+
+    data object Loading : AttachmentDownloadState
+
+    data class Ready(val filePath: String, val fileName: String, val mime: String) : AttachmentDownloadState
+
+    data object Failed : AttachmentDownloadState
+}
+
+/**
+ * Downloads through `GET /files/:fileId/download`, then fetches the short-lived storage URL with a
+ * bare OkHttp client: the session interceptor is not part of it and no authorization header can leak
+ * to the storage host. Files live in the app's cache under a sanitised name and are deleted on sign-out.
+ */
+@Singleton
+class AttachmentDownloader @Inject constructor(
+    private val filesApi: SessionApi<FilesApi>,
+    private val signIns: SignIns,
+    @ApplicationContext context: Context,
+    @ApplicationScope private val applicationScope: CoroutineScope,
+) : SignOutHook {
+    private val directory = File(context.cacheDir, "attachments")
+    private val storageClient = OkHttpClient()
+    private val statesFlow = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
+    private val activeLock = Any()
+    private val activeJobs = mutableSetOf<String>()
+    private val activeCalls = mutableMapOf<String, Call>()
+
+    val states: StateFlow<Map<String, AttachmentDownloadState>> = statesFlow.asStateFlow()
+
+    fun download(fileId: String, fileName: String, mime: String) {
+        val id = try {
+            UUID.fromString(fileId).toString()
+        } catch (_: IllegalArgumentException) {
+            updateState(fileId, AttachmentDownloadState.Failed)
+            return
+        }
+        when (val current = states.value[id]) {
+            AttachmentDownloadState.Loading -> return
+            is AttachmentDownloadState.Ready -> if (File(current.filePath).exists()) return
+            else -> Unit
+        }
+        val signIn = signIns.current ?: return
+        val jobKey = "$signIn:$id"
+        if (!synchronized(activeLock) { activeJobs.add(jobKey) }) return
+        applicationScope.launch {
+            try {
+                if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Loading)) return@launch
+                try {
+                    val signed = signIns.bound(signIn) {
+                        filesApi { filesDownload(UUID.fromString(id), FileDownloadDisposition.ATTACHMENT) }
+                    }
+                    val target = targetFile(id, fileName)
+                    val call = storageClient.newCall(Request.Builder().url(signed.url.toString()).get().build())
+                    synchronized(activeLock) { activeCalls[jobKey] = call }
+                    try {
+                        withContext(Dispatchers.IO) {
+                            call.execute().use { response ->
+                                if (!response.isSuccessful) throw IOException("storage answered ${response.code}")
+                                val body = response.body
+                                target.parentFile?.mkdirs()
+                                val temporary = File(target.parentFile, "$signIn.download")
+                                temporary.outputStream().use { output -> body.byteStream().copyTo(output) }
+                                if (target.exists() && !target.delete()) throw IOException("download target is busy")
+                                if (!temporary.renameTo(target)) throw IOException("download could not be stored")
+                            }
+                        }
+                    } finally {
+                        synchronized(activeLock) { activeCalls.remove(jobKey) }
+                    }
+                    if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Ready(target.absolutePath, target.name, mime))) {
+                        target.delete()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    File(File(directory, id), "$signIn.download").delete()
+                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed)
+                }
+            } finally {
+                synchronized(activeLock) { activeJobs.remove(jobKey) }
+            }
+        }
+    }
+
+    private fun targetFile(id: String, fileName: String) = File(File(directory, id), sanitiseFileName(fileName))
+
+    private fun updateState(id: String, state: AttachmentDownloadState) {
+        statesFlow.update { it + (id to state) }
+    }
+
+    /** A local state write ordered with account cleanup: either the hook clears it, or it never lands. */
+    private suspend fun writeStateIfCurrent(signIn: Int, id: String, state: AttachmentDownloadState): Boolean =
+        signIns.boundOr(false, signIn) {
+            write { updateState(id, state) }
+            true
+        }
+
+    override suspend fun onSignOut() {
+        synchronized(activeLock) { activeCalls.values.toList() }.forEach { it.cancel() }
+        synchronized(activeLock) { activeCalls.clear() }
+        statesFlow.value = emptyMap()
+        withContext(Dispatchers.IO) { directory.deleteRecursively() }
+    }
+
+    companion object {
+        private val UNSAFE_NAME_CHARS = Regex("[\\p{Cntrl}\\\\/]")
+
+        /** A display name, never a path: separators, controls, leading dots and excess length go. */
+        fun sanitiseFileName(name: String): String {
+            val clean = name.replace(UNSAFE_NAME_CHARS, "_").trim().trimStart('.').take(80).trim()
+            return clean.ifEmpty { "attachment" }
+        }
+    }
+}

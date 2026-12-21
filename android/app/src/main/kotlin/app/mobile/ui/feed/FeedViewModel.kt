@@ -23,8 +23,14 @@ import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.attachments
 import app.mobile.data.local.MessageStatus
 import app.mobile.di.ApplicationScope
+import app.mobile.files.AttachmentDownloadState
+import app.mobile.files.AttachmentDownloader
+import app.mobile.files.AttachmentLinkState
+import app.mobile.files.FileLinkRepository
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.workspace.WorkspaceRepository
@@ -71,6 +77,7 @@ data class FeedItem(
     val seq: Long?,
     /** Written by the signed-in user. */
     val own: Boolean = false,
+    val attachments: List<MessageAttachment> = emptyList(),
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -150,9 +157,30 @@ class FeedViewModel @Inject constructor(
     private val tokens: TokenStore,
     private val clock: Clock,
     @ApplicationScope private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob()),
+    private val fileLinks: FileLinkRepository? = null,
+    private val attachmentDownloader: AttachmentDownloader? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
+
+    private val noAttachmentLinks = MutableStateFlow<Map<String, AttachmentLinkState>>(emptyMap())
+    private val noAttachmentDownloads = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
+
+    /** Attachment links and downloads, in memory only and shared with every open feed. */
+    val attachmentLinkStates: StateFlow<Map<String, AttachmentLinkState>> = fileLinks?.states ?: noAttachmentLinks
+    val attachmentDownloadStates: StateFlow<Map<String, AttachmentDownloadState>> = attachmentDownloader?.states ?: noAttachmentDownloads
+
+    fun requestAttachmentLink(fileId: String) {
+        fileLinks?.request(fileId)
+    }
+
+    fun refreshAttachmentLink(fileId: String) {
+        fileLinks?.request(fileId, force = true)
+    }
+
+    fun downloadAttachment(attachment: MessageAttachment) {
+        attachmentDownloader?.download(attachment.fileId, attachment.name, attachment.mime)
+    }
 
     /** Same across rotation, new after process death: saved feed tokens must not outlive it. */
     val restorationId: String = UUID.randomUUID().toString()
@@ -173,7 +201,11 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                combine(messages.observeConfirmed(id), names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { rows, authors, me, window, own ->
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
+                    rows.map { messages.withFileSettlements(it, settlements) } to settlements
+                }
+                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, window, own ->
+                    val (rows, settlements) = stored
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
                     if (presented != window && windowState.value === window) windowState.value = presented
@@ -189,7 +221,7 @@ class FeedViewModel @Inject constructor(
                         presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
                         shownRows(rows, presented, unsentInWindow)
                     }
-                    val shown = confirmed.map(own::over)
+                    val shown = confirmed.map(own::over).map { messages.withFileSettlements(it, settlements) }
                     val tracker = ensureReadTracker()
                     if (tracker != null && me != null) {
                         tracker.notePassable(shown.mapNotNull { row ->
@@ -1469,6 +1501,7 @@ class FeedViewModel @Inject constructor(
             status = status,
             seq = seq,
             own = me != null && authorId == me,
+            attachments = attachments(),
         )
     }
 }

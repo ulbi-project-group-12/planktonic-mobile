@@ -1,0 +1,567 @@
+package app.mobile.ui.feed
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.text.format.Formatter
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import app.mobile.R
+import app.mobile.data.local.MessageAttachment
+import app.mobile.files.AttachmentDownloadState
+import app.mobile.files.AttachmentLinkState
+import coil3.compose.AsyncImage
+import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** What attachment rows ask of the feed's attachment view model. */
+data class AttachmentActions(
+    val requestLink: (String) -> Unit = {},
+    val refreshLink: (String) -> Unit = {},
+    val download: (MessageAttachment) -> Unit = {},
+)
+
+/** The reserved image box, from the web's 360×320 maximum and 4:3 unknown size. */
+internal data class AttachmentImageBox(val widthDp: Int, val ratio: Float)
+
+internal fun attachmentImageBox(width: Int?, height: Int?): AttachmentImageBox {
+    val known = width != null && height != null && width > 0 && height > 0
+    val w = if (known) width.toFloat() else 240f
+    val h = if (known) height.toFloat() else 180f
+    val scale = minOf(1f, 360f / w, 320f / h)
+    return AttachmentImageBox(maxOf(1, (w * scale).roundToInt()), w / h)
+}
+
+/** Images as previews and everything else as download cards; the viewer pages this message's images. */
+@Composable
+fun MessageAttachments(
+    attachments: List<MessageAttachment>,
+    linkStates: Map<String, AttachmentLinkState>,
+    downloadStates: Map<String, AttachmentDownloadState>,
+    actions: AttachmentActions,
+) {
+    if (attachments.isEmpty()) return
+    var openedFileId by remember { mutableStateOf<String?>(null) }
+    val filesLabel = stringResource(R.string.feed_attachments)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.padding(top = 4.dp).semantics { contentDescription = filesLabel },
+    ) {
+        attachments.forEach { attachment ->
+            if (attachment.isImagePreview) {
+                ImagePreview(
+                    attachment,
+                    linkStates[attachment.fileId.lowercase()],
+                    actions,
+                    onOpen = { openedFileId = attachment.fileId },
+                )
+            } else {
+                FileCard(attachment, downloadStates[attachment.fileId.lowercase()], actions)
+            }
+        }
+    }
+    // READY alone, not the current link state: the page set must not move underneath the pager.
+    val images = attachments.filter { it.isImagePreview && it.status == "READY" }
+    openedFileId?.let { fileId ->
+        val initialPage = images.indexOfFirst { it.fileId.equals(fileId, ignoreCase = true) }
+        if (initialPage >= 0) {
+            ImageViewerDialog(
+                images = images,
+                initialPage = initialPage,
+                linkStates = linkStates,
+                downloadStates = downloadStates,
+                actions = actions,
+                onClose = { openedFileId = null },
+            )
+        } else {
+            openedFileId = null
+        }
+    }
+}
+
+@Composable
+private fun ImagePreview(
+    attachment: MessageAttachment,
+    linkState: AttachmentLinkState?,
+    actions: AttachmentActions,
+    onOpen: () -> Unit,
+) {
+    val ready = attachment.status == "READY"
+    val unavailable = attachment.status == "REJECTED" || linkState == AttachmentLinkState.Unavailable
+    LaunchedEffect(attachment.fileId, ready) {
+        if (ready) actions.requestLink(attachment.fileId)
+    }
+    val box = attachmentImageBox(attachment.width, attachment.height)
+    val openLabel = stringResource(R.string.feed_open_image, attachment.name)
+    var refreshAsked by remember(attachment.fileId) { mutableStateOf(false) }
+    Box(
+        Modifier
+            .widthIn(max = box.widthDp.dp)
+            .fillMaxWidth()
+            .aspectRatio(box.ratio)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(enabled = ready && !unavailable, role = Role.Button, onClickLabel = openLabel) {
+                if (linkState == AttachmentLinkState.Failed) actions.refreshLink(attachment.fileId) else onOpen()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            unavailable -> Text(
+                stringResource(R.string.feed_image_unavailable, attachment.name),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(12.dp),
+            )
+            linkState is AttachmentLinkState.Signed -> {
+                // The web's srcset choice: the 320px thumb only while it covers this box's physical pixels.
+                val density = LocalDensity.current.density
+                val thumb = linkState.link.thumbUrl
+                val preview = linkState.link.previewUrl
+                val model =
+                    if (thumb != null && preview != null && box.widthDp * density > 320f) preview else thumb ?: linkState.link.url
+                var loadFailed by remember(attachment.fileId, model) { mutableStateOf(false) }
+
+                if (loadFailed) {
+                    Text(
+                        stringResource(R.string.feed_image_load_failed),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                } else {
+                    AsyncImage(
+                        model = model,
+                        contentDescription = attachment.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onError = {
+                            if (!refreshAsked) {
+                                refreshAsked = true
+                                actions.refreshLink(attachment.fileId)
+                            } else {
+                                loadFailed = true
+                            }
+                        },
+                    )
+                }
+            }
+            else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                if (!ready) {
+                    Text(
+                        stringResource(R.string.feed_image_processing),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileCard(
+    attachment: MessageAttachment,
+    downloadState: AttachmentDownloadState?,
+    actions: AttachmentActions,
+) {
+    val context = LocalContext.current
+    val readyFile = downloadState as? AttachmentDownloadState.Ready
+    val loading = downloadState == AttachmentDownloadState.Loading
+    val failed = downloadState == AttachmentDownloadState.Failed
+    var waitingToOpen by remember(attachment.fileId) { mutableStateOf(false) }
+    var openFailed by remember(attachment.fileId) { mutableStateOf(false) }
+    LaunchedEffect(readyFile?.filePath, waitingToOpen) {
+        val file = readyFile
+        if (waitingToOpen && file != null) {
+            waitingToOpen = false
+            openFailed = !openAttachment(context, file)
+        }
+    }
+    val downloadLabel = stringResource(R.string.feed_download_file, attachment.name)
+    val enabled = attachment.status == "READY" && !loading
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.widthIn(max = 360.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = downloadLabel) {
+                    val downloaded = downloadState as? AttachmentDownloadState.Ready
+                    if (downloaded != null) {
+                        openFailed = !openAttachment(context, downloaded)
+                    } else {
+                        openFailed = false
+                        waitingToOpen = true
+                        actions.download(attachment)
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    attachment.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        failed -> stringResource(R.string.feed_download_failed)
+                        openFailed -> stringResource(R.string.feed_open_failed)
+                        loading -> stringResource(R.string.feed_downloading)
+                        else -> Formatter.formatShortFileSize(context, attachment.size.toLong())
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (failed || openFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(
+                    painterResource(R.drawable.ic_download),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Opens the cached original in a system viewer, falling back to the share sheet. */
+private fun openAttachment(context: Context, file: AttachmentDownloadState.Ready): Boolean {
+    return try {
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", File(file.filePath))
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, file.mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (view.resolveActivity(context.packageManager) != null) {
+            context.startActivity(view)
+            true
+        } else {
+            val share = Intent(Intent.ACTION_SEND)
+                .setType(file.mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(share, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            true
+        }
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+}
+
+@Composable
+private fun ImageViewerDialog(
+    images: List<MessageAttachment>,
+    initialPage: Int,
+    linkStates: Map<String, AttachmentLinkState>,
+    downloadStates: Map<String, AttachmentDownloadState>,
+    actions: AttachmentActions,
+    onClose: () -> Unit,
+) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val context = LocalContext.current
+        // The page set is the one the viewer opened with: a later `file:ready` must not move pages.
+        val pages = remember { images }
+        val pagerState = rememberPagerState(initialPage = initialPage) { pages.size }
+        var zoomed by remember { mutableStateOf(false) }
+        var waitingDownload by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(pagerState.currentPage) { zoomed = false }
+        LaunchedEffect(downloadStates, waitingDownload) {
+            val waiting = waitingDownload ?: return@LaunchedEffect
+            val downloaded = downloadStates[waiting.lowercase()] as? AttachmentDownloadState.Ready ?: return@LaunchedEffect
+            waitingDownload = null
+            openAttachment(context, downloaded)
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+            HorizontalPager(state = pagerState, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxSize()) { page ->
+                val attachment = pages[page]
+                ZoomableImage(
+                    attachment = attachment,
+                    linkState = linkStates[attachment.fileId.lowercase()],
+                    actions = actions,
+                    onZoomed = { if (page == pagerState.currentPage) zoomed = it },
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.feed_close_image), tint = Color.White)
+                }
+                val current = pages.getOrNull(pagerState.currentPage)
+                Text(
+                    current?.name.orEmpty(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (pages.size > 1) {
+                    Text(
+                        stringResource(R.string.feed_image_counter, pagerState.currentPage + 1, pages.size),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                }
+                current?.let { attachment ->
+                    val downloadState = downloadStates[attachment.fileId.lowercase()]
+                    val downloading = downloadState == AttachmentDownloadState.Loading
+                    IconButton(
+                        onClick = {
+                            val downloaded = downloadState as? AttachmentDownloadState.Ready
+                            if (downloaded != null) {
+                                openAttachment(context, downloaded)
+                            } else {
+                                waitingDownload = attachment.fileId
+                                actions.download(attachment)
+                            }
+                        },
+                        enabled = !downloading,
+                    ) {
+                        if (downloading) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                painterResource(R.drawable.ic_download),
+                                contentDescription = stringResource(R.string.feed_download_original),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImage(
+    attachment: MessageAttachment,
+    linkState: AttachmentLinkState?,
+    actions: AttachmentActions,
+    onZoomed: (Boolean) -> Unit,
+) {
+    LaunchedEffect(attachment.fileId) { actions.requestLink(attachment.fileId) }
+    var scale by remember(attachment.fileId) { mutableFloatStateOf(1f) }
+    var offset by remember(attachment.fileId) { mutableStateOf(Offset.Zero) }
+    var layoutSize by remember(attachment.fileId) { mutableStateOf(IntSize.Zero) }
+    var refreshAsked by remember(attachment.fileId) { mutableStateOf(false) }
+
+    fun coerceOffset(value: Offset, atScale: Float): Offset {
+        if (atScale <= 1f || layoutSize == IntSize.Zero) return Offset.Zero
+        val width = layoutSize.width.toFloat()
+        val height = layoutSize.height.toFloat()
+        val imageRatio = if (attachment.width != null && attachment.height != null && attachment.width > 0 && attachment.height > 0) {
+            attachment.width.toFloat() / attachment.height.toFloat()
+        } else {
+            width / height
+        }
+        val layoutRatio = width / height
+        val baseWidth = if (imageRatio >= layoutRatio) width else height * imageRatio
+        val baseHeight = if (imageRatio >= layoutRatio) width / imageRatio else height
+        val maxX = max(0f, (baseWidth * atScale - width) / 2f)
+        val maxY = max(0f, (baseHeight * atScale - height) / 2f)
+        return Offset(value.x.coerceIn(-maxX, maxX), value.y.coerceIn(-maxY, maxY))
+    }
+
+    fun zoomTo(target: Float) {
+        scale = target.coerceIn(1f, 5f)
+        offset = coerceOffset(offset, scale)
+    }
+
+    LaunchedEffect(scale) { onZoomed(scale > 1.01f) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { layoutSize = it }
+                .pointerInput(attachment.fileId) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2f
+                            }
+                        },
+                    )
+                }
+                .pointerInput(attachment.fileId) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var consumed = false
+                        var pressed: Boolean
+                        do {
+                            val event = awaitPointerEvent()
+                            consumed = event.changes.any { it.isConsumed }
+                            if (!consumed) {
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val scaleNow = scale
+                                // At 1x a one-finger horizontal drag belongs to the pager. A pinch,
+                                // or any pan once zoomed, is the image's gesture instead.
+                                if (zoom != 1f || scaleNow > 1f) {
+                                    val next = (scaleNow * zoom).coerceIn(1f, 5f)
+                                    scale = next
+                                    offset = coerceOffset(if (next == 1f) Offset.Zero else offset + pan, next)
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            }
+                            pressed = event.changes.any { it.pressed }
+                        } while (!consumed && pressed)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                attachment.status == "REJECTED" || linkState == AttachmentLinkState.Unavailable -> ViewerLoadFailed()
+                linkState is AttachmentLinkState.Signed -> {
+                    val model = linkState.link.previewUrl ?: linkState.link.url
+                    var failed by remember(attachment.fileId, model) { mutableStateOf(false) }
+                    if (failed) {
+                        ViewerLoadFailed()
+                    } else {
+                        AsyncImage(
+                            model = model,
+                            contentDescription = attachment.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                            onError = {
+                                if (!refreshAsked) {
+                                    refreshAsked = true
+                                    actions.refreshLink(attachment.fileId)
+                                } else {
+                                    failed = true
+                                }
+                            },
+                        )
+                    }
+                }
+                else -> CircularProgressIndicator(color = Color.White)
+            }
+        }
+        val zoomOutLabel = stringResource(R.string.feed_zoom_out)
+        val zoomInLabel = stringResource(R.string.feed_zoom_in)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color.Black.copy(alpha = 0.62f)),
+        ) {
+            TextButton(onClick = { zoomTo(scale / 1.35f) }, enabled = scale > 1f, modifier = Modifier.semantics { contentDescription = zoomOutLabel }) {
+                Text("−", color = Color.White, style = MaterialTheme.typography.titleLarge)
+            }
+            Text(
+                "${(scale * 100).roundToInt()}%",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.semantics { contentDescription = "${(scale * 100).roundToInt()}%" },
+            )
+            TextButton(onClick = { zoomTo(scale * 1.35f) }, enabled = scale < 5f, modifier = Modifier.semantics { contentDescription = zoomInLabel }) {
+                Text("+", color = Color.White, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewerLoadFailed() {
+    Text(
+        stringResource(R.string.feed_image_load_failed),
+        color = Color.White,
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(32.dp),
+    )
+}

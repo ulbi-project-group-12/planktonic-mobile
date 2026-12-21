@@ -2,6 +2,8 @@ package app.mobile.data.local
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * The local store and the screens' source of truth (offline-first, UL-510): screens observe Room,
@@ -13,7 +15,7 @@ import androidx.room.RoomDatabase
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,5 +36,12 @@ abstract class AppDatabase : RoomDatabase() {
          * on, each version gets a real migration.
          */
         val PRE_RELEASE_VERSIONS = intArrayOf(1, 2, 3, 4, 5)
+
+        /** Version 7 stores attachment metadata on each message row (UL-617). */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentsJson TEXT")
+            }
+        }
     }
 }

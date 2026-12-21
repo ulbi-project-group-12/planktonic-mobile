@@ -12,18 +12,21 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import app.mobile.auth.SessionApi
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.LiveMessage
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.WindowChangeResult
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.attachments
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageWindowRepositoryTest {
@@ -46,6 +49,34 @@ class MessageWindowRepositoryTest {
         assertTrue(page.hasMoreBefore)
         assertTrue(page.hasMoreAfter)
         assertNull(messages.seqRange(channel))
+    }
+
+    @Test
+    fun aWindowReadUsesAFileSettlementThatArrivedFirst() = runTest {
+        val fileId = UUID.randomUUID()
+        val wire = serverMessage(
+            50,
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId,
+                    height = null,
+                    mime = "image/png",
+                    name = "image.png",
+                    propertySize = 12_345,
+                    status = "PENDING",
+                    width = null,
+                ),
+            ),
+        )
+        api.server += wire
+        messages.applyFileReady(channel, wire.id.toString(), fileId.toString(), "READY", width = 640, height = 480)
+
+        val row = messages.readWindowAround(channel, 50, 20).messages.single()
+
+        val attachment = row.attachments().single()
+        assertEquals("READY", attachment.status)
+        assertEquals(640, attachment.width)
+        assertEquals(480, attachment.height)
     }
 
     @Test

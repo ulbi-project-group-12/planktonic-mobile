@@ -44,6 +44,8 @@ data class MessageEntity(
     val deletedByModerator: Boolean,
     val version: Int,
     val status: MessageStatus,
+    /** Serialized [MessageAttachment] metadata; never a signed link. */
+    val attachmentsJson: String? = null,
 )
 
 /** Whether older messages exist on the server before the oldest one stored. */

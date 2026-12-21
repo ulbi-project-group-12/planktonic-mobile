@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
@@ -35,6 +36,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedViewModelTest {
@@ -80,6 +82,44 @@ class FeedViewModelTest {
         assertEquals("Ada", items.first().authorName)
         assertTrue(viewModel.hasMoreBefore.value)
         assertFalse(viewModel.refreshing.value)
+    }
+
+    @Test
+    fun fileReadySettlesAnImageInADetachedWindow() = runTest {
+        api.seed(300)
+        val fileId = UUID.randomUUID()
+        val index = api.server.indexOfFirst { it.seq == "50" }
+        val wire = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId,
+                    height = null,
+                    mime = "image/png",
+                    name = "image.png",
+                    propertySize = 12_345,
+                    status = "PENDING",
+                    width = null,
+                ),
+            ),
+        )
+        api.server[index] = wire
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        val before = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("PENDING", before.status)
+
+        messages.applyFileReady(channel, wire.id.toString(), fileId.toString(), "READY", width = 640, height = 480)
+        advanceUntilIdle()
+
+        val settled = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("READY", settled.status)
+        assertEquals(640, settled.width)
+        assertEquals(480, settled.height)
     }
 
     @Test
