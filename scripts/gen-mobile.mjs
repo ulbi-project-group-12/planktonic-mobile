@@ -409,6 +409,9 @@ export function addUnknownVariant(source) {
 /** Keys whose value is data, not a schema. */
 const DATA_KEYS = /^(?:x-.*|examples?|default|enum|const)$/;
 
+/** Matches nothing: every name counts. */
+const NO_NAME = /(?!)/;
+
 /**
  * Keys whose value maps names to schemas, headers and so on, with the names to leave out: a
  * property may be called `example`, a header `x-total`, an answer `default`.
@@ -426,9 +429,10 @@ const NAME_MAPS = {
       'requestBodies',
       'content',
       'callbacks',
-    ].map((key) => [key, /(?!)/]),
+    ].map((key) => [key, NO_NAME]),
   ),
-  // Here `x-` is always an extension: a path starts with a slash, an answer is a status.
+  // Here `x-` is always an extension: a path starts with a slash, an answer is a status. The shared
+  // answers (`components.responses`) have free names: schemaNodes leaves none of them out.
   paths: /^x-/,
   responses: /^x-/,
 };
@@ -438,15 +442,17 @@ const NAME_MAPS = {
  * extensions are left out, so a `oneOf` in them is not taken for a union (UL-825).
  *
  * @param {any} node @param {RegExp} [names] set for a value of NAME_MAPS: the names to leave out
+ * @param {boolean} [components] the node is the document's `components`
  * @returns {Generator<any>}
  */
-function* schemaNodes(node, names) {
+function* schemaNodes(node, names, components = false) {
   if (node === null || typeof node !== 'object') return;
   if (!names) yield node;
   for (const [key, value] of Object.entries(node)) {
     if ((names ?? DATA_KEYS).test(key)) continue;
-    const inner = !names && Object.hasOwn(NAME_MAPS, key) ? NAME_MAPS[key] : undefined;
-    yield* schemaNodes(value, inner);
+    let inner = !names && Object.hasOwn(NAME_MAPS, key) ? NAME_MAPS[key] : undefined;
+    if (components && key === 'responses') inner = NO_NAME;
+    yield* schemaNodes(value, inner, !names && key === 'components');
   }
 }
 
