@@ -140,7 +140,8 @@ class PushTest {
     @Test
     fun theHourlyLimitOnReturningIsPerSignIn() = runTest {
         val store = MemoryTokenStore(Tokens("a", "r"))
-        val registrar = PushRegistrar(source, SessionApi(api), store.signIns, state, "1.2.3", backgroundScope, clock = { 0L })
+        var now = 0L
+        val registrar = PushRegistrar(source, SessionApi(api), store.signIns, state, "1.2.3", backgroundScope, clock = { now })
         registrar.start()
         runCurrent()
         registrar.onForeground()
@@ -157,9 +158,15 @@ class PushTest {
         registrar.onForeground()
         runCurrent()
         assertEquals(3, api.registered.size)
+        now += 60 * 60 * 1000L - 1
         registrar.onForeground()
         runCurrent()
         assertEquals(3, api.registered.size)
+
+        now += 1
+        registrar.onForeground()
+        runCurrent()
+        assertEquals(4, api.registered.size)
     }
 
     @Test
