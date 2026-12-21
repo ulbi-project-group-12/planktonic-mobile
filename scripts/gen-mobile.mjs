@@ -559,7 +559,7 @@ function refuseHiddenTags(spec, union, seen) {
       });
       if (clash) {
         throw new Error(
-          `${pathOf(spec, union)}: the clients cannot check the boolean ${name} of a variant, which comes through an allOf, a $ref or a nested union, or can be null: declare it in the variant itself, required and not nullable (booleanTags)`,
+          `${pathOf(spec, union)}: the clients cannot check the boolean ${name} of a variant, which comes through an allOf, a $ref or a nested union, or can be null: declare it in the variant itself, required and not nullable, or as a plain boolean if it can be both true and false (booleanTags)`,
         );
       }
     }

@@ -651,6 +651,9 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
       assert.throws(() => mark(nested, variant(tag(false))), refused);
       assert.throws(() => mark(variant(tag(false)), nested), refused);
     }
+    // One of its variants has the same value as the plain one, the other has not.
+    const both = { oneOf: [variant(tag(true), id), variant(tag(false), more)] };
+    assert.throws(() => mark(both, variant(tag(true))), refused);
   });
 
   it('fails the run when it can be null', () => {
@@ -707,6 +710,8 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
     const field = { oneOf: [tag(true), { type: 'string' }] };
     assert.throws(() => mark(variant(field, id), variant(tag(false))), refused);
     assert.throws(() => mark(variant(yes, id), variant(field)), refused);
+    const either = { oneOf: [tag(true), tag(false)] };
+    assert.throws(() => mark(variant(either, id), variant(tag(false))), /or as a plain boolean/);
   });
 
   it('is found among many unions without trying their combinations', () => {
