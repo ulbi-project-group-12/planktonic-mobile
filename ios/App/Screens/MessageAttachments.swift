@@ -349,7 +349,37 @@ private struct ZoomableImage: View {
     let image: CGImage
     let name: String
     @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
     @GestureState private var pinch: CGFloat = 1
+    @GestureState private var drag: CGSize = .zero
+
+    private var imageSize: CGSize { CGSize(width: image.width, height: image.height) }
+    private var shownScale: CGFloat { min(max(scale * pinch, 1), 5) }
+
+    private func clamped(_ proposed: CGSize, in container: CGSize) -> CGSize {
+        AttachmentZoomGeometry.clampedPanOffset(
+            proposed: proposed, imageSize: imageSize, containerSize: container, scale: shownScale)
+    }
+
+    private func endZoom(in container: CGSize) {
+        if scale == 1 {
+            offset = .zero
+        } else {
+            offset = clamped(offset, in: container)
+        }
+    }
+
+    private func pan(in container: CGSize) -> some Gesture {
+        DragGesture()
+            .updating($drag) { value, state, _ in
+                state = value.translation
+            }
+            .onEnded { value in
+                offset = clamped(
+                    CGSize(width: offset.width + value.translation.width, height: offset.height + value.translation.height),
+                    in: container)
+            }
+    }
 
     private var magnification: some Gesture {
         MagnifyGesture()
@@ -362,23 +392,34 @@ private struct ZoomableImage: View {
     }
 
     var body: some View {
-        Image(image, scale: 1, orientation: .up, label: Text(verbatim: name))
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(min(max(scale * pinch, 1), 5))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(magnification)
-            .onTapGesture(count: 2) {
-                withAnimation { scale = scale > 1 ? 1 : 2 }
-            }
-            .accessibilityZoomAction { action in
-                switch action.direction {
-                case .zoomIn: scale = min(scale + 0.5, 5)
-                case .zoomOut: scale = max(scale - 0.5, 1)
+        GeometryReader { geometry in
+            let container = geometry.size
+            let dragged = CGSize(width: offset.width + drag.width, height: offset.height + drag.height)
+            Image(image, scale: 1, orientation: .up, label: Text(verbatim: name))
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(shownScale)
+                .offset(shownScale > 1 ? clamped(dragged, in: container) : .zero)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(magnification)
+                .highPriorityGesture(pan(in: container), isEnabled: shownScale > 1)
+                .onTapGesture(count: 2) {
+                    withAnimation {
+                        scale = scale > 1 ? 1 : 2
+                        endZoom(in: container)
+                    }
                 }
-            }
-            .animation(.easeOut(duration: 0.12), value: scale)
+                .accessibilityZoomAction { action in
+                    switch action.direction {
+                    case .zoomIn: scale = min(scale + 0.5, 5)
+                    case .zoomOut: scale = max(scale - 0.5, 1)
+                    }
+                    endZoom(in: container)
+                }
+                .onChange(of: scale) { _, _ in endZoom(in: container) }
+                .animation(.easeOut(duration: 0.12), value: scale)
+        }
     }
 }
 
