@@ -66,11 +66,11 @@ private func testRoot() -> URL {
 @MainActor
 private func store(
     _ transport: ScriptedTransport, root: URL, network: any AttachmentNetwork = SpyNetwork(), now: DateBox,
-    batchWindow: Duration = .milliseconds(30)
+    clock: any PauseClock = SystemPauseClock(), batchWindow: Duration = .milliseconds(30)
 ) -> AttachmentStore {
     AttachmentStore(
         client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
-        accountID: account, cacheRoot: root, network: network, now: { now.value }, batchWindow: batchWindow)
+        accountID: account, cacheRoot: root, network: network, clock: clock, batchWindow: batchWindow)
 }
 
 private actor SpyNetwork: AttachmentNetwork {
@@ -124,6 +124,42 @@ private actor StatusNetwork: AttachmentNetwork {
     }
 }
 
+
+private actor BlockingDownloadNetwork: AttachmentNetwork {
+    private(set) var started = false
+    private var released = false
+    let data: Data
+
+    init(data: Data = Data("downloaded bytes".utf8)) {
+        self.data = data
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
+        throw AttachmentFailure.downloadFailed
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
+        started = true
+        while !released {
+            if Task.isCancelled { throw CancellationError() }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("blocked-download-\(UUID().uuidString)")
+        try data.write(to: target)
+        return (target, AttachmentNetworkResponse(statusCode: 200))
+    }
+
+    func release() {
+        released = true
+    }
+}
+
+
+@MainActor
+private func cachedLinkCount(_ store: AttachmentStore) -> Int {
+    store.cachedLinkCountForTests
+}
+
 /// A small valid PNG, large enough only to prove that the bytes decode.
 private func pngData() -> Data {
     Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
@@ -174,20 +210,20 @@ struct AttachmentStoreTests {
         #expect(sizes == [1, 100])
     }
 
-    @Test func aFreshLinkIsReusedAndOneNearExpiryIsSignedAgain() async throws {
+    @Test func aFreshLinkUsesMonotonicTimeAndNearExpiryIsSignedAgain() async throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let now = DateBox(start)
         let transport = signServer { now.value.addingTimeInterval(600) }
         let root = testRoot()
-        let store = store(transport, root: root, now: now)
-
+        let clock = ManualClock()
+        let store = store(transport, root: root, now: now, clock: clock)
         let first = try await store.signedLink(for: fileOne)
         let second = try await store.signedLink(for: fileOne)
         #expect(first == second)
         #expect(await transport.count("/api/files/sign") == 1)
 
-        // Two minutes before the answer's expiry the link is no longer trusted (as on the web).
-        now.set(start.addingTimeInterval(481))
+        now.set(start.addingTimeInterval(-86_400))
+        clock.advance(by: .seconds(481))
         let third = try await store.signedLink(for: fileOne)
         #expect(third != first)
         #expect(await transport.count("/api/files/sign") == 2)
@@ -263,6 +299,153 @@ struct AttachmentStoreTests {
         #expect(AttachmentStore.sanitizedFileName(" \t \n") == "attachment")
         #expect(AttachmentStore.sanitizedFileName("..") == "attachment")
         #expect(AttachmentStore.sanitizedFileName(String(repeating: "é", count: 130)).utf8.count <= 255)
+    }
+
+
+    @Test func aFailedSignStopsAfterBoundedRetries() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            return (503, #"{"statusCode":503,"message":"try later"}"#)
+        }
+        let store = store(transport, root: testRoot(), now: now)
+        store.signRetryPauseForTests = .milliseconds(1)
+
+        await #expect(throws: (any Error).self) { try await store.signedLink(for: fileOne) }
+        #expect(await transport.count("/api/files/sign") == 3)
+    }
+
+    @Test func aFailedRefreshKeepsTheOldLinkUntilItExpires() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = DateBox(start)
+        let calls = CounterBox()
+        let transport = ScriptedTransport { path, _, body in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            if calls.next() == 1 {
+                return (200, signedFilesResponse(ids: ids(in: body), expiresAt: start.addingTimeInterval(600), salt: 1))
+            }
+            return (503, #"{"statusCode":503,"message":"try later"}"#)
+        }
+        let clock = ManualClock()
+        let store = store(transport, root: testRoot(), now: now, clock: clock)
+        store.signRetryPauseForTests = .milliseconds(1)
+        guard case .signed(let first) = try await store.signedLink(for: fileOne) else {
+            Issue.record("the first sign should succeed")
+            return
+        }
+
+        clock.advance(by: .seconds(481))
+        let refresh = Task { try await store.signedLink(for: fileOne) }
+        #expect(await eventually { await transport.count("/api/files/sign") == 2 })
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(1))
+        #expect(await eventually { await transport.count("/api/files/sign") == 3 })
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .milliseconds(2))
+        guard case .signed(let again) = try await refresh.value else {
+            Issue.record("the old link should remain usable while the refresh fails")
+            return
+        }
+
+        #expect(again == first)
+    }
+
+    @Test func signOutCancelsADownloadAndLeavesNoFileBehind() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/\(fileOne)/download" else {
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            return (200, #"{"url":"https://storage.test/download?sig=1","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+        }
+        let root = testRoot()
+        let network = BlockingDownloadNetwork()
+        let store = store(transport, root: root, network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "report.pdf", mime: "application/pdf", size: 16,
+            status: .ready)
+
+        let download = Task { try await store.download(attachment) }
+        #expect(await eventually { await network.started })
+        store.retire()
+        await #expect(throws: CancellationError.self) { try await download.value }
+        #expect(store.downloadStates.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+
+    @Test func aRateLimitedSignWaitsForRetryAfter() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            return (429, #"{"statusCode":429,"code":"request.rate_limited","message":"try later","retryAfterMs":5000}"#)
+        }
+        let clock = ManualClock()
+        let store = store(transport, root: testRoot(), now: now, clock: clock)
+        store.signRetryPauseForTests = .milliseconds(1)
+
+        let signing = Task { try await store.signedLink(for: fileOne) }
+        #expect(await eventually { await transport.count("/api/files/sign") == 1 })
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(4.999))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(await transport.count("/api/files/sign") == 1)
+        clock.advance(by: .milliseconds(2))
+        #expect(await eventually { await transport.count("/api/files/sign") == 2 })
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(5))
+        #expect(await eventually { await transport.count("/api/files/sign") == 3 })
+        await #expect(throws: (any Error).self) { try await signing.value }
+    }
+
+    @Test func reconnectSignsFailedLinksAgain() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let calls = CounterBox()
+        let transport = ScriptedTransport { path, _, body in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            if calls.next() <= 3 { return (503, #"{"statusCode":503,"message":"try later"}"#) }
+            return (200, signedFilesResponse(ids: ids(in: body), expiresAt: now.value.addingTimeInterval(600), salt: 9))
+        }
+        let store = store(transport, root: testRoot(), now: now)
+        store.signRetryPauseForTests = .milliseconds(1)
+
+        await #expect(throws: (any Error).self) { try await store.signedLink(for: fileOne) }
+        #expect(await transport.count("/api/files/sign") == 3)
+        store.reconnect()
+        #expect(await eventually { await transport.count("/api/files/sign") == 4 })
+        guard case .signed = try await store.signedLink(for: fileOne) else {
+            Issue.record("the reconnect refresh should sign the file")
+            return
+        }
+    }
+
+    @Test func aDecodedImageStaysCachedWhenItsLinkIsSignedAgain() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: pngData())
+        let clock = ManualClock()
+        let store = store(transport, root: testRoot(), network: network, now: now, clock: clock)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+        clock.advance(by: .seconds(481))
+        #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+        #expect(await transport.count("/api/files/sign") == 1)
+        #expect(await network.dataRequests.count == 1)
+    }
+
+    @Test func signOutClearsCachedSignedLinks() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), now: now)
+        _ = try await store.signedLink(for: fileOne)
+        #expect(cachedLinkCount(store) == 1)
+
+        store.retire()
+
+        #expect(cachedLinkCount(store) == 0)
     }
 
     @Test func anUnavailableImageLinkIsAskedForAgainTwiceBeforeItFails() async throws {

@@ -131,6 +131,7 @@ public final class RealtimeStore {
     @ObservationIgnored private let currentUserID: () -> String?
     /// Asks for the profile again; used while [currentUserID] is still nil.
     @ObservationIgnored private let loadUser: () async -> Void
+    @ObservationIgnored private let retryAttachments: () async -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -152,11 +153,13 @@ public final class RealtimeStore {
         apiBaseURL: URL, directory: ChannelDirectory, connector: any WebSocketConnector = URLSessionWebSocketConnector(),
         timing: RealtimeSocket.Timing = .live,
         currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
+        retryAttachments: @escaping () async -> Void = {},
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
         self.currentUserID = currentUserID
         self.loadUser = loadUser
+        self.retryAttachments = retryAttachments
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -286,6 +289,7 @@ public final class RealtimeStore {
         state = .syncing
         var listed = true
         if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
+        await retryAttachments()
         // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
             feed.pins.refetch()

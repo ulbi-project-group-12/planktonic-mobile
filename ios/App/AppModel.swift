@@ -47,6 +47,7 @@ enum AppModel {
             apiBaseURL: configuration.apiBaseURL, directory: directory,
             currentUserID: { session.user?.id },
             loadUser: { await session.refreshProfile() },
+            retryAttachments: { session.attachments?.reconnect() },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.current.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)

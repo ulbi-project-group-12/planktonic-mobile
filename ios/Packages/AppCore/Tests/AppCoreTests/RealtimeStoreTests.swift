@@ -118,6 +118,22 @@ private func serverWithUnreadChannel() -> ScriptedTransport {
 
 @MainActor
 struct RealtimeStoreTests {
+
+    @Test func aReconnectResumesFailedAttachments() async {
+        let transport = server()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let retries = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            retryAttachments: { _ = retries.next() },
+            token: { "a1" }, refreshToken: {})
+
+        await store.connected()
+
+        #expect(retries.value == 1)
+    }
     @Test func aNewMessageJoinsTheOpenFeed() async {
         let (store, _, feed) = await openChannel(server())
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11, body: "live"))}"#))

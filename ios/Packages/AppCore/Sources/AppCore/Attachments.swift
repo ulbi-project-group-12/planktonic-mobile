@@ -222,12 +222,13 @@ private struct SendableImage: @unchecked Sendable {
 public final class AttachmentStore {
     public private(set) var images: [AttachmentImageKey: AttachmentImageState] = [:]
     public private(set) var downloadStates: [String: AttachmentDownloadState] = [:]
+    var cachedLinkCountForTests: Int { linkCache.count }
 
     public let accountID: String
     private let client: Client
     private let network: any AttachmentNetwork
     private let cacheRoot: URL
-    private let now: @Sendable () -> Date
+    private let clock: any PauseClock
     private let batchWindow: Duration
     /// Tests shorten the web's retry pauses; production uses the defaults.
     var unavailableRetryPauseForTests: Duration = .seconds(5)
@@ -237,7 +238,8 @@ public final class AttachmentStore {
 
     private struct CachedLink {
         let link: SignedFileLink
-        let refreshAfter: Date
+        let refreshAfter: ContinuousClock.Instant
+        let usableUntil: ContinuousClock.Instant?
     }
 
     private enum LinkState {
@@ -251,7 +253,9 @@ public final class AttachmentStore {
     private var linkStates: [String: LinkState] = [:]
     private var queuedLinkIDs: [String] = []
     private var linkFlushTask: Task<Void, Never>?
+    private var failedLinkIDs: Set<String> = []
     private var imageTasks: [AttachmentImageKey: Task<CGImage?, Never>] = [:]
+    private var imageAttachments: [AttachmentImageKey: FeedAttachment] = [:]
     private var downloadTasks: [String: Task<URL, any Error>] = [:]
 
     /// The shared cache root of the app. `nil` in the initializer uses an unshared temporary root
@@ -266,7 +270,7 @@ public final class AttachmentStore {
     public init(
         client: Client, accountID: String, cacheRoot: URL? = nil,
         network: any AttachmentNetwork = URLSessionAttachmentNetwork(),
-        now: @escaping @Sendable () -> Date = { Date() },
+        clock: any PauseClock = SystemPauseClock(),
         batchWindow: Duration = .milliseconds(10), clearAtStart: Bool = false
     ) {
         self.client = client
@@ -275,7 +279,7 @@ public final class AttachmentStore {
             ?? FileManager.default.temporaryDirectory.appendingPathComponent(
                 "attachments-\(UUID().uuidString)", isDirectory: true)
         self.network = network
-        self.now = now
+        self.clock = clock
         self.batchWindow = batchWindow
         if clearAtStart { try? FileManager.default.removeItem(at: self.cacheRoot) }
     }
@@ -284,17 +288,39 @@ public final class AttachmentStore {
     /// one `POST /files/sign`, split at the API's 100-id limit.
     public func signedLink(for fileID: String) async throws -> SignedFileLink {
         try ensureActive()
-        if let cached = linkCache[fileID], cached.refreshAfter > now() {
+        if let cached = linkCache[fileID], cached.refreshAfter > clock.now {
             return cached.link
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            if linkStates[fileID] == nil {
-                linkStates[fileID] = .queued
-                queuedLinkIDs.append(fileID)
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                queueSigning(for: fileID)
+                linkContinuations[fileID, default: []].append(continuation)
             }
-            linkContinuations[fileID, default: []].append(continuation)
-            scheduleLinkFlush()
+        } catch {
+            if !(error is CancellationError), active, let cached = linkCache[fileID],
+                case .signed = cached.link, let usableUntil = cached.usableUntil, usableUntil > clock.now
+            {
+                return cached.link
+            }
+            throw error
         }
+    }
+
+    public func reconnect() {
+        guard active else { return }
+        for fileID in failedLinkIDs { queueSigning(for: fileID) }
+        for (key, state) in images {
+            guard case .failed = state, let attachment = imageAttachments[key] else { continue }
+            Task { await self.loadImage(for: attachment, use: key.use) }
+        }
+    }
+
+    private func queueSigning(for fileID: String) {
+        if linkStates[fileID] == nil {
+            linkStates[fileID] = .queued
+            queuedLinkIDs.append(fileID)
+        }
+        scheduleLinkFlush()
     }
 
     private func scheduleLinkFlush() {
@@ -316,9 +342,8 @@ public final class AttachmentStore {
         for start in stride(from: 0, to: ids.count, by: 100) {
             let chunk = Array(ids[start..<min(start + 100, ids.count)])
             for id in chunk { linkStates[id] = .signing }
-            // As the web query does, one failed sign is tried again once before the row fails.
             var signError: (any Error)?
-            for attempt in 0...1 {
+            for attempt in 0..<Self.signAttempts {
                 do {
                     let answer = try await client.filesSign(body: .json(.init(ids: chunk))).ok.body.json
                     // A sign answer that lands after sign-out must not refill the memory the wipe
@@ -329,10 +354,11 @@ public final class AttachmentStore {
                     break
                 } catch {
                     signError = error
-                    if attempt == 0 {
-                        try? await Task.sleep(for: signRetryPauseForTests)
-                        if Task.isCancelled { break }
-                    }
+                    guard attempt + 1 < Self.signAttempts,
+                        let pause = retryPause(after: attempt, error: error)
+                    else { break }
+                    await clock.pause(until: clock.now + pause)
+                    if Task.isCancelled { break }
                 }
             }
             if let signError {
@@ -340,6 +366,16 @@ public final class AttachmentStore {
                 fail(chunk, with: signError)
             }
         }
+    }
+
+    private static let signAttempts = 3
+    private static let longestSignRetryWait: Duration = .seconds(60)
+
+    private func retryPause(after failedAttempt: Int, error: any Error) -> Duration? {
+        let backoff = signRetryPauseForTests * (1 << failedAttempt)
+        guard let asked = error.apiError?.retryAfter else { return backoff }
+        let wait = Duration.milliseconds((min(asked, 1e9) * 1000).rounded(.up))
+        return wait <= Self.longestSignRetryWait ? max(wait, backoff) : nil
     }
 
     private func complete(
@@ -366,31 +402,34 @@ public final class AttachmentStore {
                 continue
             }
         }
+        let answeredAt = clock.now
         for id in ids {
             let link = byID[id] ?? .unavailable
-            cache(link, for: id)
+            cache(link, for: id, answeredAt: answeredAt)
+            failedLinkIDs.remove(id)
             linkStates[id] = nil
             let continuations = linkContinuations.removeValue(forKey: id) ?? []
             for continuation in continuations { continuation.resume(returning: link) }
         }
     }
 
-    private func cache(_ link: SignedFileLink, for id: String) {
-        let refreshAfter: Date
+    private func cache(_ link: SignedFileLink, for id: String, answeredAt: ContinuousClock.Instant) {
+        let refreshAfter: ContinuousClock.Instant
+        let usableUntil: ContinuousClock.Instant?
         switch link {
-        case .signed(let links):
-            // As on the web, the last two minutes of a ten-minute link are never trusted.
-            refreshAfter = links.expiresAt.addingTimeInterval(-120)
+        case .signed:
+            refreshAfter = answeredAt + .seconds(480)
+            usableUntil = answeredAt + .seconds(600)
         case .unavailable:
-            // Scanning can still be settling the object; do not pin a transient refusal for ten
-            // minutes, but do not let one visible row ask in a tight loop either.
-            refreshAfter = now().addingTimeInterval(5)
+            refreshAfter = answeredAt + .seconds(5)
+            usableUntil = nil
         }
-        linkCache[id] = CachedLink(link: link, refreshAfter: refreshAfter)
+        linkCache[id] = CachedLink(link: link, refreshAfter: refreshAfter, usableUntil: usableUntil)
     }
 
     private func fail(_ ids: [String], with error: any Error) {
         for id in ids {
+            failedLinkIDs.insert(id)
             linkStates[id] = nil
             let continuations = linkContinuations.removeValue(forKey: id) ?? []
             for continuation in continuations { continuation.resume(throwing: error) }
@@ -407,6 +446,7 @@ public final class AttachmentStore {
     @discardableResult
     public func loadImage(for attachment: FeedAttachment, use: AttachmentImageUse) async -> CGImage? {
         let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
+        imageAttachments[key] = attachment
         if let image = images[key]?.image { return image }
         if let task = imageTasks[key] { return await task.value }
         images[key] = .loading
@@ -639,6 +679,7 @@ public final class AttachmentStore {
         linkFlushTask = nil
         for task in imageTasks.values { task.cancel() }
         imageTasks = [:]
+        imageAttachments = [:]
         for task in downloadTasks.values { task.cancel() }
         downloadTasks = [:]
         for continuations in linkContinuations.values {
@@ -648,6 +689,7 @@ public final class AttachmentStore {
         linkStates = [:]
         queuedLinkIDs = []
         linkCache = [:]
+        failedLinkIDs = []
         images = [:]
         downloadStates = [:]
         try? FileManager.default.removeItem(at: cacheRoot)
