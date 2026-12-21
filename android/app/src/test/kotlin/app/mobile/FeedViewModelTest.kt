@@ -365,10 +365,15 @@ class FeedViewModelTest {
 
     @Test
     fun aFeedOpenedOnALiveConnectionIsNotReread() = runTest {
-        // As on a device: the feed learns the connection's state only after it was opened.
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         api.seed(300)
         realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        // Rows are stored from a visit before.
+        val before = opened(realtime)
+        advanceUntilIdle()
+        before.viewModelScope.cancel()
+        api.listArgs.clear()
+        // As on a device: the feed learns the connection's state only after it was opened.
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val viewModel = opened(realtime)
         backgroundScope.launch { viewModel.items.collect {} }
         testScheduler.advanceTimeBy(300_000)
