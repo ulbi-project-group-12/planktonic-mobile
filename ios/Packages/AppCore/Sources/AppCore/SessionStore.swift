@@ -133,6 +133,8 @@ public final class SessionStore {
     /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
     /// first `user` of a sign-in, so there is never a user without it.
     public private(set) var outbox: Outbox?
+    /// The signed-in account's attachment links, images and downloads (UL-616), with the same lifetime.
+    public private(set) var attachments: AttachmentStore?
     /// Where the last sign-in asked to go (`next` of a letter's sign-in); the screens take it once.
     public private(set) var destination: AppDestination?
     /// The token of a sign-in link that opened the app while signed out, until the sign-in
@@ -487,6 +489,12 @@ public final class SessionStore {
                 clock: clock)
             outbox?.resume()
         }
+        if attachments?.accountID != user.id {
+            attachments?.retire()
+            attachments = AttachmentStore(
+                client: client, accountID: user.id, cacheRoot: AttachmentStore.defaultCacheRoot,
+                clearAtStart: true)
+        }
         state = .signedIn(user)
     }
 
@@ -495,6 +503,12 @@ public final class SessionStore {
         outbox?.retire()
         outbox = nil
         try? outboxStorage?.wipe()
+    }
+
+    /// Nothing downloaded or decoded for one account may be there for the next.
+    private func endAttachments() {
+        attachments?.retire()
+        attachments = nil
     }
 
     /// The one automatic profile write: backfills a missing locale with the app's language. Unlike
@@ -561,6 +575,7 @@ public final class SessionStore {
         twoFactorTicket = nil
         tokens.save(nil)
         endOutbox()
+        endAttachments()
         state = .signedOut
     }
 
@@ -608,6 +623,7 @@ public final class SessionStore {
         linkedAccounts = nil
         twoFactorTicket = nil
         endOutbox()
+        endAttachments()
         state = .signedOut
     }
 
@@ -631,6 +647,7 @@ public final class SessionStore {
         linkedAccounts = nil
         // Before the new pair: the app may have ended between the last sign-out and its wipe.
         endOutbox()
+        endAttachments()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
         twoFactorTicket = nil

@@ -11,6 +11,23 @@ public enum ConnectionState: Equatable, Sendable {
     case offline
 }
 
+/// An attachment of a realtime message (`MessageAttachment` in packages/contracts/src/message.ts).
+struct RealtimeAttachment: Decodable, Sendable {
+    let fileId: String
+    let name: String
+    let mime: String
+    let size: Int
+    let status: String
+    let width: Int?
+    let height: Int?
+
+    var feedAttachment: FeedAttachment {
+        FeedAttachment(
+            fileId: fileId, name: name, mime: mime, size: size,
+            status: FeedAttachmentStatus(rawValue: status), width: width, height: height)
+    }
+}
+
 /// A message of a realtime event: `MessageResponse` (packages/contracts/src/message.ts).
 struct RealtimeMessage: Decodable, Sendable {
     let id: String
@@ -24,6 +41,7 @@ struct RealtimeMessage: Decodable, Sendable {
     let deletedAt: String?
     let deletedByModerator: Bool
     let version: Int
+    let attachments: [RealtimeAttachment]?
 
     var feedMessage: FeedMessage? {
         let dates = ServerDateTranscoder()
@@ -32,7 +50,7 @@ struct RealtimeMessage: Decodable, Sendable {
             id: id, clientMsgId: clientMsgId.lowercased(), seq: seq, authorId: authorId, body: body,
             createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
             deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
-            version: version)
+            version: version, attachments: (attachments ?? []).map(\.feedAttachment))
     }
 }
 
@@ -76,6 +94,26 @@ private struct MentionEvent: Decodable {
 private struct ChannelEvent: Decodable {
     let workspaceSlug: String
     let channelId: String
+}
+private struct FileReadyEventPayload: Decodable {
+    let channelId: String
+    let messageId: String
+    let fileId: String
+    let status: String
+    let width: Int?
+    let height: Int?
+
+    /// Same edge validation as `FileReadyEvent`: READY needs a positive upright size, REJECTED
+    /// carries none. An unknown newer status is ignored rather than guessed.
+    var settlement: AttachmentSettlement? {
+        switch status {
+        case "READY":
+            guard let width, width > 0, let height, height > 0 else { return nil }
+            return .ready(width: width, height: height)
+        case "REJECTED": return .rejected
+        default: return nil
+        }
+    }
 }
 
 /// Live updates for the signed-in user (UL-506): one socket while the app is in the foreground,
@@ -387,6 +425,11 @@ public final class RealtimeStore {
             // An edit can remove a mention and a deletion always does: the server list is the
             // count that knows, so the badge cannot wait for a restart or a reconnect.
             await reloadLists()
+        case "file:ready":
+            guard let ready = try? event.argument(FileReadyEventPayload.self), let settlement = ready.settlement,
+                let feed = directory.keptFeed(ready.channelId)
+            else { return }
+            feed.settleAttachment(fileID: ready.fileId, messageID: ready.messageId, settlement: settlement)
         case "mention:new":
             guard let mention = try? event.argument(MentionEvent.self), let seq = Int64(mention.seq) else { return }
             directory.applyMention(channelID: mention.channelId, seq: seq)

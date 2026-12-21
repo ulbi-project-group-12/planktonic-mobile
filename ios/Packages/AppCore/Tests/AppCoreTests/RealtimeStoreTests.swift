@@ -89,6 +89,16 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
     SocketEvent(payload: #"["\#(name)",\#(argument)]"#)!
 }
 
+private func withAttachments(_ message: String, _ attachments: String) -> String {
+    var copy = message
+    copy.removeLast()
+    return copy + #", "attachments": ["# + attachments + "]}"
+}
+
+private func pendingImage(fileId: String, name: String = "photo.png") -> String {
+    #"{"fileId":"\#(fileId)","name":"\#(name)","mime":"image/png","size":1200,"status":"PENDING","width":null,"height":null}"#
+}
+
 /// The same server, but with [channel] listed and unread up to 9 of 10.
 private func serverWithUnreadChannel() -> ScriptedTransport {
     let base = server()
@@ -641,6 +651,47 @@ struct RealtimeStoreTests {
         try? await Task.sleep(for: .milliseconds(400))
         #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
         await store.reset()
+    }
+
+    @Test func fileReadySettlesAPendingImageInTheOpenFeed() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000201"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+        #expect(feed.messages.last?.attachments.first?.width == nil)
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":640,"height":480}"#))
+
+        let attachment = feed.messages.last?.attachments.first
+        #expect(attachment?.status == .ready)
+        #expect(attachment?.width == 640)
+        #expect(attachment?.height == 480)
+    }
+
+    @Test func fileReadyBeforeItsMessageIsNotLost() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000202"
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":640,"height":480}"#))
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        let attachment = feed.messages.last?.attachments.first
+        #expect(attachment?.status == .ready)
+        #expect(attachment?.width == 640)
+        #expect(attachment?.height == 480)
+    }
+
+    @Test func fileReadyRejectionMarksTheImageUnavailable() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000203"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"REJECTED"}"#))
+
+        #expect(feed.messages.last?.attachments.first?.status == .rejected)
     }
 
 }

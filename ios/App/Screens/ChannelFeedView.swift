@@ -10,6 +10,7 @@ struct ChannelFeedView: View {
     let directory: ChannelDirectory
     let channelID: String
     let user: CurrentUser?
+    let attachments: AttachmentStore?
     let navigation: AppNavigation
 
     var body: some View {
@@ -17,7 +18,7 @@ struct ChannelFeedView: View {
             if let user, let feed = directory.feed(for: channelID, authorID: user.id) {
                 FeedContent(
                     feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID),
-                    archived: directory.isArchived(channelID), navigation: navigation)
+                    archived: directory.isArchived(channelID), attachments: attachments, navigation: navigation)
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -41,6 +42,8 @@ private struct FeedContent: View {
     let unread: ChannelUnread?
     /// An archived channel keeps its pins readable but takes no pin or save changes.
     let archived: Bool
+    /// The sign-in's attachment links, images and downloads.
+    let attachments: AttachmentStore?
     /// A saved message to show (UL-605) arrives through here.
     let navigation: AppNavigation
     @Environment(RealtimeStore.self) private var realtime
@@ -75,6 +78,11 @@ private struct FeedContent: View {
     @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
+    /// The image shown full screen.
+    @State private var lightbox: AttachmentLightboxSelection?
+    /// A downloaded file in Quick Look or the share sheet.
+    @State private var filePresentation: DownloadPresentation?
+    @State private var downloadFailed = false
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
 
@@ -98,6 +106,16 @@ private struct FeedContent: View {
             Button("OK", role: .cancel) { pinAlert = nil }
         } message: { alert in
             if alert.forbidden { Text("You cannot pin or unpin messages in this channel.") }
+        }
+        .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        .fullScreenCover(item: $lightbox) { selection in
+            AttachmentLightbox(selection: selection, store: attachments)
+                .coversFeed(navigation)
+        }
+        .sheet(item: $filePresentation) { presentation in
+            presentation.view.coversFeed(navigation)
         }
     }
 
@@ -322,6 +340,9 @@ private struct FeedContent: View {
             MessageRow(
                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
                 pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                attachments: attachments,
+                openImage: { openImage($0, of: message) },
+                download: { download($0) },
                 canRetry: feed.canSend,
                 onRetry: { feed.retry(message.clientMsgId) },
                 onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
@@ -332,6 +353,27 @@ private struct FeedContent: View {
         }
         .id(message.id)
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
+    }
+
+    /// Opens one ready image full screen, paging through the ready images of its message.
+    private func openImage(_ attachment: FeedAttachment, of message: FeedMessage) {
+        let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
+        guard images.contains(where: { $0.fileId == attachment.fileId }) else { return }
+        lightbox = AttachmentLightboxSelection(images: images, initialFileID: attachment.fileId)
+    }
+
+    /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it
+    /// can show the type and the share sheet otherwise.
+    private func download(_ attachment: FeedAttachment) {
+        guard let attachments else { return }
+        Task {
+            do {
+                let url = try await attachments.download(attachment)
+                filePresentation = DownloadPresentation(url: url, title: attachment.name)
+            } catch {
+                if !(error is CancellationError) { downloadFailed = true }
+            }
+        }
     }
 
     /// The row above which the frozen «New» divider stands. Own rows immediately after the
@@ -889,6 +931,9 @@ private struct MessageRow: View {
     let currentUserID: String
     let pinned: Bool
     let saved: Bool
+    let attachments: AttachmentStore?
+    let openImage: (FeedAttachment) -> Void
+    let download: (FeedAttachment) -> Void
     let canRetry: Bool
     let onRetry: () -> Void
     let onDiscard: () -> Void
@@ -925,6 +970,12 @@ private struct MessageRow: View {
             } else {
                 MarkdownBody(markdown: message.markdown, names: names, currentUserID: currentUserID)
                     .opacity(message.delivery == .sent ? 1 : 0.6)
+                if !message.attachments.isEmpty {
+                    MessageAttachments(
+                        attachments: message.attachments, store: attachments,
+                        onOpenImage: openImage, onDownload: download)
+                        .padding(.top, 2)
+                }
             }
             if message.delivery == .failed {
                 HStack {
@@ -937,7 +988,8 @@ private struct MessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        // Attachment buttons must stay separately activatable; a combined element would swallow them.
+        .accessibilityElement(children: message.attachments.isEmpty ? .combine : .contain)
     }
 }
 

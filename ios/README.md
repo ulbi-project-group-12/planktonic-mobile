@@ -168,6 +168,10 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - While skipped messages lie above the screen, a bar shows how many, with "Go to first unread" and "Mark all read".
   - A sheet over the feed pauses reading: every sheet that can open over a channel carries `.coversFeed(navigation)`.
   - `unreadCount` is the server's count without the reader's own messages, never a distance in `seq`. `UnreadLedger` adds live messages to it, each at most once. When it cannot tell whether the server already counted one, the count stays high and one list reload settles it.
+- **Attachments** (UL-616). Raster images (`png`, `jpeg`, `gif`, `webp`; SVG never inline) show in a box reserved from the size the server sends, so the bytes arriving do not move the feed. `file:ready` settles a pending image in place, with the size in the event remembered by file id because it can arrive before its message.
+  - Links come from one batched `POST /files/sign` for the rows on screen (100 ids a request), live in memory only and are signed again two minutes before they expire; `unavailable` is retried as on the web. The generated client's URLSession has no cache, cookies or credential store, so those answers are never persisted or reused.
+  - A presigned storage URL is fetched through a separate ephemeral URLSession without the app's `Authorization` header, cache, cookies or credentials. Images are downsampled through ImageIO and kept only in memory; downloads go under the attachment cache with a sanitised file name and a checked byte count. Sign-out, a session end and another sign-in retire the store and wipe that cache, and a new store wipes anything a crash left before use.
+  - A ready image opens full screen with paging, pinch and double-tap zoom and VoiceOver zoom actions. "Download original" asks for `as=attachment`; other files download from their card and open in Quick Look when it can preview them, otherwise in the share sheet.
 - **Markdown.** `MessageMarkdown` renders a message with the web's chat rules (`apps/web/src/shared/ui/markdown`):
   - GitHub-flavoured Markdown.
   - A newline is a line break.

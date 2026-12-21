@@ -508,6 +508,8 @@ struct SessionStoreTests {
         #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
         let firstLinked = try #require(store.linkedAccounts)
         #expect(firstLinked.accountID == "00000000-0000-4000-8000-\(firstID)")
+        let firstAttachments = try #require(store.attachments)
+        #expect(firstAttachments.accountID == "00000000-0000-4000-8000-\(firstID)")
 
         await store.signOut()
 
@@ -515,6 +517,7 @@ struct SessionStoreTests {
         #expect(firstLinked.retired)
         #expect(store.deviceSessions == nil)
         #expect(store.linkedAccounts == nil)
+        #expect(store.attachments == nil)
 
         #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
 
@@ -526,6 +529,9 @@ struct SessionStoreTests {
         #expect(secondLinked.accountID == "00000000-0000-4000-8000-\(secondID)")
         #expect(secondLinked !== firstLinked)
         #expect(!secondLinked.retired)
+        let secondAttachments = try #require(store.attachments)
+        #expect(secondAttachments.accountID == "00000000-0000-4000-8000-\(secondID)")
+        #expect(secondAttachments !== firstAttachments)
     }
 
     @Test func aProfileAnswerFromAReplacedSessionIsDropped() async throws {

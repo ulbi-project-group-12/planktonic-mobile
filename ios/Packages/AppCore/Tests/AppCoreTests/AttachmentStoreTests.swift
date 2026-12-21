@@ -1,0 +1,393 @@
+import APIClient
+import Foundation
+import Testing
+
+@testable import AppCore
+
+private let fileOne = "00000000-0000-4000-8000-000000000101"
+private let fileTwo = "00000000-0000-4000-8000-000000000102"
+private let account = "00000000-0000-4000-8000-000000000001"
+
+private final class DateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Date
+
+    init(_ date: Date) { stored = date }
+
+    var value: Date { lock.withLock { stored } }
+
+    func set(_ date: Date) {
+        lock.withLock { stored = date }
+    }
+}
+
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func next() -> Int {
+        lock.withLock {
+            value += 1
+            return value
+        }
+    }
+}
+
+private func iso(_ date: Date) -> String {
+    date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+}
+
+private func signedFilesResponse(ids: [String], expiresAt: Date, salt: Int) -> String {
+    let files = ids.map { id in
+        #"{"id":"\#(id)","status":"signed","url":"https://storage.test/files/\#(id)?sig=\#(salt)","thumbUrl":"https://storage.test/files/\#(id)/thumb?sig=\#(salt)","previewUrl":"https://storage.test/files/\#(id)/preview?sig=\#(salt)"}"#
+    }.joined(separator: ",")
+    return #"{"expiresAt":"\#(iso(expiresAt))","files":[\#(files)]}"#
+}
+
+private func ids(in body: String) -> [String] {
+    guard let data = body.data(using: .utf8),
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return [] }
+    return object["ids"] as? [String] ?? []
+}
+
+private func signServer(expiry: @escaping @Sendable () -> Date) -> ScriptedTransport {
+    let counter = CounterBox()
+    return ScriptedTransport { path, _, body in
+        guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+        return (200, signedFilesResponse(ids: ids(in: body), expiresAt: expiry(), salt: counter.next()))
+    }
+}
+
+private func testRoot() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("attachments-test-\(UUID().uuidString)", isDirectory: true)
+}
+
+@MainActor
+private func store(
+    _ transport: ScriptedTransport, root: URL, network: any AttachmentNetwork = SpyNetwork(), now: DateBox,
+    batchWindow: Duration = .milliseconds(30)
+) -> AttachmentStore {
+    AttachmentStore(
+        client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+        accountID: account, cacheRoot: root, network: network, now: { now.value }, batchWindow: batchWindow)
+}
+
+private actor SpyNetwork: AttachmentNetwork {
+    struct Sent: Sendable {
+        let url: String
+        let authorization: String?
+    }
+
+    private(set) var dataRequests: [Sent] = []
+    private(set) var downloadRequests: [Sent] = []
+    var data: Data
+    var downloadData: Data
+
+    init(data: Data = Data(), downloadData: Data = Data("downloaded bytes".utf8)) {
+        self.data = data
+        self.downloadData = downloadData
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
+        dataRequests.append(Sent(url: request.url?.absoluteString ?? "", authorization: request.value(forHTTPHeaderField: "Authorization")))
+        return (data, AttachmentNetworkResponse(statusCode: 200))
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
+        downloadRequests.append(Sent(url: request.url?.absoluteString ?? "", authorization: request.value(forHTTPHeaderField: "Authorization")))
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("spy-download-\(UUID().uuidString)")
+        try downloadData.write(to: target)
+        return (target, AttachmentNetworkResponse(statusCode: 200))
+    }
+}
+
+
+private actor StatusNetwork: AttachmentNetwork {
+    private var statuses: [Int]
+    private(set) var requests = 0
+    let data: Data
+
+    init(statuses: [Int], data: Data) {
+        self.statuses = statuses
+        self.data = data
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
+        requests += 1
+        let status = statuses.isEmpty ? 200 : statuses.removeFirst()
+        return (data, AttachmentNetworkResponse(statusCode: status))
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
+        throw AttachmentFailure.downloadFailed
+    }
+}
+
+/// A small valid PNG, large enough only to prove that the bytes decode.
+private func pngData() -> Data {
+    Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
+}
+
+@MainActor
+struct AttachmentStoreTests {
+    @Test func idsAskedTogetherAreSignedInOneBatch() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let root = testRoot()
+        let store = store(transport, root: root, now: now)
+
+        async let first = store.signedLink(for: fileOne)
+        async let second = store.signedLink(for: fileTwo)
+        let links = try await (first: first, second: second)
+
+        guard case .signed(let one) = links.first, case .signed(let two) = links.second else {
+            Issue.record("both files should be signed")
+            return
+        }
+        #expect(one.thumbURL?.absoluteString.contains("/thumb") == true)
+        #expect(two.previewURL?.absoluteString.contains("/preview") == true)
+        let sent = await transport.sent.filter { $0.path == "/api/files/sign" }
+        #expect(sent.count == 1)
+        #expect(sent.first?.authorization == "Bearer a1")
+        #expect(ids(in: sent.first?.body ?? "").count == 2)
+    }
+
+    @Test func moreThanOneHundredIdsAreSignedInChunks() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let root = testRoot()
+        let store = store(transport, root: root, now: now, batchWindow: .milliseconds(60))
+        let fileIDs = (1...101).map { String(format: "0190f5c4-0000-7000-8000-%012x", $0) }
+
+        let links = try await withThrowingTaskGroup(of: SignedFileLink.self, returning: [SignedFileLink].self) { group in
+            for id in fileIDs {
+                group.addTask { try await store.signedLink(for: id) }
+            }
+            var result: [SignedFileLink] = []
+            for try await link in group { result.append(link) }
+            return result
+        }
+
+        #expect(links.count == 101)
+        let sizes = await transport.sent.filter { $0.path == "/api/files/sign" }.map { ids(in: $0.body).count }.sorted()
+        #expect(sizes == [1, 100])
+    }
+
+    @Test func aFreshLinkIsReusedAndOneNearExpiryIsSignedAgain() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = DateBox(start)
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let root = testRoot()
+        let store = store(transport, root: root, now: now)
+
+        let first = try await store.signedLink(for: fileOne)
+        let second = try await store.signedLink(for: fileOne)
+        #expect(first == second)
+        #expect(await transport.count("/api/files/sign") == 1)
+
+        // Two minutes before the answer's expiry the link is no longer trusted (as on the web).
+        now.set(start.addingTimeInterval(481))
+        let third = try await store.signedLink(for: fileOne)
+        #expect(third != first)
+        #expect(await transport.count("/api/files/sign") == 2)
+    }
+
+    @Test func imageBytesAreFetchedWithoutTheAppAuthorizationHeader() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: pngData())
+        let root = testRoot()
+        let store = store(transport, root: root, network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        let image = await store.loadImage(for: attachment, use: .feed)
+
+        #expect(image != nil)
+        let sent = await network.dataRequests
+        #expect(sent.count == 1)
+        #expect(sent.first?.authorization == nil)
+        #expect(sent.first?.url.contains("sig=") == true)
+    }
+
+    @Test func aDownloadKeepsASafeFileNameAndSignOutCleanupRemovesIt() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let downloadURL = "https://storage.test/download?sig=1"
+        let transport = ScriptedTransport { path, _, _ in
+            switch path {
+            case "/api/files/sign":
+                return (200, signedFilesResponse(ids: [fileOne, fileTwo], expiresAt: now.value.addingTimeInterval(600), salt: 1))
+            case "/api/files/\(fileOne)/download":
+                return (200, #"{"url":"\#(downloadURL)","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+            default:
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+        }
+        let root = testRoot()
+        let network = SpyNetwork(data: pngData())
+        let store = store(transport, root: root, network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "../evil\\report.pdf", mime: "application/pdf", size: 16,
+            status: .ready)
+        let image = await store.loadImage(
+            for: FeedAttachment(
+                fileId: fileTwo, name: "pixel.png", mime: "image/png", size: pngData().count,
+                status: .ready, width: 1, height: 1), use: .feed)
+        #expect(image != nil)
+        #expect(!store.images.isEmpty)
+
+        let downloaded = try await store.download(attachment)
+
+        #expect(FileManager.default.fileExists(atPath: downloaded.path))
+        #expect(!downloaded.lastPathComponent.contains("/"))
+        #expect(!downloaded.lastPathComponent.contains("\\"))
+        #expect(downloaded.lastPathComponent.contains("report.pdf"))
+        let requests = await network.downloadRequests
+        #expect(requests.count == 1)
+        #expect(requests.first?.authorization == nil)
+
+        store.retire()
+        #expect(store.images.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: downloaded.path))
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func fileNamesAreSanitised() {
+        let hostile = AttachmentStore.sanitizedFileName("../very\\bad\u{0}\u{1F}/name.txt")
+        #expect(!hostile.contains("/"))
+        #expect(!hostile.contains("\\"))
+        #expect(!hostile.contains("\u{0}"))
+        #expect(!hostile.isEmpty)
+        #expect(AttachmentStore.sanitizedFileName(" \t \n") == "attachment")
+        #expect(AttachmentStore.sanitizedFileName("..") == "attachment")
+        #expect(AttachmentStore.sanitizedFileName(String(repeating: "é", count: 130)).utf8.count <= 255)
+    }
+
+    @Test func anUnavailableImageLinkIsAskedForAgainTwiceBeforeItFails() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let calls = CounterBox()
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            let call = calls.next()
+            let file = call < 3
+                ? #"{"id":"\#(fileOne)","status":"unavailable"}"#
+                : #"{"id":"\#(fileOne)","status":"signed","url":"https://storage.test/files/\#(fileOne)?sig=\#(call)","thumbUrl":"https://storage.test/files/\#(fileOne)/thumb?sig=\#(call)","previewUrl":null}"#
+            return (200, #"{"expiresAt":"\#(iso(now.value.addingTimeInterval(600)))","files":[\#(file)]}"#)
+        }
+        let root = testRoot()
+        let store = store(transport, root: root, network: SpyNetwork(data: pngData()), now: now)
+        store.unavailableRetryPauseForTests = .milliseconds(5)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        let image = await store.loadImage(for: attachment, use: .feed)
+
+        #expect(image != nil)
+        #expect(await transport.count("/api/files/sign") == 3)
+    }
+
+    @Test func aFailedSignIsRetriedOnceLikeOnTheWeb() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let calls = CounterBox()
+        let transport = ScriptedTransport { path, _, body in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            if calls.next() == 1 { return (503, #"{"statusCode":503,"message":"try later"}"#) }
+            return (200, signedFilesResponse(ids: ids(in: body), expiresAt: now.value.addingTimeInterval(600), salt: 9))
+        }
+        let store = store(transport, root: testRoot(), now: now)
+        store.signRetryPauseForTests = .milliseconds(5)
+
+        let link = try await store.signedLink(for: fileOne)
+
+        guard case .signed = link else {
+            Issue.record("the retried sign should succeed")
+            return
+        }
+        #expect(await transport.count("/api/files/sign") == 2)
+    }
+
+    @Test func anOriginalDownloadIsAskedForAsAnAttachment() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path.hasPrefix("/api/files/\(fileOne)/download") else {
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            return (200, #"{"url":"https://storage.test/download?sig=1","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+        }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "image.png", mime: "image/png", size: 16, status: .ready)
+
+        _ = try await store.download(attachment, asAttachment: true)
+
+        let sent = await transport.sent.first { $0.path.hasPrefix("/api/files/\(fileOne)/download") }
+        #expect(sent?.path.contains("as=attachment") == true)
+    }
+
+    @Test func aStorageRefusalSignsTheImageAgainOnce() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = StatusNetwork(statuses: [403, 200], data: pngData())
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        let image = await store.loadImage(for: attachment, use: .feed)
+
+        #expect(image != nil)
+        #expect(await network.requests == 2)
+        #expect(await transport.count("/api/files/sign") == 2)
+    }
+
+    @Test func imageBoxesAreReservedAtTheWebsSizeWithoutUpscaling() {
+        #expect(FeedAttachment.imageBoxSize(width: 800, height: 600) == (360, 270))
+        #expect(FeedAttachment.imageBoxSize(width: 200, height: 800) == (80, 320))
+        #expect(FeedAttachment.imageBoxSize(width: 100, height: 50) == (100, 50))
+        #expect(FeedAttachment.imageBoxSize(width: nil, height: nil) == (240, 180))
+    }
+
+    @Test func aReadyDownloadWhoseCacheFileDisappearedIsDownloadedAgain() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path.hasPrefix("/api/files/\(fileOne)/download") else {
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            return (200, #"{"url":"https://storage.test/download?sig=1","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+        }
+        let network = SpyNetwork()
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "report.pdf", mime: "application/pdf", size: 16, status: .ready)
+
+        let first = try await store.download(attachment)
+        try FileManager.default.removeItem(at: first)
+        let second = try await store.download(attachment)
+
+        #expect(FileManager.default.fileExists(atPath: second.path))
+        #expect(await network.downloadRequests.count == 2)
+    }
+
+    @Test func aDownloadLinkOutsideHttpIsRefused() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path.hasPrefix("/api/files/\(fileOne)/download") else {
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            return (200, #"{"url":"file:///etc/passwd","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+        }
+        let network = SpyNetwork()
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "report.pdf", mime: "application/pdf", size: 16, status: .ready)
+
+        await #expect(throws: AttachmentFailure.invalidResponse) {
+            try await store.download(attachment)
+        }
+        #expect(await network.downloadRequests.isEmpty)
+    }
+
+}

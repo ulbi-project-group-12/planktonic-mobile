@@ -31,11 +31,13 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     public let version: Int
     /// The body parsed once, not on every redraw of the row.
     public let markdown: MessageMarkdown
+    /// Files sent with the message, in the server's order.
+    public let attachments: [FeedAttachment]
 
     public init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
-        delivery: Delivery = .sent, version: Int = 0
+        delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = []
     ) {
         self.id = id
         self.clientMsgId = clientMsgId
@@ -48,7 +50,19 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.deletedByModerator = deletedByModerator
         self.delivery = delivery
         self.version = version
+        self.attachments = attachments
         markdown = MessageMarkdown(deletedAt == nil ? body : "")
+    }
+
+    /// The same message with another attachment list; delivery is this device's state, not part
+    /// of the server copy, so it carries over.
+    public func replacingAttachments(_ attachments: [FeedAttachment]) -> FeedMessage {
+        let copy = FeedMessage(
+            id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body,
+            createdAt: createdAt, editedAt: editedAt, deletedAt: deletedAt,
+            deletedByModerator: deletedByModerator, delivery: delivery, version: version,
+            attachments: attachments)
+        return copy
     }
 }
 
@@ -134,6 +148,11 @@ public final class MessageFeed {
     /// before the change) cannot bring the old copy back. Applied when that id arrives.
     private var pendingChanges: [String: FeedMessage] = [:]
     private static let pendingChangesLimit = 500
+    /// `file:ready` settlements, remembered by file id because the worker can finish before the
+    /// row carrying the attachment arrives (UL-616). Bounded like pendingChanges.
+    private var attachmentSettlements: [String: AttachmentSettlement] = [:]
+    private var attachmentSettlementOrder: [String] = []
+    private static let attachmentSettlementsLimit = 500
     private var readTracker: ChannelReadTracker?
     private var readingActive = true
     private var highestArrivalSeq: Int64?
@@ -1110,6 +1129,39 @@ public final class MessageFeed {
         return true
     }
 
+    /// The worker settled an image (`file:ready`). The settlement is remembered even when this
+    /// feed does not have its message yet; a page or a live row read before it is then corrected
+    /// as it arrives instead of staying PENDING.
+    public func settleAttachment(fileID: String, messageID: String, settlement: AttachmentSettlement) {
+        guard !retired else { return }
+        if attachmentSettlements[fileID] == nil { attachmentSettlementOrder.append(fileID) }
+        attachmentSettlements[fileID] = settlement
+        while attachmentSettlementOrder.count > Self.attachmentSettlementsLimit {
+            attachmentSettlements.removeValue(forKey: attachmentSettlementOrder.removeFirst())
+        }
+        guard let messageIndex = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let message = messages[messageIndex]
+        guard let attachmentIndex = message.attachments.firstIndex(where: { $0.fileId == fileID }),
+            let settled = message.attachments[attachmentIndex].applying(settlement)
+        else { return }
+        var attachments = message.attachments
+        attachments[attachmentIndex] = settled
+        merge([message.replacingAttachments(attachments)])
+    }
+
+    private func applyingKnownSettlements(to message: FeedMessage) -> FeedMessage {
+        var attachments = message.attachments
+        var changed = false
+        for index in attachments.indices {
+            guard let settlement = attachmentSettlements[attachments[index].fileId],
+                let settled = attachments[index].applying(settlement)
+            else { continue }
+            attachments[index] = settled
+            changed = true
+        }
+        return changed ? message.replacingAttachments(attachments) : message
+    }
+
     /// An edit or a deletion that arrived live (`message:updated`, `message:deleted`): the shown
     /// copy is replaced in place; a message not loaded is left to its page.
     public func replace(_ message: FeedMessage) {
@@ -1279,6 +1331,7 @@ public final class MessageFeed {
             if let change = pendingChanges.removeValue(forKey: message.id), change.version > message.version {
                 message = change
             }
+            message = applyingKnownSettlements(to: message)
             if let shown = byID[message.id], shown.version > message.version { continue }
             byID[message.id] = message
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
@@ -1313,7 +1366,17 @@ public final class MessageFeed {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version)
+            version: payload.version, attachments: attachments(payload.attachments))
+    }
+
+    private nonisolated static func attachments(
+        _ payloads: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayload?
+    ) -> [FeedAttachment] {
+        (payloads ?? []).map {
+            FeedAttachment(
+                fileId: $0.fileId, name: $0.name, mime: $0.mime, size: $0.size,
+                status: FeedAttachmentStatus(rawValue: $0.status), width: $0.width, height: $0.height)
+        }
     }
 
     nonisolated static func message(
@@ -1324,7 +1387,17 @@ public final class MessageFeed {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version)
+            version: payload.version, attachments: attachments(payload.attachments))
+    }
+
+    private nonisolated static func attachments(
+        _ payloads: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayload?
+    ) -> [FeedAttachment] {
+        (payloads ?? []).map {
+            FeedAttachment(
+                fileId: $0.fileId, name: $0.name, mime: $0.mime, size: $0.size,
+                status: FeedAttachmentStatus(rawValue: $0.status), width: $0.width, height: $0.height)
+        }
     }
 
     private nonisolated static func isCancellation(_ error: any Error) -> Bool {

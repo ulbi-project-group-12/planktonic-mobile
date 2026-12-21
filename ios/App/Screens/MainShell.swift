@@ -120,7 +120,9 @@ private struct TabShell: View {
                         showsWorkspaceSwitcher: true, onCreateWorkspace: onCreateWorkspace
                     )
                     .navigationDestination(for: String.self) { channelID in
-                        ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
+                        ChannelFeedView(
+                            directory: directory, channelID: channelID, user: user,
+                            attachments: session.attachments, navigation: navigation)
                     }
                 }
             }
@@ -184,7 +186,9 @@ private struct SplitShell: View {
         } detail: {
             if navigation.section == .chats {
                 if let channelID = navigation.channelID {
-                    ChannelFeedView(directory: directory, channelID: channelID, user: user, navigation: navigation)
+                    ChannelFeedView(
+                        directory: directory, channelID: channelID, user: user,
+                        attachments: session.attachments, navigation: navigation)
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }

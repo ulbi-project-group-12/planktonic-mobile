@@ -9,9 +9,21 @@ public enum APIFactory {
     /// runtime's default `.iso8601` rejects for its milliseconds (UL-504).
     static let serverConfiguration = Configuration(dateTranscoder: ServerDateTranscoder())
 
+    /// API answers are never cacheable for this client: file signing and download answers carry
+    /// short-lived presigned links, and even memory-only reuse would outlive the access decision
+    /// that made them. Native sign-in uses bearer tokens, so the session carries no cookies either.
+    public static func uncachedTransport() -> URLSessionTransport {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        return URLSessionTransport(
+            configuration: .init(session: URLSession(configuration: configuration)))
+    }
+
     public static func client(
         configuration: AppConfiguration,
-        transport: any ClientTransport = URLSessionTransport(),
+        transport: any ClientTransport = APIFactory.uncachedTransport(),
         onUpdateRequired: @escaping @Sendable (UpdateRequirement) async -> Void
     ) -> Client {
         Client(
@@ -35,7 +47,7 @@ public enum APIFactory {
     /// one sign-in (UL-781).
     public static func authenticatedClient(
         configuration: AppConfiguration,
-        transport: any ClientTransport = URLSessionTransport(),
+        transport: any ClientTransport = APIFactory.uncachedTransport(),
         tokens: any TokenStore,
         onSessionEnded: @escaping @Sendable () async -> Void,
         onUpdateRequired: @escaping @Sendable (UpdateRequirement) async -> Void

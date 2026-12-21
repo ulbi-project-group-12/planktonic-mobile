@@ -1,0 +1,489 @@
+import AppCore
+import SwiftUI
+#if os(iOS)
+import QuickLook
+import UIKit
+#endif
+
+/// The files of one message (UL-616): raster images inline in boxes reserved before their bytes,
+/// every other type as a download card. The shapes and labels follow the web feed.
+struct MessageAttachments: View {
+    let attachments: [FeedAttachment]
+    let store: AttachmentStore?
+    let onOpenImage: (FeedAttachment) -> Void
+    let onDownload: (FeedAttachment) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(attachments) { attachment in
+                if attachment.isInlineImage {
+                    FeedImage(attachment: attachment, store: store) { onOpenImage(attachment) }
+                } else {
+                    FileCard(attachment: attachment, state: store?.downloadStates[attachment.fileId]) {
+                        onDownload(attachment)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Files")
+    }
+}
+
+/// Width and aspect ratio of the reserved feed box, as on the web: the calculated width caps the
+/// box, while a narrower feed keeps the original aspect ratio.
+private func imageBox(_ attachment: FeedAttachment) -> (maxWidth: CGFloat, aspect: CGFloat) {
+    let size = FeedAttachment.imageBoxSize(width: attachment.width, height: attachment.height)
+    let known = (attachment.width ?? 0) > 0 && (attachment.height ?? 0) > 0
+    let width = CGFloat(known ? attachment.width! : 240)
+    let height = CGFloat(known ? attachment.height! : 180)
+    return (CGFloat(size.width), width / height)
+}
+
+/// One child in exactly the box the web reserves: the calculated width unless the column is
+/// narrower, with the original aspect ratio deciding the height before any image bytes arrive.
+private struct ReservedImageBox: Layout {
+    let maxWidth: CGFloat
+    let aspect: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(maxWidth, proposal.width ?? maxWidth)
+        guard width > 0, aspect > 0 else { return .zero }
+        return CGSize(width: width, height: width / aspect)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: bounds.origin, anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+private struct FeedImage: View {
+    let attachment: FeedAttachment
+    let store: AttachmentStore?
+    let open: () -> Void
+
+    private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .feed) }
+    private var state: AttachmentImageState? { store?.images[key] }
+    private var imageFailed: Bool {
+        if case .failed? = state { return true }
+        return false
+    }
+
+    var body: some View {
+        let box = imageBox(attachment)
+        ReservedImageBox(maxWidth: box.maxWidth, aspect: box.aspect) {
+            if attachment.status == .rejected || imageFailed {
+                unavailableImage
+            } else {
+                Button(action: open) {
+                    ZStack {
+                        Rectangle().fill(.fill.tertiary)
+                        if let image = state?.image {
+                            Image(image, scale: 1, orientation: .up, label: Text(verbatim: attachment.name))
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            VStack(spacing: 5) {
+                                ProgressView().controlSize(.small)
+                                if attachment.status == .pending {
+                                    Text("Preparing preview…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .clipped()
+                }
+                .buttonStyle(.plain)
+                .disabled(attachment.status != .ready)
+                .accessibilityLabel(String(localized: "Open image \(attachment.name)"))
+            }
+        }
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
+        }
+        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
+            guard attachment.status == .ready, let store else { return }
+            await store.loadImage(for: attachment, use: .feed)
+        }
+    }
+
+    private var unavailableImage: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .foregroundStyle(.secondary)
+            Text(String(localized: "Image \(attachment.name) is unavailable"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.fill.tertiary)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(String(localized: "Image \(attachment.name) is unavailable"))
+    }
+}
+
+private struct FileCard: View {
+    let attachment: FeedAttachment
+    let state: AttachmentDownloadState?
+    let download: () -> Void
+
+    private var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
+    }
+
+    private var downloading: Bool { state == .downloading }
+
+    var body: some View {
+        Button(action: download) {
+            HStack(spacing: 9) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24)
+                Text(verbatim: attachment.name)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: sizeText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if downloading {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
+        }
+        .frame(maxWidth: 384, alignment: .leading)
+        .disabled(downloading)
+        .accessibilityLabel(String(localized: "Download \(attachment.name)"))
+        .accessibilityValue(sizeText)
+    }
+
+    private var systemImage: String {
+        if attachment.mime.hasPrefix("image/") { return "photo" }
+        if attachment.mime.hasPrefix("video/") { return "play.rectangle" }
+        if attachment.mime.hasPrefix("audio/") { return "waveform" }
+        if attachment.mime == "application/zip" { return "archivebox" }
+        if attachment.mime.hasPrefix("text/") || attachment.mime == "application/pdf"
+            || attachment.mime.contains("officedocument")
+        {
+            return "doc.text"
+        }
+        return "doc"
+    }
+}
+
+/// One opening of the lightbox. A fresh token every time lets the same image be opened again.
+struct AttachmentLightboxSelection: Identifiable {
+    let id = UUID()
+    let images: [FeedAttachment]
+    let initialFileID: String
+}
+
+/// An image of a message full screen (UL-616): horizontal paging between the message's images,
+/// pinch and double-tap zoom, VoiceOver zoom actions, and the original as an attachment download.
+struct AttachmentLightbox: View {
+    let selection: AttachmentLightboxSelection
+    let store: AttachmentStore?
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentFileID: String
+    @State private var downloadPresentation: DownloadPresentation?
+    @State private var downloadFailed = false
+
+    init(selection: AttachmentLightboxSelection, store: AttachmentStore?) {
+        self.selection = selection
+        self.store = store
+        _currentFileID = State(initialValue: selection.initialFileID)
+    }
+
+    private var current: FeedAttachment? {
+        selection.images.first { $0.fileId == currentFileID } ?? selection.images.first
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $currentFileID) {
+                ForEach(selection.images) { attachment in
+                    LightboxPage(attachment: attachment, store: store)
+                        .tag(attachment.fileId)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: selection.images.count > 1 ? .automatic : .never))
+            VStack {
+                HStack {
+                    Button("Close") { dismiss() }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                        .accessibilityHint("Closes the image")
+                    Spacer()
+                }
+                .padding()
+                Spacer()
+                if let current {
+                    HStack {
+                        Text(verbatim: current.name)
+                            .font(.callout)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 10)
+                        Button {
+                            downloadOriginal(current)
+                        } label: {
+                            if store?.downloadStates[current.fileId] == .downloading {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Download original")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store?.downloadStates[current.fileId] == .downloading)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.55), in: .rect(cornerRadius: 12))
+                    .padding()
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .sheet(item: $downloadPresentation) { presentation in
+            presentation.view
+        }
+        .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func downloadOriginal(_ attachment: FeedAttachment) {
+        guard let store else { return }
+        Task {
+            do {
+                let url = try await store.download(attachment, asAttachment: true)
+                downloadPresentation = DownloadPresentation(url: url, title: attachment.name, kind: .share)
+            } catch {
+                if !(error is CancellationError) { downloadFailed = true }
+            }
+        }
+    }
+}
+
+private struct LightboxPage: View {
+    let attachment: FeedAttachment
+    let store: AttachmentStore?
+
+    private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .fullScreen) }
+    private var state: AttachmentImageState? { store?.images[key] }
+    private var failed: Bool {
+        if case .failed? = state { return true }
+        return false
+    }
+
+    var body: some View {
+        ZStack {
+            if let image = state?.image {
+                ZoomableImage(image: image, name: attachment.name)
+            } else if failed {
+                Text("The image could not be loaded. You can still download the original.")
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(28)
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: attachment.fileId) {
+            guard let store else { return }
+            await store.loadImage(for: attachment, use: .fullScreen)
+        }
+    }
+}
+
+private struct ZoomableImage: View {
+    let image: CGImage
+    let name: String
+    @State private var scale: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    private var magnification: some Gesture {
+        MagnifyGesture()
+            .updating($pinch) { value, state, _ in
+                state = value.magnification
+            }
+            .onEnded { value in
+                scale = min(max(scale * value.magnification, 1), 5)
+            }
+    }
+
+    var body: some View {
+        Image(image, scale: 1, orientation: .up, label: Text(verbatim: name))
+            .resizable()
+            .scaledToFit()
+            .scaleEffect(min(max(scale * pinch, 1), 5))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(magnification)
+            .onTapGesture(count: 2) {
+                withAnimation { scale = scale > 1 ? 1 : 2 }
+            }
+            .accessibilityZoomAction { action in
+                switch action.direction {
+                case .zoomIn: scale = min(scale + 0.5, 5)
+                case .zoomOut: scale = max(scale - 0.5, 1)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: scale)
+    }
+}
+
+/// A downloaded file, either in Quick Look or in the share sheet when Quick Look cannot show it.
+struct DownloadPresentation: Identifiable {
+    enum Kind {
+        case quickLook
+        case share
+    }
+
+    let url: URL
+    let title: String
+    let kind: Kind
+    var id: String { url.path + kind.rawValue }
+
+    @MainActor init(url: URL, title: String, kind preferred: Kind? = nil) {
+        self.url = url
+        self.title = title
+        #if os(iOS)
+            kind = preferred
+                ?? (QLPreviewController.canPreview(QuickLookView.Item(url: url, title: title)) ? .quickLook : .share)
+        #else
+            kind = .share
+        #endif
+    }
+
+    @MainActor @ViewBuilder var view: some View {
+        switch kind {
+        case .quickLook:
+            #if os(iOS)
+                DownloadQuickLook(url: url, title: title)
+            #else
+                EmptyView()
+            #endif
+        case .share:
+            #if os(iOS)
+                DownloadShareSheet(items: [url])
+            #else
+                EmptyView()
+            #endif
+        }
+    }
+}
+
+extension DownloadPresentation.Kind {
+    var rawValue: String {
+        switch self {
+        case .quickLook: return "quickLook"
+        case .share: return "share"
+        }
+    }
+}
+
+#if os(iOS)
+private struct DownloadQuickLook: View {
+    let url: URL
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            QuickLookView(url: url, title: title)
+                .navigationTitle(Text(verbatim: title))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+private struct QuickLookView: UIViewControllerRepresentable {
+    let url: URL
+    let title: String
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {
+        context.coordinator.item = Item(url: url, title: title)
+        controller.reloadData()
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(item: Item(url: url, title: title))
+    }
+
+    final class Item: NSObject, QLPreviewItem {
+        let url: URL
+        let title: String
+
+        init(url: URL, title: String) {
+            self.url = url
+            self.title = title
+        }
+
+        var previewItemURL: URL? { url }
+        var previewItemTitle: String? { title }
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        var item: Item
+
+        init(item: Item) {
+            self.item = item
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            item
+        }
+    }
+}
+
+private struct DownloadShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif
