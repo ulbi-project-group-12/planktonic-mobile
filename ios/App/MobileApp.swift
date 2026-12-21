@@ -13,6 +13,11 @@ struct MobileApp: App {
         WindowGroup {
             RootView(model: model)
                 .preferredColorScheme(appearance.colorScheme)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    if case .ready(_, _, let session, _, _, _) = model {
+                        session.attachments?.clearImagesForMemoryWarning()
+                    }
+                }
                 // Universal Links (UL-501): the sign-in letter's `https://<host>/login/link#<token>`.
                 // The api and the web app share the host, so the link's host is the api's.
                 .onOpenURL { url in

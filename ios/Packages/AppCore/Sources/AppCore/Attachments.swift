@@ -236,7 +236,13 @@ private struct SendableImage: @unchecked Sendable {
 public final class AttachmentStore {
     public private(set) var images: [AttachmentImageKey: AttachmentImageState] = [:]
     public private(set) var downloadStates: [String: AttachmentDownloadState] = [:]
-    public var viewer: AttachmentLightboxSelection?
+    /// Bumped when memory pressure evicts decoded rows; view tasks use it to ask visible rows again.
+    public private(set) var imageCacheEpoch = 0
+    public var viewer: AttachmentLightboxSelection? {
+        didSet {
+            if viewer == nil { evictFullScreenImages() }
+        }
+    }
     var cachedLinkCountForTests: Int { linkCache.count }
 
     public let accountID: String
@@ -271,6 +277,20 @@ public final class AttachmentStore {
     private var failedLinkIDs: Set<String> = []
     private var imageTasks: [AttachmentImageKey: Task<CGImage?, Never>] = [:]
     private var imageAttachments: [AttachmentImageKey: FeedAttachment] = [:]
+    private var decodeFailedKeys: Set<AttachmentImageKey> = []
+    private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
+    private var imageAccesses: [AttachmentImageKey: Int] = [:]
+    private var imageByteCounts: [AttachmentImageKey: Int] = [:]
+    private var nextImageAccess = 0
+    private var feedImageBytes = 0
+    private var fullScreenImageBytes = 0
+    /// Tests lower these; production keeps enough for several screens, not the whole history.
+    var feedImageByteLimit = 64 * 1024 * 1024
+    var fullScreenImageByteLimit = 32 * 1024 * 1024
+    var memoryWarningFeedByteLimit = 8 * 1024 * 1024
+    var cachedImageBytesForTests: Int { feedImageBytes + fullScreenImageBytes }
+    /// A decode can be held open in tests; production uses ImageIO directly.
+    var decodeImageForTests: (@Sendable (Data, Int) async -> CGImage?)?
     private var downloadTasks: [String: Task<URL, any Error>] = [:]
 
     /// The shared cache root of the app. `nil` in the initializer uses an unshared temporary root
@@ -325,7 +345,8 @@ public final class AttachmentStore {
         guard active else { return }
         for fileID in failedLinkIDs { queueSigning(for: fileID) }
         for (key, state) in images {
-            guard case .failed = state, let attachment = imageAttachments[key] else { continue }
+            guard case .failed = state, !decodeFailedKeys.contains(key), let attachment = imageAttachments[key]
+            else { continue }
             Task { await self.loadImage(for: attachment, use: key.use) }
         }
     }
@@ -359,6 +380,7 @@ public final class AttachmentStore {
             for id in chunk { linkStates[id] = .signing }
             var signError: (any Error)?
             for attempt in 0..<Self.signAttempts {
+                guard generation == self.generation else { return }
                 do {
                     let answer = try await client.filesSign(body: .json(.init(ids: chunk))).ok.body.json
                     // A sign answer that lands after sign-out must not refill the memory the wipe
@@ -384,7 +406,7 @@ public final class AttachmentStore {
     }
 
     private static let signAttempts = 3
-    private static let longestSignRetryWait: Duration = .seconds(60)
+    private static let longestSignRetryWait: Duration = .seconds(30)
 
     private func retryPause(after failedAttempt: Int, error: any Error) -> Duration? {
         let backoff = signRetryPauseForTests * (1 << failedAttempt)
@@ -401,14 +423,14 @@ public final class AttachmentStore {
         for file in response.files {
             switch file {
             case .case1(let signed):
-                guard let url = Self.remoteURL(signed.url) else {
+                guard let url = Self.imageRemoteURL(signed.url) else {
                     byID[signed.id] = .unavailable
                     continue
                 }
                 byID[signed.id] = .signed(
                     SignedAttachmentLinks(
-                        url: url, thumbURL: signed.thumbUrl.flatMap(Self.remoteURL),
-                        previewURL: signed.previewUrl.flatMap(Self.remoteURL), expiresAt: response.expiresAt))
+                        url: url, thumbURL: signed.thumbUrl.flatMap(Self.imageRemoteURL),
+                        previewURL: signed.previewUrl.flatMap(Self.imageRemoteURL), expiresAt: response.expiresAt))
             case .case2(let unavailable):
                 byID[unavailable.id] = .unavailable
             case .unknown:
@@ -455,15 +477,16 @@ public final class AttachmentStore {
         linkCache[fileID] = nil
     }
 
+    /// Applies terminal feed facts to an open viewer. An empty replacement after a reconnect is
+    /// only a gap being filled, not proof that the message disappeared, so the viewer stays open.
     public func closeViewerUnlessVisible(in messages: [FeedMessage], canSend: Bool) {
         guard let selection = viewer else { return }
-        guard canSend,
-            let message = messages.first(where: { $0.id == selection.messageID }),
-            message.deletedAt == nil
-        else {
+        guard canSend else {
             viewer = nil
             return
         }
+        guard let message = messages.first(where: { $0.id == selection.messageID }) else { return }
+        if message.deletedAt != nil { viewer = nil }
     }
 
     /// Loads and caches an image, downsampled with ImageIO before it reaches memory as a bitmap.
@@ -473,68 +496,203 @@ public final class AttachmentStore {
     public func loadImage(for attachment: FeedAttachment, use: AttachmentImageUse) async -> CGImage? {
         let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
         imageAttachments[key] = attachment
-        if let image = images[key]?.image { return image }
+        if let image = images[key]?.image {
+            touchImage(key)
+            return image
+        }
         if let task = imageTasks[key] { return await task.value }
         images[key] = .loading
         let generation = generation
+        let loadGeneration = imageLoadGenerations[key] ?? 0
         let task = Task<CGImage?, Never> { [weak self] in
             guard let self else { return nil }
-            return await self.fetchImage(for: attachment, use: use, key: key, generation: generation)
+            return await self.fetchImage(
+                for: attachment, use: use, key: key, generation: generation, loadGeneration: loadGeneration)
         }
         imageTasks[key] = task
         let image = await task.value
-        imageTasks[key] = nil
+        if imageLoadGenerations[key] == loadGeneration {
+            imageTasks[key] = nil
+        }
         return image
     }
 
+    private func imageWriteIsValid(key: AttachmentImageKey, generation: Int, loadGeneration: Int) -> Bool {
+        generation == self.generation && (imageLoadGenerations[key] ?? 0) == loadGeneration
+    }
+
     private func fetchImage(
-        for attachment: FeedAttachment, use: AttachmentImageUse, key: AttachmentImageKey, generation: Int
+        for attachment: FeedAttachment, use: AttachmentImageUse, key: AttachmentImageKey,
+        generation: Int, loadGeneration: Int
     ) async -> CGImage? {
         // The web asks again twice, five seconds apart: the object can still be settling when
         // `file:ready` arrives. Only then is the image unavailable.
         for attempt in 0...2 {
             do {
-                guard generation == self.generation else { return nil }
+                guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 let signed = try await signedLink(for: attachment.fileId)
                 guard case .signed(let links) = signed else {
                     // The web shows the unavailable placeholder at once while its two quiet retries
                     // continue; a later success replaces it without moving the reserved box.
-                    images[key] = .failed
+                    markImageFailed(key)
                     if attempt < 2 {
                         invalidateLink(for: attachment.fileId)
                         try await Task.sleep(for: unavailableRetryPauseForTests)
-                        guard generation == self.generation else { return nil }
+                        guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                         continue
                     }
                     return nil
                 }
-                let remote = use == .feed ? links.thumbURL ?? links.url : links.previewURL ?? links.url
+                let remote = Self.remoteImageURL(for: links, attachment: attachment, use: use)
                 var request = URLRequest(url: remote)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 let (data, response) = try await network.data(for: request)
-                guard generation == self.generation else { return nil }
+                guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 if (200..<300).contains(response.statusCode) {
-                    let maxPixelSize = use.maxPixelSize
-                    let decoded = await Task.detached(priority: .utility) {
-                        SendableImage(image: Self.downsample(data: data, maxPixelSize: maxPixelSize))
-                    }.value
-                    guard generation == self.generation else { return nil }
-                    if let image = decoded.image {
-                        images[key] = .loaded(image)
+                    let maxPixelSize = use == .feed ? Self.feedImagePixelTarget(for: attachment) : use.maxPixelSize
+                    let decoded: CGImage?
+                    if let decodeImageForTests {
+                        decoded = await decodeImageForTests(data, maxPixelSize)
+                    } else {
+                        decoded = await Task.detached(priority: .utility) {
+                            SendableImage(image: Self.downsample(data: data, maxPixelSize: maxPixelSize))
+                        }.value.image
+                    }
+                    guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
+                    if let image = decoded {
+                        decodeFailedKeys.remove(key)
+                        storeLoadedImage(image, for: key)
                         return image
                     }
+                    decodeFailedKeys.insert(key)
                 }
                 if attempt == 0, [401, 403, 404].contains(response.statusCode) {
                     invalidateLink(for: attachment.fileId)
                     continue
                 }
             } catch {
-                if generation != self.generation || error is CancellationError { return nil }
+                if !imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration)
+                    || error is CancellationError
+                { return nil }
             }
             break
         }
-        images[key] = .failed
+        guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
+        markImageFailed(key)
         return nil
+    }
+
+    /// The web's srcset choice in miniature: the 320px thumb covers only small boxes; a feed box
+    /// needing more device pixels asks for the 1280px preview and then downsamples it exactly.
+    private nonisolated static func feedImagePixelTarget(for attachment: FeedAttachment) -> Int {
+        let box = FeedAttachment.imageBoxSize(width: attachment.width, height: attachment.height)
+        let target = Int((max(box.width, box.height) * 2).rounded(.up))
+        return min(AttachmentImageUse.fullScreen.maxPixelSize, max(1, target))
+    }
+
+    private nonisolated static func remoteImageURL(
+        for links: SignedAttachmentLinks, attachment: FeedAttachment, use: AttachmentImageUse
+    ) -> URL {
+        switch use {
+        case .feed:
+            if feedImagePixelTarget(for: attachment) > AttachmentImageUse.feed.maxPixelSize {
+                return links.previewURL ?? links.thumbURL ?? links.url
+            }
+            return links.thumbURL ?? links.previewURL ?? links.url
+        case .fullScreen:
+            return links.previewURL ?? links.url
+        }
+    }
+
+    private func imageBytes(for use: AttachmentImageUse) -> Int {
+        use == .feed ? feedImageBytes : fullScreenImageBytes
+    }
+
+    private func subtractImageBytes(_ bytes: Int, use: AttachmentImageUse) {
+        if use == .feed {
+            feedImageBytes -= bytes
+        } else {
+            fullScreenImageBytes -= bytes
+        }
+    }
+
+    private func touchImage(_ key: AttachmentImageKey) {
+        nextImageAccess += 1
+        imageAccesses[key] = nextImageAccess
+    }
+
+    private func storeLoadedImage(_ image: CGImage, for key: AttachmentImageKey) {
+        removeImageBytes(for: key)
+        images[key] = .loaded(image)
+        let bytes = image.bytesPerRow * image.height
+        imageByteCounts[key] = bytes
+        touchImage(key)
+        if key.use == .feed {
+            feedImageBytes += bytes
+        } else {
+            fullScreenImageBytes += bytes
+        }
+        enforceImageCacheLimits()
+    }
+
+    private func markImageFailed(_ key: AttachmentImageKey) {
+        removeImageBytes(for: key)
+        images[key] = .failed
+    }
+
+    private func removeImageBytes(for key: AttachmentImageKey) {
+        guard let bytes = imageByteCounts.removeValue(forKey: key) else { return }
+        subtractImageBytes(bytes, use: key.use)
+    }
+
+    private func enforceImageCacheLimits() {
+        trimImageCache(use: .feed, to: feedImageByteLimit)
+        trimImageCache(use: .fullScreen, to: fullScreenImageByteLimit)
+    }
+
+    /// Evicts least-recently-used decoded images. Visible rows are the most recent touches, so a
+    /// normal cap trim never starts by blanking what is on the screen.
+    private func trimImageCache(use: AttachmentImageUse, to limit: Int) {
+        var evicted = false
+        while imageBytes(for: use) > limit {
+            let candidates = imageByteCounts.filter { $0.key.use == use }
+            guard let oldest = candidates.min(by: {
+                (imageAccesses[$0.key] ?? 0) < (imageAccesses[$1.key] ?? 0)
+            })?.key else { break }
+            evictImage(oldest)
+            evicted = true
+        }
+        if evicted { imageCacheEpoch += 1 }
+    }
+
+    private func evictImage(_ key: AttachmentImageKey) {
+        images[key] = nil
+        imageAttachments[key] = nil
+        decodeFailedKeys.remove(key)
+        removeImageBytes(for: key)
+        imageAccesses[key] = nil
+        imageLoadGenerations[key, default: 0] += 1
+    }
+
+    /// Full-screen bitmaps have no use after the viewer closes. Cancelling their loads is safe:
+    /// the bumped per-key generation prevents a late answer from filling the cache again.
+    private func evictFullScreenImages() {
+        for (key, task) in imageTasks where key.use == .fullScreen {
+            task.cancel()
+            imageTasks[key] = nil
+            imageLoadGenerations[key, default: 0] += 1
+        }
+        for key in Array(images.keys) where key.use == .fullScreen {
+            evictImage(key)
+        }
+    }
+
+    /// Memory pressure drops the large viewer bitmaps and trims the feed to the small most-recent
+    /// reserve. Keeping that reserve avoids blanking visible rows; anything evicted is re-asked
+    /// through imageCacheEpoch if its row is still visible.
+    public func clearImagesForMemoryWarning() {
+        evictFullScreenImages()
+        trimImageCache(use: .feed, to: memoryWarningFeedByteLimit)
     }
 
     private nonisolated static func downsample(data: Data, maxPixelSize: Int) -> CGImage? {
@@ -619,11 +777,20 @@ public final class AttachmentStore {
 
     /// Storage links are web addresses by contract. A `file:` or another scheme must never reach
     /// URLSession here, whatever the api answered.
-    private nonisolated static func remoteURL(_ string: String) -> URL? {
+    nonisolated static func remoteURL(_ string: String, allowHTTP: Bool = true) -> URL? {
         guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https"
+            scheme == "https" || (allowHTTP && scheme == "http")
         else { return nil }
         return url
+    }
+
+    /// Images are restricted to https in release builds; Debug keeps http for a local fixture.
+    private nonisolated static func imageRemoteURL(_ string: String) -> URL? {
+        #if DEBUG
+        return remoteURL(string, allowHTTP: true)
+        #else
+        return remoteURL(string, allowHTTP: false)
+        #endif
     }
 
     /// A file name that cannot leave its folder or become a path control. The server contract
@@ -717,6 +884,12 @@ public final class AttachmentStore {
         linkCache = [:]
         failedLinkIDs = []
         images = [:]
+        decodeFailedKeys = []
+        imageLoadGenerations = [:]
+        imageAccesses = [:]
+        imageByteCounts = [:]
+        feedImageBytes = 0
+        fullScreenImageBytes = 0
         downloadStates = [:]
         viewer = nil
         try? FileManager.default.removeItem(at: cacheRoot)

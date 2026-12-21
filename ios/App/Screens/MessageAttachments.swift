@@ -114,7 +114,11 @@ private struct FeedImage: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(attachment.status != .ready)
-                .accessibilityLabel(String(localized: "Open image \(attachment.displayName)"))
+                .accessibilityLabel(
+                    attachment.status == .pending
+                        ? String(localized: "Preparing image \(attachment.displayName)")
+                        : String(localized: "Open image \(attachment.displayName)")
+                )
             }
         }
         .clipShape(.rect(cornerRadius: 8))
@@ -122,7 +126,7 @@ private struct FeedImage: View {
             RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
         }
         .contextMenu { menuContent }
-        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
+        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(store?.imageCacheEpoch ?? 0)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed)
         }

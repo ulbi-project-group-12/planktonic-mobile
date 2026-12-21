@@ -1,4 +1,5 @@
 import APIClient
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -158,6 +159,18 @@ private actor BlockingDownloadNetwork: AttachmentNetwork {
 @MainActor
 private func cachedLinkCount(_ store: AttachmentStore) -> Int {
     store.cachedLinkCountForTests
+}
+
+private actor DecodeGate {
+    private(set) var started = false
+
+    func run() async -> CGImage? {
+        started = true
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return nil
+    }
 }
 
 /// A small valid PNG, large enough only to prove that the bytes decode.
@@ -487,6 +500,156 @@ struct AttachmentStoreTests {
         #expect(store.viewer == nil)
     }
 
+
+    @Test func aViewerReplacementDoesNotCloseTheLightbox() async throws {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let store = store(signServer { now.value.addingTimeInterval(600) }, root: testRoot(), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
+            status: .ready, width: 1, height: 1)
+
+        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: [], canSend: true)
+
+        #expect(store.viewer != nil)
+    }
+
+    @Test func signingDoesNotRetryAfterSignOut() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            return (503, #"{"statusCode":503,"message":"try later"}"#)
+        }
+        let clock = ManualClock()
+        let store = store(transport, root: testRoot(), now: now, clock: clock)
+        store.signRetryPauseForTests = .milliseconds(1)
+
+        let signing = Task { try await store.signedLink(for: fileOne) }
+        #expect(await eventually { await transport.count("/api/files/sign") == 1 })
+        #expect(await eventually { clock.waiting == 1 })
+        store.retire()
+        clock.advance(by: .milliseconds(2))
+        try? await Task.sleep(for: .milliseconds(20))
+
+        #expect(await transport.count("/api/files/sign") == 1)
+        _ = try? await signing.value
+    }
+
+    @Test func feedImagesAreEvictedLeastRecentlyUsedAtTheByteCap() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
+        let ids = (0..<4).map { _ in UUID().uuidString.lowercased() }
+        func attachment(_ id: String) -> FeedAttachment {
+            FeedAttachment(fileId: id, name: "pixel.png", mime: "image/png", size: pngData().count,
+                status: .ready, width: 1, height: 1)
+        }
+
+        guard let first = await store.loadImage(for: attachment(ids[0]), use: .feed) else {
+            Issue.record("the first image should decode")
+            return
+        }
+        store.feedImageByteLimit = first.bytesPerRow * first.height * 3
+        #expect(await store.loadImage(for: attachment(ids[1]), use: .feed) != nil)
+        #expect(await store.loadImage(for: attachment(ids[2]), use: .feed) != nil)
+        // Touching the first row again makes it newer than the others, as a visible row would.
+        #expect(await store.loadImage(for: attachment(ids[0]), use: .feed) != nil)
+        #expect(await store.loadImage(for: attachment(ids[3]), use: .feed) != nil)
+
+        #expect(store.images[.init(fileID: ids[0], use: .feed)]?.image != nil)
+        #expect(store.images[.init(fileID: ids[1], use: .feed)] == nil)
+        #expect(store.images[.init(fileID: ids[2], use: .feed)]?.image != nil)
+        #expect(store.images[.init(fileID: ids[3], use: .feed)]?.image != nil)
+        #expect(store.cachedImageBytesForTests <= store.feedImageByteLimit)
+    }
+
+    @Test func memoryPressureKeepsOnlyTheMostRecentSmallFeedReserve() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
+        let ids = (0..<2).map { _ in UUID().uuidString.lowercased() }
+        func attachment(_ id: String) -> FeedAttachment {
+            FeedAttachment(fileId: id, name: "pixel.png", mime: "image/png", size: pngData().count,
+                status: .ready, width: 1, height: 1)
+        }
+
+        guard let first = await store.loadImage(for: attachment(ids[0]), use: .feed) else {
+            Issue.record("the first image should decode")
+            return
+        }
+        store.memoryWarningFeedByteLimit = first.bytesPerRow * first.height
+        #expect(await store.loadImage(for: attachment(ids[1]), use: .feed) != nil)
+        #expect(await store.loadImage(for: attachment(ids[0]), use: .feed) != nil)
+        let epoch = store.imageCacheEpoch
+
+        store.clearImagesForMemoryWarning()
+
+        #expect(store.imageCacheEpoch > epoch)
+        #expect(store.cachedImageBytesForTests <= store.memoryWarningFeedByteLimit)
+        #expect(store.images[.init(fileID: ids[0], use: .feed)]?.image != nil)
+        #expect(store.images[.init(fileID: ids[1], use: .feed)] == nil)
+    }
+
+    @Test func insecureImageLinksAreRefusedWhenHTTPIsNotAllowed() {
+        #expect(AttachmentStore.remoteURL("http://storage.test/image.png", allowHTTP: false) == nil)
+        #expect(AttachmentStore.remoteURL("https://storage.test/image.png", allowHTTP: false) != nil)
+        #expect(AttachmentStore.remoteURL("http://storage.test/image.png", allowHTTP: true) != nil)
+        #expect(AttachmentStore.remoteURL("file:///tmp/image.png", allowHTTP: true) == nil)
+    }
+
+    @Test func everyStorageRefusalStatusSignsTheImageAgainOnce() async {
+        for status in [401, 403, 404] {
+            let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+            let transport = signServer { now.value.addingTimeInterval(600) }
+            let network = StatusNetwork(statuses: [status, 200], data: pngData())
+            let store = store(transport, root: testRoot(), network: network, now: now)
+            let attachment = FeedAttachment(
+                fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+                status: .ready, width: 1, height: 1)
+
+            #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+            #expect(await network.requests == 2)
+            #expect(await transport.count("/api/files/sign") == 2)
+        }
+    }
+
+    @Test func aDownloadWithTheWrongSizeFails() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path.hasPrefix("/api/files/\(fileOne)/download") else {
+                return (404, #"{"statusCode":404,"message":"Not found"}"#)
+            }
+            return (200, #"{"url":"https://storage.test/download?sig=1","expiresAt":"\#(iso(now.value.addingTimeInterval(120)))"}"#)
+        }
+        let network = SpyNetwork()
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "report.pdf", mime: "application/pdf", size: 1, status: .ready)
+
+        await #expect(throws: AttachmentFailure.invalidResponse) {
+            try await store.download(attachment)
+        }
+        #expect(store.downloadStates[fileOne] == .failed)
+    }
+
+    @Test func anImageAnswerAfterSignOutIsNotStoredAfterDecoding() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
+        let gate = DecodeGate()
+        store.decodeImageForTests = { _, _ in await gate.run() }
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        let loading = Task { await store.loadImage(for: attachment, use: .feed) }
+        #expect(await eventually { await gate.started })
+        store.retire()
+        _ = await loading.value
+
+        #expect(store.images.isEmpty)
+    }
+
     @Test func anUnavailableImageLinkIsAskedForAgainTwiceBeforeItFails() async throws {
         let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
         let calls = CounterBox()
@@ -529,6 +692,72 @@ struct AttachmentStoreTests {
             return
         }
         #expect(await transport.count("/api/files/sign") == 2)
+    }
+
+
+    @Test func fullScreenImagesLeaveTheCacheWhenTheViewerCloses() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+
+        #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+        #expect(await store.loadImage(for: attachment, use: .fullScreen) != nil)
+        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = nil
+
+        #expect(store.images[.init(fileID: fileOne, use: .feed)]?.image != nil)
+        #expect(store.images[.init(fileID: fileOne, use: .fullScreen)] == nil)
+    }
+
+    @Test func anUndecodableImageFailsOnceAndIsNotFetchedAgainOnReconnect() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: Data("not an image".utf8))
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "broken.png", mime: "image/png", size: 12,
+            status: .ready, width: 1, height: 1)
+
+        #expect(await store.loadImage(for: attachment, use: .feed) == nil)
+        if case .failed? = store.images[.init(fileID: fileOne, use: .feed)] {} else {
+            Issue.record("an undecodable image should be marked failed")
+        }
+        #expect(await network.dataRequests.count == 1)
+
+        store.reconnect()
+        await quiet(rounds: 3)
+
+        #expect(await network.dataRequests.count == 1)
+    }
+
+    @Test func aWideFeedImageUsesThePreviewAndDownsamplesForItsBox() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: pngData())
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "wide.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1000, height: 500)
+
+        #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+
+        #expect(await network.dataRequests.first?.url.contains("/preview") == true)
+    }
+
+    @Test func aRetryAfterLongerThanThirtySecondsFailsForTapRetry() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = ScriptedTransport { path, _, _ in
+            guard path == "/api/files/sign" else { return (404, #"{"statusCode":404,"message":"Not found"}"#) }
+            return (429, #"{"statusCode":429,"code":"request.rate_limited","message":"try later","retryAfterSeconds":31}"#)
+        }
+        let store = store(transport, root: testRoot(), now: now)
+        store.signRetryPauseForTests = .milliseconds(1)
+
+        await #expect(throws: (any Error).self) { try await store.signedLink(for: fileOne) }
+        #expect(await transport.count("/api/files/sign") == 1)
     }
 
     @Test func anOriginalDownloadIsAskedForAsAnAttachment() async throws {

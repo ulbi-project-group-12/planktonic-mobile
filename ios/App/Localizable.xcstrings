@@ -3388,6 +3388,16 @@
         }
       }
     },
+    "Preparing image %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изображение %@ готовится"
+          }
+        }
+      }
+    },
     "Preparing preview…": {
       "localizations": {
         "ru": {
