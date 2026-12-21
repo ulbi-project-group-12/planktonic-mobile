@@ -132,6 +132,7 @@ private actor StatusNetwork: AttachmentNetwork {
 
 private actor BlockingImageNetwork: AttachmentNetwork {
     private(set) var starts = 0
+    private(set) var cancellations = 0
     private var released = false
     let data: Data
 
@@ -140,7 +141,10 @@ private actor BlockingImageNetwork: AttachmentNetwork {
     func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
         starts += 1
         while !released {
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled {
+                cancellations += 1
+                throw CancellationError()
+            }
             try? await Task.sleep(for: .milliseconds(1))
         }
         return (data, AttachmentNetworkResponse(statusCode: 200))
@@ -792,6 +796,7 @@ struct AttachmentStoreTests {
         #expect(await eventually { await network.starts == 1 })
         first.cancel()
         #expect(await eventually { await MainActor.run { store.images[key] == nil } })
+        #expect(await eventually { await network.cancellations == 1 })
 
         let second = Task { await store.loadImage(for: attachment, use: .feed) }
         #expect(await eventually { await network.starts == 2 })
