@@ -82,6 +82,7 @@ public enum APIFactory {
                 middlewares: [
                     headers, APIErrorMiddleware(),
                     AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
+                    AttachmentRepairMiddleware(),
                 ]
             )
         }

@@ -164,6 +164,25 @@ struct MessageFeedTests {
         #expect(feed.messages.first?.attachments.first?.status == .ready)
     }
 
+
+    @Test func malformedAttachmentsOnAPageDoNotDropTheirMessage() async {
+        let validFile = "00000000-0000-4000-8000-0000000001a2"
+        var row = message(seq: 11)
+        row.removeLast()
+        let valid = #"{"fileId":"\#(validFile)","name":"doc.pdf","mime":"application/pdf","size":12,"status":"READY","width":null,"height":null}"#
+        let malformed = #"{"fileId":123,"name":"bad.pdf","mime":"application/pdf","size":-1,"status":"READY"}"#
+        row += #", "attachments": [\#(valid),\#(malformed),42]}"#
+        let rowWithAttachments = row
+        let transport = ScriptedTransport { path, _, _ in
+            path == messagesPath ? (200, #"{"messages":[\#(rowWithAttachments)],"hasMore":false}"#) : (200, members)
+        }
+        let feed = feed(transport)
+
+        #expect(await feed.loadLatest())
+        #expect(feed.messages.map(\.seq) == [11])
+        #expect(feed.messages.first?.attachments.map(\.fileId) == [validFile])
+    }
+
     @Test func historyLoadsUpwardsOldestFirst() async {
         let feed = feed(historyServer())
         await feed.loadLatest()

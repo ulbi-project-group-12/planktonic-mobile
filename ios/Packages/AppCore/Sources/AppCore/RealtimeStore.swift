@@ -13,18 +13,46 @@ public enum ConnectionState: Equatable, Sendable {
 
 /// An attachment of a realtime message (`MessageAttachment` in packages/contracts/src/message.ts).
 struct RealtimeAttachment: Decodable, Sendable {
-    let fileId: String
-    let name: String
-    let mime: String
-    let size: Int
-    let status: String
+    let fileId: String?
+    let name: String?
+    let mime: String?
+    let size: Int?
+    let status: String?
     let width: Int?
     let height: Int?
 
-    var feedAttachment: FeedAttachment {
-        FeedAttachment(
+    private enum CodingKeys: String, CodingKey {
+        case fileId, name, mime, size, status, width, height
+    }
+
+    init(from decoder: any Decoder) {
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            fileId = nil
+            name = nil
+            mime = nil
+            size = nil
+            status = nil
+            width = nil
+            height = nil
+            return
+        }
+        fileId = try? container.decode(String.self, forKey: .fileId)
+        name = try? container.decode(String.self, forKey: .name)
+        mime = try? container.decode(String.self, forKey: .mime)
+        size = try? container.decode(Int.self, forKey: .size)
+        status = try? container.decode(String.self, forKey: .status)
+        width = try? container.decode(Int.self, forKey: .width)
+        height = try? container.decode(Int.self, forKey: .height)
+    }
+
+    var feedAttachment: FeedAttachment? {
+        guard let fileId, UUID(uuidString: fileId) != nil, let name, let mime, let size, size >= 0,
+            let status
+        else { return nil }
+        return FeedAttachment(
             fileId: fileId, name: name, mime: mime, size: size,
-            status: FeedAttachmentStatus(rawValue: status), width: width, height: height)
+            status: FeedAttachmentStatus(rawValue: status),
+            width: width.flatMap { $0 > 0 ? $0 : nil }, height: height.flatMap { $0 > 0 ? $0 : nil })
     }
 }
 
@@ -50,7 +78,7 @@ struct RealtimeMessage: Decodable, Sendable {
             id: id, clientMsgId: clientMsgId.lowercased(), seq: seq, authorId: authorId, body: body,
             createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
             deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
-            version: version, attachments: (attachments ?? []).map(\.feedAttachment))
+            version: version, attachments: (attachments ?? []).compactMap(\.feedAttachment))
     }
 }
 
@@ -106,11 +134,16 @@ private struct FileReadyEventPayload: Decodable {
     /// Same edge validation as `FileReadyEvent`: READY needs a positive upright size, REJECTED
     /// carries none. An unknown newer status is ignored rather than guessed.
     var settlement: AttachmentSettlement? {
+        guard UUID(uuidString: channelId) != nil, UUID(uuidString: messageId) != nil,
+            UUID(uuidString: fileId) != nil
+        else { return nil }
         switch status {
         case "READY":
             guard let width, width > 0, let height, height > 0 else { return nil }
             return .ready(width: width, height: height)
-        case "REJECTED": return .rejected
+        case "REJECTED":
+            guard width == nil, height == nil else { return nil }
+            return .rejected
         default: return nil
         }
     }

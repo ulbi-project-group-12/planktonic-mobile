@@ -669,6 +669,32 @@ struct RealtimeStoreTests {
         await store.reset()
     }
 
+
+    @Test func malformedAttachmentsDoNotDropTheirMessage() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000204"
+        let valid = #"{"fileId":"\#(file)","name":"doc.pdf","mime":"application/pdf","size":12,"status":"READY","width":null,"height":null}"#
+        let malformed = #"{"fileId":123,"name":"bad.pdf","mime":"application/pdf","size":-1,"status":"READY"}"#
+        let message = withAttachments(wireMessage(seq: 11), [valid, malformed, "42"].joined(separator: ","))
+
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        #expect(feed.messages.last?.seq == 11)
+        #expect(feed.messages.last?.attachments.map(\.fileId) == [file])
+    }
+
+    @Test func malformedFileReadyPayloadsAreIgnored() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000205"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":0,"height":480}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"REJECTED","width":640,"height":480}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+    }
+
     @Test func fileReadySettlesAPendingImageInTheOpenFeed() async {
         let (store, _, feed) = await openChannel(server())
         let file = "00000000-0000-4000-8000-000000000201"
