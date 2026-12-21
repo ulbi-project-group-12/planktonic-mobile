@@ -130,6 +130,31 @@ private actor StatusNetwork: AttachmentNetwork {
 }
 
 
+private actor BlockingImageNetwork: AttachmentNetwork {
+    private(set) var starts = 0
+    private var released = false
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
+        starts += 1
+        while !released {
+            if Task.isCancelled { throw CancellationError() }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return (data, AttachmentNetworkResponse(statusCode: 200))
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
+        throw AttachmentFailure.downloadFailed
+    }
+
+    func release() {
+        released = true
+    }
+}
+
 private actor BlockingDownloadNetwork: AttachmentNetwork {
     private(set) var started = false
     private var released = false
@@ -751,6 +776,28 @@ struct AttachmentStoreTests {
         await quiet(rounds: 3)
 
         #expect(await network.dataRequests.count == 1)
+    }
+
+    @Test func cancellingTheLastImageWaiterCancelsItsFetch() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = BlockingImageNetwork(data: pngData())
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
+            status: .ready, width: 1, height: 1)
+        let key = AttachmentImageKey(fileID: fileOne, use: .feed)
+
+        let first = Task { await store.loadImage(for: attachment, use: .feed) }
+        #expect(await eventually { await network.starts == 1 })
+        first.cancel()
+        #expect(await eventually { await MainActor.run { store.images[key] == nil } })
+
+        let second = Task { await store.loadImage(for: attachment, use: .feed) }
+        #expect(await eventually { await network.starts == 2 })
+        await network.release()
+        #expect(await second.value != nil)
+        _ = await first.value
     }
 
     @Test func tappingAFailedImageStartsANewLoad() async {

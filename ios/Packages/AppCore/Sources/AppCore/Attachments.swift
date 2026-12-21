@@ -227,6 +227,20 @@ private struct SendableImage: @unchecked Sendable {
     let image: CGImage?
 }
 
+/// Exactly-one completion shared by a waiting row and its cancellation handler.
+private final class ImageWaiterToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+
+    func finishOnce() -> Bool {
+        lock.withLock {
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+}
+
 /// Attachments of one sign-in (UL-616): batched signing of short-lived links, in-memory images
 /// downsampled through ImageIO, and downloaded files in a cache directory that is wiped before
 /// another account can use the device. The store itself belongs to one `Client`, so it can never
@@ -276,6 +290,7 @@ public final class AttachmentStore {
     private var linkFlushTask: Task<Void, Never>?
     private var failedLinkIDs: Set<String> = []
     private var imageTasks: [AttachmentImageKey: Task<CGImage?, Never>] = [:]
+    private var imageWaiters: [AttachmentImageKey: Set<UUID>] = [:]
     private var imageAttachments: [AttachmentImageKey: FeedAttachment] = [:]
     private var decodeFailedKeys: Set<AttachmentImageKey> = []
     private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
@@ -500,7 +515,9 @@ public final class AttachmentStore {
             touchImage(key)
             return image
         }
-        if let task = imageTasks[key] { return await task.value }
+        if let task = imageTasks[key] {
+            return await awaitImage(task, for: key, loadGeneration: imageLoadGenerations[key] ?? 0)
+        }
         images[key] = .loading
         let generation = generation
         let loadGeneration = imageLoadGenerations[key] ?? 0
@@ -510,11 +527,48 @@ public final class AttachmentStore {
                 for: attachment, use: use, key: key, generation: generation, loadGeneration: loadGeneration)
         }
         imageTasks[key] = task
-        let image = await task.value
-        if (imageLoadGenerations[key] ?? 0) == loadGeneration {
-            imageTasks[key] = nil
+        return await awaitImage(task, for: key, loadGeneration: loadGeneration)
+    }
+
+    /// A row that leaves the screen cancels only its own wait. The shared fetch is cancelled once
+    /// its last waiter is gone; a duplicate visible row keeps it alive.
+    private func awaitImage(
+        _ task: Task<CGImage?, Never>, for key: AttachmentImageKey, loadGeneration: Int
+    ) async -> CGImage? {
+        let waiter = UUID()
+        let token = ImageWaiterToken()
+        imageWaiters[key, default: []].insert(waiter)
+        return await withTaskCancellationHandler {
+            let image = await task.value
+            if token.finishOnce() { finishImageWaiter(waiter, for: key, loadGeneration: loadGeneration) }
+            return image
+        } onCancel: {
+            if token.finishOnce() {
+                Task { await self.cancelImageWaiter(waiter, for: key, loadGeneration: loadGeneration) }
+            }
         }
-        return image
+    }
+
+    private func removeImageWaiter(_ waiter: UUID, for key: AttachmentImageKey) {
+        imageWaiters[key]?.remove(waiter)
+        if imageWaiters[key]?.isEmpty == true { imageWaiters[key] = nil }
+    }
+
+    private func finishImageWaiter(_ waiter: UUID, for key: AttachmentImageKey, loadGeneration: Int) {
+        removeImageWaiter(waiter, for: key)
+        // task.value has returned for this waiter, so this is the completed fetch, never a newer one.
+        if (imageLoadGenerations[key] ?? 0) == loadGeneration { imageTasks[key] = nil }
+    }
+
+    private func cancelImageWaiter(_ waiter: UUID, for key: AttachmentImageKey, loadGeneration: Int) {
+        removeImageWaiter(waiter, for: key)
+        guard imageWaiters[key] == nil, let task = imageTasks[key],
+            (imageLoadGenerations[key] ?? 0) == loadGeneration
+        else { return }
+        task.cancel()
+        imageTasks[key] = nil
+        imageLoadGenerations[key, default: 0] += 1
+        if case .loading? = images[key] { images[key] = nil }
     }
 
     private func imageWriteIsValid(key: AttachmentImageKey, generation: Int, loadGeneration: Int) -> Bool {
@@ -653,16 +707,13 @@ public final class AttachmentStore {
     /// Evicts least-recently-used decoded images. Visible rows are the most recent touches, so a
     /// normal cap trim never starts by blanking what is on the screen.
     private func trimImageCache(use: AttachmentImageUse, to limit: Int) {
-        var evicted = false
         while imageBytes(for: use) > limit {
             let candidates = imageByteCounts.filter { $0.key.use == use }
             guard let oldest = candidates.min(by: {
                 (imageAccesses[$0.key] ?? 0) < (imageAccesses[$1.key] ?? 0)
             })?.key else { break }
             evictImage(oldest)
-            evicted = true
         }
-        if evicted { imageCacheEpoch += 1 }
     }
 
     private func evictImage(_ key: AttachmentImageKey) {
@@ -693,10 +744,12 @@ public final class AttachmentStore {
     public func clearImagesForMemoryWarning() {
         let hadFullScreen = fullScreenImageBytes > 0 || images.keys.contains { $0.use == .fullScreen }
             || imageTasks.keys.contains { $0.use == .fullScreen }
+        let feedNeedsTrim = feedImageBytes > memoryWarningFeedByteLimit
         evictFullScreenImages()
         trimImageCache(use: .feed, to: memoryWarningFeedByteLimit)
-        // A full-screen page can be the visible viewer itself, unlike a row evicted by the LRU cap.
-        if hadFullScreen { imageCacheEpoch += 1 }
+        // Visible rows and the open viewer ask again through the epoch; routine LRU trims do not
+        // restart their loads because their recent images are exactly what the cap keeps.
+        if hadFullScreen || feedNeedsTrim { imageCacheEpoch += 1 }
     }
 
     private nonisolated static func downsample(data: Data, maxPixelSize: Int) -> CGImage? {
@@ -876,6 +929,7 @@ public final class AttachmentStore {
         linkFlushTask = nil
         for task in imageTasks.values { task.cancel() }
         imageTasks = [:]
+        imageWaiters = [:]
         imageAttachments = [:]
         for task in downloadTasks.values { task.cancel() }
         downloadTasks = [:]
