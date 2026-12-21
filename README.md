@@ -38,6 +38,7 @@ holds a copy of that document, so a build never needs a planktonic checkout:
 - **No Docker for the Kotlin client**: push the branch and run the `android` workflow on it. When the
   committed client is stale, the run keeps the regenerated one as the `kotlin` artifact: replace
   `android/api/src/main/kotlin/app/mobile/api` and `android/api/.openapi-generator/FILES` with it.
+  A generation that stopped with an error leaves no artifact: fix the error first.
 - **Enums in responses are strings** (UL-778): the generated enums are closed, so a value added to
   the API would break every installed app. Compare with the values you know and always decide what
   an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are
@@ -46,7 +47,7 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   variant, read in the document's order, plus `Unknown`, which keeps the JSON object no variant
   reads. A `when` over a union always decides what `Unknown` looks like, as for an unknown enum value.
   A known variant with a missing or wrong field is `Unknown` too. A variant told apart by a boolean
-  (a task's `thread`) refuses the other value (UL-799).
+  (a task's `thread`) refuses the other value (UL-799), in Swift too (UL-826).
 - **Empty answers in Kotlin** (UL-815): a successful answer without any field returns `Unit` and its
   body is not read. A method with `kotlin.Any` fails the generation: Retrofit could not send it.
 

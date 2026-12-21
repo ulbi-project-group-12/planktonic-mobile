@@ -1,7 +1,9 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   addSwiftUnknownVariant,
@@ -9,6 +11,8 @@ import {
   checkBooleanTag,
   checkBooleanTagsPatched,
   checkNoAny,
+  checkSwiftBooleanTags,
+  checkSwiftBooleanTagsPatched,
   checkSwiftUnionsPatched,
   checkUnionsPatched,
   dropEmptyAnswers,
@@ -16,6 +20,7 @@ import {
   flattenListParameters,
   markBooleanTags,
   normalizeSpec,
+  reportStale,
 } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
@@ -255,12 +260,22 @@ describe('unions', () => {
 
   /**
    * `earlier` reads every object of `later`, so a client that tries them in order loses it. Only a
-   * string enum tells them apart: a one-value boolean is a plain Bool in Swift.
+   * string enum tells them apart, or a required one-value boolean, which both clients check
+   * (markBooleanTags).
    */
   const hides = (/** @type {any} */ earlier, /** @type {any} */ later) =>
     (earlier.required ?? []).every((/** @type {string} */ key) => later.required?.includes(key)) &&
     !Object.entries(earlier.properties).some(([key, property]) => {
       const other = later.properties[key];
+      if (property.type === 'boolean') {
+        return (
+          property.enum?.length === 1 &&
+          !property.nullable &&
+          earlier.required?.includes(key) &&
+          other?.enum?.length === 1 &&
+          other.enum[0] !== property.enum[0]
+        );
+      }
       return (
         property.type === 'string' &&
         property.enum &&
@@ -286,7 +301,7 @@ describe('unions', () => {
     assert.equal(hides(open, closed), false);
   });
 
-  it("the order of a task thread's variants matters, though a boolean tells them apart (UL-799)", () => {
+  it("the order of a task thread's variants does not matter: a boolean tells them apart (UL-826)", () => {
     const path = new URL('../openapi/openapi.json', import.meta.url);
     const threads = unions(normalizeSpec(JSON.parse(readFileSync(path, 'utf8')))).filter(
       ({ variants }) => variants.some((variant) => variant.properties.readable),
@@ -294,7 +309,7 @@ describe('unions', () => {
     assert.ok(threads.length > 0);
     for (const { variants } of threads) {
       assert.equal(hides(variants[0], variants[1]), false);
-      assert.equal(hides(variants[1], variants[0]), true);
+      assert.equal(hides(variants[1], variants[0]), false);
     }
   });
 });
@@ -552,6 +567,63 @@ describe('boolean tags of a union (UL-799)', () => {
   });
 });
 
+describe('a boolean tag the clients could not check (UL-826)', () => {
+  const tag = (/** @type {boolean} */ value) => ({ type: 'boolean', enum: [value] });
+  const variant = (/** @type {any} */ readable, /** @type {any} */ more = {}) => ({
+    type: 'object',
+    properties: { readable, ...more },
+    required: ['readable', ...Object.keys(more)],
+  });
+  const id = { id: { type: 'string' } };
+  const yes = { $ref: '#/components/schemas/Yes' };
+  const mark = (/** @type {any[]} */ ...oneOf) =>
+    markBooleanTags(
+      normalizeSpec({ components: { schemas: { Yes: tag(true), Thread: { oneOf } } } }),
+    );
+  const refused = /#\/components\/schemas\/Thread: the boolean readable .* allOf or a \$ref/;
+
+  it('fails the run in a variant wrapped in allOf', () => {
+    assert.throws(() => mark({ allOf: [variant(tag(true), id)] }, variant(tag(false))), refused);
+    // `required` may stand beside the allOf.
+    const { required, ...open } = variant(tag(true), id);
+    assert.throws(() => mark({ allOf: [open], required }, variant(tag(false))), refused);
+  });
+
+  it('fails the run as a $ref to a boolean component', () => {
+    assert.throws(() => mark(variant(yes, id), variant(tag(false))), refused);
+    assert.throws(() => mark(variant({ allOf: [yes] }, id), variant(tag(false))), refused);
+  });
+
+  it('fails the run, and ends, in a component that refers to itself', () => {
+    const $ref = '#/components/schemas/Loop';
+    const Loop = { allOf: [{ $ref }, variant(tag(true), id)] };
+    const Thread = { oneOf: [{ $ref }, variant(tag(false))] };
+    assert.throws(() => markBooleanTags({ components: { schemas: { Loop, Thread } } }), refused);
+  });
+
+  it('is accepted when the variants are told apart another way', () => {
+    const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
+    mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
+    mark(variant(yes, id), variant(tag(false), { reason: { type: 'string' } }));
+    mark(variant(yes, id), { type: 'object', properties: { reason: {} }, required: ['reason'] });
+    mark({ allOf: [variant(yes, id)] }, variant(tag(true)));
+  });
+});
+
+describe('reportStale (UL-826)', () => {
+  it('sets the step output the android workflow uploads the client on', (t) => {
+    t.mock.method(console, 'error', () => {});
+    const dir = mkdtempSync(join(tmpdir(), 'gen-mobile-'));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const output = join(dir, 'output');
+    reportStale('M a.kt', output);
+    assert.equal(readFileSync(output, 'utf8'), 'stale=true\n');
+    reportStale('M a.kt', undefined);
+    const workflow = new URL('../.github/workflows/android.yml', import.meta.url);
+    assert.ok(readFileSync(workflow, 'utf8').includes("steps.client.outputs.stale == 'true'"));
+  });
+});
+
 describe('a oneOf that is not a schema (UL-825)', () => {
   const data = { oneOf: ['a', 'b'] };
   const metadata = {
@@ -588,6 +660,10 @@ describe('a oneOf that is not a schema (UL-825)', () => {
       [{ $defs: { 'x-a': schema, example: schema } }, 2],
       [{ callbacks: { 'x-a': { '{$url}': { post: answer } }, default: { '{$url}': answer } } }, 4],
       [{ paths: { default: { get: answer }, 'x-a': { get: answer } } }, 2],
+      // A shared answer may be called `x-a` (UL-826); in an operation that is an extension.
+      [{ components: { responses: { 'x-a': answer, default: answer } } }, 4],
+      [{ components: { 'x-a': answer }, responses: { 'x-a': answer } }, 0],
+      [{ properties: { components: { responses: { 'x-a': answer } } } }, 0],
       [{ properties: { properties: { type: 'object', example: data } } }, 0],
     ])) {
       if (count === 0) checkSwiftUnionsPatched(spec, []);
@@ -674,5 +750,118 @@ describe('addSwiftUnknownVariant (UL-798)', () => {
     const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
     const path = new URL('../openapi/openapi.json', import.meta.url);
     checkSwiftUnionsPatched(normalizeSpec(JSON.parse(readFileSync(path, 'utf8'))), sources);
+  });
+});
+
+describe('checkSwiftBooleanTags (UL-826)', () => {
+  // The shape swift-openapi-generator 1.14 writes for a variant with a described property.
+  const generated = [
+    '    public struct Case1Payload: Codable, Hashable, Sendable {',
+    '        /// - Remark: Generated from `#/a/id`.',
+    '        public var id: Swift.String?',
+    '        /// Access. Always true in this variant.',
+    '        ///',
+    '        /// - Remark: Generated from `#/a/readable`.',
+    '        public var readable: Swift.Bool',
+    '        /// Creates a new `Case1Payload`.',
+    '        ///',
+    '        /// - Parameters:',
+    '        ///   - id:',
+    '        ///   - readable: Access. Always true in this variant.',
+    '        public init(',
+    '            id: Swift.String? = nil,',
+    '            readable: Swift.Bool',
+    '        ) {',
+    '            self.id = id',
+    '            self.readable = readable',
+    '        }',
+    '        public enum CodingKeys: String, CodingKey {',
+    '            case id',
+    '            case readable',
+    '        }',
+    '    }',
+    '',
+  ].join('\n');
+  const variant = {
+    properties: { readable: { type: 'boolean', enum: [true] }, id: { type: 'string' } },
+    required: ['readable'],
+  };
+
+  it('gives the struct a decoder that reads every property and refuses the other value', () => {
+    const out = checkSwiftBooleanTags(generated);
+    const decoder = [
+      '        public init(from decoder: any Swift.Decoder) throws {',
+      '            let container = try decoder.container(keyedBy: CodingKeys.self)',
+      '            self.id = try container.decodeIfPresent(Swift.String.self, forKey: .id)',
+      '            self.readable = try container.decode(Swift.Bool.self, forKey: .readable)',
+      '            guard self.readable == true else {',
+      '                throw Swift.DecodingError.dataCorruptedError(',
+      '                    forKey: .readable,',
+      '                    in: container,',
+      '                    debugDescription: "readable must be true in this variant"',
+      '                )',
+      '            }',
+      '        }',
+      '        public enum CodingKeys: String, CodingKey {',
+    ].join('\n');
+    assert.ok(out.includes(decoder), out);
+    assert.ok(
+      checkSwiftBooleanTags(generated.replaceAll('Always true', 'Always false')).includes(
+        'guard self.readable == false else {',
+      ),
+    );
+  });
+
+  it('patches every struct of a file, each at its own indentation', () => {
+    const nested = generated.replaceAll(/^(?=.)/gm, '    ');
+    const out = checkSwiftBooleanTags(`${generated}${nested}`);
+    assert.equal(out, `${checkSwiftBooleanTags(generated)}${checkSwiftBooleanTags(nested)}`);
+    checkSwiftBooleanTagsPatched({ oneOf: [variant, structuredClone(variant)] }, [out]);
+  });
+
+  it('is idempotent and leaves other code alone', () => {
+    const once = checkSwiftBooleanTags(generated);
+    assert.equal(checkSwiftBooleanTags(once), once);
+    const plain = generated.replaceAll(' Always true in this variant.', '');
+    assert.equal(checkSwiftBooleanTags(plain), plain);
+  });
+
+  it('fails when the generated struct changed', () => {
+    for (const [from, to] of [
+      ['public var readable: Swift.Bool', 'public var readable: Swift.Bool?'],
+      ['public var id: Swift.String?', 'public var id: Swift.String? {'],
+      ['public struct', 'public final class'],
+      ['public enum CodingKeys: String, CodingKey {', 'enum Keys: CodingKey {'],
+      ['public init(\n', 'public init(from decoder: any Swift.Decoder) throws {}\n        public init(\n'],
+    ]) {
+      const changed = generated.replace(from, () => to);
+      assert.notEqual(changed, generated);
+      assert.throws(() => checkSwiftBooleanTags(changed), /unexpected shape/, from);
+    }
+  });
+
+  it('the check counts the variants of the document, so a lost description fails the run', () => {
+    const { $ref, components } = {
+      $ref: '#/components/schemas/Open',
+      components: { schemas: { Open: variant } },
+    };
+    const spec = { components, oneOf: [{ $ref }], anyOf: [{ $ref }] };
+    const out = checkSwiftBooleanTags(generated);
+    checkSwiftBooleanTagsPatched(spec, [out, 'class A']);
+    const plain = generated.replaceAll(' Always true in this variant.', '');
+    assert.throws(
+      () => checkSwiftBooleanTagsPatched(spec, [checkSwiftBooleanTags(plain)]),
+      /1 variants .* but 0 generated Swift structs/,
+    );
+    assert.throws(() => checkSwiftBooleanTagsPatched({}, [out]), /0 variants .* but 1/);
+  });
+
+  it('the committed client checks every boolean tag of the pinned document', () => {
+    const dir = new URL('../ios/Packages/APIClient/Sources/APIClient/Generated/', import.meta.url);
+    const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    const spec = normalizeSpec(JSON.parse(readFileSync(path, 'utf8')));
+    assert.ok(sources.some((source) => source.includes('must be true in this variant')));
+    checkSwiftBooleanTagsPatched(spec, sources);
   });
 });

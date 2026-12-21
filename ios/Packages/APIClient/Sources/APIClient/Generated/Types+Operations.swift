@@ -89250,6 +89250,8 @@ public enum Operations {
                             public struct Case1Payload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case1/channelId`.
                                 public var channelId: Swift.String
+                                /// Always true in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case1/readable`.
                                 public var readable: Swift.Bool
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case1/rootId`.
@@ -89258,7 +89260,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - channelId:
-                                ///   - readable:
+                                ///   - readable: Always true in this variant.
                                 ///   - rootId:
                                 public init(
                                     channelId: Swift.String,
@@ -89268,6 +89270,20 @@ public enum Operations {
                                     self.channelId = channelId
                                     self.readable = readable
                                     self.rootId = rootId
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                    guard self.readable == true else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be true in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case channelId
@@ -89279,14 +89295,28 @@ public enum Operations {
                             case case1(Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.ThreadPayload.Case1Payload)
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case2`.
                             public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// Always false in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case2/readable`.
                                 public var readable: Swift.Bool
                                 /// Creates a new `Case2Payload`.
                                 ///
                                 /// - Parameters:
-                                ///   - readable:
+                                ///   - readable: Always false in this variant.
                                 public init(readable: Swift.Bool) {
                                     self.readable = readable
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    guard self.readable == false else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be false in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case readable
@@ -90294,6 +90324,8 @@ public enum Operations {
                             public struct Case1Payload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case1/channelId`.
                                 public var channelId: Swift.String
+                                /// Always true in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case1/readable`.
                                 public var readable: Swift.Bool
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case1/rootId`.
@@ -90302,7 +90334,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - channelId:
-                                ///   - readable:
+                                ///   - readable: Always true in this variant.
                                 ///   - rootId:
                                 public init(
                                     channelId: Swift.String,
@@ -90312,6 +90344,20 @@ public enum Operations {
                                     self.channelId = channelId
                                     self.readable = readable
                                     self.rootId = rootId
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                    guard self.readable == true else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be true in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case channelId
@@ -90323,14 +90369,28 @@ public enum Operations {
                             case case1(Operations.TaskCreate.Output.Created.Body.JsonPayload.ThreadPayload.Case1Payload)
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case2`.
                             public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// Always false in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case2/readable`.
                                 public var readable: Swift.Bool
                                 /// Creates a new `Case2Payload`.
                                 ///
                                 /// - Parameters:
-                                ///   - readable:
+                                ///   - readable: Always false in this variant.
                                 public init(readable: Swift.Bool) {
                                     self.readable = readable
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    guard self.readable == false else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be false in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case readable
@@ -91706,6 +91766,8 @@ public enum Operations {
                             public struct Case1Payload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case1/channelId`.
                                 public var channelId: Swift.String
+                                /// Always true in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case1/readable`.
                                 public var readable: Swift.Bool
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case1/rootId`.
@@ -91714,7 +91776,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - channelId:
-                                ///   - readable:
+                                ///   - readable: Always true in this variant.
                                 ///   - rootId:
                                 public init(
                                     channelId: Swift.String,
@@ -91724,6 +91786,20 @@ public enum Operations {
                                     self.channelId = channelId
                                     self.readable = readable
                                     self.rootId = rootId
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                    guard self.readable == true else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be true in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case channelId
@@ -91735,14 +91811,28 @@ public enum Operations {
                             case case1(Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ThreadPayload.Case1Payload)
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case2`.
                             public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// Always false in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case2/readable`.
                                 public var readable: Swift.Bool
                                 /// Creates a new `Case2Payload`.
                                 ///
                                 /// - Parameters:
-                                ///   - readable:
+                                ///   - readable: Always false in this variant.
                                 public init(readable: Swift.Bool) {
                                     self.readable = readable
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    guard self.readable == false else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be false in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case readable
@@ -92784,6 +92874,8 @@ public enum Operations {
                             public struct Case1Payload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case1/channelId`.
                                 public var channelId: Swift.String
+                                /// Always true in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case1/readable`.
                                 public var readable: Swift.Bool
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case1/rootId`.
@@ -92792,7 +92884,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - channelId:
-                                ///   - readable:
+                                ///   - readable: Always true in this variant.
                                 ///   - rootId:
                                 public init(
                                     channelId: Swift.String,
@@ -92802,6 +92894,20 @@ public enum Operations {
                                     self.channelId = channelId
                                     self.readable = readable
                                     self.rootId = rootId
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                    guard self.readable == true else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be true in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case channelId
@@ -92813,14 +92919,28 @@ public enum Operations {
                             case case1(Operations.TaskUpdate.Output.Ok.Body.JsonPayload.ThreadPayload.Case1Payload)
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case2`.
                             public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// Always false in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case2/readable`.
                                 public var readable: Swift.Bool
                                 /// Creates a new `Case2Payload`.
                                 ///
                                 /// - Parameters:
-                                ///   - readable:
+                                ///   - readable: Always false in this variant.
                                 public init(readable: Swift.Bool) {
                                     self.readable = readable
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    guard self.readable == false else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be false in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case readable
@@ -93842,6 +93962,8 @@ public enum Operations {
                                 public struct Case1Payload: Codable, Hashable, Sendable {
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case1/channelId`.
                                     public var channelId: Swift.String
+                                    /// Always true in this variant.
+                                    ///
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case1/readable`.
                                     public var readable: Swift.Bool
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case1/rootId`.
@@ -93850,7 +93972,7 @@ public enum Operations {
                                     ///
                                     /// - Parameters:
                                     ///   - channelId:
-                                    ///   - readable:
+                                    ///   - readable: Always true in this variant.
                                     ///   - rootId:
                                     public init(
                                         channelId: Swift.String,
@@ -93860,6 +93982,20 @@ public enum Operations {
                                         self.channelId = channelId
                                         self.readable = readable
                                         self.rootId = rootId
+                                    }
+                                    /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                        self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                        self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                        guard self.readable == true else {
+                                            throw Swift.DecodingError.dataCorruptedError(
+                                                forKey: .readable,
+                                                in: container,
+                                                debugDescription: "readable must be true in this variant"
+                                            )
+                                        }
                                     }
                                     public enum CodingKeys: String, CodingKey {
                                         case channelId
@@ -93871,14 +94007,28 @@ public enum Operations {
                                 case case1(Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.ThreadPayload.Case1Payload)
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case2`.
                                 public struct Case2Payload: Codable, Hashable, Sendable {
+                                    /// Always false in this variant.
+                                    ///
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case2/readable`.
                                     public var readable: Swift.Bool
                                     /// Creates a new `Case2Payload`.
                                     ///
                                     /// - Parameters:
-                                    ///   - readable:
+                                    ///   - readable: Always false in this variant.
                                     public init(readable: Swift.Bool) {
                                         self.readable = readable
+                                    }
+                                    /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                        guard self.readable == false else {
+                                            throw Swift.DecodingError.dataCorruptedError(
+                                                forKey: .readable,
+                                                in: container,
+                                                debugDescription: "readable must be false in this variant"
+                                            )
+                                        }
                                     }
                                     public enum CodingKeys: String, CodingKey {
                                         case readable
@@ -100350,6 +100500,8 @@ public enum Operations {
                             public struct Case1Payload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case1/channelId`.
                                 public var channelId: Swift.String
+                                /// Always true in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case1/readable`.
                                 public var readable: Swift.Bool
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case1/rootId`.
@@ -100358,7 +100510,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - channelId:
-                                ///   - readable:
+                                ///   - readable: Always true in this variant.
                                 ///   - rootId:
                                 public init(
                                     channelId: Swift.String,
@@ -100368,6 +100520,20 @@ public enum Operations {
                                     self.channelId = channelId
                                     self.readable = readable
                                     self.rootId = rootId
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                    guard self.readable == true else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be true in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case channelId
@@ -100379,14 +100545,28 @@ public enum Operations {
                             case case1(Operations.TaskMove.Output.Ok.Body.JsonPayload.ThreadPayload.Case1Payload)
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case2`.
                             public struct Case2Payload: Codable, Hashable, Sendable {
+                                /// Always false in this variant.
+                                ///
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case2/readable`.
                                 public var readable: Swift.Bool
                                 /// Creates a new `Case2Payload`.
                                 ///
                                 /// - Parameters:
-                                ///   - readable:
+                                ///   - readable: Always false in this variant.
                                 public init(readable: Swift.Bool) {
                                     self.readable = readable
+                                }
+                                /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                                    self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                    guard self.readable == false else {
+                                        throw Swift.DecodingError.dataCorruptedError(
+                                            forKey: .readable,
+                                            in: container,
+                                            debugDescription: "readable must be false in this variant"
+                                        )
+                                    }
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case readable
@@ -101412,6 +101592,8 @@ public enum Operations {
                                 public struct Case1Payload: Codable, Hashable, Sendable {
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case1/channelId`.
                                     public var channelId: Swift.String
+                                    /// Always true in this variant.
+                                    ///
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case1/readable`.
                                     public var readable: Swift.Bool
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case1/rootId`.
@@ -101420,7 +101602,7 @@ public enum Operations {
                                     ///
                                     /// - Parameters:
                                     ///   - channelId:
-                                    ///   - readable:
+                                    ///   - readable: Always true in this variant.
                                     ///   - rootId:
                                     public init(
                                         channelId: Swift.String,
@@ -101430,6 +101612,20 @@ public enum Operations {
                                         self.channelId = channelId
                                         self.readable = readable
                                         self.rootId = rootId
+                                    }
+                                    /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.channelId = try container.decode(Swift.String.self, forKey: .channelId)
+                                        self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                        self.rootId = try container.decode(Swift.String.self, forKey: .rootId)
+                                        guard self.readable == true else {
+                                            throw Swift.DecodingError.dataCorruptedError(
+                                                forKey: .readable,
+                                                in: container,
+                                                debugDescription: "readable must be true in this variant"
+                                            )
+                                        }
                                     }
                                     public enum CodingKeys: String, CodingKey {
                                         case channelId
@@ -101441,14 +101637,28 @@ public enum Operations {
                                 case case1(Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.ThreadPayload.Case1Payload)
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case2`.
                                 public struct Case2Payload: Codable, Hashable, Sendable {
+                                    /// Always false in this variant.
+                                    ///
                                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case2/readable`.
                                     public var readable: Swift.Bool
                                     /// Creates a new `Case2Payload`.
                                     ///
                                     /// - Parameters:
-                                    ///   - readable:
+                                    ///   - readable: Always false in this variant.
                                     public init(readable: Swift.Bool) {
                                         self.readable = readable
+                                    }
+                                    /// Refuses the other value of a boolean that tells the variants of a union apart.
+                                    public init(from decoder: any Swift.Decoder) throws {
+                                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                                        self.readable = try container.decode(Swift.Bool.self, forKey: .readable)
+                                        guard self.readable == false else {
+                                            throw Swift.DecodingError.dataCorruptedError(
+                                                forKey: .readable,
+                                                in: container,
+                                                debugDescription: "readable must be false in this variant"
+                                            )
+                                        }
                                     }
                                     public enum CodingKeys: String, CodingKey {
                                         case readable
