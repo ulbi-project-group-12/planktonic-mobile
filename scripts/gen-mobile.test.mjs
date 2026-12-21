@@ -486,7 +486,7 @@ describe('addSwiftUnknownVariant (UL-798)', () => {
     assert.ok(at('self = .unknown(try .init(from: decoder))') > at('self = .case1('));
     assert.equal(at('self = .unknown('), at('failedToDecodeOneOfSchema') - 5);
     assert.equal(at('case let .unknown(value):'), at('switch self {') + 1);
-    checkSwiftUnionsPatched('Scope.swift', lines.join('\n'));
+    checkSwiftUnionsPatched({ oneOf: [{}, {}] }, [lines.join('\n')]);
   });
 
   it('patches every union of a file, nested ones at their own indentation', () => {
@@ -503,25 +503,27 @@ describe('addSwiftUnknownVariant (UL-798)', () => {
     assert.equal(addSwiftUnknownVariant(plain), plain);
   });
 
-  it('the check fails on a union it could not patch', () => {
+  it('the check counts the unions of the document, not the generator output', () => {
+    const spec = { components: { schemas: { Scope: { oneOf: [{}, {}] } } } };
+    const patched = addSwiftUnknownVariant(generated);
+    checkSwiftUnionsPatched(spec, [patched, 'class A']);
+    // The generator renamed its error: nothing is patched and nothing says oneOf, still a failure.
+    const renamed = generated.replace('failedToDecodeOneOfSchema', 'noOneOfSchemaMatched');
     assert.throws(
-      () => checkSwiftUnionsPatched('Scope.swift', generated.replace('switch self {', 'switch (self) {')),
-      /1 generated oneOf unions, but only 0/,
+      () => checkSwiftUnionsPatched(spec, [addSwiftUnknownVariant(renamed)]),
+      /1 oneOf unions, but 0 generated Swift unions/,
     );
+    assert.throws(() => checkSwiftUnionsPatched({}, [patched]), /0 oneOf unions, but 1/);
     assert.throws(
-      () => checkSwiftUnionsPatched('Scope.swift', 'throw Swift.DecodingError.unknownOneOfDiscriminator('),
+      () => checkSwiftUnionsPatched({}, ['throw Swift.DecodingError.unknownOneOfDiscriminator(']),
       /discriminator/,
     );
   });
 
-  it('the committed client has the case unknown in every union', () => {
+  it('the committed client has the case unknown in every union of the pinned document', () => {
     const dir = new URL('../ios/Packages/APIClient/Sources/APIClient/Generated/', import.meta.url);
-    let unions = 0;
-    for (const name of readdirSync(dir)) {
-      const source = readFileSync(new URL(name, dir), 'utf8');
-      checkSwiftUnionsPatched(name, source);
-      unions += source.split('case unknown(OpenAPIRuntime.OpenAPIObjectContainer)').length - 1;
-    }
-    assert.ok(unions >= 10, `${unions}`);
+    const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    checkSwiftUnionsPatched(normalizeSpec(JSON.parse(readFileSync(path, 'utf8'))), sources);
   });
 });

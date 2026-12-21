@@ -470,7 +470,7 @@ export function addSwiftUnknownVariant(source) {
     const i = indent;
     return [
       `${i}/// An object none of the cases above reads: one added to the API after this build.`,
-      `${i}case unknown(OpenAPIRuntime.OpenAPIObjectContainer)`,
+      `${i}${SWIFT_UNKNOWN_CASE}`,
       `${i}public init(from decoder: any Swift.Decoder) throws {`,
       `${i}    var errors: [any Swift.Error] = []`,
       tries +
@@ -510,42 +510,61 @@ const SWIFT_ONE_OF = new RegExp(
   'gm',
 );
 
+/** The case addSwiftUnknownVariant declares: our own text, whatever the generator writes. */
+const SWIFT_UNKNOWN_CASE = 'case unknown(OpenAPIRuntime.OpenAPIObjectContainer)';
+
 /**
- * Throws when a generated Swift union can still fail a response on a variant added later: a
- * `oneOf` addSwiftUnknownVariant did not patch (the generator changed its output), or a `oneOf`
- * with a discriminator (`unknownOneOfDiscriminator`). An `anyOf` is not checked: it is a struct
- * of optional variants, and the API's are `ErrorParams` (a string or a number) and error bodies,
- * whose generic error variant reads any error (rule 4 of normalizeSpec).
+ * Throws when a generated Swift union can still fail a response on a variant added later. The
+ * expected count comes from the document, not from the generator's output: swift-openapi-generator
+ * writes one enum per `oneOf` in the document (a `$ref` reuses its component's), so the files must
+ * declare the case unknown exactly that often. A generator upgrade that changes the shape of its
+ * unions (or renames `failedToDecodeOneOfSchema`) leaves them unpatched and fails here, even when
+ * none is patched. A `oneOf` with a discriminator (`unknownOneOfDiscriminator`) fails too. An
+ * `anyOf` is not checked: it is a struct of optional variants, and the API's are `ErrorParams` (a
+ * string or a number) and error bodies, whose generic error variant reads any error (rule 4 of
+ * normalizeSpec).
  *
- * @param {string} name the file @param {string} source a processed generated Swift file
+ * @param {any} spec the Swift generator's input @param {string[]} sources the processed files
  */
-export function checkSwiftUnionsPatched(name, source) {
-  const count = (/** @type {string} */ text) => source.split(text).length - 1;
-  const oneOf = count('throw Swift.DecodingError.failedToDecodeOneOfSchema(');
-  const patched = count('self = .unknown(try .init(from: decoder))');
-  if (oneOf !== patched) {
+export function checkSwiftUnionsPatched(spec, sources) {
+  let unions = 0;
+  const walk = (/** @type {any} */ node) => {
+    if (node === null || typeof node !== 'object') return;
+    if (Array.isArray(node.oneOf)) unions += 1;
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(spec);
+  const patched = sources.reduce(
+    (sum, source) => sum + source.split(SWIFT_UNKNOWN_CASE).length - 1,
+    0,
+  );
+  if (patched !== unions) {
     throw new Error(
-      `${name}: ${oneOf} generated oneOf unions, but only ${patched} got the case unknown (addSwiftUnknownVariant)`,
+      `the document has ${unions} oneOf unions, but ${patched} generated Swift unions got the case unknown (addSwiftUnknownVariant)`,
     );
   }
-  if (source.includes('unknownOneOfDiscriminator')) {
-    throw new Error(
-      `${name}: a oneOf with a discriminator has no case unknown yet (addSwiftUnknownVariant)`,
-    );
+  if (sources.some((source) => source.includes('unknownOneOfDiscriminator'))) {
+    throw new Error('a oneOf with a discriminator has no case unknown yet (addSwiftUnknownVariant)');
   }
 }
 
-/** Applies addSwiftUnknownVariant and checkSwiftUnionsPatched to every generated Swift file. */
-function postProcessSwift() {
+/**
+ * Applies addSwiftUnknownVariant to every generated Swift file, then checkSwiftUnionsPatched.
+ * @param {any} spec the Swift generator's input
+ */
+function postProcessSwift(spec) {
   const dir = join(root, SWIFT_OUTPUT);
+  /** @type {string[]} */
+  const sources = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.swift')) continue;
     const path = join(dir, name);
     const source = readFileSync(path, 'utf8');
     const out = addSwiftUnknownVariant(source);
     if (out !== source) writeFileSync(path, out);
-    checkSwiftUnionsPatched(name, out);
+    sources.push(out);
   }
+  checkSwiftUnionsPatched(spec, sources);
 }
 
 /** @param {unknown} value @returns {unknown} */
@@ -667,7 +686,7 @@ function main() {
   const outputs = [];
   if (platform !== 'android') {
     generateSwift(normalized);
-    postProcessSwift();
+    postProcessSwift(spec);
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {

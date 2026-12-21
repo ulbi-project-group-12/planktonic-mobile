@@ -116,6 +116,16 @@ struct UnknownUnionVariantTests {
         #expect(threads.map(label) == ["case1", "case2", "unknown"], "\(T.self)")
     }
 
+    /// A known quirk, older than UL-798: the generator types the one-value boolean `readable` as a
+    /// plain `Bool`, so a readable thread without `rootId` reads as the second case, not unknown.
+    @Test func aReadableThreadWithoutItsIdsReadsAsTheSecondCase() throws {
+        let thread = try decode(
+            Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ThreadPayload.self,
+            #"{"readable":true}"#
+        )
+        #expect(label(thread) == "case2")
+    }
+
     /// The unknown case writes back the object it read.
     @Test func anUnknownVariantEncodesItsObject() throws {
         let json = #"{"n":2,"reason":"legal","state":"REDACTED"}"#
