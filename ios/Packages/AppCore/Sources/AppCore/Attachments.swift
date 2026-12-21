@@ -511,7 +511,7 @@ public final class AttachmentStore {
         }
         imageTasks[key] = task
         let image = await task.value
-        if imageLoadGenerations[key] == loadGeneration {
+        if (imageLoadGenerations[key] ?? 0) == loadGeneration {
             imageTasks[key] = nil
         }
         return image

@@ -95,6 +95,10 @@ private actor SpyNetwork: AttachmentNetwork {
         return (data, AttachmentNetworkResponse(statusCode: 200))
     }
 
+    func setData(_ data: Data) {
+        self.data = data
+    }
+
     func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
         downloadRequests.append(Sent(url: request.url?.absoluteString ?? "", authorization: request.value(forHTTPHeaderField: "Authorization")))
         let target = FileManager.default.temporaryDirectory.appendingPathComponent("spy-download-\(UUID().uuidString)")
@@ -731,6 +735,22 @@ struct AttachmentStoreTests {
         await quiet(rounds: 3)
 
         #expect(await network.dataRequests.count == 1)
+    }
+
+    @Test func tappingAFailedImageStartsANewLoad() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: Data("not an image".utf8))
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        let attachment = FeedAttachment(
+            fileId: fileOne, name: "broken.png", mime: "image/png", size: 12,
+            status: .ready, width: 1, height: 1)
+
+        #expect(await store.loadImage(for: attachment, use: .feed) == nil)
+        await network.setData(pngData())
+
+        #expect(await store.loadImage(for: attachment, use: .feed) != nil)
+        #expect(await network.dataRequests.count == 2)
     }
 
     @Test func aWideFeedImageUsesThePreviewAndDownsamplesForItsBox() async {
