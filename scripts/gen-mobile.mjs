@@ -446,7 +446,7 @@ const NAME_MAPS = {
  * @param {boolean} [components] the node is the document's `components`
  * @returns {Generator<any>}
  */
-function* schemaNodes(node, names, components = false) {
+export function* schemaNodes(node, names, components = false) {
   if (node === null || typeof node !== 'object') return;
   if (!names) yield node;
   for (const [key, value] of Object.entries(node)) {
@@ -486,29 +486,26 @@ export function markBooleanTags(spec) {
 }
 
 /**
- * The ways a schema can be read, each as the list of schemas a value then has to match: its `$ref`s
- * and `allOf`s are followed, and every variant of a nested `oneOf` or `anyOf` is a way of its own.
- * Nothing is merged, so no part hides what another one says.
+ * Every schema a value of this one may have to match: through `$ref`s, `allOf`s and the variants of
+ * nested unions, each once. Nothing is merged, so no part hides what another one says. The variants
+ * of a nested union are not told from parts that always apply: readsAnyObject says there is one.
  *
- * @param {any} spec @param {any} schema @param {string[]} [seen] the `$ref`s on the way here
- * @returns {any[][]}
+ * @param {any} spec @param {any} schema @param {Set<any>} [seen] the schemas already visited
+ * @returns {any[]}
  */
-function readings(spec, schema, seen = []) {
-  if (schema?.$ref) {
-    if (seen.includes(schema.$ref)) return [[]];
-    return readings(spec, directVariant(spec, schema), [...seen, schema.$ref]);
-  }
-  const { allOf = [], oneOf, anyOf } = schema ?? {};
-  const read = (/** @type {any} */ part) => readings(spec, part, seen);
-  const groups = [
-    ...allOf.map(read),
-    ...[oneOf, anyOf].filter(Array.isArray).map((variants) => variants.flatMap(read)),
-  ];
-  return groups.reduce(
-    (all, group) => all.flatMap((a) => group.map((/** @type {any[]} */ b) => [...a, ...b])),
-    [[schema ?? {}]],
-  );
+function partsOf(spec, schema, seen = new Set()) {
+  if (!schema || seen.has(schema)) return [];
+  seen.add(schema);
+  if (schema.$ref) return partsOf(spec, directVariant(spec, schema), seen);
+  const inner = [...(schema.allOf ?? []), ...variantsOf(schema)];
+  return [schema, ...inner.flatMap((part) => partsOf(spec, part, seen))];
 }
+
+/**
+ * @param {any[]} parts
+ * @returns {boolean} a union is among them: its case `unknown` reads any object in both clients
+ */
+const readsAnyObject = (parts) => parts.some((part) => variantsOf(part).length > 0);
 
 /** @param {any[]} parts @param {string} name @returns {any[]} every schema they give the property */
 const declared = (parts, name) => parts.flatMap((part) => part.properties?.[name] ?? []);
@@ -516,17 +513,12 @@ const declared = (parts, name) => parts.flatMap((part) => part.properties?.[name
 /** @param {any[]} parts @returns {string[]} */
 const requiredBy = (parts) => parts.flatMap((part) => part.required ?? []);
 
-/**
- * @param {any} spec @param {any[]} parts @param {string} name
- * @returns {boolean | undefined} the only boolean the property can be
- */
-function onlyBoolean(spec, parts, name) {
-  const values = readings(spec, { allOf: declared(parts, name) }).map(
-    (reading) =>
-      reading.find(({ enum: v }) => v?.length === 1 && typeof v[0] === 'boolean')?.enum[0],
-  );
-  return new Set(values).size === 1 ? values[0] : undefined;
-}
+/** @param {any[]} parts of a property @returns {boolean[]} the values of its one-value booleans */
+const onlyBooleans = (parts) =>
+  parts.flatMap(({ enum: all = [] }) => {
+    const values = all.filter((/** @type {any} */ value) => value !== null);
+    return values.length === 1 && typeof values[0] === 'boolean' ? values : [];
+  });
 
 /** @param {any} spec @param {any} node @param {string} [at] @returns {string | undefined} its path */
 function pathOf(spec, node, at = '#') {
@@ -544,26 +536,27 @@ function pathOf(spec, node, at = '#') {
  * client would check it (UL-826, UL-832): it comes through an `allOf`, a `$ref` of its own or a
  * nested union (which reads any object as `unknown`, so checks inside it do not help), or it can be
  * null. It needs no check beside a variant that allows only the same value, or that toldApart tells
- * apart. The fields a variant requires are not enough: an object may have those of both.
+ * apart. The fields a variant requires are not enough: an object may have those of both. What it
+ * cannot prove, it refuses.
  *
  * @param {any} spec @param {any} union @param {{ name: string, variant: any }[]} seen its tags
  */
 function refuseHiddenTags(spec, union, seen) {
-  const all = variantsOf(union).flatMap((schema) =>
-    readings(spec, schema).map((parts) => ({ schema, parts })),
-  );
+  const all = variantsOf(union).map((schema) => ({ schema, parts: partsOf(spec, schema) }));
+  const field = (/** @type {any[]} */ parts, /** @type {string} */ name) =>
+    partsOf(spec, { allOf: declared(parts, name) });
   for (const { schema, parts } of all) {
     const variant = directVariant(spec, schema);
     for (const name of new Set(requiredBy(parts))) {
-      const value = onlyBoolean(spec, parts, name);
-      if (value === undefined) continue;
+      const values = onlyBooleans(field(parts, name));
+      if (values.length === 0) continue;
       if (seen.some((tag) => tag.variant === variant && tag.name === name)) continue;
-      const clash = all.some(
-        (other) =>
-          other.schema !== schema &&
-          onlyBoolean(spec, other.parts, name) !== value &&
-          !toldApart(parts, other.parts),
-      );
+      const clash = all.some(({ parts: other }) => {
+        if (other === parts || toldApart(parts, other)) return false;
+        const theirs = field(other, name);
+        if (readsAnyObject(other) || readsAnyObject(theirs)) return true;
+        return values.some((value) => !onlyBooleans(theirs).includes(value));
+      });
       if (clash) {
         throw new Error(
           `${pathOf(spec, union)}: the clients cannot check the boolean ${name} of a variant, which comes through an allOf, a $ref or a nested union, or can be null: declare it in the variant itself, required and not nullable (booleanTags)`,
@@ -576,10 +569,12 @@ function refuseHiddenTags(spec, union, seen) {
 /**
  * @param {any[]} a a variant with fields @param {any[]} b another variant
  * @returns {boolean} a never reads a value of b: b is not an object, or a requires a string enum and
- *   shares none of its values with b
+ *   shares none of its values with b. Nothing proves it for a nested union.
  */
 function toldApart(a, b) {
+  if (readsAnyObject(b)) return false;
   if (b.some(({ type }) => type !== undefined && type !== 'object')) return true;
+  if (readsAnyObject(a)) return false;
   return requiredBy(a).some((name) => {
     const [one, two] = [declared(a, name), declared(b, name)];
     return (

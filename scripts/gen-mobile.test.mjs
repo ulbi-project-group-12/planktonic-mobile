@@ -23,6 +23,7 @@ import {
   markBooleanTags,
   normalizeSpec,
   reportStale,
+  schemaNodes,
 } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
@@ -653,8 +654,10 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
   });
 
   it('fails the run when it can be null', () => {
-    const nullable = { ...tag(true), nullable: true };
-    assert.throws(() => mark(variant(nullable, id), variant(tag(false))), refused);
+    for (const values of [[true], [true, null]]) {
+      const nullable = { type: 'boolean', enum: values, nullable: true };
+      assert.throws(() => mark(variant(nullable, id), variant(tag(false))), refused);
+    }
   });
 
   it('fails the run when a string field does not tell the variants apart', () => {
@@ -679,6 +682,51 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
     assert.throws(() => mark(wrapped(true), wrapped(false)), refused);
   });
 
+  it('fails the run beside a nested union, which reads any object as unknown', () => {
+    const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
+    const primitives = { oneOf: [{ type: 'string' }, { type: 'integer' }] };
+    const schemas = { Yes: tag(true), Primitives: primitives };
+    for (const nested of [
+      primitives,
+      { anyOf: primitives.oneOf },
+      { type: 'string', ...primitives },
+      { type: 'string', nullable: true, allOf: [primitives] },
+      { $ref: '#/components/schemas/Primitives' },
+      { oneOf: [variant(tag(true)), variant(tag(true), id)] },
+    ]) {
+      const Thread = { oneOf: [nested, variant(yes, id)] };
+      const spec = normalizeSpec({ components: { schemas: { ...schemas, Thread } } });
+      assert.throws(() => markBooleanTags(spec), refused);
+    }
+    // The string enum is checked inside the nested union, which then reads the object as unknown.
+    const inner = { oneOf: [variant(yes, kind('A'))] };
+    assert.throws(() => mark(inner, variant(tag(false), kind('B'))), refused);
+  });
+
+  it('fails the run in a field that is a union itself', () => {
+    const field = { oneOf: [tag(true), { type: 'string' }] };
+    assert.throws(() => mark(variant(field, id), variant(tag(false))), refused);
+    assert.throws(() => mark(variant(yes, id), variant(field)), refused);
+  });
+
+  it('is found among many unions without trying their combinations', () => {
+    const unions = Array.from({ length: 40 }, (_, i) => ({
+      oneOf: ['a', 'b'].map((name) => ({ properties: { [`${name}${i}`]: { type: 'string' } } })),
+    }));
+    const wide = { allOf: [variant(yes, id), ...unions] };
+    assert.throws(() => mark(wide, variant(tag(false))), refused);
+    mark(wide, variant(tag(true)));
+    // A component that is reached by many paths is read once.
+    /** @type {Record<string, any>} */
+    const schemas = { S40: variant(tag(true), id), Thread: { oneOf: [] } };
+    for (let i = 0; i < 40; i += 1) {
+      const next = { $ref: `#/components/schemas/S${i + 1}` };
+      schemas[`S${i}`] = { allOf: [next, { ...next }] };
+    }
+    schemas.Thread.oneOf = [{ $ref: '#/components/schemas/S0' }, variant(tag(false))];
+    assert.throws(() => markBooleanTags({ components: { schemas } }), refused);
+  });
+
   it('is accepted when no check is needed', () => {
     const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
     mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
@@ -688,14 +736,16 @@ describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
     // The other variant may leave the string out: the first one requires it.
     const optional = { ...variant(tag(false), kind('B')), required: ['readable'] };
     mark(variant(yes, kind('A')), optional);
-    // The ways to read one variant are not compared with each other.
+    // The variants of a nested union are not compared with each other.
     const other = { type: 'object', properties: { more: { type: 'string' } } };
     mark({ oneOf: [variant(tag(true), id), other] }, variant(tag(true)));
+    mark(variant(yes, id), { type: 'array', items: { oneOf: [{ type: 'string' }, {}] } });
+    mark({ oneOf: [variant(yes, id)] }, { type: 'string' });
     // Alone in its union, optional, or either value: it tells nothing apart.
     mark(variant(yes, id));
     mark({ type: 'object', properties: { readable: yes, ...id } }, variant(tag(false)));
     mark({ allOf: [variant({ type: 'boolean' }, id)] }, variant(tag(false)));
-    mark(variant({ oneOf: [tag(true), tag(false)] }, id), variant(tag(false)));
+    mark(variant({ type: 'boolean' }, id), { oneOf: [{ type: 'string' }, { type: 'integer' }] });
   });
 });
 
@@ -858,6 +908,27 @@ describe('addSwiftUnknownVariant (UL-798)', () => {
   });
 });
 
+/**
+ * @param {any} spec
+ * @returns {string[]} each variant the clients check, as `its fields: its checks`
+ */
+function expectedChecks(spec) {
+  const variants = new Set();
+  for (const node of schemaNodes(spec)) {
+    for (const schema of [node.oneOf, node.anyOf].filter(Array.isArray).flat()) {
+      variants.add(schema.$ref ? spec.components.schemas[schema.$ref.split('/').pop()] : schema);
+    }
+  }
+  return [...variants].flatMap(({ properties = {}, required = [] }) => {
+    const checks = Object.entries(properties)
+      .filter(([name, { type, enum: values, nullable }]) => {
+        return type === 'boolean' && values?.length === 1 && !nullable && required.includes(name);
+      })
+      .map(([name, property]) => `guard self.${name} == ${property.enum[0]} else {`);
+    return checks.length ? [`${Object.keys(properties).sort()}: ${checks.sort()}`] : [];
+  });
+}
+
 describe('checkSwiftBooleanTags (UL-826)', () => {
   // The shape swift-openapi-generator 1.14 writes for a variant with a described property.
   const generated = [
@@ -961,6 +1032,19 @@ describe('checkSwiftBooleanTags (UL-826)', () => {
     assert.throws(() => checkSwiftBooleanTagsPatched({}, [out]), /0 variants .* but 1/);
   });
 
+  it('the checks expected of the committed client skip metadata and nullable fields', () => {
+    const { id, readable } = variant.properties;
+    const nullable = { properties: { id, readable: { ...readable, nullable: true } } };
+    const union = { oneOf: [variant, { ...nullable, required: ['readable'] }] };
+    const copy = () => structuredClone(union);
+    const A = { ...copy(), 'x-note': copy(), example: copy(), default: copy() };
+    const spec = { components: { schemas: { A } } };
+    assert.deepEqual(expectedChecks(spec), ['id,readable: guard self.readable == true else {']);
+    // As the generator does.
+    const marked = JSON.stringify(markBooleanTags(spec));
+    assert.equal(marked.split('Always true in this variant.').length, 2);
+  });
+
   it('the committed client checks every boolean tag of the pinned document', () => {
     const dir = new URL('../ios/Packages/APIClient/Sources/APIClient/Generated/', import.meta.url);
     const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
@@ -968,23 +1052,8 @@ describe('checkSwiftBooleanTags (UL-826)', () => {
     const spec = normalizeSpec(JSON.parse(readFileSync(path, 'utf8')));
     checkSwiftBooleanTagsPatched(spec, sources);
 
-    // Each variant as `its fields: its checks`, from the document and from the code of its struct.
-    /** @type {Set<any>} */
-    const variants = new Set();
-    JSON.stringify(spec, (_, node) => {
-      for (const schema of [node?.oneOf, node?.anyOf].filter(Array.isArray).flat()) {
-        variants.add(schema.$ref ? spec.components.schemas[schema.$ref.split('/').pop()] : schema);
-      }
-      return node;
-    });
-    const expected = [...variants].flatMap(({ properties = {}, required = [] }) => {
-      const checks = Object.entries(properties)
-        .filter(([name, { type, enum: values }]) => {
-          return type === 'boolean' && values?.length === 1 && required.includes(name);
-        })
-        .map(([name, property]) => `guard self.${name} == ${property.enum[0]} else {`);
-      return checks.length ? [`${Object.keys(properties).sort()}: ${checks.sort()}`] : [];
-    });
+    const expected = expectedChecks(spec);
+    // The same from the code of each struct.
     const actual = sources.flatMap((source) => {
       const lines = source.split('\n');
       return lines.flatMap((line, start) => {
