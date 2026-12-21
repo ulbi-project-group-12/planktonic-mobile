@@ -14,6 +14,8 @@
 //   APIClient package (ios/Packages/APIClient/Sources/APIClient/Generated). Needs macOS with
 //   Xcode: outside CI a DEVELOPER_DIR that is not an Xcode bundle is replaced, as in
 //   ios/Makefile.
+//   Every `oneOf` gets the case `unknown` for the variants added to the API later
+//   (addSwiftUnknownVariant, UL-798), as the Kotlin unions do.
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker. Its input goes through
@@ -451,6 +453,120 @@ function postProcessKotlin(spec) {
   for (const name of readdirSync(apis)) checkNoAny(name, readFileSync(join(apis, name), 'utf8'));
 }
 
+/**
+ * The Swift twin of addUnknownVariant (UL-798): every generated `oneOf` enum gets the case
+ * `unknown(OpenAPIObjectContainer)`, which keeps a JSON object none of the known variants reads.
+ * Without it swift-openapi-generator throws `failedToDecodeOneOfSchema`, so one variant added to
+ * the API later would fail the whole response (a list of citations, signed files, a task's
+ * `thread`) in every installed app. The known variants are still tried first and in order, so
+ * they read as before; anything but an object still fails. Idempotent; other code is untouched.
+ *
+ * @param {string} source a generated Swift file
+ * @returns {string}
+ */
+export function addSwiftUnknownVariant(source) {
+  return source.replace(SWIFT_ONE_OF, (match, indent, tries, error) => {
+    if (tries.includes('self = .unknown(')) return match;
+    const i = indent;
+    return [
+      `${i}/// An object none of the cases above reads: one added to the API after this build.`,
+      `${i}${SWIFT_UNKNOWN_CASE}`,
+      `${i}public init(from decoder: any Swift.Decoder) throws {`,
+      `${i}    var errors: [any Swift.Error] = []`,
+      tries +
+        `${i}    do {`,
+      `${i}        self = .unknown(try .init(from: decoder))`,
+      `${i}        return`,
+      `${i}    } catch {`,
+      `${i}        errors.append(error)`,
+      `${i}    }`,
+      `${i}    throw Swift.DecodingError.failedToDecodeOneOfSchema(`,
+      `${error}${i}    )`,
+      `${i}}`,
+      `${i}public func encode(to encoder: any Swift.Encoder) throws {`,
+      `${i}    switch self {`,
+      `${i}    case let .unknown(value):`,
+      `${i}        try value.encode(to: encoder)`,
+      '',
+    ].join('\n');
+  });
+}
+
+/**
+ * The decoder and the start of the encoder of a generated `oneOf` without a discriminator.
+ * Groups: the indentation, the attempts at the known variants, the arguments of the error.
+ */
+const SWIFT_ONE_OF = new RegExp(
+  [
+    String.raw`^( *)public init\(from decoder: any Swift\.Decoder\) throws \{\n`,
+    String.raw`\1    var errors: \[any Swift\.Error\] = \[\]\n`,
+    String.raw`((?:\1    .*\n)*?)`,
+    String.raw`\1    throw Swift\.DecodingError\.failedToDecodeOneOfSchema\(\n`,
+    String.raw`((?:\1        .*\n)*?)`,
+    String.raw`\1    \)\n\1\}\n`,
+    String.raw`\1public func encode\(to encoder: any Swift\.Encoder\) throws \{\n`,
+    String.raw`\1    switch self \{\n`,
+  ].join(''),
+  'gm',
+);
+
+/** The case addSwiftUnknownVariant declares: our own text, whatever the generator writes. */
+const SWIFT_UNKNOWN_CASE = 'case unknown(OpenAPIRuntime.OpenAPIObjectContainer)';
+
+/**
+ * Throws when a generated Swift union can still fail a response on a variant added later. The
+ * expected count comes from the document, not from the generator's output: swift-openapi-generator
+ * writes one enum per `oneOf` in the document (a `$ref` reuses its component's), so the files must
+ * declare the case unknown exactly that often. A generator upgrade that changes the shape of its
+ * unions (or renames `failedToDecodeOneOfSchema`) leaves them unpatched and fails here, even when
+ * none is patched. A `oneOf` with a discriminator (`unknownOneOfDiscriminator`) fails too. An
+ * `anyOf` is not checked: it is a struct of optional variants, and the API's are `ErrorParams` (a
+ * string or a number) and error bodies, whose generic error variant reads any error (rule 4 of
+ * normalizeSpec).
+ *
+ * @param {any} spec the Swift generator's input @param {string[]} sources the processed files
+ */
+export function checkSwiftUnionsPatched(spec, sources) {
+  let unions = 0;
+  const walk = (/** @type {any} */ node) => {
+    if (node === null || typeof node !== 'object') return;
+    if (Array.isArray(node.oneOf)) unions += 1;
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(spec);
+  const patched = sources.reduce(
+    (sum, source) => sum + source.split(SWIFT_UNKNOWN_CASE).length - 1,
+    0,
+  );
+  if (patched !== unions) {
+    throw new Error(
+      `the document has ${unions} oneOf unions, but ${patched} generated Swift unions got the case unknown (addSwiftUnknownVariant)`,
+    );
+  }
+  if (sources.some((source) => source.includes('unknownOneOfDiscriminator'))) {
+    throw new Error('a oneOf with a discriminator has no case unknown yet (addSwiftUnknownVariant)');
+  }
+}
+
+/**
+ * Applies addSwiftUnknownVariant to every generated Swift file, then checkSwiftUnionsPatched.
+ * @param {any} spec the Swift generator's input
+ */
+function postProcessSwift(spec) {
+  const dir = join(root, SWIFT_OUTPUT);
+  /** @type {string[]} */
+  const sources = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.swift')) continue;
+    const path = join(dir, name);
+    const source = readFileSync(path, 'utf8');
+    const out = addSwiftUnknownVariant(source);
+    if (out !== source) writeFileSync(path, out);
+    sources.push(out);
+  }
+  checkSwiftUnionsPatched(spec, sources);
+}
+
 /** @param {unknown} value @returns {unknown} */
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
@@ -570,6 +686,7 @@ function main() {
   const outputs = [];
   if (platform !== 'android') {
     generateSwift(normalized);
+    postProcessSwift(spec);
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {

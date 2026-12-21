@@ -147,6 +147,8 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/AiCitation/case3`.
             case case3(Components.Schemas.AiCitation.Case3Payload)
+            /// An object none of the cases above reads: one added to the API after this build.
+            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -167,6 +169,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .unknown(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -175,6 +183,8 @@ extension Components {
             }
             public func encode(to encoder: any Swift.Encoder) throws {
                 switch self {
+                case let .unknown(value):
+                    try value.encode(to: encoder)
                 case let .case1(value):
                     try value.encode(to: encoder)
                 case let .case2(value):
@@ -544,6 +554,8 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/AiScope/case4`.
             case case4(Components.Schemas.AiScope.Case4Payload)
+            /// An object none of the cases above reads: one added to the API after this build.
+            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -570,6 +582,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .unknown(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -578,6 +596,8 @@ extension Components {
             }
             public func encode(to encoder: any Swift.Encoder) throws {
                 switch self {
+                case let .unknown(value):
+                    try value.encode(to: encoder)
                 case let .case1(value):
                     try value.encode(to: encoder)
                 case let .case2(value):

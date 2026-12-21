@@ -1,11 +1,13 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
+  addSwiftUnknownVariant,
   addUnknownVariant,
   checkNoAny,
+  checkSwiftUnionsPatched,
   checkUnionsPatched,
   dropEmptyAnswers,
   dropEnumValuesLine,
@@ -442,5 +444,86 @@ describe('checkUnionsPatched', () => {
   it('fails when the declaration of a union changed, so it was not patched', () => {
     const source = addUnknownVariant('sealed class Scope {\n}');
     assert.throws(() => checkUnionsPatched(spec, [source]), /1 different unions, but only 0/);
+  });
+});
+
+describe('addSwiftUnknownVariant (UL-798)', () => {
+  // The shape swift-openapi-generator 1.14 writes for a `oneOf` without a discriminator.
+  const generated = [
+    '        @frozen public enum Scope: Codable, Hashable, Sendable {',
+    '            case case1(Components.Schemas.Scope.Case1Payload)',
+    '            public init(from decoder: any Swift.Decoder) throws {',
+    '                var errors: [any Swift.Error] = []',
+    '                do {',
+    '                    self = .case1(try .init(from: decoder))',
+    '                    return',
+    '                } catch {',
+    '                    errors.append(error)',
+    '                }',
+    '                throw Swift.DecodingError.failedToDecodeOneOfSchema(',
+    '                    type: Self.self,',
+    '                    codingPath: decoder.codingPath,',
+    '                    errors: errors',
+    '                )',
+    '            }',
+    '            public func encode(to encoder: any Swift.Encoder) throws {',
+    '                switch self {',
+    '                case let .case1(value):',
+    '                    try value.encode(to: encoder)',
+    '                }',
+    '            }',
+    '        }',
+    '',
+  ].join('\n');
+
+  it('declares, reads and writes the case unknown, after the known variants', () => {
+    const lines = addSwiftUnknownVariant(generated).split('\n');
+    const at = (/** @type {string} */ text) => lines.findIndex((line) => line.includes(text));
+    assert.equal(
+      lines[at('public init(from decoder') - 1],
+      '            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)',
+    );
+    assert.ok(at('self = .unknown(try .init(from: decoder))') > at('self = .case1('));
+    assert.equal(at('self = .unknown('), at('failedToDecodeOneOfSchema') - 5);
+    assert.equal(at('case let .unknown(value):'), at('switch self {') + 1);
+    checkSwiftUnionsPatched({ oneOf: [{}, {}] }, [lines.join('\n')]);
+  });
+
+  it('patches every union of a file, nested ones at their own indentation', () => {
+    const nested = generated.replaceAll(/^/gm, '        ');
+    const out = addSwiftUnknownVariant(`${generated}${nested}`);
+    assert.equal(out.split('self = .unknown(').length - 1, 2);
+    assert.ok(out.includes('                    case unknown(OpenAPIRuntime.OpenAPIObjectContainer)'));
+  });
+
+  it('is idempotent and leaves other code alone', () => {
+    const once = addSwiftUnknownVariant(generated);
+    assert.equal(addSwiftUnknownVariant(once), once);
+    const plain = 'public struct A: Codable {\n    public var b: Swift.Int\n}\n';
+    assert.equal(addSwiftUnknownVariant(plain), plain);
+  });
+
+  it('the check counts the unions of the document, not the generator output', () => {
+    const spec = { components: { schemas: { Scope: { oneOf: [{}, {}] } } } };
+    const patched = addSwiftUnknownVariant(generated);
+    checkSwiftUnionsPatched(spec, [patched, 'class A']);
+    // The generator renamed its error: nothing is patched and nothing says oneOf, still a failure.
+    const renamed = generated.replace('failedToDecodeOneOfSchema', 'noOneOfSchemaMatched');
+    assert.throws(
+      () => checkSwiftUnionsPatched(spec, [addSwiftUnknownVariant(renamed)]),
+      /1 oneOf unions, but 0 generated Swift unions/,
+    );
+    assert.throws(() => checkSwiftUnionsPatched({}, [patched]), /0 oneOf unions, but 1/);
+    assert.throws(
+      () => checkSwiftUnionsPatched({}, ['throw Swift.DecodingError.unknownOneOfDiscriminator(']),
+      /discriminator/,
+    );
+  });
+
+  it('the committed client has the case unknown in every union of the pinned document', () => {
+    const dir = new URL('../ios/Packages/APIClient/Sources/APIClient/Generated/', import.meta.url);
+    const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
+    const path = new URL('../openapi/openapi.json', import.meta.url);
+    checkSwiftUnionsPatched(normalizeSpec(JSON.parse(readFileSync(path, 'utf8'))), sources);
   });
 });

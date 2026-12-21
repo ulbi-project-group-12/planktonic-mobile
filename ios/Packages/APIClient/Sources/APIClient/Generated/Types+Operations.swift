@@ -47135,6 +47135,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/files/sign/POST/responses/200/content/json/FilesPayload/case2`.
                             case case2(Operations.FilesSign.Output.Ok.Body.JsonPayload.FilesPayloadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -47149,6 +47151,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -47157,6 +47165,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -88091,6 +88101,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/thread/case2`.
                             case case2(Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.ThreadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -88105,6 +88117,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -88113,6 +88131,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -89125,6 +89145,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/thread/case2`.
                             case case2(Operations.TaskCreate.Output.Created.Body.JsonPayload.ThreadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -89139,6 +89161,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -89147,6 +89175,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -90527,6 +90557,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/thread/case2`.
                             case case2(Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ThreadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -90541,6 +90573,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -90549,6 +90587,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -91595,6 +91635,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/thread/case2`.
                             case case2(Operations.TaskUpdate.Output.Ok.Body.JsonPayload.ThreadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -91609,6 +91651,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -91617,6 +91665,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -92643,6 +92693,8 @@ public enum Operations {
                                 }
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/thread/case2`.
                                 case case2(Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.ThreadPayload.Case2Payload)
+                                /// An object none of the cases above reads: one added to the API after this build.
+                                case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                                 public init(from decoder: any Swift.Decoder) throws {
                                     var errors: [any Swift.Error] = []
                                     do {
@@ -92657,6 +92709,12 @@ public enum Operations {
                                     } catch {
                                         errors.append(error)
                                     }
+                                    do {
+                                        self = .unknown(try .init(from: decoder))
+                                        return
+                                    } catch {
+                                        errors.append(error)
+                                    }
                                     throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                         type: Self.self,
                                         codingPath: decoder.codingPath,
@@ -92665,6 +92723,8 @@ public enum Operations {
                                 }
                                 public func encode(to encoder: any Swift.Encoder) throws {
                                     switch self {
+                                    case let .unknown(value):
+                                        try value.encode(to: encoder)
                                     case let .case1(value):
                                         try value.encode(to: encoder)
                                     case let .case2(value):
@@ -99141,6 +99201,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/thread/case2`.
                             case case2(Operations.TaskMove.Output.Ok.Body.JsonPayload.ThreadPayload.Case2Payload)
+                            /// An object none of the cases above reads: one added to the API after this build.
+                            case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                             public init(from decoder: any Swift.Decoder) throws {
                                 var errors: [any Swift.Error] = []
                                 do {
@@ -99155,6 +99217,12 @@ public enum Operations {
                                 } catch {
                                     errors.append(error)
                                 }
+                                do {
+                                    self = .unknown(try .init(from: decoder))
+                                    return
+                                } catch {
+                                    errors.append(error)
+                                }
                                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                     type: Self.self,
                                     codingPath: decoder.codingPath,
@@ -99163,6 +99231,8 @@ public enum Operations {
                             }
                             public func encode(to encoder: any Swift.Encoder) throws {
                                 switch self {
+                                case let .unknown(value):
+                                    try value.encode(to: encoder)
                                 case let .case1(value):
                                     try value.encode(to: encoder)
                                 case let .case2(value):
@@ -100193,6 +100263,8 @@ public enum Operations {
                                 }
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/thread/case2`.
                                 case case2(Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.ThreadPayload.Case2Payload)
+                                /// An object none of the cases above reads: one added to the API after this build.
+                                case unknown(OpenAPIRuntime.OpenAPIObjectContainer)
                                 public init(from decoder: any Swift.Decoder) throws {
                                     var errors: [any Swift.Error] = []
                                     do {
@@ -100207,6 +100279,12 @@ public enum Operations {
                                     } catch {
                                         errors.append(error)
                                     }
+                                    do {
+                                        self = .unknown(try .init(from: decoder))
+                                        return
+                                    } catch {
+                                        errors.append(error)
+                                    }
                                     throw Swift.DecodingError.failedToDecodeOneOfSchema(
                                         type: Self.self,
                                         codingPath: decoder.codingPath,
@@ -100215,6 +100293,8 @@ public enum Operations {
                                 }
                                 public func encode(to encoder: any Swift.Encoder) throws {
                                     switch self {
+                                    case let .unknown(value):
+                                        try value.encode(to: encoder)
                                     case let .case1(value):
                                         try value.encode(to: encoder)
                                     case let .case2(value):
