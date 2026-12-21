@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AuthPasskeyRegistrationOptions429Response {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AuthPasskeyRegistrationOptions429Response
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AuthPasskeyRegistrationOptions429Response
 
     @JvmInline
     value class AuthPasskeyRegistrationOptions429ResponseAnyOfValue(val value: AuthPasskeyRegistrationOptions429ResponseAnyOf) : AuthPasskeyRegistrationOptions429Response

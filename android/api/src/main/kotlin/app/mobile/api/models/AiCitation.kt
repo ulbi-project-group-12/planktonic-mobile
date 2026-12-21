@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AiCitation {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AiCitation
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AiCitation
 
     @JvmInline
     value class AiCitationOneOfValue(val value: AiCitationOneOf) : AiCitation

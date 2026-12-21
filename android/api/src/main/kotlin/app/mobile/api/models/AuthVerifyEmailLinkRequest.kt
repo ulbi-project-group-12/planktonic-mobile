@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AuthVerifyEmailLinkRequest {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AuthVerifyEmailLinkRequest
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AuthVerifyEmailLinkRequest
 
     @JvmInline
     value class AuthVerifyEmailLinkRequestAnyOfValue(val value: AuthVerifyEmailLinkRequestAnyOf) : AuthVerifyEmailLinkRequest

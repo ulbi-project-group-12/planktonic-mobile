@@ -22,7 +22,8 @@
 //   flattenListParameters and dropEmptyAnswers first (openapi/openapi.mobile.android.json, git-ignored). A union
 //   (`oneOf`/`anyOf`) becomes a sealed interface with a wrapper class per variant
 //   (`generateOneOfAnyOfWrappers`), and addUnknownVariant gives it one more for the variants
-//   added to the API later (UL-782). An answer that is an empty object is not read at all
+//   added to the API later (UL-782). A variant told apart by a boolean refuses the other value
+//   (markBooleanTags, checkBooleanTag, UL-799). An answer that is an empty object is not read at all
 //   (dropEmptyAnswers), and a method with `kotlin.Any` fails the run (checkNoAny, UL-815).
 // - `--check` (CI jobs ios and android): after generating, fail when the generated directories
 //   differ from what git has (modified or new files), i.e. the spec changed and nobody regenerated.
@@ -64,8 +65,9 @@ const KOTLIN_GENERATOR_IMAGE =
  *      response would break every installed iOS app (UL-777). Without it both clients ignore
  *      unknown keys. In a `oneOf` the variants stay distinguishable by their required keys and
  *      one-value string enums. The exception is a task's `thread`, told apart by a boolean: Swift
- *      and Kotlin try the variants in order, so the one with more required keys
- *      (`readable: true`) must stay first; gen-mobile.test.mjs checks the order of every union.
+ *      tries the variants in order, so the one with more required keys (`readable: true`) must
+ *      stay first; gen-mobile.test.mjs checks the order of every union. Kotlin checks the boolean
+ *      (markBooleanTags).
  *      In an `anyOf` the generic error variant now also decodes.
  *    - anything else: openapi-generator turns such an object into a data class that also extends
  *      HashMap, which does not compile.
@@ -304,12 +306,13 @@ export function flattenListParameters(node, spec = node) {
   return out;
 }
 
-/** @param {any} schema @param {any} spec @returns {boolean} a union, or a list of one */
+/** @param {any} schema @param {any} spec @returns {boolean} a union, also in a list or an `allOf` */
 function hasUnion(schema, spec) {
   if (schema?.$ref) {
     return hasUnion(spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)], spec);
   }
   if (schema?.anyOf || schema?.oneOf) return true;
+  if (schema?.allOf?.some((/** @type {any} */ part) => hasUnion(part, spec))) return true;
   return schema?.items ? hasUnion(schema.items, spec) : false;
 }
 
@@ -389,7 +392,7 @@ export function addUnknownVariant(source) {
     `sealed interface ${name} {\n`,
     '    /** An object none of the variants below reads: one added to the API after this build. */\n' +
       '    @JvmInline\n' +
-      `    value class Unknown(val value: JsonElement) : ${name}\n\n`,
+      `    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : ${name}\n\n`,
   );
   insert(
     '        when (value) {\n',
@@ -403,6 +406,139 @@ export function addUnknownVariant(source) {
   return out;
 }
 
+/** Keys whose value is data, not a schema. */
+const DATA_KEYS = /^(?:x-.*|examples?|default|enum|const)$/;
+
+/**
+ * Keys whose value maps names to schemas, headers and so on, with the names to leave out: a
+ * property may be called `example`, a header `x-total`, an answer `default`.
+ * @type {Record<string, RegExp>}
+ */
+const NAME_MAPS = {
+  ...Object.fromEntries(
+    [
+      'properties',
+      'patternProperties',
+      '$defs',
+      'schemas',
+      'parameters',
+      'headers',
+      'requestBodies',
+      'content',
+      'callbacks',
+    ].map((key) => [key, /(?!)/]),
+  ),
+  // Here `x-` is always an extension: a path starts with a slash, an answer is a status.
+  paths: /^x-/,
+  responses: /^x-/,
+};
+
+/**
+ * Every object of the document that can be a schema: examples, defaults, enum values and `x-`
+ * extensions are left out, so a `oneOf` in them is not taken for a union (UL-825).
+ *
+ * @param {any} node @param {RegExp} [names] set for a value of NAME_MAPS: the names to leave out
+ * @returns {Generator<any>}
+ */
+function* schemaNodes(node, names) {
+  if (node === null || typeof node !== 'object') return;
+  if (!names) yield node;
+  for (const [key, value] of Object.entries(node)) {
+    if ((names ?? DATA_KEYS).test(key)) continue;
+    const inner = !names && Object.hasOwn(NAME_MAPS, key) ? NAME_MAPS[key] : undefined;
+    yield* schemaNodes(value, inner);
+  }
+}
+
+/** @param {any} schema @returns {any[]} the variants of its `oneOf` and `anyOf` */
+const variantsOf = (schema) => [schema.oneOf, schema.anyOf].filter(Array.isArray).flat();
+
+/**
+ * What markBooleanTags writes and checkBooleanTag reads: our own text. The generator copies a
+ * description into the KDoc of the class.
+ */
+const BOOLEAN_TAG = (/** @type {unknown} */ value) => `Always ${value} in this variant.`;
+
+/**
+ * Says in the description of a required one-value boolean of a union's variant which value it has
+ * (UL-799). For Kotlin only: the generator makes it a plain Boolean, so `{"readable": true}` without
+ * the ids of a readable thread would read as the variant for `readable: false`. checkBooleanTag
+ * turns the description into a check. Outside a union nothing changes. Pure and idempotent.
+ *
+ * @param {any} spec @returns {any}
+ */
+export function markBooleanTags(spec) {
+  const out = structuredClone(spec);
+  for (const { name, property } of booleanTags(out)) {
+    const tag = BOOLEAN_TAG(property.enum[0]);
+    if (property.description?.endsWith(tag)) continue;
+    property.description = property.description ? `${property.description} ${tag}` : tag;
+  }
+  return out;
+}
+
+/**
+ * @param {any} spec
+ * @returns {{ name: string, property: any, variant: any }[]} the booleans that tell variants apart
+ */
+function booleanTags(spec) {
+  return [...schemaNodes(spec)].flatMap(variantsOf).flatMap((schema) => {
+    const variant = schema.$ref
+      ? spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)]
+      : schema;
+    return Object.entries(variant?.properties ?? {})
+      .filter(
+        ([name, property]) =>
+          property.type === 'boolean' &&
+          property.enum?.length === 1 &&
+          !property.nullable &&
+          variant.required?.includes(name),
+      )
+      .map(([name, property]) => ({ name, property, variant }));
+  });
+}
+
+/**
+ * Makes a generated Kotlin class refuse the other value of a boolean markBooleanTags marked, when
+ * it is read (the union then tries its next variant) and when it is built. Idempotent; other files
+ * are untouched. Throws when the class no longer has the expected shape.
+ *
+ * @param {string} source a generated Kotlin file @returns {string}
+ */
+export function checkBooleanTag(source) {
+  if (source.includes(TAG_CHECK)) return source;
+  const tags = [
+    ...source.matchAll(/^ \* @param (\S+) (?:.* )?Always (true|false) in this variant\.$/gm),
+  ];
+  if (tags.length === 0) return source;
+  if (source.split('\n) {\n').length !== 2) {
+    throw new Error('a generated variant with a boolean tag has an unexpected shape');
+  }
+  const checks = tags.map(
+    ([, name, value]) =>
+      `        require(${name} == ${value}) { "${name} must be ${value} in this variant" }\n`,
+  );
+  return source.replace('\n) {\n', () => `\n) {\n${TAG_CHECK}${checks.join('')}    }\n`);
+}
+
+const TAG_CHECK = '    init {\n';
+
+/**
+ * Throws when fewer generated files check a boolean tag than the document has different variants
+ * with one: checkBooleanTag finds them by their KDoc, which a generator upgrade can change.
+ *
+ * @param {any} spec the Kotlin generator's input @param {string[]} sources the processed models
+ */
+export function checkBooleanTagsPatched(spec, sources) {
+  const variants = new Set(booleanTags(spec).map(({ variant }) => JSON.stringify(variant)));
+  const patched = sources.filter((source) => source.includes(TAG_CHECK)).length;
+  if (patched < variants.size) {
+    throw new Error(
+      `the document has ${variants.size} different variants told apart by a boolean, but only ${patched} generated Kotlin files check it (checkBooleanTag)`,
+    );
+  }
+}
+
 /**
  * Throws when fewer generated files have the variant `Unknown` than the document has different
  * unions: addUnknownVariant finds a union by its declaration, so a changed declaration would
@@ -414,14 +550,12 @@ export function addUnknownVariant(source) {
 export function checkUnionsPatched(spec, sources) {
   const unions = new Set();
   const mapped = spec.components?.schemas?.ErrorParams?.additionalProperties;
-  const walk = (/** @type {any} */ node) => {
-    if (node === null || typeof node !== 'object' || node === mapped) return;
+  for (const node of schemaNodes(spec)) {
+    if (node === mapped) continue;
     for (const variants of [node.oneOf, node.anyOf]) {
       if (Array.isArray(variants)) unions.add(JSON.stringify(variants));
     }
-    for (const value of Object.values(node)) walk(value);
-  };
-  walk(spec);
+  }
   const patched = sources.filter((source) => source.includes('value class Unknown(')).length;
   if (patched < unions.size) {
     throw new Error(
@@ -431,8 +565,8 @@ export function checkUnionsPatched(spec, sources) {
 }
 
 /**
- * Applies dropEnumValuesLine and addUnknownVariant to every generated Kotlin model, and checkNoAny
- * to every API.
+ * Applies dropEnumValuesLine, addUnknownVariant and checkBooleanTag to every generated Kotlin model,
+ * and checkNoAny to every API.
  * @param {any} spec the Kotlin generator's input
  */
 function postProcessKotlin(spec) {
@@ -444,11 +578,12 @@ function postProcessKotlin(spec) {
     if (!name.endsWith('.kt')) continue;
     const path = join(models, name);
     const source = readFileSync(path, 'utf8');
-    const out = addUnknownVariant(dropEnumValuesLine(source));
+    const out = checkBooleanTag(addUnknownVariant(dropEnumValuesLine(source)));
     if (out !== source) writeFileSync(path, out);
     sources.push(out);
   }
   checkUnionsPatched(spec, sources);
+  checkBooleanTagsPatched(spec, sources);
   const apis = join(packageDir, 'apis');
   for (const name of readdirSync(apis)) checkNoAny(name, readFileSync(join(apis, name), 'utf8'));
 }
@@ -528,12 +663,7 @@ const SWIFT_UNKNOWN_CASE = 'case unknown(OpenAPIRuntime.OpenAPIObjectContainer)'
  */
 export function checkSwiftUnionsPatched(spec, sources) {
   let unions = 0;
-  const walk = (/** @type {any} */ node) => {
-    if (node === null || typeof node !== 'object') return;
-    if (Array.isArray(node.oneOf)) unions += 1;
-    for (const value of Object.values(node)) walk(value);
-  };
-  walk(spec);
+  for (const node of schemaNodes(spec)) if (Array.isArray(node.oneOf)) unions += 1;
   const patched = sources.reduce(
     (sum, source) => sum + source.split(SWIFT_UNKNOWN_CASE).length - 1,
     0,
@@ -690,7 +820,7 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    const androidSpec = dropEmptyAnswers(flattenListParameters(spec));
+    const androidSpec = markBooleanTags(dropEmptyAnswers(flattenListParameters(spec)));
     writeFileSync(join(root, normalizedAndroid), `${JSON.stringify(androidSpec, null, 2)}\n`);
     generateKotlin(normalizedAndroid);
     postProcessKotlin(androidSpec);
