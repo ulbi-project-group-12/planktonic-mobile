@@ -127,7 +127,11 @@ private struct FeedImage: View {
             RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 0.5)
         }
         .contextMenu { menuContent }
-        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(store?.imageCacheEpoch ?? 0)") {
+        // The store keeps the image while the row is on screen. Off screen it may go; the task runs
+        // again when the row comes back.
+        .onAppear { store?.imageAppeared(attachment, use: .feed) }
+        .onDisappear { store?.imageDisappeared(attachment, use: .feed) }
+        .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed, displayScale: displayScale)
         }
@@ -223,6 +227,8 @@ struct AttachmentLightbox: View {
     @State private var currentFileID: String
     @State private var downloadPresentation: DownloadPresentation?
     @State private var downloadFailed = false
+    /// The pages the store keeps for this viewer: the current one and its neighbours.
+    @State private var keptPages: [FeedAttachment] = []
 
     init(selection: AttachmentLightboxSelection, store: AttachmentStore?) {
         self.selection = selection
@@ -234,12 +240,20 @@ struct AttachmentLightbox: View {
         selection.images.first { $0.fileId == currentFileID } ?? selection.images.first
     }
 
+    private func keepPages(_ pages: [FeedAttachment]) {
+        for page in pages { store?.imageAppeared(page, use: .fullScreen) }
+        for page in keptPages { store?.imageDisappeared(page, use: .fullScreen) }
+        keptPages = pages
+    }
+
     var body: some View {
+        let nearby = Set(selection.pages(around: currentFileID).map(\.fileId))
         ZStack {
             Color.black.ignoresSafeArea()
             TabView(selection: $currentFileID) {
                 ForEach(selection.images) { attachment in
-                    LightboxPage(attachment: attachment, store: store)
+                    LightboxPage(
+                        attachment: attachment, store: store, nearby: nearby.contains(attachment.fileId))
                         .tag(attachment.fileId)
                 }
             }
@@ -282,6 +296,9 @@ struct AttachmentLightbox: View {
             }
         }
         .accessibilityElement(children: .contain)
+        .onAppear { keepPages(selection.pages(around: currentFileID)) }
+        .onChange(of: currentFileID) { _, fileID in keepPages(selection.pages(around: fileID)) }
+        .onDisappear { keepPages([]) }
         .sheet(item: $downloadPresentation) { presentation in
             presentation.view
         }
@@ -310,6 +327,9 @@ struct AttachmentLightbox: View {
 private struct LightboxPage: View {
     let attachment: FeedAttachment
     let store: AttachmentStore?
+    /// The current page or next to it. The pager may keep other pages alive, so not `onAppear`:
+    /// their images can be evicted, and load again once the reader comes near.
+    let nearby: Bool
 
     private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .fullScreen) }
     private var state: AttachmentImageState? { store?.images[key] }
@@ -343,8 +363,8 @@ private struct LightboxPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(attachment.fileId)-\(store?.imageCacheEpoch ?? 0)") {
-            guard let store else { return }
+        .task(id: "\(attachment.fileId)-\(nearby)") {
+            guard nearby, let store else { return }
             await store.loadImage(for: attachment, use: .fullScreen)
         }
     }

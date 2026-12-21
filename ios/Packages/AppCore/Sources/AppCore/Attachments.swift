@@ -98,7 +98,7 @@ public struct FeedAttachment: Equatable, Identifiable, Sendable {
 
 /// How the preview worker settled an image, announced by `file:ready`.
 public enum AttachmentSettlement: Equatable, Sendable {
-    case ready(width: Int, height: Int)
+    case ready(width: Int?, height: Int?)
     case rejected
 }
 
@@ -136,15 +136,26 @@ public struct SignedAttachmentLinks: Equatable, Sendable {
 
 public struct AttachmentLightboxSelection: Identifiable, Sendable {
     public let id: UUID
+    /// The viewer belongs to the sign-in, which several windows share: only this channel shows it.
+    public let channelID: String
     public let messageID: String
     public let images: [FeedAttachment]
     public let initialFileID: String
 
-    public init(id: UUID = UUID(), messageID: String, images: [FeedAttachment], initialFileID: String) {
+    public init(
+        id: UUID = UUID(), channelID: String, messageID: String, images: [FeedAttachment], initialFileID: String
+    ) {
         self.id = id
+        self.channelID = channelID
         self.messageID = messageID
         self.images = images
         self.initialFileID = initialFileID
+    }
+
+    /// The page of [fileID] and its neighbours: what the viewer shows or can show with one swipe.
+    public func pages(around fileID: String) -> [FeedAttachment] {
+        guard let index = images.firstIndex(where: { $0.fileId == fileID }) else { return Array(images.prefix(1)) }
+        return Array(images[max(0, index - 1)...min(images.count - 1, index + 1)])
     }
 }
 
@@ -267,8 +278,6 @@ private final class ImageWaiterToken: @unchecked Sendable {
 public final class AttachmentStore {
     public private(set) var images: [AttachmentImageKey: AttachmentImageState] = [:]
     public private(set) var downloadStates: [String: AttachmentDownloadState] = [:]
-    /// Bumped when memory pressure evicts decoded rows; view tasks use it to ask visible rows again.
-    public private(set) var imageCacheEpoch = 0
     public var viewer: AttachmentLightboxSelection? {
         didSet {
             if viewer == nil { evictFullScreenImages() }
@@ -313,6 +322,9 @@ public final class AttachmentStore {
     private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
     private var imageAccesses: [AttachmentImageKey: Int] = [:]
     private var imageByteCounts: [AttachmentImageKey: Int] = [:]
+    /// How many views show each image. Nothing asks again for an image that leaves the cache under
+    /// its view, so these are never evicted, even when they alone exceed the limit.
+    private var imagesOnScreen: [AttachmentImageKey: Int] = [:]
     private var nextImageAccess = 0
     private var feedImageBytes = 0
     private var fullScreenImageBytes = 0
@@ -321,6 +333,7 @@ public final class AttachmentStore {
     var fullScreenImageByteLimit = 32 * 1024 * 1024
     var memoryWarningFeedByteLimit = 8 * 1024 * 1024
     var cachedImageBytesForTests: Int { feedImageBytes + fullScreenImageBytes }
+    var imageWaiterCountForTests: Int { imageWaiters.values.reduce(0) { $0 + $1.count } }
     /// A decode can be held open in tests; production uses ImageIO directly.
     var decodeImageForTests: (@Sendable (Data, Int) async -> CGImage?)?
     private var downloadTasks: [String: Task<URL, any Error>] = [:]
@@ -509,16 +522,41 @@ public final class AttachmentStore {
         linkCache[fileID] = nil
     }
 
+    /// The open viewer, for the feed of [channelID] only.
+    public func viewer(in channelID: String) -> AttachmentLightboxSelection? {
+        guard let viewer, viewer.channelID.caseInsensitiveCompare(channelID) == .orderedSame else { return nil }
+        return viewer
+    }
+
+    /// Closes the viewer of [channelID]; one that another window opened over its channel stays.
+    public func closeViewer(in channelID: String) {
+        if viewer(in: channelID) != nil { viewer = nil }
+    }
+
     /// Applies terminal feed facts to an open viewer. An empty replacement after a reconnect is
     /// only a gap being filled, not proof that the message disappeared, so the viewer stays open.
-    public func closeViewerUnlessVisible(in messages: [FeedMessage], canSend: Bool) {
-        guard let selection = viewer else { return }
+    public func closeViewerUnlessVisible(in channelID: String, messages: [FeedMessage], canSend: Bool) {
+        guard let selection = viewer(in: channelID) else { return }
         guard canSend else {
             viewer = nil
             return
         }
         guard let message = messages.first(where: { $0.id == selection.messageID }) else { return }
         if message.deletedAt != nil { viewer = nil }
+    }
+
+    /// A view of this image is on screen (or next to it) until `imageDisappeared`.
+    public func imageAppeared(_ attachment: FeedAttachment, use: AttachmentImageUse) {
+        guard active else { return }
+        imagesOnScreen[AttachmentImageKey(fileID: attachment.fileId, use: use), default: 0] += 1
+    }
+
+    /// The image may be evicted again; its view loads it anew when it comes back.
+    public func imageDisappeared(_ attachment: FeedAttachment, use: AttachmentImageUse) {
+        let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
+        guard let views = imagesOnScreen[key] else { return }
+        imagesOnScreen[key] = views > 1 ? views - 1 : nil
+        enforceImageCacheLimits()
     }
 
     /// Loads and caches an image, downsampled with ImageIO before it reaches memory as a bitmap.
@@ -729,11 +767,11 @@ public final class AttachmentStore {
         trimImageCache(use: .fullScreen, to: fullScreenImageByteLimit)
     }
 
-    /// Evicts least-recently-used decoded images. Visible rows are the most recent touches, so a
-    /// normal cap trim never starts by blanking what is on the screen.
+    /// Evicts least-recently-used decoded images that no view shows. Images on screen may keep the
+    /// cache over its limit; evicting and loading them again would never end.
     private func trimImageCache(use: AttachmentImageUse, to limit: Int) {
         while imageBytes(for: use) > limit {
-            let candidates = imageByteCounts.filter { $0.key.use == use }
+            let candidates = imageByteCounts.filter { $0.key.use == use && imagesOnScreen[$0.key] == nil }
             guard let oldest = candidates.min(by: {
                 (imageAccesses[$0.key] ?? 0) < (imageAccesses[$1.key] ?? 0)
             })?.key else { break }
@@ -742,6 +780,10 @@ public final class AttachmentStore {
     }
 
     private func evictImage(_ key: AttachmentImageKey) {
+        // A load whose waiter has not returned yet would otherwise stay here for good, and the next
+        // one would wait for it instead of fetching.
+        imageTasks.removeValue(forKey: key)?.cancel()
+        imageWaiters[key] = nil
         images[key] = nil
         imageAttachments[key] = nil
         decodeFailedKeys.remove(key)
@@ -753,28 +795,17 @@ public final class AttachmentStore {
     /// Full-screen bitmaps have no use after the viewer closes. Cancelling their loads is safe:
     /// the bumped per-key generation prevents a late answer from filling the cache again.
     private func evictFullScreenImages() {
-        for (key, task) in imageTasks where key.use == .fullScreen {
-            task.cancel()
-            imageTasks[key] = nil
-            imageLoadGenerations[key, default: 0] += 1
-        }
         for key in Array(images.keys) where key.use == .fullScreen {
             evictImage(key)
         }
     }
 
-    /// Memory pressure drops the large viewer bitmaps and trims the feed to the small most-recent
-    /// reserve. Keeping that reserve avoids blanking visible rows; anything evicted is re-asked
-    /// through imageCacheEpoch if its row is still visible.
+    /// Memory pressure drops every image off screen but a small reserve of recent feed ones. Images
+    /// on screen stay: they would be fetched and decoded again at once, which costs more memory than
+    /// it frees and could bring the next warning.
     public func clearImagesForMemoryWarning() {
-        let hadFullScreen = fullScreenImageBytes > 0 || images.keys.contains { $0.use == .fullScreen }
-            || imageTasks.keys.contains { $0.use == .fullScreen }
-        let feedNeedsTrim = feedImageBytes > memoryWarningFeedByteLimit
-        evictFullScreenImages()
+        trimImageCache(use: .fullScreen, to: 0)
         trimImageCache(use: .feed, to: memoryWarningFeedByteLimit)
-        // Visible rows and the open viewer ask again through the epoch; routine LRU trims do not
-        // restart their loads because their recent images are exactly what the cap keeps.
-        if hadFullScreen || feedNeedsTrim { imageCacheEpoch += 1 }
     }
 
     private nonisolated static func downsample(data: Data, maxPixelSize: Int) -> CGImage? {
@@ -971,6 +1002,7 @@ public final class AttachmentStore {
         imageLoadGenerations = [:]
         imageAccesses = [:]
         imageByteCounts = [:]
+        imagesOnScreen = [:]
         feedImageBytes = 0
         fullScreenImageBytes = 0
         downloadStates = [:]

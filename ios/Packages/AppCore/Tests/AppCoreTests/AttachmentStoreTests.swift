@@ -8,6 +8,7 @@ import Testing
 
 private let fileOne = "00000000-0000-4000-8000-000000000101"
 private let fileTwo = "00000000-0000-4000-8000-000000000102"
+private let feedChannel = "0190f5c4-0000-7000-8000-0000000000c1"
 private let account = "00000000-0000-4000-8000-000000000001"
 
 private final class DateBox: @unchecked Sendable {
@@ -160,6 +161,28 @@ private actor BlockingImageNetwork: AttachmentNetwork {
     }
 }
 
+/// Ignores cancellation and answers in the order asked, one call at a time.
+private actor StubbornImageNetwork: AttachmentNetwork {
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var waiting: Int { held.count }
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    func data(for request: URLRequest) async throws -> (Data, AttachmentNetworkResponse) {
+        await withCheckedContinuation { held.append($0) }
+        return (data, AttachmentNetworkResponse(statusCode: 200))
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, AttachmentNetworkResponse) {
+        throw AttachmentFailure.downloadFailed
+    }
+
+    func answerFirst() {
+        if !held.isEmpty { held.removeFirst().resume() }
+    }
+}
+
 private actor BlockingDownloadNetwork: AttachmentNetwork {
     private(set) var started = false
     private var released = false
@@ -219,6 +242,20 @@ private func decodedPNG() -> CGImage? {
 /// A small valid PNG, large enough only to prove that the bytes decode.
 private func pngData() -> Data {
     Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
+}
+
+private func pixel(_ n: Int) -> FeedAttachment {
+    FeedAttachment(
+        fileId: String(format: "00000000-0000-4000-8000-%012d", n), name: "pixel.png", mime: "image/png",
+        size: pngData().count, status: .ready, width: 1, height: 1)
+}
+
+@MainActor
+private func imageStore(_ network: any AttachmentNetwork) -> AttachmentStore {
+    let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+    return store(
+        signServer { now.value.addingTimeInterval(600) }, root: testRoot(), network: network, now: now,
+        batchWindow: .milliseconds(1))
 }
 
 @MainActor
@@ -511,7 +548,7 @@ struct AttachmentStoreTests {
         let attachment = FeedAttachment(
             fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
             status: .ready, width: 1, height: 1)
-        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
 
         store.retire()
 
@@ -531,15 +568,15 @@ struct AttachmentStoreTests {
             id: "message", clientMsgId: "key", seq: 1, authorId: account, body: "", createdAt: now.value,
             deletedAt: now.value)
 
-        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
-        store.closeViewerUnlessVisible(in: [live], canSend: true)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: feedChannel, messages: [live], canSend: true)
         #expect(store.viewer != nil)
 
-        store.closeViewerUnlessVisible(in: [deleted], canSend: true)
+        store.closeViewerUnlessVisible(in: feedChannel, messages: [deleted], canSend: true)
         #expect(store.viewer == nil)
 
-        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
-        store.closeViewerUnlessVisible(in: [live], canSend: false)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: feedChannel, messages: [live], canSend: false)
         #expect(store.viewer == nil)
     }
 
@@ -551,8 +588,8 @@ struct AttachmentStoreTests {
             fileId: fileOne, name: "pixel.png", mime: "image/png", size: 1,
             status: .ready, width: 1, height: 1)
 
-        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
-        store.closeViewerUnlessVisible(in: [], canSend: true)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.closeViewerUnlessVisible(in: feedChannel, messages: [], canSend: true)
 
         #expect(store.viewer != nil)
     }
@@ -623,30 +660,122 @@ struct AttachmentStoreTests {
         store.memoryWarningFeedByteLimit = first.bytesPerRow * first.height
         #expect(await store.loadImage(for: attachment(ids[1]), use: .feed) != nil)
         #expect(await store.loadImage(for: attachment(ids[0]), use: .feed) != nil)
-        let epoch = store.imageCacheEpoch
 
         store.clearImagesForMemoryWarning()
 
-        #expect(store.imageCacheEpoch > epoch)
         #expect(store.cachedImageBytesForTests <= store.memoryWarningFeedByteLimit)
         #expect(store.images[.init(fileID: ids[0], use: .feed)]?.image != nil)
         #expect(store.images[.init(fileID: ids[1], use: .feed)] == nil)
     }
 
-    @Test func memoryPressureEvictsFullScreenImagesAndLetsTheViewerReload() async {
-        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
-        let transport = signServer { now.value.addingTimeInterval(600) }
-        let store = store(transport, root: testRoot(), network: SpyNetwork(data: pngData()), now: now)
-        let attachment = FeedAttachment(
-            fileId: fileOne, name: "pixel.png", mime: "image/png", size: pngData().count,
-            status: .ready, width: 1, height: 1)
-        #expect(await store.loadImage(for: attachment, use: .fullScreen) != nil)
-        let epoch = store.imageCacheEpoch
+    /// An image evicted under its view would stay a spinner: nothing asks for it again.
+    @Test func imagesOnScreenStayWhenTheyExceedTheCap() async {
+        let network = SpyNetwork(data: pngData())
+        let store = imageStore(network)
+        store.feedImageByteLimit = 0
+        let shown = (1...3).map(pixel)
+        for image in shown {
+            store.imageAppeared(image, use: .feed)
+            await store.loadImage(for: image, use: .feed)
+        }
+        #expect(shown.allSatisfy { store.images[.init(fileID: $0.fileId, use: .feed)]?.image != nil })
+
+        // The first row leaves: its image goes, and its next appearance loads it again.
+        store.imageDisappeared(shown[0], use: .feed)
+        #expect(store.images[.init(fileID: shown[0].fileId, use: .feed)] == nil)
+        #expect(store.images[.init(fileID: shown[1].fileId, use: .feed)]?.image != nil)
+        store.imageAppeared(shown[0], use: .feed)
+        await store.loadImage(for: shown[0], use: .feed)
+        #expect(store.images[.init(fileID: shown[0].fileId, use: .feed)]?.image != nil)
+        #expect(await network.dataRequests.count == 4)
+    }
+
+    /// Two windows can show one channel.
+    @Test func anImageShownTwiceStaysUntilItsLastViewLeaves() async {
+        let store = imageStore(SpyNetwork(data: pngData()))
+        store.feedImageByteLimit = 0
+        let image = pixel(1)
+        store.imageAppeared(image, use: .feed)
+        store.imageAppeared(image, use: .feed)
+        await store.loadImage(for: image, use: .feed)
+
+        store.imageDisappeared(image, use: .feed)
+        #expect(store.images[.init(fileID: image.fileId, use: .feed)]?.image != nil)
+        store.imageDisappeared(image, use: .feed)
+        #expect(store.images[.init(fileID: image.fileId, use: .feed)] == nil)
+    }
+
+    @Test func memoryPressureKeepsWhatIsOnScreen() async {
+        let network = SpyNetwork(data: pngData())
+        let store = imageStore(network)
+        store.memoryWarningFeedByteLimit = 0
+        for use in [AttachmentImageUse.feed, .fullScreen] {
+            store.imageAppeared(pixel(1), use: use)
+            for n in 1...2 { await store.loadImage(for: pixel(n), use: use) }
+        }
 
         store.clearImagesForMemoryWarning()
 
-        #expect(store.images[.init(fileID: fileOne, use: .fullScreen)] == nil)
-        #expect(store.imageCacheEpoch > epoch)
+        for use in [AttachmentImageUse.feed, .fullScreen] {
+            #expect(store.images[.init(fileID: pixel(1).fileId, use: use)]?.image != nil)
+            #expect(store.images[.init(fileID: pixel(2).fileId, use: use)] == nil)
+        }
+        #expect(await network.dataRequests.count == 4)
+    }
+
+    /// Pages as the viewer does: the window moves, then the pages in it load.
+    @Test func pagingTheViewerForthAndBackAlwaysShowsThePageAndItsNeighbours() async {
+        let store = imageStore(SpyNetwork(data: pngData()))
+        store.fullScreenImageByteLimit = 0
+        let images = (1...6).map(pixel)
+        let selection = AttachmentLightboxSelection(
+            channelID: feedChannel, messageID: "message", images: images, initialFileID: images[0].fileId)
+        store.viewer = selection
+        var kept: [FeedAttachment] = []
+        for index in Array(0...5) + [4, 3, 2, 1, 0] {
+            let pages = selection.pages(around: images[index].fileId)
+            for page in pages { store.imageAppeared(page, use: .fullScreen) }
+            for page in kept { store.imageDisappeared(page, use: .fullScreen) }
+            kept = pages
+            for page in pages { await store.loadImage(for: page, use: .fullScreen) }
+            let near = images.indices.filter { abs($0 - index) <= 1 }
+            let shown = images.indices.filter {
+                store.images[.init(fileID: images[$0].fileId, use: .fullScreen)]?.image != nil
+            }
+            #expect(shown == near)
+        }
+    }
+
+    /// Evicted before its waiter returned, a finished load must not answer for the next one.
+    @Test func anImageEvictedAsItsLoadEndsIsFetchedAgain() async {
+        let network = SpyNetwork(data: pngData())
+        let store = imageStore(network)
+        store.feedImageByteLimit = 0
+        await store.loadImage(for: pixel(1), use: .feed)
+        #expect(store.images[.init(fileID: pixel(1).fileId, use: .feed)] == nil)
+
+        store.imageAppeared(pixel(1), use: .feed)
+        await store.loadImage(for: pixel(1), use: .feed)
+
+        #expect(store.images[.init(fileID: pixel(1).fileId, use: .feed)]?.image != nil)
+        #expect(await network.dataRequests.count == 2)
+    }
+
+    @Test func theViewerShowsOnlyOverItsOwnChannel() {
+        let other = "0190f5c4-0000-7000-8000-0000000000c2"
+        let store = imageStore(SpyNetwork(data: pngData()))
+        store.viewer = AttachmentLightboxSelection(
+            channelID: feedChannel, messageID: "message", images: [pixel(1)], initialFileID: pixel(1).fileId)
+
+        #expect(store.viewer(in: feedChannel.uppercased()) != nil)
+        #expect(store.viewer(in: other) == nil)
+        // The other window's feed neither closes it nor ends it by losing access there.
+        store.closeViewer(in: other)
+        store.closeViewerUnlessVisible(in: other, messages: [], canSend: false)
+        #expect(store.viewer != nil)
+
+        store.closeViewer(in: feedChannel)
+        #expect(store.viewer == nil)
     }
 
     @Test func insecureImageLinksAreRefusedWhenHTTPIsNotAllowed() {
@@ -768,7 +897,7 @@ struct AttachmentStoreTests {
 
         #expect(await store.loadImage(for: attachment, use: .feed) != nil)
         #expect(await store.loadImage(for: attachment, use: .fullScreen) != nil)
-        store.viewer = AttachmentLightboxSelection(messageID: "message", images: [attachment], initialFileID: fileOne)
+        store.viewer = AttachmentLightboxSelection(channelID: feedChannel, messageID: "message", images: [attachment], initialFileID: fileOne)
         store.viewer = nil
 
         #expect(store.images[.init(fileID: fileOne, use: .feed)]?.image != nil)
@@ -817,6 +946,47 @@ struct AttachmentStoreTests {
         await network.release()
         #expect(await second.value != nil)
         _ = await first.value
+    }
+
+    @Test func aFetchGoesOnWhileAnotherRowWaitsForIt() async {
+        let network = BlockingImageNetwork(data: pngData())
+        let store = imageStore(network)
+        let first = Task { await store.loadImage(for: pixel(1), use: .feed) }
+        #expect(await eventually { await network.starts == 1 })
+        let second = Task { await store.loadImage(for: pixel(1), use: .feed) }
+        #expect(await eventually { await MainActor.run { store.imageWaiterCountForTests == 2 } })
+
+        first.cancel()
+        #expect(await eventually { await MainActor.run { store.imageWaiterCountForTests == 1 } })
+        await network.release()
+
+        #expect(await second.value != nil)
+        #expect(await network.cancellations == 0)
+        #expect(await network.starts == 1)
+        _ = await first.value
+    }
+
+    /// The answer of a cancelled load arrives while a newer load of the same image is on its way.
+    @Test func aCancelledLoadCannotWriteOverANewerOne() async {
+        let network = StubbornImageNetwork(data: pngData())
+        let store = imageStore(network)
+        let key = AttachmentImageKey(fileID: pixel(1).fileId, use: .feed)
+        let first = Task { await store.loadImage(for: pixel(1), use: .feed) }
+        #expect(await eventually { await network.waiting == 1 })
+        first.cancel()
+        #expect(await eventually { await MainActor.run { store.images[key] == nil } })
+        let second = Task { await store.loadImage(for: pixel(1), use: .feed) }
+        #expect(await eventually { await network.waiting == 2 })
+
+        await network.answerFirst()
+        #expect(await first.value == nil)
+        if case .loading? = store.images[key] {} else {
+            Issue.record("the newer load should still be on its way")
+        }
+
+        await network.answerFirst()
+        #expect(await second.value != nil)
+        #expect(store.images[key]?.image != nil)
     }
 
     @Test func tappingAFailedImageStartsANewLoad() async {

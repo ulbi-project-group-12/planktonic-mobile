@@ -241,6 +241,13 @@ private struct FeedContent: View {
             onScreen = false
             if visiting { feed.endVisit() }
             visiting = false
+            // The window went to another channel under the viewer (a link, say): it must not open
+            // again on return. A rotation, which rebuilds this view, keeps the channel and the viewer.
+            if navigation.section != .chats
+                || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
+            {
+                attachments?.closeViewer(in: feed.channelID)
+            }
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }
@@ -355,12 +362,13 @@ private struct FeedContent: View {
 
     private var lightbox: Binding<AttachmentLightboxSelection?> {
         Binding(
-            get: { attachments?.viewer },
-            set: { attachments?.viewer = $0 })
+            get: { attachments?.viewer(in: feed.channelID) },
+            set: { if $0 == nil { attachments?.closeViewer(in: feed.channelID) } })
     }
 
     private func closeEndedViewer() {
-        attachments?.closeViewerUnlessVisible(in: feed.messages, canSend: feed.canSend)
+        attachments?.closeViewerUnlessVisible(
+            in: feed.channelID, messages: feed.messages, canSend: feed.canSend)
     }
 
     /// Opens one ready image full screen, paging through the ready images of its message.
@@ -368,7 +376,7 @@ private struct FeedContent: View {
         let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
         guard images.contains(where: { $0.fileId == attachment.fileId }) else { return }
         attachments?.viewer = AttachmentLightboxSelection(
-            messageID: message.id, images: images, initialFileID: attachment.fileId)
+            channelID: feed.channelID, messageID: message.id, images: images, initialFileID: attachment.fileId)
     }
 
     /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it
