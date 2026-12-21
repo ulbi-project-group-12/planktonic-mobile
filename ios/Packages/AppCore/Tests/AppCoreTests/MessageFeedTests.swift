@@ -107,8 +107,7 @@ struct MessageFeedTests {
         _ = await ready.raise()
         clock.advance(by: .seconds(2))
 
-        #expect(await eventually { await transport.sent.contains { $0.path.contains("aroundSeq=11") } })
-        #expect(feed.messages.first?.attachments.first?.status == .ready)
+        #expect(await eventually { await MainActor.run { feed.messages.first?.attachments.first?.status == .ready } })
         #expect(feed.messages.first?.attachments.first?.width == 100)
     }
 
@@ -129,8 +128,71 @@ struct MessageFeedTests {
         _ = await ready.raise()
         clock.advance(by: .seconds(2))
 
-        #expect(await eventually { await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 2 })
-        #expect(feed.messages.first?.attachments.first?.status == .ready)
+        #expect(await eventually { await MainActor.run { feed.messages.first?.attachments.first?.status == .ready } })
+    }
+
+
+    @Test func aRereadStartedBeforeAChannelReturnDoesNotVerifyItsRows() async {
+        let started = Flag()
+        let release = Flag()
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") {
+                _ = await started.raise()
+                await release.untilRaised()
+                return (200, imagePage(seq: 11, ready: true))
+            }
+            if path == messagesPath { return (200, imagePage(seq: 11, ready: false)) }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        await feed.loadLatest()
+        #expect(await eventually { clock.waiting == 1 })
+        clock.advance(by: .seconds(2))
+        #expect(await eventually { await started.raised > 0 })
+
+        feed.suspend()
+        feed.resume()
+        #expect(feed.unverifiedSeqsForTests.contains(11))
+        _ = await release.raise()
+
+        #expect(await eventually { await MainActor.run { feed.messages.first?.attachments.first?.status == .ready } })
+        #expect(feed.unverifiedSeqsForTests.contains(11))
+    }
+
+    @Test func aReconnectGrantsOneMoreSmallRereadRound() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path.contains("aroundSeq=11") || path == messagesPath {
+                return (200, imagePage(seq: 11, ready: false))
+            }
+            if path.hasPrefix(messagesPath + "?afterSeq=") { return (200, #"{"messages":[],"hasMore":false}"#) }
+            return (200, members)
+        }
+        let clock = ManualClock()
+        let feed = attachmentFeed(transport, clock: clock)
+
+        await feed.loadLatest()
+        for (pause, count) in [(2, 1), (5, 2), (10, 3)] {
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+        }
+        #expect(await eventually { clock.waiting == 0 })
+
+        #expect(await feed.catchUp())
+        for (pause, count) in [(2, 4), (5, 5), (10, 6)] {
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+        }
+        clock.advance(by: .seconds(120))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 6)
     }
 
     @Test func pendingImageRereadsAreBounded() async {

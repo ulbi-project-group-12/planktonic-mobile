@@ -181,6 +181,7 @@ public final class MessageFeed {
     private var returns = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
+    var unverifiedSeqsForTests: Set<Int64> { unverified }
     private var verification: Task<Void, Never>?
     private var attachmentSettling: Task<Void, Never>?
     /// Page re-reads caused by one file, remembered across merges so a chatty channel cannot
