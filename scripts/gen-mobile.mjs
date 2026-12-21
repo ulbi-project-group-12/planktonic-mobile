@@ -486,14 +486,108 @@ export function markBooleanTags(spec) {
 }
 
 /**
+ * A schema with its `$ref`s and `allOf`s merged into one object, its properties too.
+ * @param {any} spec @param {any} schema @param {string[]} [seen] the `$ref`s on the way here
+ * @returns {any}
+ */
+function flatten(spec, schema, seen = []) {
+  if (schema?.$ref) {
+    if (seen.includes(schema.$ref)) return {};
+    const target = spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)];
+    return flatten(spec, target, [...seen, schema.$ref]);
+  }
+  const { allOf = [], ...own } = schema ?? {};
+  const parts = [own, ...allOf.map((/** @type {any} */ part) => flatten(spec, part, seen))];
+  return {
+    ...Object.assign({}, ...parts),
+    properties: Object.assign({}, ...parts.map((part) => part.properties)),
+    required: parts.flatMap((part) => part.required ?? []),
+  };
+}
+
+/** @param {any} spec @param {any} node @param {string} [at] @returns {string | undefined} its path */
+function pathOf(spec, node, at = '#') {
+  if (spec === node) return at;
+  if (spec === null || typeof spec !== 'object') return undefined;
+  for (const [key, value] of Object.entries(spec)) {
+    const found = pathOf(value, node, `${at}/${key}`);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Throws when only a boolean tells two variants of a union apart and booleanTags cannot see it: it
+ * comes through an `allOf` or a `$ref` of its own, so neither client would check it (UL-826). Two
+ * variants are told apart without it by a required string enum, or when each requires a field the
+ * other does not declare.
+ *
+ * @param {any} spec @param {any} union @param {{ name: string, variant: any }[]} seen its tags
+ */
+function refuseHiddenTags(spec, union, seen) {
+  const all = variantsOf(union).map((schema) => ({
+    variant: directVariant(spec, schema),
+    flat: flatten(spec, schema),
+  }));
+  for (const { variant, flat } of all) {
+    for (const name of new Set(flat.required)) {
+      const { type, enum: values, nullable } = flatten(spec, flat.properties[name]);
+      if (type !== 'boolean' || values?.length !== 1 || nullable) continue;
+      if (seen.some((tag) => tag.variant === variant && tag.name === name)) continue;
+      const clash = all.some(({ flat: other }) => {
+        if (other === flat || !Object.hasOwn(other.properties, name)) return false;
+        const same = flatten(spec, other.properties[name]).enum;
+        if (same?.length === 1 && same[0] === values[0]) return false;
+        return !toldApart(flat, other);
+      });
+      if (clash) {
+        throw new Error(
+          `${pathOf(spec, union)}: the boolean ${name} tells its variants apart through an allOf or a $ref, which the clients cannot check: declare it in the variant itself (booleanTags)`,
+        );
+      }
+    }
+  }
+}
+
+/** @param {any} a @param {any} b two flat variants @returns {boolean} without any boolean */
+function toldApart(a, b) {
+  const extra = (/** @type {any} */ x, /** @type {any} */ y) =>
+    x.required.some((/** @type {string} */ name) => !Object.hasOwn(y.properties, name));
+  if (extra(a, b) && extra(b, a)) return true;
+  return a.required.some((/** @type {string} */ name) => {
+    const [one, two] = [a.properties[name], b.properties[name]];
+    return (
+      b.required.includes(name) &&
+      isStringEnum(one) &&
+      isStringEnum(two) &&
+      !one.enum.some((/** @type {any} */ value) => two.enum.includes(value))
+    );
+  });
+}
+
+/** @param {any} spec @param {any} schema @returns {any} the variant, or the component it names */
+const directVariant = (spec, schema) =>
+  schema.$ref ? spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)] : schema;
+
+/**
  * @param {any} spec
  * @returns {{ name: string, property: any, variant: any }[]} the booleans that tell variants apart
  */
 function booleanTags(spec) {
-  return [...schemaNodes(spec)].flatMap(variantsOf).flatMap((schema) => {
-    const variant = schema.$ref
-      ? spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)]
-      : schema;
+  return [...schemaNodes(spec)].flatMap((node) => {
+    const tags = directTags(spec, node);
+    refuseHiddenTags(spec, node, tags);
+    return tags;
+  });
+}
+
+/**
+ * @param {any} spec @param {any} union
+ * @returns {{ name: string, property: any, variant: any }[]} the tags its variants declare themselves
+ */
+function directTags(spec, union) {
+  return variantsOf(union).flatMap((schema) => {
+    const variant = directVariant(spec, schema);
     return Object.entries(variant?.properties ?? {})
       .filter(
         ([name, property]) =>
@@ -904,6 +998,19 @@ function drift(paths) {
   }).trim();
 }
 
+/**
+ * Reports a stale client. For the android workflow it also sets the step output `stale`: the
+ * generation and its checks passed, only the commit is stale. A generation that failed threw before
+ * this, so its files are not offered (UL-826).
+ *
+ * @param {string} changes @param {string | undefined} output the file of GITHUB_OUTPUT
+ */
+export function reportStale(changes, output) {
+  console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
+  console.error(changes);
+  if (output) appendFileSync(output, 'stale=true\n');
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -944,11 +1051,7 @@ function main() {
   if (values.check) {
     const changes = drift(outputs);
     if (changes) {
-      console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
-      console.error(changes);
-      // For the android workflow: the generation and its checks passed, only the commit is stale. A
-      // generation that failed threw before this line, so its files are not offered (UL-826).
-      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'stale=true\n');
+      reportStale(changes, process.env.GITHUB_OUTPUT);
       process.exit(1);
     }
     console.log(`gen-mobile: ${outputs.join(', ')} match the OpenAPI document`);

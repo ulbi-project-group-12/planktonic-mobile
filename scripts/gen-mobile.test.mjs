@@ -1,7 +1,9 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   addSwiftUnknownVariant,
@@ -18,6 +20,7 @@ import {
   flattenListParameters,
   markBooleanTags,
   normalizeSpec,
+  reportStale,
 } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
@@ -561,6 +564,56 @@ describe('boolean tags of a union (UL-799)', () => {
       () => checkBooleanTagsPatched(spec, [checked, generated]),
       /2 different variants .* only 1/,
     );
+  });
+});
+
+describe('a boolean tag the clients could not check (UL-826)', () => {
+  const tag = (/** @type {boolean} */ value) => ({ type: 'boolean', enum: [value] });
+  const variant = (/** @type {any} */ readable, /** @type {any} */ more = {}) => ({
+    type: 'object',
+    properties: { readable, ...more },
+    required: ['readable', ...Object.keys(more)],
+  });
+  const id = { id: { type: 'string' } };
+  const yes = { $ref: '#/components/schemas/Yes' };
+  const mark = (/** @type {any[]} */ ...oneOf) =>
+    markBooleanTags(
+      normalizeSpec({ components: { schemas: { Yes: tag(true), Thread: { oneOf } } } }),
+    );
+  const refused = /#\/components\/schemas\/Thread: the boolean readable .* allOf or a \$ref/;
+
+  it('fails the run in a variant wrapped in allOf', () => {
+    assert.throws(() => mark({ allOf: [variant(tag(true), id)] }, variant(tag(false))), refused);
+    // `required` may stand beside the allOf.
+    const { required, ...open } = variant(tag(true), id);
+    assert.throws(() => mark({ allOf: [open], required }, variant(tag(false))), refused);
+  });
+
+  it('fails the run as a $ref to a boolean component', () => {
+    assert.throws(() => mark(variant(yes, id), variant(tag(false))), refused);
+    assert.throws(() => mark(variant({ allOf: [yes] }, id), variant(tag(false))), refused);
+  });
+
+  it('is accepted when the variants are told apart another way', () => {
+    const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
+    mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
+    mark(variant(yes, id), variant(tag(false), { reason: { type: 'string' } }));
+    mark(variant(yes, id), { type: 'object', properties: { reason: {} }, required: ['reason'] });
+    mark({ allOf: [variant(yes, id)] }, variant(tag(true)));
+  });
+});
+
+describe('reportStale (UL-826)', () => {
+  it('sets the step output the android workflow uploads the client on', (t) => {
+    t.mock.method(console, 'error', () => {});
+    const dir = mkdtempSync(join(tmpdir(), 'gen-mobile-'));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const output = join(dir, 'output');
+    reportStale('M a.kt', output);
+    assert.equal(readFileSync(output, 'utf8'), 'stale=true\n');
+    reportStale('M a.kt', undefined);
+    const workflow = new URL('../.github/workflows/android.yml', import.meta.url);
+    assert.ok(readFileSync(workflow, 'utf8').includes("steps.client.outputs.stale == 'true'"));
   });
 });
 
