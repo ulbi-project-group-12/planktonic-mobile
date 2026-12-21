@@ -594,6 +594,13 @@ describe('a boolean tag the clients could not check (UL-826)', () => {
     assert.throws(() => mark(variant({ allOf: [yes] }, id), variant(tag(false))), refused);
   });
 
+  it('fails the run, and ends, in a component that refers to itself', () => {
+    const $ref = '#/components/schemas/Loop';
+    const Loop = { allOf: [{ $ref }, variant(tag(true), id)] };
+    const Thread = { oneOf: [{ $ref }, variant(tag(false))] };
+    assert.throws(() => markBooleanTags({ components: { schemas: { Loop, Thread } } }), refused);
+  });
+
   it('is accepted when the variants are told apart another way', () => {
     const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
     mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
