@@ -66,6 +66,7 @@ private struct FeedImage: View {
     let store: AttachmentStore?
     let menuContent: AnyView
     let open: () -> Void
+    @Environment(\.displayScale) private var displayScale
 
     private var key: AttachmentImageKey { AttachmentImageKey(fileID: attachment.fileId, use: .feed) }
     private var state: AttachmentImageState? { store?.images[key] }
@@ -82,7 +83,7 @@ private struct FeedImage: View {
             } else if imageFailed {
                 if let store {
                     Button {
-                        Task { await store.loadImage(for: attachment, use: .feed) }
+                        Task { await store.loadImage(for: attachment, use: .feed, displayScale: displayScale) }
                     } label: {
                         unavailableImage
                     }
@@ -128,7 +129,7 @@ private struct FeedImage: View {
         .contextMenu { menuContent }
         .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)-\(store?.imageCacheEpoch ?? 0)") {
             guard attachment.status == .ready, let store else { return }
-            await store.loadImage(for: attachment, use: .feed)
+            await store.loadImage(for: attachment, use: .feed, displayScale: displayScale)
         }
     }
 

@@ -849,6 +849,24 @@ struct AttachmentStoreTests {
         #expect(await network.dataRequests.first?.url.contains("/preview") == true)
     }
 
+    @Test func theFeedImagePixelTargetFollowsTheDisplayScale() async {
+        let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let transport = signServer { now.value.addingTimeInterval(600) }
+        let network = SpyNetwork(data: pngData())
+        let store = store(transport, root: testRoot(), network: network, now: now)
+        func attachment(_ fileID: String) -> FeedAttachment {
+            FeedAttachment(fileId: fileID, name: "small.png", mime: "image/png", size: pngData().count,
+                status: .ready, width: 200, height: 100)
+        }
+
+        #expect(await store.loadImage(for: attachment(fileOne), use: .feed, displayScale: 1) != nil)
+        #expect(await store.loadImage(for: attachment(fileTwo), use: .feed, displayScale: 2) != nil)
+
+        let urls = await network.dataRequests.map(\.url)
+        #expect(urls.first?.contains("/thumb") == true)
+        #expect(urls.last?.contains("/preview") == true)
+    }
+
     @Test func aRetryAfterLongerThanThirtySecondsFailsForTapRetry() async {
         let now = DateBox(Date(timeIntervalSince1970: 1_800_000_000))
         let transport = ScriptedTransport { path, _, _ in

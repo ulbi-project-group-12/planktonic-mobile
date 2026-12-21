@@ -190,7 +190,7 @@ public enum AttachmentImageUse: Equatable, Hashable, Sendable {
 
     var maxPixelSize: Int {
         switch self {
-        case .feed: return 640
+        case .feed: return 320
         case .fullScreen: return 1280
         }
     }
@@ -508,7 +508,9 @@ public final class AttachmentStore {
     /// A storage refusal retries once with a newly signed link: most often the cached link expired
     /// while its row stayed on screen.
     @discardableResult
-    public func loadImage(for attachment: FeedAttachment, use: AttachmentImageUse) async -> CGImage? {
+    public func loadImage(
+        for attachment: FeedAttachment, use: AttachmentImageUse, displayScale: CGFloat = 3
+    ) async -> CGImage? {
         let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
         imageAttachments[key] = attachment
         if let image = images[key]?.image {
@@ -524,7 +526,8 @@ public final class AttachmentStore {
         let task = Task<CGImage?, Never> { [weak self] in
             guard let self else { return nil }
             return await self.fetchImage(
-                for: attachment, use: use, key: key, generation: generation, loadGeneration: loadGeneration)
+                for: attachment, use: use, key: key, generation: generation, loadGeneration: loadGeneration,
+                displayScale: displayScale)
         }
         imageTasks[key] = task
         return await awaitImage(task, for: key, loadGeneration: loadGeneration)
@@ -577,7 +580,7 @@ public final class AttachmentStore {
 
     private func fetchImage(
         for attachment: FeedAttachment, use: AttachmentImageUse, key: AttachmentImageKey,
-        generation: Int, loadGeneration: Int
+        generation: Int, loadGeneration: Int, displayScale: CGFloat
     ) async -> CGImage? {
         // The web asks again twice, five seconds apart: the object can still be settling when
         // `file:ready` arrives. Only then is the image unavailable.
@@ -597,13 +600,14 @@ public final class AttachmentStore {
                     }
                     return nil
                 }
-                let remote = Self.remoteImageURL(for: links, attachment: attachment, use: use)
+                let remote = Self.remoteImageURL(for: links, attachment: attachment, use: use, displayScale: displayScale)
                 var request = URLRequest(url: remote)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 let (data, response) = try await network.data(for: request)
                 guard imageWriteIsValid(key: key, generation: generation, loadGeneration: loadGeneration) else { return nil }
                 if (200..<300).contains(response.statusCode) {
-                    let maxPixelSize = use == .feed ? Self.feedImagePixelTarget(for: attachment) : use.maxPixelSize
+                    let maxPixelSize = use == .feed
+                        ? Self.feedImagePixelTarget(for: attachment, displayScale: displayScale) : use.maxPixelSize
                     let decoded: CGImage?
                     if let decodeImageForTests {
                         decoded = await decodeImageForTests(data, maxPixelSize)
@@ -638,18 +642,22 @@ public final class AttachmentStore {
 
     /// The web's srcset choice in miniature: the 320px thumb covers only small boxes; a feed box
     /// needing more device pixels asks for the 1280px preview and then downsamples it exactly.
-    private nonisolated static func feedImagePixelTarget(for attachment: FeedAttachment) -> Int {
+    private nonisolated static func feedImagePixelTarget(
+        for attachment: FeedAttachment, displayScale: CGFloat
+    ) -> Int {
         let box = FeedAttachment.imageBoxSize(width: attachment.width, height: attachment.height)
-        let target = Int((max(box.width, box.height) * 2).rounded(.up))
+        let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 2
+        let target = Int((max(box.width, box.height) * scale).rounded(.up))
         return min(AttachmentImageUse.fullScreen.maxPixelSize, max(1, target))
     }
 
     private nonisolated static func remoteImageURL(
-        for links: SignedAttachmentLinks, attachment: FeedAttachment, use: AttachmentImageUse
+        for links: SignedAttachmentLinks, attachment: FeedAttachment, use: AttachmentImageUse,
+        displayScale: CGFloat
     ) -> URL {
         switch use {
         case .feed:
-            if feedImagePixelTarget(for: attachment) > AttachmentImageUse.feed.maxPixelSize {
+            if feedImagePixelTarget(for: attachment, displayScale: displayScale) > AttachmentImageUse.feed.maxPixelSize {
                 return links.previewURL ?? links.thumbURL ?? links.url
             }
             return links.thumbURL ?? links.previewURL ?? links.url
