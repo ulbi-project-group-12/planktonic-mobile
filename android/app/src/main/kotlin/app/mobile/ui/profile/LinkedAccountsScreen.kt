@@ -41,6 +41,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mobile.R
@@ -70,8 +72,11 @@ internal fun LinkedAccountsScreen(accounts: LinkedAccounts, onBack: () -> Unit) 
     val activity = LocalActivity.current
     LaunchedEffect(signIn) { accounts.enter() }
     DisposableEffect(accounts) {
-        // A rotation is not leaving.
-        onDispose { if (activity?.isChangingConfigurations != true) accounts.leave() }
+        // An activity that goes without finishing is not left: rotated, or destroyed under GitHub's page.
+        onDispose {
+            val comesBack = activity is LifecycleOwner && activity.lifecycle.currentState == Lifecycle.State.DESTROYED && !activity.isFinishing
+            if (!comesBack) accounts.leave()
+        }
     }
     BrowserHost(state.openInBrowser, accounts::onBrowserOpened, accounts::onBrowserMissing, accounts::onResumed)
     BackHandler(onBack = onBack)

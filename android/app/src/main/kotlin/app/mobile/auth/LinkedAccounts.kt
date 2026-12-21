@@ -128,6 +128,12 @@ class LinkedAccounts @Inject constructor(
     /** Counts the visits to the screen: what one of them started is no news in the next. */
     private var visit = 0
 
+    /** The visit the open page was started in; null for a flow an earlier process left. */
+    private var flowVisit: Int? = null
+
+    /** The account the screen showed when it asked its question. */
+    private var askedAbout: LinkedAccount? = null
+
     /** Counts the loads: an answer never replaces a later load's. */
     private var loads = 0
 
@@ -151,8 +157,8 @@ class LinkedAccounts @Inject constructor(
         }
     }
 
-    /** Not while [link] reads the list itself: a newer load would take its answer, and the tap would be lost. */
-    fun reload() = work { if (write { current.value.step != LinkStep.STARTING }) load() }
+    /** Not while a change reads the list itself: a newer load would take its answer, and the tap would be lost. */
+    fun reload() = work { if (write { current.value.step !in setOf(LinkStep.STARTING, LinkStep.UNLINKING) }) load() }
 
     /**
      * Links GitHub from a row that shows none. The row may be old (linked on the web meanwhile), so the
@@ -160,30 +166,29 @@ class LinkedAccounts @Inject constructor(
      */
     fun link() = work {
         val startedIn = begin(LinkStep.STARTING) ?: return@work
-        if (!load()) {
-            write { current.update { it.copy(step = LinkStep.IDLE) } }
-            return@work
-        }
-        val linked = write {
-            if (current.value.github == null) return@write false
-            current.update { it.copy(step = LinkStep.IDLE, question = LinkedAccountsQuestion.REPLACE.takeIf { visit == startedIn }) }
-            true
-        }
-        if (!linked) requestFlow(startedIn)
+        if (stillAsShown(null, LinkedAccountsQuestion.REPLACE, startedIn)) requestFlow(startedIn)
     }
 
     fun ask(question: LinkedAccountsQuestion) = work {
-        write { if (current.value.step == LinkStep.IDLE) current.update { it.copy(question = question) } }
+        write {
+            if (current.value.step != LinkStep.IDLE) return@write
+            askedAbout = current.value.github
+            current.update { it.copy(question = question) }
+        }
     }
 
     fun dismissQuestion() = work { write { current.update { it.copy(question = null) } } }
 
-    /** The answer yes to [question], once. */
+    /**
+     * The answer yes to [question], once. The api is not told which account it was about, so the list is
+     * read right before: another one linked meanwhile is asked about anew. That narrows the gap, only a
+     * condition in the api could close it.
+     */
     fun confirm(question: LinkedAccountsQuestion) = work {
-        when (question) {
-            LinkedAccountsQuestion.REPLACE -> requestFlow(begin(LinkStep.STARTING, question) ?: return@work)
-            LinkedAccountsQuestion.UNLINK -> unlink(begin(LinkStep.UNLINKING, question) ?: return@work)
-        }
+        val unlinking = question == LinkedAccountsQuestion.UNLINK
+        val startedIn = begin(if (unlinking) LinkStep.UNLINKING else LinkStep.STARTING, question) ?: return@work
+        if (!stillAsShown(askedAbout, question, startedIn)) return@work
+        if (unlinking) unlink(startedIn) else requestFlow(startedIn)
     }
 
     fun onBrowserOpened() = work {
@@ -208,7 +213,7 @@ class LinkedAccounts @Inject constructor(
         write {
             if (current.value.step != LinkStep.IN_BROWSER) return@write
             endFlow()
-            current.update { it.copy(cancelled = true) }
+            current.update { it.copy(cancelled = visit == flowVisit) }
         }
     }
 
@@ -235,6 +240,7 @@ class LinkedAccounts @Inject constructor(
         pending.save(null)
         visible = false
         visit += 1
+        askedAbout = null
         current.value = LinkedAccountsState()
     }
 
@@ -253,6 +259,22 @@ class LinkedAccounts @Inject constructor(
         pending.save(null)
         current.update { it.copy(step = step, actionFailure = null, cancelled = false, question = null) }
         visit
+    }
+
+    /**
+     * Reads the list again before a change. False ends it: the list cannot be read, or it holds another
+     * account than [shown], and then [question] is asked about that one. Without any account there is
+     * nothing to replace, so linking goes on, and nothing left to unlink.
+     */
+    private suspend fun SignedIn.stillAsShown(shown: LinkedAccount?, question: LinkedAccountsQuestion, startedIn: Int): Boolean {
+        val read = load()
+        return write {
+            val now = current.value.github
+            if (read && (now == shown || (now == null && question == LinkedAccountsQuestion.REPLACE))) return@write true
+            askedAbout = now
+            current.update { it.copy(step = LinkStep.IDLE, question = question.takeIf { read && now != null && visit == startedIn }) }
+            false
+        }
     }
 
     /** In `write`: no page is open or waiting any more, and no redirect will be taken. */
@@ -300,6 +322,7 @@ class LinkedAccounts @Inject constructor(
                         current.update { it.copy(step = LinkStep.IDLE, actionFailure = LinkedAccountsFailure.UNAVAILABLE) }
                     } else {
                         pending.save(PendingGitHubFlow(flow.state, verifier, flow.redirectUri))
+                        flowVisit = startedIn
                         current.update { it.copy(step = LinkStep.OPENING, openInBrowser = flow.authorizeUrl.toString()) }
                     }
                 }
@@ -311,7 +334,7 @@ class LinkedAccounts @Inject constructor(
         // Spent here, whatever comes of it: a second redirect finds nothing.
         var startedIn = 0
         val flow = write {
-            startedIn = visit
+            startedIn = flowVisit ?: visit
             pending.load()?.also {
                 endFlow()
                 current.update { it.copy(step = LinkStep.COMPLETING, actionFailure = null, cancelled = false, question = null) }

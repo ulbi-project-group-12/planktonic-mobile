@@ -253,6 +253,75 @@ class LinkedAccountsTest {
     }
 
     @Test
+    fun whatComesOfAPageLeftOpenIsNoNewsForTheNextVisit() {
+        app()
+        for (query in listOf("code=abc&state=$LINK_STATE", "code=abc&state=other", "error=access_denied&state=$LINK_STATE")) {
+            api.linkCompleteAnswer = { throw httpError(409, """{"code":"auth.github_account_taken"}""") }
+            openGitHub()
+            // A password reset link takes the screen's place while GitHub is open.
+            accounts.leave()
+            redirects.deliver("$REDIRECT?$query")
+            accounts.enter()
+
+            assertNull(query, state.actionFailure)
+            assertFalse(query, state.cancelled)
+            assertEquals(LinkStep.IDLE, state.step)
+            accounts.leave()
+        }
+        openGitHub()
+        accounts.leave()
+        accounts.enter()
+        accounts.onResumed()
+        assertFalse("closed in an earlier visit", state.cancelled)
+        assertEquals(LinkStep.IDLE, state.step)
+        assertNull(file.bytes)
+    }
+
+    @Test
+    fun anAccountThatChangedUnderTheQuestionIsAskedAboutAnew() {
+        for (question in LinkedAccountsQuestion.entries) {
+            server.account = githubAccount()
+            accounts.reload()
+            accounts.ask(question)
+            server.account = githubAccount("hubot")
+
+            accounts.confirm(question)
+
+            assertEquals(question, state.question)
+            assertEquals("hubot", state.github?.login)
+            assertEquals(LinkStep.IDLE, state.step)
+            assertEquals(0, server.unlinks)
+            assertTrue(api.linkStarts.isEmpty())
+            accounts.dismissQuestion()
+        }
+        accounts.ask(LinkedAccountsQuestion.UNLINK)
+        server.account = githubAccount()
+        accounts.confirm(LinkedAccountsQuestion.UNLINK)
+        accounts.confirm(LinkedAccountsQuestion.UNLINK)
+        assertEquals("the second yes is about the account shown now", 1, server.unlinks)
+    }
+
+    @Test
+    fun withoutAnAccountAnyMoreUnlinkingIsDoneAndReplacingLinks() {
+        server.account = githubAccount()
+        accounts.enter()
+        accounts.ask(LinkedAccountsQuestion.UNLINK)
+        server.account = null
+        accounts.confirm(LinkedAccountsQuestion.UNLINK)
+        assertEquals(0, server.unlinks)
+        assertNull(state.github)
+        assertNull(state.question)
+        assertEquals(LinkStep.IDLE, state.step)
+
+        server.account = githubAccount()
+        accounts.reload()
+        accounts.ask(LinkedAccountsQuestion.REPLACE)
+        server.account = null
+        accounts.confirm(LinkedAccountsQuestion.REPLACE)
+        assertEquals(LINK_PAGE, state.openInBrowser)
+    }
+
+    @Test
     fun aRefreshWhileTheListIsCheckedDoesNotLoseTheTap() {
         accounts.enter()
         val gate = CompletableDeferred<Unit>()
