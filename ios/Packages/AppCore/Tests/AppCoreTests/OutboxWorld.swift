@@ -48,6 +48,10 @@ final class DeviceStorage: OutboxStorage {
         var saveLate = false
         var delete = false
         var wipe = false
+        /// The marks of messages never to send.
+        var revoke = false
+        /// No record can be read for now.
+        var hide = false
     }
 
     let files: OutboxFiles
@@ -59,7 +63,7 @@ final class DeviceStorage: OutboxStorage {
         self.life = life
     }
 
-    func load() -> [StoredMessage] { files.load() }
+    func load() -> [StoredMessage] { faults.withLock { $0.hide } ? [] : files.load() }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
         guard life.step(), !faults.save else { throw Broken() }
@@ -74,6 +78,11 @@ final class DeviceStorage: OutboxStorage {
         guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
         try files.wipe()
     }
+    func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
+    func saveRevoked(_ revoked: RevokedMessages) throws {
+        guard life.step(), !faults.withLock({ $0.revoke }) else { throw Broken() }
+        try files.saveRevoked(revoked)
+    }
 }
 
 /// The Keychain: what a run writes is there for the next one, unless the run was over by then.
@@ -83,22 +92,25 @@ final class DeviceTokens: TokenStore {
     private let life: Life
 
     final class Keychain: Sendable {
-        let pair = Mutex<SessionTokens?>(SessionTokens(accessToken: "a1", refreshToken: "a-r"))
+        /// The pair and the key of its sign-in, written together.
+        let item = Mutex<(pair: SessionTokens?, key: String)>(
+            (SessionTokens(accessToken: "a1", refreshToken: "a-r"), "first"))
     }
 
     init(_ keychain: Keychain, life: Life) {
-        inner = InMemoryTokenStore(keychain.pair.withLock { $0 })
+        let item = keychain.item.withLock { $0 }
+        inner = InMemoryTokenStore(item.pair, key: item.key)
         (self.keychain, self.life) = (keychain, life)
     }
 
     var session: StoredSession? { inner.session }
     func save(_ tokens: SessionTokens?) {
-        if life.step() { keychain.pair.withLock { $0 = tokens } }
         inner.save(tokens)
+        if life.step() { keychain.item.withLock { $0 = (tokens, inner.session?.key ?? "") } }
     }
     func rotate(from refreshToken: String, to tokens: SessionTokens?) -> Bool {
         guard inner.rotate(from: refreshToken, to: tokens) else { return false }
-        if life.step() { keychain.pair.withLock { $0 = tokens } }
+        if life.step() { keychain.item.withLock { $0.pair = tokens } }
         return true
     }
 }
@@ -120,27 +132,39 @@ actor OutboxServer {
     private(set) var posts: [(author: String, channel: String, key: String, body: String)] = []
     private(set) var mostAtOnce = 0
     private var atOnce = 0
+    /// The most message requests of one channel out at once.
+    private(set) var mostAtOnceInAChannel = 0
+    private var atOnceIn: [String: Int] = [:]
     /// Channels the user cannot read, lists do not name and nobody can write to.
     private(set) var closed: Set<String> = []
     private var faults: [Fault] = []
+    /// Taken before `faults` by the requests of that channel only.
+    private var channelFaults: [String: [Fault]] = [:]
     private var profileFails = false
     private var held: [Flag] = []
     private var holding = false
+    /// nil: `hold` holds every channel.
+    private var holdOnly: String?
+    /// What a 429 says about the wait: in the body, and in `Retry-After`.
+    private(set) var limitWait: (body: String, header: String?) = (#","retryAfterMs":5000"#, "5")
     /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
     private var allowance = Int.max
 
     var isHolding: Bool { !held.isEmpty }
     func fail(_ faults: Fault...) { self.faults += faults }
     func fail(_ faults: [Fault]) { self.faults += faults }
-    func heal() { faults = []; allowance = .max }
+    func fail(_ faults: [Fault], in channel: String) { channelFaults[channel, default: []] += faults }
+    func heal() { faults = []; channelFaults = [:]; allowance = .max }
+    /// [body]: the fields after `message`, e.g. `,"retryAfterMs":60000`.
+    func limit(body: String, header: String?) { limitWait = (body, header) }
     func failProfile(_ fails: Bool) { profileFails = fails }
     func allow(_ count: Int) { allowance = count }
     func close(_ channel: String) { closed.insert(channel) }
     func open(_ channel: String) { closed.remove(channel) }
     /// Message requests from now on are handled, and their answers travel until `release`.
-    func hold() { holding = true }
+    func hold(only channel: String? = nil) { (holding, holdOnly) = (true, channel) }
     func release() async {
-        holding = false
+        (holding, holdOnly) = (false, nil)
         for flag in held { await flag.raise() }
         held = []
     }
@@ -156,6 +180,8 @@ actor OutboxServer {
         let id = row.channel.suffix(2) + String(format: "%010d", row.seq)
         return #"{"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
     }
+
+    private var limited: (Int, String) { (429, #"{"statusCode":429,"message":"Too many"\#(limitWait.body)}"#) }
 
     func event(_ row: Row) -> SocketEvent { SocketEvent(payload: #"["message:new",{"message":\#(Self.wire(row))}]"#)! }
 
@@ -213,27 +239,35 @@ actor OutboxServer {
         posts.append((author, channel, request.clientMsgId, request.body))
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)
-        defer { atOnce -= 1 }
+        atOnceIn[channel, default: 0] += 1
+        mostAtOnceInAChannel = max(mostAtOnceInAChannel, atOnceIn[channel]!)
+        defer {
+            atOnce -= 1
+            atOnceIn[channel]! -= 1
+        }
         // Long enough for another request to overlap, if there is one.
         try? await Task.sleep(for: .microseconds(200))
-        let fault = faults.isEmpty ? nil : faults.removeFirst()
+        let fault: Fault? =
+            if channelFaults[channel]?.isEmpty == false { channelFaults[channel]!.removeFirst() } else if faults.isEmpty {
+                nil
+            } else { faults.removeFirst() }
         switch fault {
         case .unavailable?: return Self.unavailable
         case .offline?: throw URLError(.notConnectedToInternet)
         case .cancelled?: throw CancellationError()
         case .refused?: return (400, #"{"statusCode":400,"message":"Bad request"}"#)
-        case .limited?: return (429, #"{"statusCode":429,"message":"Too many","retryAfterMs":5000}"#)
+        case .limited?: return limited
         case .answerLost?, .cancelledAfter?, nil: break
         }
         if closed.contains(channel) { return Self.missing }
         let known = rows.first { $0.key == request.clientMsgId && $0.author == author }
         if known == nil {
-            guard allowance > 0 else { return (429, #"{"statusCode":429,"message":"Too many","retryAfterMs":5000}"#) }
+            guard allowance > 0 else { return limited }
             allowance -= allowance == .max ? 0 : 1
             post(request.body, in: channel, by: author, key: request.clientMsgId)
         }
         let row = known ?? rows[rows.count - 1]
-        if holding {
+        if holding, holdOnly == nil || holdOnly == channel {
             let flag = Flag()
             held.append(flag)
             await flag.untilRaised()
@@ -261,6 +295,7 @@ private struct LifeTransport: ClientTransport {
         guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
+        if status == 429 { response.headerFields[.retryAfter] = await server.limitWait.header }
         return (response, HTTPBody(Data(answer.utf8)))
     }
 }
@@ -317,7 +352,7 @@ final class Device {
 
     let server = OutboxServer()
     let clock = ManualClock()
-    fileprivate let keychain = DeviceTokens.Keychain()
+    let keychain = DeviceTokens.Keychain()
     nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
     private(set) var app: Run!
 
@@ -332,7 +367,8 @@ final class Device {
         return device
     }
 
-    private func open(_ workspace: String) async {
+    /// As a start does once online.
+    func open(_ workspace: String = "team") async {
         await app.session.refreshProfile()
         await app.directory.load(workspace: workspace)
     }

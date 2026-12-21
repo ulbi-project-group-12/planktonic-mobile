@@ -482,7 +482,9 @@ public final class SessionStore {
     private func show(_ user: CurrentUser) {
         if outbox?.accountID != user.id {
             outbox?.retire()
-            outbox = Outbox(client: client, accountID: user.id, storage: outboxStorage, clock: clock)
+            outbox = Outbox(
+                client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
+                clock: clock)
             outbox?.resume()
         }
         state = .signedIn(user)

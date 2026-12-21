@@ -15,11 +15,14 @@ public struct SessionTokens: Codable, Equatable, Sendable {
     }
 }
 
-/// The stored pair and the sign-in it came from. Rotation keeps `signIn`, a new sign-in changes it,
-/// so a late answer can tell its own session from one that replaced it.
+/// The stored pair and the sign-in it came from. Rotation keeps `signIn` and `key`, a new sign-in
+/// changes them, so a late answer can tell its own session from one that replaced it.
 public struct StoredSession: Equatable, Sendable {
     public let tokens: SessionTokens
     public let signIn: Int
+    /// Names the sign-in across launches: kept with the pair, so it ends exactly when the pair does
+    /// (UL-822). Records of unsent messages carry it. Empty for a pair stored before UL-822.
+    public let key: String
 }
 
 /// Where the pair lives. Reads are synchronous and cheap (a cached value), so a middleware can read
@@ -38,18 +41,21 @@ extension TokenStore {
     public var tokens: SessionTokens? { session?.tokens }
 }
 
-/// The pair and the number of its sign-in; the number only has to differ within one launch.
+/// The pair, the number of its sign-in, which only has to differ within one launch, and its key,
+/// which differs between any two sign-ins.
 private struct SessionSlot: Sendable {
     private(set) var tokens: SessionTokens?
     private var signIn = 0
+    private(set) var key: String
 
-    init(_ tokens: SessionTokens?) { self.tokens = tokens }
+    init(_ tokens: SessionTokens?, key: String) { (self.tokens, self.key) = (tokens, key) }
 
-    var session: StoredSession? { tokens.map { StoredSession(tokens: $0, signIn: signIn) } }
+    var session: StoredSession? { tokens.map { StoredSession(tokens: $0, signIn: signIn, key: key) } }
 
     mutating func start(_ tokens: SessionTokens?) {
         self.tokens = tokens
         signIn += 1
+        key = UUID().uuidString
     }
 
     mutating func rotate(from refreshToken: String, to tokens: SessionTokens?) -> Bool {
@@ -64,8 +70,9 @@ public final class InMemoryTokenStore: TokenStore {
     private let state: Mutex<SessionSlot>
     private let saves = Mutex<[SessionTokens?]>([])
 
-    public init(_ tokens: SessionTokens? = nil) {
-        state = Mutex(SessionSlot(tokens))
+    /// [key]: of the sign-in [tokens] belong to, as a restart reads it back.
+    public init(_ tokens: SessionTokens? = nil, key: String = "") {
+        state = Mutex(SessionSlot(tokens, key: key))
     }
 
     public var session: StoredSession? { state.withLock { $0.session } }
@@ -102,7 +109,7 @@ public final class KeychainTokenStore: TokenStore {
 
     public var session: StoredSession? {
         cache.withLock { cached in
-            let slot = cached ?? SessionSlot(read())
+            let slot = cached ?? read()
             cached = slot
             return slot.session
         }
@@ -110,18 +117,18 @@ public final class KeychainTokenStore: TokenStore {
 
     public func save(_ tokens: SessionTokens?) {
         cache.withLock { cached in
-            var slot = cached ?? SessionSlot(nil)
-            write(tokens)
+            var slot = cached ?? SessionSlot(nil, key: "")
             slot.start(tokens)
+            write(slot)
             cached = slot
         }
     }
 
     public func rotate(from refreshToken: String, to tokens: SessionTokens?) -> Bool {
         cache.withLock { cached in
-            var slot = cached ?? SessionSlot(read())
+            var slot = cached ?? read()
             let rotated = slot.rotate(from: refreshToken, to: tokens)
-            if rotated { write(tokens) }
+            if rotated { write(slot) }
             cached = slot
             return rotated
         }
@@ -136,21 +143,35 @@ public final class KeychainTokenStore: TokenStore {
         ]
     }
 
-    private func read() -> SessionTokens? {
+    /// The pair and the key of its sign-in in one item, so neither outlives the other. An older app
+    /// reads the pair and ignores the key.
+    private struct Item: Codable {
+        let accessToken: String
+        let refreshToken: String
+        /// Missing in an item written before UL-822.
+        let signIn: String?
+    }
+
+    private func read() -> SessionSlot {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-            let data = result as? Data
-        else { return nil }
-        // An item this version cannot read (a format change) counts as signed out.
-        return try? JSONDecoder().decode(SessionTokens.self, from: data)
+            let data = result as? Data,
+            // An item this version cannot read (a format change) counts as signed out.
+            let item = try? JSONDecoder().decode(Item.self, from: data)
+        else { return SessionSlot(nil, key: "") }
+        return SessionSlot(
+            SessionTokens(accessToken: item.accessToken, refreshToken: item.refreshToken), key: item.signIn ?? "")
     }
 
-    private func write(_ tokens: SessionTokens?) {
+    private func write(_ slot: SessionSlot) {
         SecItemDelete(query as CFDictionary)
-        guard let tokens, let data = try? JSONEncoder().encode(tokens) else { return }
+        guard let tokens = slot.tokens,
+            let data = try? JSONEncoder().encode(
+                Item(accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, signIn: slot.key))
+        else { return }
         var item = query
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly

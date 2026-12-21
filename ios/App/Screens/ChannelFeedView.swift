@@ -56,6 +56,8 @@ private struct FeedContent: View {
     @State private var showsPins = false
     @State private var pinAlert: PinActionAlert?
     @State private var saveFailed = false
+    /// A failed message the device could neither delete nor mark as never to send (UL-822).
+    @State private var discardFailed = false
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
     @State private var markingAllRead = false
@@ -86,6 +88,11 @@ private struct FeedContent: View {
         }
         .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
+        }
+        .alert("Couldn't delete the message from this device.", isPresented: $discardFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("It stays here and is not sent unless you tap Retry. Free up some storage and try again.")
         }
         .alert(pinAlert?.title ?? "", isPresented: pinAlertPresented, presenting: pinAlert) { _ in
             Button("OK", role: .cancel) { pinAlert = nil }
@@ -317,7 +324,7 @@ private struct FeedContent: View {
                 pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
                 canRetry: feed.canSend,
                 onRetry: { feed.retry(message.clientMsgId) },
-                onDiscard: { feed.discard(message.clientMsgId) })
+                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
                 .contextMenu {
                     pinMenuItems(for: message)
                     saveMenuItems(for: message)
