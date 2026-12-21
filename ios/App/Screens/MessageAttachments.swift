@@ -10,6 +10,7 @@ import UIKit
 struct MessageAttachments: View {
     let attachments: [FeedAttachment]
     let store: AttachmentStore?
+    let window: UUID
     let menuContent: AnyView
     let onOpenImage: (FeedAttachment) -> Void
     let onDownload: (FeedAttachment) -> Void
@@ -18,7 +19,11 @@ struct MessageAttachments: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(attachments) { attachment in
                 if attachment.isInlineImage {
-                    FeedImage(attachment: attachment, store: store, menuContent: menuContent) { onOpenImage(attachment) }
+                    FeedImage(
+                        attachment: attachment, store: store, window: window, menuContent: menuContent
+                    ) {
+                        onOpenImage(attachment)
+                    }
                 } else {
                     FileCard(
                         attachment: attachment, state: store?.downloadStates[attachment.fileId],
@@ -64,6 +69,7 @@ private struct ReservedImageBox: Layout {
 private struct FeedImage: View {
     let attachment: FeedAttachment
     let store: AttachmentStore?
+    let window: UUID
     let menuContent: AnyView
     let open: () -> Void
     @Environment(\.displayScale) private var displayScale
@@ -129,8 +135,8 @@ private struct FeedImage: View {
         .contextMenu { menuContent }
         // The store keeps the image while the row is on screen. Off screen it may go; the task runs
         // again when the row comes back.
-        .onAppear { store?.imageAppeared(attachment, use: .feed) }
-        .onDisappear { store?.imageDisappeared(attachment, use: .feed) }
+        .onAppear { store?.imageAppeared(attachment, use: .feed, window: window) }
+        .onDisappear { store?.imageDisappeared(attachment, use: .feed, window: window) }
         .task(id: "\(attachment.fileId)-\(attachment.status.rawValue)") {
             guard attachment.status == .ready, let store else { return }
             await store.loadImage(for: attachment, use: .feed, displayScale: displayScale)
@@ -223,6 +229,7 @@ private struct FileCard: View {
 struct AttachmentLightbox: View {
     let selection: AttachmentLightboxSelection
     let store: AttachmentStore?
+    let window: UUID
     @Environment(\.dismiss) private var dismiss
     @State private var currentFileID: String
     @State private var downloadPresentation: DownloadPresentation?
@@ -230,7 +237,8 @@ struct AttachmentLightbox: View {
     /// The pages the store keeps for this viewer: the current one and its neighbours.
     @State private var keptPages: [FeedAttachment] = []
 
-    init(selection: AttachmentLightboxSelection, store: AttachmentStore?) {
+    init(selection: AttachmentLightboxSelection, store: AttachmentStore?, window: UUID) {
+        self.window = window
         self.selection = selection
         self.store = store
         _currentFileID = State(initialValue: selection.initialFileID)
@@ -241,8 +249,8 @@ struct AttachmentLightbox: View {
     }
 
     private func keepPages(_ pages: [FeedAttachment]) {
-        for page in pages { store?.imageAppeared(page, use: .fullScreen) }
-        for page in keptPages { store?.imageDisappeared(page, use: .fullScreen) }
+        for page in pages { store?.imageAppeared(page, use: .fullScreen, window: window) }
+        for page in keptPages { store?.imageDisappeared(page, use: .fullScreen, window: window) }
         keptPages = pages
     }
 

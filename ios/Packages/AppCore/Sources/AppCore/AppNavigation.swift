@@ -29,6 +29,8 @@ public struct MessageTarget: Equatable, Sendable {
 @MainActor
 @Observable
 public final class AppNavigation {
+    /// Tells this window from the app's others.
+    public let windowID = UUID()
     public var section: AppSection = .chats
     /// The open channel of the current workspace; nil shows the channel list.
     public var channelID: String?

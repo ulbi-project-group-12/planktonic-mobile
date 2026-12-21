@@ -109,7 +109,7 @@ private struct FeedContent: View {
             Button("OK", role: .cancel) {}
         }
         .fullScreenCover(item: lightbox) { selection in
-            AttachmentLightbox(selection: selection, store: attachments)
+            AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
         }
         .sheet(item: $filePresentation) { presentation in
@@ -236,18 +236,18 @@ private struct FeedContent: View {
         ) { _, reading in
             feed.setReadingActive(reading)
         }
-        .onAppear { onScreen = true }
+        .onAppear {
+            onScreen = true
+            attachments?.feedAppeared(feed.channelID, window: navigation.windowID)
+        }
         .onDisappear {
             onScreen = false
             if visiting { feed.endVisit() }
             visiting = false
-            // The window went to another channel under the viewer (a link, say): it must not open
-            // again on return. A rotation, which rebuilds this view, keeps the channel and the viewer.
-            if navigation.section != .chats
+            // A rotation rebuilds this view but keeps the channel; a link may leave it.
+            let left = navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
-            {
-                attachments?.closeViewer(in: feed.channelID)
-            }
+            attachments?.feedDisappeared(feed.channelID, window: navigation.windowID, left: left)
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }
@@ -347,7 +347,7 @@ private struct FeedContent: View {
             MessageRow(
                 message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
                 pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
-                attachments: attachments,
+                attachments: attachments, window: navigation.windowID,
                 openImage: { openImage($0, of: message) },
                 download: { download($0) },
                 menuContent: AnyView(messageMenuItems(for: message)),
@@ -958,6 +958,7 @@ private struct MessageRow: View {
     let pinned: Bool
     let saved: Bool
     let attachments: AttachmentStore?
+    let window: UUID
     let openImage: (FeedAttachment) -> Void
     let download: (FeedAttachment) -> Void
     let menuContent: AnyView
@@ -999,7 +1000,7 @@ private struct MessageRow: View {
                     .opacity(message.delivery == .sent ? 1 : 0.6)
                 if !message.attachments.isEmpty {
                     MessageAttachments(
-                        attachments: message.attachments, store: attachments, menuContent: menuContent,
+                        attachments: message.attachments, store: attachments, window: window, menuContent: menuContent,
                         onOpenImage: openImage, onDownload: download)
                         .padding(.top, 2)
                 }

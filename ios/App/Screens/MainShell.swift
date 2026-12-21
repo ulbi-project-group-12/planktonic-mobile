@@ -1,5 +1,6 @@
 import AppCore
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// Signed in (UL-535): the navigation shell every screen from UL-504 on stands in. A compact
@@ -40,6 +41,9 @@ struct MainShell: View {
                     directory: directory, user: user, navigation: navigation
                 ) { showsCreate = true }
             }
+        }
+        .background {
+            WindowEnd { [weak session, id = navigation.windowID] in session?.attachments?.windowClosed(id) }
         }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)
@@ -489,6 +493,41 @@ private struct MainShellPreview: View {
 
 #Preview("iPad", traits: .landscapeLeft) {
     MainShellPreview().environment(\.horizontalSizeClass, .regular)
+}
+
+/// Runs [onEnd] when the window's scene ends. SwiftUI does not promise `onDisappear` then.
+private struct WindowEnd: UIViewRepresentable {
+    let onEnd: @MainActor @Sendable () -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe(onEnd: onEnd) }
+
+    func updateUIView(_ view: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        private let onEnd: @MainActor @Sendable () -> Void
+        private var watching = false
+
+        init(onEnd: @escaping @MainActor @Sendable () -> Void) {
+            self.onEnd = onEnd
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used") }
+
+        /// The observer outlives this view on purpose: the view may be gone before the scene says it
+        /// ended. It holds no view, and there is one per window and sign-in.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard !watching, let scene = window?.windowScene else { return }
+            watching = true
+            NotificationCenter.default.addObserver(
+                forName: UIScene.didDisconnectNotification, object: scene, queue: .main
+            ) { [onEnd] _ in
+                MainActor.assumeIsolated { onEnd() }
+            }
+        }
+    }
 }
 
 /// Every sheet that can open over a channel carries this: what lies behind it is not being read.

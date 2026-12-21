@@ -9,6 +9,8 @@ import Testing
 private let fileOne = "00000000-0000-4000-8000-000000000101"
 private let fileTwo = "00000000-0000-4000-8000-000000000102"
 private let feedChannel = "0190f5c4-0000-7000-8000-0000000000c1"
+private let windowOne = UUID()
+private let windowTwo = UUID()
 private let account = "00000000-0000-4000-8000-000000000001"
 
 private final class DateBox: @unchecked Sendable {
@@ -248,6 +250,11 @@ private func pixel(_ n: Int) -> FeedAttachment {
     FeedAttachment(
         fileId: String(format: "00000000-0000-4000-8000-%012d", n), name: "pixel.png", mime: "image/png",
         size: pngData().count, status: .ready, width: 1, height: 1)
+}
+
+private func viewerOfPixelOne() -> AttachmentLightboxSelection {
+    AttachmentLightboxSelection(
+        channelID: feedChannel, messageID: "message", images: [pixel(1)], initialFileID: pixel(1).fileId)
 }
 
 @MainActor
@@ -675,16 +682,16 @@ struct AttachmentStoreTests {
         store.feedImageByteLimit = 0
         let shown = (1...3).map(pixel)
         for image in shown {
-            store.imageAppeared(image, use: .feed)
+            store.imageAppeared(image, use: .feed, window: windowOne)
             await store.loadImage(for: image, use: .feed)
         }
         #expect(shown.allSatisfy { store.images[.init(fileID: $0.fileId, use: .feed)]?.image != nil })
 
         // The first row leaves: its image goes, and its next appearance loads it again.
-        store.imageDisappeared(shown[0], use: .feed)
+        store.imageDisappeared(shown[0], use: .feed, window: windowOne)
         #expect(store.images[.init(fileID: shown[0].fileId, use: .feed)] == nil)
         #expect(store.images[.init(fileID: shown[1].fileId, use: .feed)]?.image != nil)
-        store.imageAppeared(shown[0], use: .feed)
+        store.imageAppeared(shown[0], use: .feed, window: windowOne)
         await store.loadImage(for: shown[0], use: .feed)
         #expect(store.images[.init(fileID: shown[0].fileId, use: .feed)]?.image != nil)
         #expect(await network.dataRequests.count == 4)
@@ -695,13 +702,13 @@ struct AttachmentStoreTests {
         let store = imageStore(SpyNetwork(data: pngData()))
         store.feedImageByteLimit = 0
         let image = pixel(1)
-        store.imageAppeared(image, use: .feed)
-        store.imageAppeared(image, use: .feed)
+        store.imageAppeared(image, use: .feed, window: windowOne)
+        store.imageAppeared(image, use: .feed, window: windowOne)
         await store.loadImage(for: image, use: .feed)
 
-        store.imageDisappeared(image, use: .feed)
+        store.imageDisappeared(image, use: .feed, window: windowOne)
         #expect(store.images[.init(fileID: image.fileId, use: .feed)]?.image != nil)
-        store.imageDisappeared(image, use: .feed)
+        store.imageDisappeared(image, use: .feed, window: windowOne)
         #expect(store.images[.init(fileID: image.fileId, use: .feed)] == nil)
     }
 
@@ -710,7 +717,7 @@ struct AttachmentStoreTests {
         let store = imageStore(network)
         store.memoryWarningFeedByteLimit = 0
         for use in [AttachmentImageUse.feed, .fullScreen] {
-            store.imageAppeared(pixel(1), use: use)
+            store.imageAppeared(pixel(1), use: use, window: windowOne)
             for n in 1...2 { await store.loadImage(for: pixel(n), use: use) }
         }
 
@@ -734,8 +741,8 @@ struct AttachmentStoreTests {
         var kept: [FeedAttachment] = []
         for index in Array(0...5) + [4, 3, 2, 1, 0] {
             let pages = selection.pages(around: images[index].fileId)
-            for page in pages { store.imageAppeared(page, use: .fullScreen) }
-            for page in kept { store.imageDisappeared(page, use: .fullScreen) }
+            for page in pages { store.imageAppeared(page, use: .fullScreen, window: windowOne) }
+            for page in kept { store.imageDisappeared(page, use: .fullScreen, window: windowOne) }
             kept = pages
             for page in pages { await store.loadImage(for: page, use: .fullScreen) }
             let near = images.indices.filter { abs($0 - index) <= 1 }
@@ -754,11 +761,76 @@ struct AttachmentStoreTests {
         await store.loadImage(for: pixel(1), use: .feed)
         #expect(store.images[.init(fileID: pixel(1).fileId, use: .feed)] == nil)
 
-        store.imageAppeared(pixel(1), use: .feed)
+        store.imageAppeared(pixel(1), use: .feed, window: windowOne)
         await store.loadImage(for: pixel(1), use: .feed)
 
         #expect(store.images[.init(fileID: pixel(1).fileId, use: .feed)]?.image != nil)
         #expect(await network.dataRequests.count == 2)
+    }
+
+    /// The cover slides away after the viewer closed, with its picture.
+    @Test func aClosedViewerKeepsItsImagesUntilItsCoverIsGone() async {
+        let store = imageStore(SpyNetwork(data: pngData()))
+        let key = AttachmentImageKey(fileID: pixel(1).fileId, use: .fullScreen)
+        func open() async {
+            store.viewer = viewerOfPixelOne()
+            store.imageAppeared(pixel(1), use: .fullScreen, window: windowOne)
+            await store.loadImage(for: pixel(1), use: .fullScreen)
+            await store.loadImage(for: pixel(2), use: .fullScreen)
+        }
+        await open()
+
+        store.viewer = nil
+        #expect(store.images[key]?.image != nil)
+        store.imageDisappeared(pixel(1), use: .fullScreen, window: windowOne)
+        #expect(store.images.isEmpty)
+
+        await open()
+        store.retire()
+        #expect(store.images.isEmpty)
+    }
+
+    @Test func theViewerClosesWhenTheLastWindowLeavesItsChannel() {
+        let store = imageStore(SpyNetwork(data: pngData()))
+        store.viewer = viewerOfPixelOne()
+        store.feedAppeared(feedChannel, window: windowOne)
+        store.feedAppeared(feedChannel.uppercased(), window: windowTwo)
+
+        store.feedDisappeared(feedChannel, window: windowOne, left: true)
+        #expect(store.viewer != nil)
+
+        // A rotation rebuilds the feed, in either order.
+        store.feedDisappeared(feedChannel, window: windowTwo, left: false)
+        store.feedAppeared(feedChannel, window: windowTwo)
+        store.feedAppeared(feedChannel, window: windowTwo)
+        store.feedDisappeared(feedChannel, window: windowTwo, left: false)
+        #expect(store.viewer != nil)
+
+        store.feedDisappeared(feedChannel, window: windowTwo, left: true)
+        #expect(store.viewer == nil)
+    }
+
+    /// Its views may never hear that they disappeared.
+    @Test func aClosedWindowReleasesWhatItShowed() async {
+        let store = imageStore(SpyNetwork(data: pngData()))
+        store.feedImageByteLimit = 0
+        for (n, window) in [(1, windowOne), (2, windowTwo)] {
+            store.imageAppeared(pixel(n), use: .feed, window: window)
+            await store.loadImage(for: pixel(n), use: .feed)
+        }
+        store.viewer = viewerOfPixelOne()
+        store.feedAppeared(feedChannel, window: windowOne)
+        store.imageAppeared(pixel(1), use: .fullScreen, window: windowOne)
+        await store.loadImage(for: pixel(1), use: .fullScreen)
+
+        store.windowClosed(windowOne)
+
+        #expect(store.viewer == nil)
+        #expect(Set(store.images.keys) == [.init(fileID: pixel(2).fileId, use: .feed)])
+        // A late word from its views changes nothing.
+        store.imageDisappeared(pixel(1), use: .feed, window: windowOne)
+        store.feedDisappeared(feedChannel, window: windowOne, left: true)
+        #expect(store.images[.init(fileID: pixel(2).fileId, use: .feed)]?.image != nil)
     }
 
     @Test func theViewerShowsOnlyOverItsOwnChannel() {

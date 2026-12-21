@@ -280,7 +280,8 @@ public final class AttachmentStore {
     public private(set) var downloadStates: [String: AttachmentDownloadState] = [:]
     public var viewer: AttachmentLightboxSelection? {
         didSet {
-            if viewer == nil { evictFullScreenImages() }
+            // The closing cover still shows its image; it goes when the last cover disappears.
+            if viewer == nil { evictUnusedFullScreenImages() }
         }
     }
     var cachedLinkCountForTests: Int { linkCache.count }
@@ -322,9 +323,16 @@ public final class AttachmentStore {
     private var imageLoadGenerations: [AttachmentImageKey: Int] = [:]
     private var imageAccesses: [AttachmentImageKey: Int] = [:]
     private var imageByteCounts: [AttachmentImageKey: Int] = [:]
-    /// How many views show each image. Nothing asks again for an image that leaves the cache under
-    /// its view, so these are never evicted, even when they alone exceed the limit.
-    private var imagesOnScreen: [AttachmentImageKey: Int] = [:]
+    /// What one window shows, with how many views show it.
+    private struct Window {
+        var images: [AttachmentImageKey: Int] = [:]
+        var channels: [String: Int] = [:]
+    }
+
+    /// Nothing asks again for an image that leaves the cache under its view, so images on screen are
+    /// never evicted, even when they alone exceed the limit. Kept by window: one that closes may not
+    /// tell its views that they disappear.
+    private var windows: [UUID: Window] = [:]
     private var nextImageAccess = 0
     private var feedImageBytes = 0
     private var fullScreenImageBytes = 0
@@ -545,17 +553,53 @@ public final class AttachmentStore {
         if message.deletedAt != nil { viewer = nil }
     }
 
-    /// A view of this image is on screen (or next to it) until `imageDisappeared`.
-    public func imageAppeared(_ attachment: FeedAttachment, use: AttachmentImageUse) {
+    /// A feed of this channel is on screen in [window] until `feedDisappeared`.
+    public func feedAppeared(_ channelID: String, window: UUID) {
         guard active else { return }
-        imagesOnScreen[AttachmentImageKey(fileID: attachment.fileId, use: use), default: 0] += 1
+        windows[window, default: Window()].channels[channelID.lowercased(), default: 0] += 1
+    }
+
+    /// [left]: the window went elsewhere. The viewer closes with the last feed of its channel, so it
+    /// does not open again on return. A rotation only rebuilds the feed and keeps it.
+    public func feedDisappeared(_ channelID: String, window: UUID, left: Bool) {
+        let channel = channelID.lowercased()
+        guard let views = windows[window]?.channels[channel] else { return }
+        windows[window]?.channels[channel] = views > 1 ? views - 1 : nil
+        if left { closeViewerWithoutFeed() }
+    }
+
+    /// The window is gone: releases whatever its views still hold.
+    public func windowClosed(_ window: UUID) {
+        guard windows.removeValue(forKey: window) != nil else { return }
+        closeViewerWithoutFeed()
+        evictUnusedFullScreenImages()
+        enforceImageCacheLimits()
+    }
+
+    private func closeViewerWithoutFeed() {
+        guard let channel = viewer?.channelID.lowercased(),
+            !windows.values.contains(where: { $0.channels[channel] != nil })
+        else { return }
+        viewer = nil
+    }
+
+    private func isOnScreen(_ key: AttachmentImageKey) -> Bool {
+        windows.values.contains { $0.images[key] != nil }
+    }
+
+    /// A view of this image is on screen (or next to it) in [window] until `imageDisappeared`.
+    public func imageAppeared(_ attachment: FeedAttachment, use: AttachmentImageUse, window: UUID) {
+        guard active else { return }
+        let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
+        windows[window, default: Window()].images[key, default: 0] += 1
     }
 
     /// The image may be evicted again; its view loads it anew when it comes back.
-    public func imageDisappeared(_ attachment: FeedAttachment, use: AttachmentImageUse) {
+    public func imageDisappeared(_ attachment: FeedAttachment, use: AttachmentImageUse, window: UUID) {
         let key = AttachmentImageKey(fileID: attachment.fileId, use: use)
-        guard let views = imagesOnScreen[key] else { return }
-        imagesOnScreen[key] = views > 1 ? views - 1 : nil
+        guard let views = windows[window]?.images[key] else { return }
+        windows[window]?.images[key] = views > 1 ? views - 1 : nil
+        if use == .fullScreen { evictUnusedFullScreenImages() }
         enforceImageCacheLimits()
     }
 
@@ -771,7 +815,7 @@ public final class AttachmentStore {
     /// cache over its limit; evicting and loading them again would never end.
     private func trimImageCache(use: AttachmentImageUse, to limit: Int) {
         while imageBytes(for: use) > limit {
-            let candidates = imageByteCounts.filter { $0.key.use == use && imagesOnScreen[$0.key] == nil }
+            let candidates = imageByteCounts.filter { $0.key.use == use && !isOnScreen($0.key) }
             guard let oldest = candidates.min(by: {
                 (imageAccesses[$0.key] ?? 0) < (imageAccesses[$1.key] ?? 0)
             })?.key else { break }
@@ -792,9 +836,12 @@ public final class AttachmentStore {
         imageLoadGenerations[key, default: 0] += 1
     }
 
-    /// Full-screen bitmaps have no use after the viewer closes. Cancelling their loads is safe:
+    /// Full-screen bitmaps have no use once the viewer is closed and off screen. Cancelling their loads is safe:
     /// the bumped per-key generation prevents a late answer from filling the cache again.
-    private func evictFullScreenImages() {
+    private func evictUnusedFullScreenImages() {
+        guard viewer == nil,
+            !windows.values.contains(where: { $0.images.keys.contains { $0.use == .fullScreen } })
+        else { return }
         for key in Array(images.keys) where key.use == .fullScreen {
             evictImage(key)
         }
@@ -1002,7 +1049,7 @@ public final class AttachmentStore {
         imageLoadGenerations = [:]
         imageAccesses = [:]
         imageByteCounts = [:]
-        imagesOnScreen = [:]
+        windows = [:]
         feedImageBytes = 0
         fullScreenImageBytes = 0
         downloadStates = [:]
