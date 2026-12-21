@@ -385,7 +385,7 @@ class MessageRepository @Inject constructor(
      * otherwise keep "preparing" for good. At most [PENDING_REPAIR_PAGES] pages, and a failed page
      * ends the pass rather than asking again: the next open or catch-up retries, never a loop.
      */
-    suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
+    private suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
         val targets = pendingAttachmentTargets(rows)
         if (targets.isEmpty()) return@bound emptyList()
         val id = UUID.fromString(channelId)

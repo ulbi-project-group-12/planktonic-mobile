@@ -178,7 +178,10 @@ Versions without a path in their filter leave its links to the browser.
   rows contain the join, so a join is one atomic switch. Whenever the live end is not on screen the
   pill is there; its count is the unread-at-entry and live tail below the reader, never a page of
   history, and at zero it is "Back to latest". `FeedViewModel.jumpTo(seq)` is the one entry point for
-  jumps; pins, saved messages, search and notifications are to use it.
+  jumps; pins, saved messages, search and notifications are to use it. After a reconnect the rows of a
+  window are read again once, in place, for the edits, deletions and settled files that were missed
+  (UL-831); so is a window page asked for before the reconnect whose answer comes after it. A failure is
+  tried again after a growing pause until the connection drops or the window goes.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach

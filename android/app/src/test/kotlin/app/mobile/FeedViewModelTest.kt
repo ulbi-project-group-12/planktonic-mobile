@@ -229,23 +229,23 @@ class FeedViewModelTest {
         advanceUntilIdle()
         assertTrue(viewModel.windowActive.value)
         api.listArgs.clear()
-        api.beforeList = { _, _, aroundSeq -> if (aroundSeq == "50") release.await() }
+        api.beforeList = { afterSeq, _, _ -> if (afterSeq == "0") release.await() }
         reconnect()
         advanceUntilIdle()
         assertEquals(1, windowRepairs(50))
         return viewModel
     }
 
-    private fun windowRepairs(seq: Long) = api.listArgs.count { it.third == "$seq" }
+    /** Reads from the first row on of the window that a jump to [seq] opened. */
+    private fun windowRepairs(seq: Long) = api.listArgs.count { it.first == "${(seq - 51).coerceAtLeast(0)}" }
 
     private fun FeedViewModel.attachmentStatus(seq: Long) =
         items.value.orEmpty().first { it.body == "m$seq" }.attachments.single().status
 
     @Test
-    fun aReconnectDuringAFailingWindowRereadMakesOneMorePass() = runTest {
+    fun aReconnectDuringAWindowRereadStartsItAnew() = runTest {
         val release = CompletableDeferred<Unit>()
         val viewModel = heldWindowRepair(release)
-        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50" && windowRepairs(50) == 1) java.io.IOException("offline") else null }
         setAttachment(50, "READY")
 
         reconnect()
@@ -257,7 +257,7 @@ class FeedViewModelTest {
     }
 
     @Test
-    fun reconnectsDuringAWindowRereadMakeOneMorePassAndNoLoop() = runTest {
+    fun everyConnectionRereadsTheWindowOnceAndNoLoop() = runTest {
         val release = CompletableDeferred<Unit>()
         val viewModel = heldWindowRepair(release)
 
@@ -267,11 +267,7 @@ class FeedViewModelTest {
 
         // The file stays PENDING, and nothing asks again until the next reconnect.
         assertEquals("PENDING", viewModel.attachmentStatus(50))
-        assertEquals(2, windowRepairs(50))
-        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50") java.io.IOException("offline") else null }
-        reconnect()
-        advanceUntilIdle()
-        assertEquals(3, windowRepairs(50))
+        assertEquals(5, windowRepairs(50))
     }
 
     @Test
@@ -291,7 +287,182 @@ class FeedViewModelTest {
 
         release.complete(Unit)
         advanceUntilIdle()
-        assertEquals(1, windowRepairs(50))
+        assertEquals(2, windowRepairs(50))
+    }
+
+    private fun change(seq: Long, deleted: Boolean = false) {
+        val index = api.server.indexOfFirst { it.seq == "$seq" }
+        val row = api.server[index]
+        val at = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        api.server[index] = if (deleted) {
+            row.copy(body = "", version = row.version + 1, deletedAt = at)
+        } else {
+            row.copy(body = "${row.body} edited", version = row.version + 1, editedAt = at)
+        }
+    }
+
+    private fun FeedViewModel.item(seq: Long) = items.value.orEmpty().first { it.seq == seq }
+
+    /** A detached window at 150 with the rows 100..199. */
+    private suspend fun kotlinx.coroutines.test.TestScope.detachedWindow(): FeedViewModel {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        api.listArgs.clear()
+        return viewModel
+    }
+
+    @Test
+    fun editsAndDeletionsMadeOfflineReachADetachedWindowInPlace() = runTest {
+        val viewModel = detachedWindow()
+        val seqs = viewModel.items.value.orEmpty().map { it.seq }
+        val token = viewModel.jumpToken.value
+        change(120)
+        change(130, deleted = true)
+        // Not in the answer, which does not make it a deleted one.
+        api.server.removeAll { it.seq == "140" }
+
+        reconnect()
+        advanceUntilIdle()
+
+        assertEquals("m120 edited", viewModel.item(120).body)
+        assertTrue(viewModel.item(130).deleted)
+        assertEquals("m140", viewModel.item(140).body)
+        assertFalse(viewModel.item(140).deleted)
+        assertEquals(seqs, viewModel.items.value.orEmpty().map { it.seq })
+        assertEquals("the list is not moved", token, viewModel.jumpToken.value)
+        assertTrue(viewModel.hasMoreAfter.value)
+        // The page of 100 without the missing row reaches the end of the window.
+        assertEquals("one re-read", 1, api.listArgs.size)
+    }
+
+    @Test
+    fun aWindowAskedForOfflineIsRereadWhenItsAnswerComesAfterTheReconnect() = runTest {
+        api.seed(300)
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        val release = CompletableDeferred<Unit>()
+        val answers = ArrayDeque(listOf(release))
+        api.afterList = { answers.removeFirstOrNull()?.await() }
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertTrue("the page is out", answers.isEmpty())
+        change(120)
+        change(130, deleted = true)
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("m120 edited", viewModel.item(120).body)
+        assertTrue(viewModel.item(130).deleted)
+    }
+
+    @Test
+    fun aFailedWindowRereadIsRepeatedLessAndLess() = runTest {
+        val viewModel = detachedWindow()
+        change(130, deleted = true)
+        val asked = mutableListOf<Long>()
+        val start = testScheduler.currentTime
+        api.listFailureFor = { afterSeq, _, _ ->
+            if (afterSeq == "99") asked += testScheduler.currentTime - start
+            if (asked.size <= 3) java.io.IOException("offline") else null
+        }
+
+        reconnect()
+        advanceUntilIdle()
+
+        assertEquals(listOf(0L, 2_000L, 6_000L, 14_000L), asked)
+        assertTrue(viewModel.item(130).deleted)
+    }
+
+    @Test
+    fun aFailedWindowRereadEndsWithTheConnectionTheWindowAndTheAccount() = runTest {
+        val ends = listOf<suspend (FeedViewModel) -> Unit>(
+            { realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING },
+            { it.jumpToLatest() },
+            { it.jumpTo(250) },
+            { tokens.save(null) },
+        )
+        for ((index, end) in ends.withIndex()) {
+            api.server.clear()
+            api.listFailureFor = null
+            tokens.save(app.mobile.auth.Tokens("access$index", "refresh$index"))
+            realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+            val viewModel = detachedWindow()
+            api.listFailureFor = { afterSeq, _, _ -> if (afterSeq == "99") java.io.IOException("offline") else null }
+            reconnect()
+            testScheduler.runCurrent()
+            assertEquals(1, windowRepairs(150))
+
+            end(viewModel)
+            // Not until idle: a re-read that goes on would never be.
+            testScheduler.advanceTimeBy(300_000)
+
+            assertEquals("end $index", 1, windowRepairs(150))
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun aWindowRereadDoesNotUndoANewerLiveEdit() = runTest {
+        val viewModel = detachedWindow()
+        change(120)
+        val release = CompletableDeferred<Unit>()
+        api.afterList = { release.await() }
+        reconnect()
+        advanceUntilIdle()
+        change(120)
+        // The live event does not wait for the re-read.
+        messages.receiveLive(app.mobile.chats.LiveMessageKind.UPDATED, api.server.first { it.seq == "120" })
+        advanceUntilIdle()
+        assertEquals("m120 edited edited", viewModel.item(120).body)
+        change(130, deleted = true)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("m120 edited edited", viewModel.item(120).body)
+    }
+
+    @Test
+    fun rowsThatJoinRoomDuringTheRereadGetItThere() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(240)
+        advanceUntilIdle()
+        val first = viewModel.items.value.orEmpty().minOf { it.seq!! }
+        val end = viewModel.items.value.orEmpty().maxOf { it.seq!! }
+        val older = CompletableDeferred<Unit>()
+        api.beforeList = { afterSeq, _, _ -> if (afterSeq == "${first - 1}") older.await() }
+        val newer = CompletableDeferred<Unit>()
+        val answers = ArrayDeque(listOf(newer))
+        api.afterList = { answers.removeFirstOrNull()?.await() }
+        viewModel.loadNewer()
+        advanceUntilIdle()
+        change(first + 5, deleted = true)
+        change(end + 2, deleted = true)
+        reconnect()
+        advanceUntilIdle()
+        newer.complete(Unit)
+        advanceUntilIdle()
+        assertFalse("the window joined Room", viewModel.hasMoreAfter.value)
+        assertTrue("the page from before the drop", viewModel.item(end + 2).deleted)
+        assertFalse(viewModel.item(first + 5).deleted)
+
+        older.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.item(first + 5).deleted)
     }
 
     /** [read] asks for the page with the PENDING file at [seq]; its answer waits while the connection drops. */
@@ -404,7 +575,7 @@ class FeedViewModelTest {
     }
 
     @Test
-    fun aWindowOverTheSameRowsIsRereadWithRoom() = runTest {
+    fun aWindowOverTheSameRowsAndRoomAreEachRereadOnce() = runTest {
         api.seed(300)
         val viewModel = opened(realtime)
         backgroundScope.launch { viewModel.items.collect {} }
@@ -427,7 +598,8 @@ class FeedViewModelTest {
         window.complete(Unit)
         advanceUntilIdle()
         assertTrue(viewModel.hasMoreAfter.value)
-        assertEquals("PENDING", viewModel.attachmentStatus(297))
+        // Asked for without a connection, so the window has been read again by itself.
+        assertEquals("READY", viewModel.attachmentStatus(297))
         api.listArgs.clear()
 
         older.complete(Unit)
@@ -436,7 +608,7 @@ class FeedViewModelTest {
         assertTrue(viewModel.windowActive.value)
         assertEquals("READY", viewModel.attachmentStatus(297))
         assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 297L }.attachments().single().status)
-        assertEquals("one re-read each", 2, api.listArgs.size)
+        assertEquals("only Room's page", 1, api.listArgs.size)
     }
 
     @Test
@@ -552,7 +724,7 @@ class FeedViewModelTest {
         advanceUntilIdle()
 
         // It was read after the reconnect, so it lacks nothing.
-        assertEquals(0, api.listArgs.count { it.third != null })
+        assertEquals(0, api.listArgs.size)
     }
 
     @Test
@@ -575,7 +747,7 @@ class FeedViewModelTest {
             release.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals("end $index", 1, windowRepairs(50))
+            assertEquals("end $index", 2, windowRepairs(50))
             viewModel.viewModelScope.cancel()
         }
     }
