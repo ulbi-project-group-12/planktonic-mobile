@@ -163,8 +163,10 @@ class PushRegistrar(
     /** One registration at a time, in order. Apart from [lock]: a sign-out waits for no request. */
     private val sending = Mutex()
 
+    private class Sent(val signIn: Int, val at: Long)
+
     @Volatile
-    private var lastSent = 0L
+    private var lastSent: Sent? = null
 
     fun start() {
         if (!source.available) return
@@ -178,9 +180,14 @@ class PushRegistrar(
         }
     }
 
-    /** The app came to the front: send the token again, at most once an hour, for `lastSeenAt`. */
+    /**
+     * The app came to the front: send the token again, at most once an hour in one sign-in, for
+     * `lastSeenAt`. What the last account sent does not hold up a new one whose registration failed.
+     */
     fun onForeground() {
-        if (!source.available || clock() - lastSent < RESEND_MS) return
+        if (!source.available) return
+        val sent = lastSent
+        if (sent != null && sent.signIn == signIns.current && clock() - sent.at < RESEND_MS) return
         scope.launch { register() }
     }
 
@@ -201,7 +208,7 @@ class PushRegistrar(
                         }
                     } ?: return@withLock false
                     api { register(RegisterPushDeviceRequest(PLATFORM, token, appVersion)) }
-                    lastSent = clock()
+                    lastSent = Sent(signIn, clock())
                     true
                 } catch (cancelled: CancellationException) {
                     throw cancelled

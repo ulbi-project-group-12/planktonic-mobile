@@ -222,7 +222,7 @@ Versions without a path in their filter leave its links to the browser.
   `FIREBASE_PROJECT_ID`, `FIREBASE_SENDER_ID`, `FIREBASE_APP_ID_DEV` / `_STAGING` / `FIREBASE_APP_ID`).
   Without them the build has no push and no notification card. With them, the token goes to
   `POST /api/me/push-devices` (UL-496) on every launch while signed in, after every sign-in and on
-  every new token (and when the app comes to the front, at most hourly); the server drops the device
+  every new token (and when the app comes to the front, at most hourly per sign-in); the server drops the device
   with the session, and sign-out also deletes the token (retried at the next launch when offline).
   Pushes are not shown while signed out.
   On Android 13+ a card above the conversations explains notifications before the system dialog.

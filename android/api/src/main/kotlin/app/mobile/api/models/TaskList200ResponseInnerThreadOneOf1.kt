@@ -29,16 +29,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param readable
+ * @param readable Always false in this variant.
  */
 @Serializable
 
 data class TaskList200ResponseInnerThreadOneOf1 (
 
+    /* Always false in this variant. */
     @SerialName(value = "readable")
     val readable: kotlin.Boolean
 
 ) {
+    init {
+        require(readable == false) { "readable must be false in this variant" }
+    }
 
 
 }

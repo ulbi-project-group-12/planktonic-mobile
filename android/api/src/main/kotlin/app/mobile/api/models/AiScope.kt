@@ -53,7 +53,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AiScope {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AiScope
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AiScope
 
     @JvmInline
     value class AiScopeOneOfValue(val value: AiScopeOneOf) : AiScope

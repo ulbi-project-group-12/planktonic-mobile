@@ -52,7 +52,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 sealed interface AuthGithubComplete401Response {
     /** An object none of the variants below reads: one added to the API after this build. */
     @JvmInline
-    value class Unknown(val value: JsonElement) : AuthGithubComplete401Response
+    value class Unknown(val value: kotlinx.serialization.json.JsonObject) : AuthGithubComplete401Response
 
     @JvmInline
     value class AuthAppleSignIn401ResponseAnyOf1Value(val value: AuthAppleSignIn401ResponseAnyOf1) : AuthGithubComplete401Response
