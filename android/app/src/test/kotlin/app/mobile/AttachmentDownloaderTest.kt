@@ -188,6 +188,32 @@ class AttachmentDownloaderTest {
         }
     }
 
+    @Test
+    fun aFileThatArrivesAfterItsSessionEndedIsNotPutInPlace() = runBlocking {
+        answer = null
+        release = CountDownLatch(1)
+        val store = signedInStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val id = UUID.randomUUID()
+            // Replaced by the new one, if that were put in its place even for a moment.
+            val place = stored("${store.current.signIn}/$id/report.pdf", 0)
+            downloader(store, scope).download(id.toString(), "report.pdf", "application/pdf")
+            assertTrue("the storage request started", requested.await(5, TimeUnit.SECONDS))
+
+            // Its storage call escapes the sign-out's cancel.
+            store.save(null)
+            release?.countDown()
+            waitFor("the job to end") { scope.coroutineContext[Job]!!.children.none() }
+
+            assertEquals(listOf(place), storedFiles())
+            assertEquals("bytes", place.readText())
+        } finally {
+            release?.countDown()
+            scope.cancel()
+        }
+    }
+
     private fun storedFiles() = File(context.cacheDir, "attachments").walk().filter { it.isFile }.toList()
 
     private suspend fun AttachmentDownloader.ready(id: UUID): File {

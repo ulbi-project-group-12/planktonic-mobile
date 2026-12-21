@@ -1250,7 +1250,8 @@ class FeedViewModel @Inject constructor(
             connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
             else -> {
                 if (inRoom) repairStoredAttachmentsLater(id)
-                repairWindowAttachmentsLater(id)
+                // Another channel may be open by now, and the window is that one's.
+                if (channel.value == id) repairWindowAttachmentsLater(id)
             }
         }
     }

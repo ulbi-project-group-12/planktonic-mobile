@@ -440,6 +440,41 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun aLatePageOfTheLastChannelLeavesTheWindowOfTheNextOneAlone() = runTest {
+        val other = idOf("elsewhere")
+        api.seed(300)
+        setAttachment(50, "PENDING")
+        val file = api.server[49].attachments
+        api.server.replaceAll { it.copy(attachments = null) }
+        api.server += (1L..300L).map {
+            serverMessage(it, clientMsgId = idOf("other:$it"), attachments = if (it == 50L) file else null)
+                .copy(id = idOf("other message:$it"), channelId = other)
+        }
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        val release = CompletableDeferred<Unit>()
+        val answers = ArrayDeque(listOf(release))
+        api.afterList = { answers.removeFirstOrNull()?.await() }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        assertTrue("the page is out", answers.isEmpty())
+        reconnect()
+        viewModel.open(other.toString())
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(50))
+        api.listArgs.clear()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("no page of the last channel is asked for", 0, api.listArgs.size)
+        assertEquals("PENDING", viewModel.attachmentStatus(50))
+    }
+
+    @Test
     fun pagesReadWithoutADropAskForNoReread() = runTest {
         api.seed(300)
         val viewModel = opened(realtime)
