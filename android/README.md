@@ -265,6 +265,15 @@ Versions without a path in their filter leave its links to the browser.
   counts as cancelled. The scheme is `app.<slug>` with `.staging` / `.dev` like the application id;
   each server's `GITHUB_OAUTH_NATIVE_REDIRECT_URI` must be `<scheme>:/oauth/github`. The two routes
   come from the generated client (`GithubApi`).
+- **Linked accounts** (UL-721, `auth/LinkedAccounts.kt`, on the profile tab): the same browser flow for the
+  signed-in account over `native/link/start` and `native/link/complete` (UL-776), with the same redirect
+  address and Custom Tab. The waiting flow has an encrypted entry of its own (`github_link_flow`), so a link's
+  return is never a sign-in; it is written and cleared under the sign-in lock, so it goes with its
+  account. `AuthViewModel` hands over every redirect that is no sign-in's: without a waiting link it is
+  ignored, with another `state` the link ends unsent. Coming back without a redirect is a cancellation.
+  Replacing and unlinking are asked about first, and the list is read again right before every change:
+  another account than the one shown is asked about anew. The api takes no expected account, so a change
+  in the moment between that read and the request is not noticed.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
   Android 13 and older) over the api's WebAuthn routes (UL-530). The api's options go to the prompt
   as they are and the prompt's JSON answer goes back as it is (`auth/Passkeys.kt`). Signing in uses

@@ -1,7 +1,6 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
-import androidx.lifecycle.SavedStateHandle
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.models.AuthCompleteGithubLink200Response
 import app.mobile.api.models.AuthCompleteGithubLinkRequest
@@ -12,20 +11,16 @@ import app.mobile.api.models.AuthStartGithubLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLinkRequest
 import app.mobile.api.models.TokenPair
-import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.GitHubRedirect
 import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.GitHubStart
-import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.OAuthRedirects
-import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PendingGitHubFlow
 import app.mobile.auth.Pkce
 import app.mobile.auth.Tokens
-import app.mobile.ui.auth.AuthViewModel
 import java.io.IOException
 import java.net.URI
 import java.security.MessageDigest
@@ -81,13 +76,24 @@ class FakeGitHubNativeApi : GithubApi {
 
     override suspend fun authStartGithubLink(): AuthStartGithubLink200Response = unused()
 
+    val linkStarts = mutableListOf<AuthStartGithubNativeLinkRequest>()
+    val linkCompletes = mutableListOf<AuthCompleteGithubNativeRequest>()
+    var linkStartAnswer: suspend () -> AuthStartGithubNativeLink200Response = { error("unused") }
+    var linkCompleteAnswer: suspend () -> AuthCompleteGithubLink200Response = { error("unused") }
+
     override suspend fun authStartGithubNativeLink(
         authStartGithubNativeLinkRequest: AuthStartGithubNativeLinkRequest,
-    ): AuthStartGithubNativeLink200Response = unused()
+    ): AuthStartGithubNativeLink200Response {
+        linkStarts += authStartGithubNativeLinkRequest
+        return linkStartAnswer()
+    }
 
     override suspend fun authCompleteGithubNativeLink(
         authCompleteGithubNativeRequest: AuthCompleteGithubNativeRequest,
-    ): AuthCompleteGithubLink200Response = unused()
+    ): AuthCompleteGithubLink200Response {
+        linkCompletes += authCompleteGithubNativeRequest
+        return linkCompleteAnswer()
+    }
 }
 
 fun startResponse(authorizeUrl: String, state: String, redirectUri: String) =
@@ -235,14 +241,7 @@ class GitHubSignInTest {
         assertEquals(STATE, pending.load()?.state)
     }
 
-    private fun viewModel() = AuthViewModel(
-        repository,
-        appLinksFor(),
-        SavedStateHandle(), github, redirects, PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, repository),
-        GoogleSignInRepository(FakeGoogleApi(), store, repository, ""),
-        AppleSignIn(FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, repository, "app.example.dev"),
-        app.mobile.workspace.PendingInvite(),
-    )
+    private fun viewModel() = authViewModel(repository, store, github = github, redirects = redirects)
 
     @Test
     fun theScreenOpensGitHubAndTheRedirectSignsIn() = runTest {

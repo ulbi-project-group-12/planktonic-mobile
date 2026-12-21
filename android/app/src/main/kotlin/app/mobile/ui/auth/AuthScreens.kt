@@ -133,7 +133,8 @@ private fun SignedOutFlow(viewModel: AuthViewModel, resetViewModel: PasswordRese
     val twoFactorPending by viewModel.twoFactorPending.collectAsStateWithLifecycle()
     val invitePending by viewModel.invitePending.collectAsStateWithLifecycle()
     val emailLinkSentTo by viewModel.emailLinkSentTo.collectAsStateWithLifecycle()
-    GitHubBrowser(viewModel)
+    val openInBrowser by viewModel.openInBrowser.collectAsStateWithLifecycle()
+    BrowserHost(openInBrowser, viewModel::onBrowserOpened, viewModel::onBrowserMissing, viewModel::onResumed)
     PasskeyPromptHost(viewModel, creating = false)
     GooglePromptHost(viewModel)
     when {
@@ -206,22 +207,21 @@ fun PasskeyPromptHost(viewModel: AuthViewModel, creating: Boolean) {
     }
 }
 
-/** Opens GitHub's page in a Custom Tab and tells the view model when the user is back (UL-514). */
+/** Opens the provider's page [url] in a Custom Tab and tells when the user is back (UL-514, UL-721). */
 @Composable
-private fun GitHubBrowser(viewModel: AuthViewModel) {
+internal fun BrowserHost(url: String?, onOpened: () -> Unit, onMissing: () -> Unit, onResumed: () -> Unit) {
     val context = LocalContext.current
-    val url by viewModel.openInBrowser.collectAsStateWithLifecycle()
     LaunchedEffect(url) {
         val address = url ?: return@LaunchedEffect
         try {
             CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(address))
-            viewModel.onBrowserOpened()
+            onOpened()
         } catch (_: ActivityNotFoundException) {
-            viewModel.onBrowserMissing()
+            onMissing()
         }
     }
     LifecycleResumeEffect(Unit) {
-        viewModel.onResumed()
+        onResumed()
         onPauseOrDispose {}
     }
 }

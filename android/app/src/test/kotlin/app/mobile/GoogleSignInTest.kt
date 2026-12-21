@@ -1,23 +1,16 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
-import androidx.lifecycle.SavedStateHandle
 import app.mobile.auth.AuthRepository
-import app.mobile.auth.AppleSignIn
 import app.mobile.auth.AuthResult
-import app.mobile.auth.EncryptedPendingGitHubStore
-import app.mobile.auth.OAuthRedirects
-import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.GoogleApi
 import app.mobile.auth.GoogleNonceResponse
 import app.mobile.auth.GoogleOutcome
 import app.mobile.auth.GoogleSignInRepository
 import app.mobile.auth.GoogleSignInRequest
 import app.mobile.auth.GoogleStart
-import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
-import app.mobile.ui.auth.AuthViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -127,17 +120,7 @@ class GoogleSignInTest {
         assertEquals(GoogleStart.Failed(AuthResult.Offline), google.start())
     }
 
-    private fun viewModel() = AuthViewModel(
-        auth,
-        appLinksFor(),
-        SavedStateHandle(),
-        GitHubSignIn(FakeGitHubNativeApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
-        OAuthRedirects(),
-        PasskeyRepository(FakePasskeyApi(), SessionApi(FakePasskeyApi()), store.signIns, store, auth),
-        google,
-        AppleSignIn(FakeAppleAndroidApi(), EncryptedPendingGitHubStore(FakeCipher(), MemorySecretFile()), store, auth, "app.example.dev"),
-        app.mobile.workspace.PendingInvite(),
-    )
+    private fun viewModel() = authViewModel(auth, store, google = google)
 
     @Test
     fun theScreenShowsTheSheetThenSignsIn() = runTest {

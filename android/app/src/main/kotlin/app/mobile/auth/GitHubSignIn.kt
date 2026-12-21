@@ -3,6 +3,7 @@ package app.mobile.auth
 import app.mobile.api.apis.GithubApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthCompleteGithubNativeRequest
+import app.mobile.api.models.AuthStartGithubNativeLink200Response
 import app.mobile.api.models.AuthStartGithubNativeLinkRequest
 import app.mobile.di.OAuthRedirectScheme
 import java.io.IOException
@@ -86,10 +87,12 @@ class EncryptedPendingGitHubStore(private val cipher: SecretCipher, private val 
 
 /** What came back to the redirect address. */
 sealed interface GitHubRedirect {
-    data class Code(val code: String, val state: String) : GitHubRedirect
+    val state: String?
+
+    data class Code(val code: String, override val state: String) : GitHubRedirect
 
     /** GitHub's `error=…`: `access_denied` when the user declined. */
-    data class Error(val error: String, val state: String?) : GitHubRedirect
+    data class Error(val error: String, override val state: String?) : GitHubRedirect
 
     companion object {
         /**
@@ -191,14 +194,9 @@ class GitHubSignIn @Inject constructor(
         } catch (_: SerializationException) {
             return GitHubStart.Failed(AuthResult.Unavailable)
         }
-        // A redirect to another scheme would never come back to this build (server misconfigured),
-        // and the page to open must be GitHub's.
-        val authorizeUrl = answer.authorizeUrl.toString()
-        if (!answer.redirectUri.startsWith("$scheme:", ignoreCase = true) || !authorizeUrl.startsWith(GITHUB_AUTHORIZE)) {
-            return GitHubStart.Failed(AuthResult.GitHubUnavailable)
-        }
+        if (!opensGitHubAndReturns(answer, scheme)) return GitHubStart.Failed(AuthResult.GitHubUnavailable)
         pending.save(PendingGitHubFlow(answer.state, verifier, answer.redirectUri))
-        return GitHubStart.Open(authorizeUrl)
+        return GitHubStart.Open(answer.authorizeUrl.toString())
     }
 
     /**
@@ -245,15 +243,25 @@ class GitHubSignIn @Inject constructor(
     companion object {
         const val GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 
+        /**
+         * A redirect to another scheme would never come back to this build (server misconfigured), and
+         * the page to open must be GitHub's.
+         */
+        fun opensGitHubAndReturns(flow: AuthStartGithubNativeLink200Response, scheme: String): Boolean =
+            flow.redirectUri.startsWith("$scheme:", ignoreCase = true) && flow.authorizeUrl.toString().startsWith(GITHUB_AUTHORIZE)
+
+        /** The `code` of an api error answer; null when the body is not one. */
+        fun errorCode(body: String?): String? = body?.let {
+            try {
+                (Serializer.kotlinxSerializationJson.parseToJsonElement(it) as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
         /** The native routes' refusals (packages/contracts/src/auth/github.ts) as results. */
         fun githubErrorResult(status: Int, body: String?): AuthResult {
-            val code = body?.let {
-                try {
-                    (Serializer.kotlinxSerializationJson.parseToJsonElement(it) as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-            }
+            val code = errorCode(body)
             return when {
                 status == 403 && code != null -> AuthResult.GitHubRefused(code)
                 status == 400 && code == "auth.github_state_invalid" -> AuthResult.GitHubExpired

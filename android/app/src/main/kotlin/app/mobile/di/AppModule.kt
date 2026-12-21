@@ -6,6 +6,7 @@ import app.mobile.BuildConfig
 import app.mobile.api.apis.EmailLinkApi
 import app.mobile.api.apis.EmailVerificationApi
 import app.mobile.api.apis.GithubApi
+import app.mobile.api.apis.LinkedAccountsApi
 import app.mobile.api.apis.LoginApi
 import app.mobile.api.apis.LogoutApi
 import app.mobile.api.apis.MeApi
@@ -22,6 +23,7 @@ import app.mobile.auth.EncryptedPendingGitHubStore
 import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.GoogleApi
 import app.mobile.auth.KeystoreCipher
+import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.PasskeyApi
 import app.mobile.auth.PasskeySignInApi
 import app.mobile.auth.PendingGitHubStore
@@ -29,6 +31,7 @@ import app.mobile.auth.PreferencesSecretFile
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignInCalls
+import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
 import app.mobile.auth.refreshClient
@@ -55,6 +58,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import javax.inject.Qualifier
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +85,11 @@ annotation class RefreshClient
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class AppleFlowStore
+
+/** Where a GitHub link's pending flow waits, apart from the sign-in's (UL-721). */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class GitHubLinkFlowStore
 
 /** The web OAuth client id for Sign in with Google, empty when the build has none (UL-529). */
 @Qualifier
@@ -259,6 +268,19 @@ object AppModule {
     @Singleton
     fun pendingGitHubStore(@ApplicationContext context: Context): PendingGitHubStore =
         EncryptedPendingGitHubStore(KeystoreCipher(), PreferencesSecretFile(context, "github_flow"))
+
+    /** Linking belongs to the session, unlike the public sign-in routes of the same API (UL-721). */
+    @Provides
+    fun githubLinkApi(retrofit: SessionRetrofit): SessionApi<GithubApi> = retrofit.create(GithubApi::class.java)
+
+    @Provides
+    fun linkedAccountsApi(retrofit: SessionRetrofit): SessionApi<LinkedAccountsApi> = retrofit.create(LinkedAccountsApi::class.java)
+
+    @Provides
+    @Singleton
+    @GitHubLinkFlowStore
+    fun githubLinkFlowStore(@ApplicationContext context: Context): PendingGitHubStore =
+        EncryptedPendingGitHubStore(KeystoreCipher(), PreferencesSecretFile(context, "github_link_flow"))
 }
 
 @Module
@@ -275,4 +297,8 @@ interface RepositoryModule {
 
     @Binds
     fun appLanguage(language: AndroidAppLanguage): AppLanguage
+
+    @Binds
+    @IntoSet
+    fun linkedAccountsSignOut(accounts: LinkedAccounts): SignOutHook
 }
