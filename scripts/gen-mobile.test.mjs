@@ -567,7 +567,7 @@ describe('boolean tags of a union (UL-799)', () => {
   });
 });
 
-describe('a boolean tag the clients could not check (UL-826)', () => {
+describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
   const tag = (/** @type {boolean} */ value) => ({ type: 'boolean', enum: [value] });
   const variant = (/** @type {any} */ readable, /** @type {any} */ more = {}) => ({
     type: 'object',
@@ -580,7 +580,7 @@ describe('a boolean tag the clients could not check (UL-826)', () => {
     markBooleanTags(
       normalizeSpec({ components: { schemas: { Yes: tag(true), Thread: { oneOf } } } }),
     );
-  const refused = /#\/components\/schemas\/Thread: the boolean readable .* allOf or a \$ref/;
+  const refused = /#\/components\/schemas\/Thread: the clients cannot check the boolean readable /;
 
   it('fails the run in a variant wrapped in allOf', () => {
     assert.throws(() => mark({ allOf: [variant(tag(true), id)] }, variant(tag(false))), refused);
@@ -601,12 +601,70 @@ describe('a boolean tag the clients could not check (UL-826)', () => {
     assert.throws(() => markBooleanTags({ components: { schemas: { Loop, Thread } } }), refused);
   });
 
-  it('is accepted when the variants are told apart another way', () => {
+  it('fails the run when another part of an allOf declares the field again', () => {
+    const plain = { type: 'object', properties: { readable: { type: 'boolean' } } };
+    const either = {
+      type: 'object',
+      properties: { readable: { type: 'boolean', enum: [true, false] } },
+    };
+    for (const again of [plain, either]) {
+      assert.throws(
+        () => mark({ allOf: [variant(tag(true)), again] }, variant(tag(false))),
+        refused,
+      );
+      assert.throws(
+        () => mark({ allOf: [again, variant(tag(true))] }, variant(tag(false))),
+        refused,
+      );
+    }
+    // The variant's own field hides nothing either.
+    const { required } = variant(tag(true));
+    const own = { ...plain, required, allOf: [variant(tag(true))] };
+    assert.throws(() => mark(own, variant(tag(false))), refused);
+  });
+
+  it('fails the run when the other variant does not declare it', () => {
+    const other = { type: 'object', properties: id };
+    assert.throws(() => mark({ allOf: [variant(tag(true))] }, other), refused);
+    assert.throws(() => mark(other, variant(yes)), refused);
+  });
+
+  it('fails the run when the variants differ only in their required fields', () => {
+    const reason = { reason: { type: 'string' } };
+    assert.throws(() => mark(variant(yes, id), variant(tag(false), reason)), refused);
+    assert.throws(
+      () => mark(variant(yes, id), { type: 'object', properties: reason, required: ['reason'] }),
+      refused,
+    );
+  });
+
+  it('fails the run in a union nested in a variant', () => {
+    const more = { more: { type: 'string' } };
+    for (const nested of [
+      { oneOf: [variant(tag(true), id), variant(tag(true), more)] },
+      { anyOf: [variant(tag(true), id), { type: 'object', properties: more }] },
+      { allOf: [{ oneOf: [variant(tag(true), id), variant(tag(true), more)] }] },
+    ]) {
+      assert.throws(() => mark(nested, variant(tag(false))), refused);
+      assert.throws(() => mark(variant(tag(false)), nested), refused);
+    }
+  });
+
+  it('fails the run when it can be null', () => {
+    const nullable = { ...tag(true), nullable: true };
+    assert.throws(() => mark(variant(nullable, id), variant(tag(false))), refused);
+  });
+
+  it('is accepted when no check is needed', () => {
     const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
     mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
-    mark(variant(yes, id), variant(tag(false), { reason: { type: 'string' } }));
-    mark(variant(yes, id), { type: 'object', properties: { reason: {} }, required: ['reason'] });
     mark({ allOf: [variant(yes, id)] }, variant(tag(true)));
+    mark({ oneOf: [variant(yes, id), variant(tag(true))] }, variant(tag(true)));
+    mark(variant(yes, id), { type: 'string' });
+    // Alone in its union, optional, or either value: it tells nothing apart.
+    mark(variant(yes, id));
+    mark({ type: 'object', properties: { readable: yes, ...id } }, variant(tag(false)));
+    mark({ allOf: [variant({ type: 'boolean' }, id)] }, variant(tag(false)));
   });
 });
 

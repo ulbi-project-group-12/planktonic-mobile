@@ -486,23 +486,46 @@ export function markBooleanTags(spec) {
 }
 
 /**
- * A schema with its `$ref`s and `allOf`s merged into one object, its properties too.
+ * The ways a schema can be read, each as the list of schemas a value then has to match: its `$ref`s
+ * and `allOf`s are followed, and every variant of a nested `oneOf` or `anyOf` is a way of its own.
+ * Nothing is merged, so no part hides what another one says.
+ *
  * @param {any} spec @param {any} schema @param {string[]} [seen] the `$ref`s on the way here
- * @returns {any}
+ * @returns {any[][]}
  */
-function flatten(spec, schema, seen = []) {
+function readings(spec, schema, seen = []) {
   if (schema?.$ref) {
-    if (seen.includes(schema.$ref)) return {};
-    const target = spec.components?.schemas?.[schema.$ref.slice(COMPONENT.length)];
-    return flatten(spec, target, [...seen, schema.$ref]);
+    if (seen.includes(schema.$ref)) return [[]];
+    return readings(spec, directVariant(spec, schema), [...seen, schema.$ref]);
   }
-  const { allOf = [], ...own } = schema ?? {};
-  const parts = [own, ...allOf.map((/** @type {any} */ part) => flatten(spec, part, seen))];
-  return {
-    ...Object.assign({}, ...parts),
-    properties: Object.assign({}, ...parts.map((part) => part.properties)),
-    required: parts.flatMap((part) => part.required ?? []),
-  };
+  const { allOf = [], oneOf, anyOf } = schema ?? {};
+  const read = (/** @type {any} */ part) => readings(spec, part, seen);
+  const groups = [
+    ...allOf.map(read),
+    ...[oneOf, anyOf].filter(Array.isArray).map((variants) => variants.flatMap(read)),
+  ];
+  return groups.reduce(
+    (all, group) => all.flatMap((a) => group.map((/** @type {any[]} */ b) => [...a, ...b])),
+    [[schema ?? {}]],
+  );
+}
+
+/** @param {any[]} parts @param {string} name @returns {any[]} every schema they give the property */
+const declared = (parts, name) => parts.flatMap((part) => part.properties?.[name] ?? []);
+
+/** @param {any[]} parts @returns {string[]} */
+const requiredBy = (parts) => parts.flatMap((part) => part.required ?? []);
+
+/**
+ * @param {any} spec @param {any[]} parts @param {string} name
+ * @returns {boolean | undefined} the only boolean the property can be
+ */
+function onlyBoolean(spec, parts, name) {
+  const values = readings(spec, { allOf: declared(parts, name) }).map(
+    (reading) =>
+      reading.find(({ enum: v }) => v?.length === 1 && typeof v[0] === 'boolean')?.enum[0],
+  );
+  return new Set(values).size === 1 ? values[0] : undefined;
 }
 
 /** @param {any} spec @param {any} node @param {string} [at] @returns {string | undefined} its path */
@@ -517,50 +540,53 @@ function pathOf(spec, node, at = '#') {
 }
 
 /**
- * Throws when only a boolean tells two variants of a union apart and booleanTags cannot see it: it
- * comes through an `allOf` or a `$ref` of its own, so neither client would check it (UL-826). Two
- * variants are told apart without it by a required string enum, or when each requires a field the
- * other does not declare.
+ * Throws when a variant of a union requires a one-value boolean booleanTags cannot see, so neither
+ * client would check it (UL-826, UL-832): it comes through an `allOf`, a `$ref` of its own or a
+ * nested union (which reads any object as `unknown`, so checks inside it do not help), or it can be
+ * null. It needs no check beside a variant that allows only the same value, or that toldApart tells
+ * apart. The fields a variant requires are not enough: an object may have those of both.
  *
  * @param {any} spec @param {any} union @param {{ name: string, variant: any }[]} seen its tags
  */
 function refuseHiddenTags(spec, union, seen) {
-  const all = variantsOf(union).map((schema) => ({
-    variant: directVariant(spec, schema),
-    flat: flatten(spec, schema),
-  }));
-  for (const { variant, flat } of all) {
-    for (const name of new Set(flat.required)) {
-      const { type, enum: values, nullable } = flatten(spec, flat.properties[name]);
-      if (type !== 'boolean' || values?.length !== 1 || nullable) continue;
+  const all = variantsOf(union).flatMap((schema) =>
+    readings(spec, schema).map((parts) => ({ schema, parts })),
+  );
+  for (const { schema, parts } of all) {
+    const variant = directVariant(spec, schema);
+    for (const name of new Set(requiredBy(parts))) {
+      const value = onlyBoolean(spec, parts, name);
+      if (value === undefined) continue;
       if (seen.some((tag) => tag.variant === variant && tag.name === name)) continue;
-      const clash = all.some(({ flat: other }) => {
-        if (other === flat || !Object.hasOwn(other.properties, name)) return false;
-        const same = flatten(spec, other.properties[name]).enum;
-        if (same?.length === 1 && same[0] === values[0]) return false;
-        return !toldApart(flat, other);
-      });
+      const clash = all.some(
+        (other) =>
+          other.schema !== schema &&
+          onlyBoolean(spec, other.parts, name) !== value &&
+          !toldApart(parts, other.parts),
+      );
       if (clash) {
         throw new Error(
-          `${pathOf(spec, union)}: the boolean ${name} tells its variants apart through an allOf or a $ref, which the clients cannot check: declare it in the variant itself (booleanTags)`,
+          `${pathOf(spec, union)}: the clients cannot check the boolean ${name} of a variant, which comes through an allOf, a $ref or a nested union, or can be null: declare it in the variant itself, required and not nullable (booleanTags)`,
         );
       }
     }
   }
 }
 
-/** @param {any} a @param {any} b two flat variants @returns {boolean} without any boolean */
+/**
+ * @param {any[]} a a variant with fields @param {any[]} b another variant
+ * @returns {boolean} b is not an object, or both require a string enum and share none of its values
+ */
 function toldApart(a, b) {
-  const extra = (/** @type {any} */ x, /** @type {any} */ y) =>
-    x.required.some((/** @type {string} */ name) => !Object.hasOwn(y.properties, name));
-  if (extra(a, b) && extra(b, a)) return true;
-  return a.required.some((/** @type {string} */ name) => {
-    const [one, two] = [a.properties[name], b.properties[name]];
+  if (b.some(({ type }) => type !== undefined && type !== 'object')) return true;
+  return requiredBy(a).some((name) => {
+    const [one, two] = [declared(a, name), declared(b, name)];
     return (
-      b.required.includes(name) &&
-      isStringEnum(one) &&
-      isStringEnum(two) &&
-      !one.enum.some((/** @type {any} */ value) => two.enum.includes(value))
+      requiredBy(b).includes(name) &&
+      one.length > 0 &&
+      two.length > 0 &&
+      [...one, ...two].every(isStringEnum) &&
+      !one.some((x) => two.some((y) => x.enum.some((/** @type {any} */ v) => y.enum.includes(v))))
     );
   });
 }
