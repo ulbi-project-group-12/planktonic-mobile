@@ -534,6 +534,28 @@ struct SessionStoreTests {
         #expect(secondAttachments !== firstAttachments)
     }
 
+    /// Downloads an earlier run left: signed out offline before any profile was loaded, and at a
+    /// start without a session (that sign-out failed to remove them, or the app ended first).
+    @Test func downloadsOfAnEarlierRunAreRemovedWithoutAProfile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("downloads-\(UUID().uuidString)")
+        func leaveFile() throws {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("secret".utf8).write(to: root.appendingPathComponent("a.pdf"))
+        }
+        try leaveFile()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root)
+        #expect(store.attachments == nil)
+        #expect(FileManager.default.fileExists(atPath: root.path))
+
+        await store.signOut()
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+
+        try leaveFile()
+        _ = SessionStore(client: client(OfflineTransport(), tokens), tokens: tokens, attachmentsRoot: root)
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
     @Test func aProfileAnswerFromAReplacedSessionIsDropped() async throws {
         let firstID = "000000000001"
         let secondID = "000000000002"

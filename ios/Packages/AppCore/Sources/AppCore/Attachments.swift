@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
+import OSLog
 
 /// The state of an attached file (`FileStatus` in packages/contracts/src/file.ts). Values this
 /// build does not know stay explicit, so a newer server state is never mistaken for READY.
@@ -369,7 +370,24 @@ public final class AttachmentStore {
         self.network = network
         self.clock = clock
         self.batchWindow = batchWindow
-        if clearAtStart { try? FileManager.default.removeItem(at: self.cacheRoot) }
+        if clearAtStart { Self.removeFiles(at: self.cacheRoot) }
+    }
+
+    /// Removes every download under [root]; false when some may be left. Whoever calls does not have
+    /// to act on it: each sign-in, sign-out and signed-out start tries again.
+    @discardableResult
+    static func removeFiles(at root: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: root.path) else { return true }
+        do {
+            try FileManager.default.removeItem(at: root)
+            return true
+        } catch {
+            // The code only: the description holds file names.
+            let error = error as NSError
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "app", category: "attachments")
+                .error("downloads not removed: \(error.domain, privacy: .public) \(error.code, privacy: .public)")
+            return false
+        }
     }
 
     /// One signed answer, fresh or newly batched. Ids asked for in the same small window go into
@@ -907,17 +925,12 @@ public final class AttachmentStore {
             var request = URLRequest(url: remote)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (temporary, response) = try await network.download(for: request)
-            guard generation == self.generation else {
-                try? FileManager.default.removeItem(at: temporary)
-                throw CancellationError()
-            }
-            guard (200..<300).contains(response.statusCode) else {
-                try? FileManager.default.removeItem(at: temporary)
-                throw AttachmentFailure.downloadFailed
-            }
+            // Ours from here on, however this ends; after the move below nothing is left to remove.
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            guard generation == self.generation else { throw CancellationError() }
+            guard (200..<300).contains(response.statusCode) else { throw AttachmentFailure.downloadFailed }
             let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
             if (attributes[.size] as? NSNumber)?.intValue != attachment.size {
-                try? FileManager.default.removeItem(at: temporary)
                 throw AttachmentFailure.invalidResponse
             }
             let folder = cacheRoot.appendingPathComponent(Self.safePathComponent(attachment.fileId), isDirectory: true)
@@ -1054,6 +1067,6 @@ public final class AttachmentStore {
         fullScreenImageBytes = 0
         downloadStates = [:]
         viewer = nil
-        try? FileManager.default.removeItem(at: cacheRoot)
+        Self.removeFiles(at: cacheRoot)
     }
 }
