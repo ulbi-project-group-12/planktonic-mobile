@@ -182,6 +182,21 @@ class FileLinkRepositoryTest {
     }
 
     @Test
+    fun aRetryAfterThatNoLongHoldsFailsAtOnce() = runTest {
+        val api = FakeFilesApi(now = { 1_000_000L }).apply {
+            failures = 1
+            failure = rateLimited(retryAfterSeconds = java.math.BigInteger("9223372036854775808"))
+        }
+        val links = repository(api, Clock { 1_000_000L }, this)
+
+        links.request(one.toString())
+        advanceUntilIdle()
+
+        assertEquals(1, api.signRequests.size)
+        assertEquals(AttachmentLinkState.Failed, links.states.value[one.toString()])
+    }
+
+    @Test
     fun signingRetriesAreBoundedAndEndInFailed() = runTest {
         var now = 1_000_000L
         val clock = Clock { now }

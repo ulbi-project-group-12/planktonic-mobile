@@ -267,6 +267,8 @@ class FileLinkRepository @Inject constructor(
     /** `Retry-After`, as seconds or an HTTP date. A date is necessarily wall-clock; seconds are the normal api answer. */
     private fun retryAfterMs(failure: Exception): Long? {
         val raw = (failure as? HttpException)?.response()?.headers()?.get("Retry-After")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        // More digits than a Long holds are still a wait, only an absurd one.
+        if (raw.all { it in '0'..'9' } && raw.toLongOrNull() == null) return Long.MAX_VALUE
         raw.toLongOrNull()?.let { return (it.coerceAtMost(Long.MAX_VALUE / 1_000L) * 1_000L).coerceAtLeast(0L) }
         return try {
             (ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - clock.now()).coerceAtLeast(0L)
