@@ -20,10 +20,24 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     let failed: Bool
     /// A failed one the app sends again by itself at this time (UL-822); nil: only the user does.
     var retryAt: Date? = nil
-    /// The failed attempts in a row of its channel, with `retryAt`.
+    /// The failed attempts in a row of its channel's current run of retries; nil after a success or a
+    /// Retry. Also on a message still "sending", so a restart cannot buy more tries.
     var attempts: Int? = nil
-    /// With `retryAt`: the time is the server's, which a Retry does not go before.
+    /// With `retryAt`: the time is the server's, which a Retry does not go before. Read only from
+    /// records of before UL-823, which took the whole `retryAt` for the server's; still written, for
+    /// an app of before.
     var serverWait: Bool? = nil
+    /// The server's own wait for this channel after a 429, apart from the app's backoff (UL-823):
+    /// neither a Retry nor a restart sends before it, also when the message is "sending" again.
+    var serverUntil: Date? = nil
+}
+
+/// The server's send limit is per user: after a 429 no channel of the sign-in sends before
+/// `until` (UL-823). Kept apart from the records, since the message that met it may be gone.
+public struct SendLimit: Codable, Equatable, Sendable {
+    /// `StoredSession.key`: the limit of another sign-in means nothing.
+    let signIn: String
+    let until: Date
 }
 
 /// Messages of one sign-in that must never be sent, whatever their records say (UL-822): removed by
@@ -46,8 +60,17 @@ public protocol OutboxStorage: Sendable {
     /// Nil when there are none; throws when they are there and cannot be read.
     func loadRevoked() throws -> RevokedMessages?
     func saveRevoked(_ revoked: RevokedMessages) throws
-    /// Records and marks alike.
+    /// Nil when there is none or it cannot be read: the server answers 429 again then.
+    func loadLimit() -> SendLimit?
+    func saveLimit(_ limit: SendLimit) throws
+    /// Records, marks and the limit alike.
     func wipe() throws
+}
+
+extension OutboxStorage {
+    /// A storage without the limit (tests): it holds only while the app runs.
+    public func loadLimit() -> SendLimit? { nil }
+    public func saveLimit(_ limit: SendLimit) throws {}
 }
 
 /// One small JSON file per message, replaced atomically. Encrypted by the system until the first
@@ -110,6 +133,18 @@ public struct OutboxFiles: OutboxStorage {
 
     public func saveRevoked(_ revoked: RevokedMessages) throws {
         try write(JSONEncoder().encode(revoked), to: revokedFile)
+    }
+
+    /// Not `.json` either.
+    private var limitFile: URL { directory.appending(path: "limit.wait", directoryHint: .notDirectory) }
+
+    public func loadLimit() -> SendLimit? {
+        guard let data = try? Data(contentsOf: limitFile) else { return nil }
+        return try? JSONDecoder().decode(SendLimit.self, from: data)
+    }
+
+    public func saveLimit(_ limit: SendLimit) throws {
+        try write(JSONEncoder().encode(limit), to: limitFile)
     }
 
     public func wipe() throws {
