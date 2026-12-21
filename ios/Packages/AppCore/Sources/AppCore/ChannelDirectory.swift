@@ -154,12 +154,14 @@ public final class ChannelDirectory {
         projects.allSatisfy(\.channels.isEmpty) && conversations.isEmpty
     }
 
-    /// The name to show for a channel or conversation id, if it is listed.
+    /// The name to show for a channel or conversation id, if it is listed. An archived channel is
+    /// named too (`isArchived` marks it), one removed from the user (`channel:removed`) no longer.
     public func title(for id: String) -> String? {
-        for project in projects {
-            if let channel = project.channels.first(where: { $0.id == id }) { return channel.name }
+        let id = id.lowercased()
+        for channels in filterChannels.values {
+            if let channel = channels.first(where: { $0.id.lowercased() == id }) { return channel.name }
         }
-        return conversations.first { $0.id == id }?.title
+        return conversations.first { $0.id.lowercased() == id }?.title
     }
 
     /// True when the lists are at least as new as this request. A load that a newer one replaced
