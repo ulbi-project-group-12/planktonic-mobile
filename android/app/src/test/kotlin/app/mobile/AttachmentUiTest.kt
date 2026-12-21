@@ -245,6 +245,76 @@ class AttachmentUiTest {
         compose.onNodeWithText("earlier.png").assertDoesNotExist()
     }
 
+    private fun openImage(name: String) {
+        compose.onNode(
+            androidx.compose.ui.test.SemanticsMatcher("opens $name") {
+                it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsActions.OnClick) { null }?.label == "Open image $name"
+            },
+        ).performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun anImageOpenedAfterTheProcessEndedWithTheViewerOpenIsTheTappedOne() {
+        imageLoader()
+        fun named(n: Int, name: String) = image.copy(fileId = "00000000-0000-4000-8000-0000000000c$n", name = name)
+        val items = listOf(message(1, listOf(named(1, "one.png"), named(2, "two.png"))), message(2, listOf(named(3, "three.png"))))
+        val restoration = StateRestorationTester(compose)
+        var loaded: () -> Unit = {}
+        restoration.setContent {
+            // A new composition starts without messages, as the first one of a process does.
+            var fresh by androidx.compose.runtime.remember { mutableStateOf(FeedUi(null)) }
+            loaded = { fresh = FeedUi(items) }
+            AppTheme { ChannelFeed(fresh, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {}) }
+        }
+        compose.runOnIdle { loaded() }
+        openImage("two.png")
+        compose.onNodeWithText("2 of 2").assertExists()
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { loaded() }
+        compose.waitForIdle()
+        compose.onNodeWithText("2 of 2").assertDoesNotExist()
+
+        openImage("three.png")
+        compose.onNodeWithText("three.png").assertExists()
+        compose.onNodeWithText("two.png").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRetriedViewerDownloadDoesNotTakeTheLastFailureForItsOwn() {
+        imageLoader()
+        fun downloads(state: app.mobile.files.AttachmentDownloadState) = mapOf(image.fileId to state)
+        ui = FeedUi(
+            listOf(message(1, listOf(image))),
+            attachmentLinks = mapOf(image.fileId to link("v1")),
+            attachmentDownloads = downloads(app.mobile.files.AttachmentDownloadState.Failed()),
+        )
+        show()
+        openImage("pic.png")
+        fun tapDownload() {
+            compose.onNodeWithContentDescription("Download original").performClick()
+            compose.waitForIdle()
+        }
+        val error = "could not be downloaded"
+
+        // The downloader has not said Loading yet.
+        tapDownload()
+        assertEquals(1, downloadCalls)
+        compose.onNodeWithText(error, substring = true).assertDoesNotExist()
+        // This try fails too, so fast that Loading was never seen.
+        ui = ui.copy(attachmentDownloads = downloads(app.mobile.files.AttachmentDownloadState.Failed()))
+        compose.waitForIdle()
+        compose.onNodeWithText(error, substring = true).assertExists()
+
+        tapDownload()
+        assertEquals(2, downloadCalls)
+        // Still waited for: a file that is gone again by now is asked for once more.
+        ui = ui.copy(attachmentDownloads = downloads(app.mobile.files.AttachmentDownloadState.Ready("/no/such/file.png", "pic.png", "image/png")))
+        compose.waitForIdle()
+        assertEquals(3, downloadCalls)
+    }
+
     @Test
     fun theViewerClosesWhenItsMessageIsDeleted() {
         imageLoader()

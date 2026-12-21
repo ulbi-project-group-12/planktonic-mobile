@@ -241,6 +241,9 @@ fun ChannelFeed(
     // strings are what rotation restores. The row's disappearance closes it again.
     var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
     var openedImageFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    // One opening of the viewer. What it saved may stay unclaimed when the process ends with it open,
+    // because the feed comes back without messages first; the next opening must not take that over.
+    var openedImageVisit by rememberSaveable { mutableStateOf("") }
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
     // the page's focus too. Leaving the composition uncovers: nothing else would.
     val covered = deleting != null || !LocalWindowInfo.current.isWindowFocused
@@ -299,6 +302,7 @@ fun ChannelFeed(
                     onOpenImage = { item, fileId ->
                         openedImageMessageKey = item.key
                         openedImageFileId = fileId
+                        openedImageVisit = UUID.randomUUID().toString()
                     },
                 )
             }
@@ -330,17 +334,19 @@ fun ChannelFeed(
             openedImageFileId = null
         }
     } else if (openedMessage != null && openedIndex >= 0) {
-        ImageViewerDialog(
-            images = openedImages,
-            initialPage = openedIndex,
-            linkStates = state.attachmentLinks,
-            downloadStates = state.attachmentDownloads,
-            actions = attachmentActions,
-            onClose = {
-                openedImageMessageKey = null
-                openedImageFileId = null
-            },
-        )
+        key(openedImageVisit) {
+            ImageViewerDialog(
+                images = openedImages,
+                initialPage = openedIndex,
+                linkStates = state.attachmentLinks,
+                downloadStates = state.attachmentDownloads,
+                actions = attachmentActions,
+                onClose = {
+                    openedImageMessageKey = null
+                    openedImageFileId = null
+                },
+            )
+        }
     }
 }
 

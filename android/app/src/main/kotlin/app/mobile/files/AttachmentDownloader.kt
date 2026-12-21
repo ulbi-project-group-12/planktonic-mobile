@@ -34,7 +34,8 @@ sealed interface AttachmentDownloadState {
 
     data class Ready(val filePath: String, val fileName: String, val mime: String) : AttachmentDownloadState
 
-    data object Failed : AttachmentDownloadState
+    /** Each failure is its own: who asked again must not take the last one for the answer. */
+    class Failed : AttachmentDownloadState
 }
 
 /**
@@ -63,7 +64,7 @@ class AttachmentDownloader @Inject constructor(
         val id = try {
             UUID.fromString(fileId).toString()
         } catch (_: IllegalArgumentException) {
-            updateState(fileId, AttachmentDownloadState.Failed)
+            updateState(fileId, AttachmentDownloadState.Failed())
             return
         }
         when (val current = states.value[id]) {
@@ -108,7 +109,7 @@ class AttachmentDownloader @Inject constructor(
                     throw cancelled
                 } catch (_: Exception) {
                     temporary.delete()
-                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed)
+                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed())
                 }
             } finally {
                 synchronized(activeLock) { activeJobs.remove(jobKey) }

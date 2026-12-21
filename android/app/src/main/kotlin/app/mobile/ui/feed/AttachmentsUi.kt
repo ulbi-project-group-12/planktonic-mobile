@@ -321,7 +321,7 @@ private fun FileCard(
     val displayName = AttachmentDownloader.sanitiseFileName(attachment.name)
     val readyFile = downloadState as? AttachmentDownloadState.Ready
     val loading = downloadState == AttachmentDownloadState.Loading
-    val failed = downloadState == AttachmentDownloadState.Failed
+    val failed = downloadState is AttachmentDownloadState.Failed
     var waitingToOpen by remember(attachment.fileId) { mutableStateOf(false) }
     var openFailed by remember(attachment.fileId) { mutableStateOf(false) }
     LaunchedEffect(readyFile?.filePath, waitingToOpen) {
@@ -465,13 +465,17 @@ internal fun ImageViewerDialog(
         var zoomed by remember { mutableStateOf(false) }
         var waitingDownload by remember { mutableStateOf<String?>(null) }
         var fileError by remember { mutableStateOf<ViewerFileError?>(null) }
+        // The failure on record when the file was asked for again: it says nothing about this try.
+        var earlierFailure by remember { mutableStateOf<AttachmentDownloadState.Failed?>(null) }
 
         fun openOrDownload(attachment: MessageAttachment) {
             fileError = null
-            val downloaded = downloadStates[attachment.fileId.lowercase()] as? AttachmentDownloadState.Ready
+            val known = downloadStates[attachment.fileId.lowercase()]
+            val downloaded = known as? AttachmentDownloadState.Ready
             if (downloaded != null && downloaded.exists()) {
                 fileError = if (openAttachment(context, downloaded)) null else ViewerFileError.OPEN
             } else {
+                earlierFailure = known as? AttachmentDownloadState.Failed
                 waitingDownload = attachment.fileId
                 actions.download(attachment)
             }
@@ -490,7 +494,7 @@ internal fun ImageViewerDialog(
                         actions.download(attachment)
                     }
                 }
-                AttachmentDownloadState.Failed -> {
+                is AttachmentDownloadState.Failed -> if (state !== earlierFailure) {
                     waitingDownload = null
                     fileError = ViewerFileError.DOWNLOAD
                 }
