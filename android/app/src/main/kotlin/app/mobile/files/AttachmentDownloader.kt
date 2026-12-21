@@ -32,9 +32,10 @@ sealed interface AttachmentDownloadState {
 
     data object Loading : AttachmentDownloadState
 
-    data class Ready(val filePath: String, val fileName: String, val mime: String) : AttachmentDownloadState
+    /** Each answer is its own, also for the same file: who asked again must not take the last one for it. */
+    class Ready(val filePath: String, val fileName: String, val mime: String) : AttachmentDownloadState
 
-    /** Each failure is its own: who asked again must not take the last one for the answer. */
+    /** As with [Ready]. */
     class Failed : AttachmentDownloadState
 }
 
@@ -42,7 +43,8 @@ sealed interface AttachmentDownloadState {
  * Downloads through `GET /files/:fileId/download`, then fetches the short-lived storage URL with a
  * bare OkHttp client: the session interceptor is not part of it and no authorization header can leak
  * to the storage host. Files live in the app's cache under a sanitised name, in a folder per sign-in, so
- * a late job of an ended one never touches the next one's; they are deleted when the session ends.
+ * a late job of an ended one never touches the next one's; they are deleted when the session ends, and
+ * old ones before that ([cleanUp]).
  */
 @Singleton
 class AttachmentDownloader @Inject constructor(
@@ -55,11 +57,14 @@ class AttachmentDownloader @Inject constructor(
     private val storageClient = OkHttpClient()
     private val statesFlow = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
     private val activeLock = Any()
-    private val activeJobs = mutableSetOf<String>()
+
+    /** The job at work on each file, by `<sign-in>:<id>`: it ends only its own entry. */
+    private val activeJobs = mutableMapOf<String, Any>()
     private val activeCalls = mutableMapOf<String, Call>()
 
     val states: StateFlow<Map<String, AttachmentDownloadState>> = statesFlow.asStateFlow()
 
+    /** Every ask that is not already under way ends in a new [AttachmentDownloadState.Ready] or Failed. */
     fun download(fileId: String, fileName: String, mime: String) {
         val id = try {
             UUID.fromString(fileId).toString()
@@ -67,19 +72,20 @@ class AttachmentDownloader @Inject constructor(
             updateState(fileId, AttachmentDownloadState.Failed())
             return
         }
-        when (val current = states.value[id]) {
-            AttachmentDownloadState.Loading -> return
-            is AttachmentDownloadState.Ready -> if (File(current.filePath).exists()) return
-            else -> Unit
-        }
         val signIn = signIns.current ?: return
         val jobKey = "$signIn:$id"
-        if (!synchronized(activeLock) { activeJobs.add(jobKey) }) return
+        val job = Any()
+        if (synchronized(activeLock) { activeJobs.putIfAbsent(jobKey, job) } != null) return
         val folder = File(directory, signIn.toString())
         // Beside the file folders, whose names are bare ids: no attachment can have this path.
         val temporary = File(folder, "$id.download")
         applicationScope.launch {
             try {
+                val known = states.value[id] as? AttachmentDownloadState.Ready
+                if (known != null && markUsed(File(known.filePath))) {
+                    finish(signIn, id) { AttachmentDownloadState.Ready(known.filePath, known.fileName, known.mime) }
+                    return@launch
+                }
                 if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Loading)) return@launch
                 try {
                     val signed = signIns.bound(signIn) {
@@ -93,28 +99,74 @@ class AttachmentDownloader @Inject constructor(
                             call.execute().use { response ->
                                 if (!response.isSuccessful) throw IOException("storage answered ${response.code}")
                                 val body = response.body
-                                target.parentFile?.mkdirs()
+                                folder.mkdirs()
                                 temporary.outputStream().use { output -> body.byteStream().copyTo(output) }
-                                if (target.exists() && !target.delete()) throw IOException("download target is busy")
-                                if (!temporary.renameTo(target)) throw IOException("download could not be stored")
                             }
                         }
                     } finally {
                         synchronized(activeLock) { activeCalls.remove(jobKey) }
                     }
-                    if (!writeStateIfCurrent(signIn, id, AttachmentDownloadState.Ready(target.absolutePath, target.name, mime))) {
-                        target.delete()
+                    val stored = withContext(Dispatchers.IO) {
+                        // In turn with an account change: no whole file appears once its session has ended.
+                        finish(signIn, id) {
+                            target.parentFile?.mkdirs()
+                            if (target.exists() && !target.delete()) throw IOException("download target is busy")
+                            if (!temporary.renameTo(target)) throw IOException("download could not be stored")
+                            AttachmentDownloadState.Ready(target.absolutePath, target.name, mime)
+                        }
                     }
+                    if (!stored) temporary.delete()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     temporary.delete()
-                    writeStateIfCurrent(signIn, id, AttachmentDownloadState.Failed())
+                    finish(signIn, id) { AttachmentDownloadState.Failed() }
                 }
             } finally {
-                synchronized(activeLock) { activeJobs.remove(jobKey) }
+                synchronized(activeLock) { activeJobs.remove(jobKey, job) }
             }
+            cleanUp()
         }
+    }
+
+    /** Keeps the file from [cleanUp] while it is open somewhere; false when it is gone. */
+    private suspend fun markUsed(file: File): Boolean =
+        withContext(Dispatchers.IO) { file.setLastModified(System.currentTimeMillis()) }
+
+    /**
+     * Deletes old downloads, see [downloadsToDelete]. Runs when the app starts and after each download.
+     * What cannot be read or deleted now is left for the next time.
+     */
+    suspend fun cleanUp() {
+        val signIn = signIns.current?.toString() ?: return
+        withContext(Dispatchers.IO) {
+            val stored = directory.walkTopDown().filter { it.isFile }.map { file ->
+                // Stored while the phone's clock was ahead: its age counts from now, or it would stay until then.
+                val now = System.currentTimeMillis()
+                if (file.lastModified() > now) file.setLastModified(now)
+                // A session restored at launch is 0 whatever its number was before: all that is stored is its
+                // own, since a sign-out and a sign-in delete everything.
+                val own = signIn == "0" || file.signInFolder() == signIn
+                val whole = file.parentFile?.parentFile?.parentFile == directory
+                StoredDownload(file, file.length(), file.lastModified(), current = own && whole)
+            }.toList()
+            downloadsToDelete(stored, System.currentTimeMillis()).forEach(::deleteUnlessUsed)
+            // Deleting a folder that is not empty does nothing.
+            directory.walkBottomUp().filter { it.isDirectory && it != directory && it.name != signIn }
+                .forEach { folder -> unlessActive(folder) { folder.delete() } }
+        }
+    }
+
+    /** Asked for since it was listed, a file stays: the job marks it as used, or writes it anew. */
+    internal fun deleteUnlessUsed(old: StoredDownload) =
+        unlessActive(old.file) { if (old.file.lastModified() == old.usedAt) old.file.delete() }
+
+    private fun File.signInFolder(): String = relativeTo(directory).invariantSeparatorsPath.substringBefore('/')
+
+    /** Runs [action] unless a job works on [path], which is `<sign-in>/<id>.download` or in `<sign-in>/<id>/`. */
+    private fun unlessActive(path: File, action: () -> Unit) {
+        val id = path.relativeTo(directory).invariantSeparatorsPath.split('/').getOrNull(1)?.removeSuffix(".download")
+        synchronized(activeLock) { if ("${path.signInFolder()}:$id" !in activeJobs) action() }
     }
 
     private fun updateState(id: String, state: AttachmentDownloadState) {
@@ -125,6 +177,20 @@ class AttachmentDownloader @Inject constructor(
     private suspend fun writeStateIfCurrent(signIn: Int, id: String, state: AttachmentDownloadState): Boolean =
         signIns.boundOr(false, signIn) {
             write { updateState(id, state) }
+            true
+        }
+
+    /**
+     * The job's answer, unless the sign-in is over. The file is free again before anybody sees it, so an
+     * ask that follows at once is a new one; a file just stored or used is safe from [cleanUp] by its time.
+     */
+    private suspend fun finish(signIn: Int, id: String, answer: () -> AttachmentDownloadState): Boolean =
+        signIns.boundOr(false, signIn) {
+            write {
+                val state = answer()
+                synchronized(activeLock) { activeJobs.remove("$signIn:$id") }
+                updateState(id, state)
+            }
             true
         }
 

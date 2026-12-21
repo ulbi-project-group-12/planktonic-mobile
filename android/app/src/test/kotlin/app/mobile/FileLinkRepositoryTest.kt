@@ -13,6 +13,7 @@ import app.mobile.data.Clock
 import app.mobile.files.AttachmentLinkState
 import app.mobile.files.FileLinkRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -313,7 +314,8 @@ class FileLinkRepositoryTest {
         // An unavailable answer has a retry scheduled; it must not fire after the account ends.
         api.signAnswer = { emptyList() }
         links.request(two.toString())
-        advanceUntilIdle()
+        // Long enough for the answer; the retry still waits.
+        advanceTimeBy(1_000)
         assertEquals(AttachmentLinkState.Unavailable, links.states.value[two.toString()])
         val requestsSoFar = api.signRequests.size
 
