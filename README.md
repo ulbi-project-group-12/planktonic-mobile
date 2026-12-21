@@ -47,7 +47,7 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   variant, read in the document's order, plus `Unknown`, which keeps the JSON object no variant
   reads. A `when` over a union always decides what `Unknown` looks like, as for an unknown enum value.
   A known variant with a missing or wrong field is `Unknown` too. A variant told apart by a boolean
-  (a task's `thread`) refuses the other value (UL-799).
+  (a task's `thread`) refuses the other value (UL-799), in Swift too (UL-826).
 - **Empty answers in Kotlin** (UL-815): a successful answer without any field returns `Unit` and its
   body is not read. A method with `kotlin.Any` fails the generation: Retrofit could not send it.
 
