@@ -104,7 +104,8 @@ class AttachmentUiTest {
     private class VariantFetcher(
         private val uri: coil3.Uri,
         private val holdVariant: String?,
-        private val failVariant: String?,
+        private val release: CompletableDeferred<Unit>,
+        private val fails: (String) -> Boolean,
         private val failDelayMs: Long,
         private val fetches: MutableMap<String, Int>,
     ) : Fetcher {
@@ -112,9 +113,9 @@ class AttachmentUiTest {
             val url = uri.toString()
             fetches[url] = (fetches[url] ?: 0) + 1
             if (holdVariant != null && url.contains(holdVariant)) {
-                CompletableDeferred<Unit>().await()
+                release.await()
             }
-            if (failVariant != null && url.contains(failVariant)) {
+            if (fails(url)) {
                 if (failDelayMs > 0) kotlinx.coroutines.delay(failDelayMs)
                 throw java.io.IOException("storage answered 403")
             }
@@ -123,22 +124,31 @@ class AttachmentUiTest {
 
         class Factory(
             private val holdVariant: String?,
-            private val failVariant: String?,
+            private val release: CompletableDeferred<Unit>,
+            private val fails: (String) -> Boolean,
             private val failDelayMs: Long,
             private val fetches: MutableMap<String, Int>,
         ) : Fetcher.Factory<coil3.Uri> {
             override fun create(data: coil3.Uri, options: Options, imageLoader: ImageLoader): Fetcher =
-                VariantFetcher(data, holdVariant, failVariant, failDelayMs, fetches)
+                VariantFetcher(data, holdVariant, release, fails, failDelayMs, fetches)
         }
     }
 
     private val fetches = mutableMapOf<String, Int>()
 
-    private fun imageLoader(holdVariant: String? = null, failVariant: String? = null, failDelayMs: Long = 0) {
+    /** Lets the loads of the held variant go on. */
+    private val release = CompletableDeferred<Unit>()
+
+    private fun imageLoader(
+        holdVariant: String? = null,
+        failVariant: String? = null,
+        failDelayMs: Long = 0,
+        fails: (String) -> Boolean = { url -> failVariant != null && url.contains(failVariant) },
+    ) {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(context).components {
-                add(VariantFetcher.Factory(holdVariant, failVariant, failDelayMs, fetches))
+                add(VariantFetcher.Factory(holdVariant, release, fails, failDelayMs, fetches))
             }.build(),
         )
     }
@@ -324,6 +334,82 @@ class AttachmentUiTest {
 
         assertEquals(1, refreshCalls)
         compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    /** The refresh brings a new link: v0 becomes v1, then v2 and so on. */
+    private fun refreshBringsNewLinks() {
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v$n", refreshes = 1 + n))) }
+    }
+
+    @Test
+    fun aNewLinkStillLoadingShowsNoFailure() {
+        imageLoader(holdVariant = "v1", failVariant = "v0")
+        failingFeedSetup()
+        refreshBringsNewLinks()
+        show()
+        settle()
+
+        assertEquals(1, fetches["https://objects.example/v1/thumb"])
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+
+        release.complete(Unit)
+        settle()
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun aNewLinkThatFailsAfterAWhileShowsFailure() {
+        imageLoader(holdVariant = "v1", failVariant = "/")
+        failingFeedSetup()
+        refreshBringsNewLinks()
+        show()
+        settle()
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+
+        release.complete(Unit)
+        settle()
+
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertExists()
+    }
+
+    @Test
+    fun aNewLinkStillLoadingShowsNoFailureInTheViewer() {
+        imageLoader(holdVariant = "v1/preview", failVariant = "v0/preview")
+        failingFeedSetup()
+        refreshBringsNewLinks()
+        show()
+        compose.onNodeWithContentDescription("pic.png").performClick()
+        settle()
+
+        assertEquals(1, fetches["https://objects.example/v1/preview"])
+        compose.onNodeWithText("download the original", substring = true).assertDoesNotExist()
+
+        release.complete(Unit)
+        settle()
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("download the original", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun aSuccessfulLoadGivesTheImageANewBudget() {
+        imageLoader(fails = { url -> "v0" in url || "expired" in url })
+        failingFeedSetup()
+        refreshBringsNewLinks()
+        show()
+        settle()
+        assertEquals(1, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+
+        // Loaded once since, so a later link that fails may ask for one re-sign again.
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        SingletonImageLoader.get(context).memoryCache?.clear()
+        ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("expired", refreshes = 3)))
+        settle()
+
+        assertEquals(2, refreshCalls)
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
     }
 
     @Test

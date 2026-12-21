@@ -87,40 +87,43 @@ data class AttachmentActions(
 
 /**
  * The load-failure budget of one image, shared by the feed row and the viewer page so both tell the
- * same story. The first load failure may ask for one re-sign; whether the answer brings a new URL or
- * not, the failure text shows once that refresh has finished (the link state counts finished rounds)
- * and the image still has not loaded. Only a success or the user's tap opens a new round, so a broken
- * image can never loop `POST /files/sign`. A link re-signed on reconnect is tried once — the URL change
- * starts a load by itself — but the spent budget is not reset, so its failure asks nothing.
+ * same story. The first load failure may ask for one re-sign. A new URL starts a load by itself and is
+ * judged by that load's own result; when the URL stayed the same nothing loads again, so the end of
+ * the asked round (the link state counts finished ones) is what shows the failure. Only a success or
+ * the user's tap opens a new round, so a broken image can never loop `POST /files/sign`: a link
+ * re-signed on reconnect is tried once, and its failure asks nothing.
  */
 private class ImageLoadState {
-    var refreshAskedAt by mutableIntStateOf(-1)
-    var loadFailed by mutableStateOf(false)
+    private var refreshAskedAt by mutableIntStateOf(NOT_ASKED)
+    private var failedUrl by mutableStateOf<String?>(null)
 
-    /** Coil could not load the image. [refreshes] is the link state's count of finished sign rounds. */
-    fun onError(refreshes: Int, refreshFailed: Boolean, refresh: () -> Unit) {
-        if (refreshAskedAt < 0 && !refreshFailed) {
+    /** Coil could not load [url]. [refreshes] is the link state's count of finished sign rounds. */
+    fun onError(url: String, refreshes: Int, refreshFailed: Boolean, refresh: () -> Unit) {
+        failedUrl = url
+        if (refreshAskedAt == NOT_ASKED && !refreshFailed) {
             refreshAskedAt = refreshes
             refresh()
-        } else if (refreshFailed || refreshes > refreshAskedAt) {
-            loadFailed = true
         }
     }
 
     fun onSuccess() {
-        refreshAskedAt = -1
-        loadFailed = false
+        refreshAskedAt = NOT_ASKED
+        failedUrl = null
     }
 
     /** The user's tap is itself the refresh ask: it finishes, and the failure shows again unless loaded. */
     fun onRetry(refreshes: Int, refresh: () -> Unit) {
-        loadFailed = false
         refreshAskedAt = refreshes
         refresh()
     }
 
-    fun showsFailure(refreshes: Int): Boolean =
-        loadFailed || (refreshAskedAt >= 0 && refreshes > refreshAskedAt)
+    /** [url] itself failed, and no asked round is still out that could bring another one. */
+    fun showsFailure(url: String?, refreshes: Int): Boolean =
+        url != null && url == failedUrl && (refreshAskedAt == NOT_ASKED || refreshes > refreshAskedAt)
+
+    private companion object {
+        const val NOT_ASKED = -1
+    }
 }
 
 @Composable
@@ -139,6 +142,19 @@ internal fun attachmentImageBox(width: Int?, height: Int?): AttachmentImageBox {
     val boxWidth = (w * scale).roundToInt().coerceIn(1, 360)
     val boxHeight = (h * scale).roundToInt().coerceIn(1, 320)
     return AttachmentImageBox(boxWidth, boxHeight, boxWidth.toFloat() / boxHeight.toFloat())
+}
+
+private data class FeedImageSource(val url: String, val variant: String)
+
+/** The web's srcset choice: the 320px thumb only while it covers this box's physical pixels. */
+private fun feedImageSource(link: SignedAttachmentLink, box: AttachmentImageBox, density: Float): FeedImageSource {
+    val thumb = link.thumbUrl
+    val preview = link.previewUrl
+    return when {
+        thumb != null && preview != null && box.widthDp * density > 320f -> FeedImageSource(preview, "preview")
+        thumb != null -> FeedImageSource(thumb, "thumb")
+        else -> FeedImageSource(link.url, "original")
+    }
 }
 
 /** Images as previews and everything else as download cards; the viewer pages this message's images. */
@@ -193,7 +209,8 @@ private fun ImagePreview(
     val refreshes = (linkState as? AttachmentLinkState.Signed)?.refreshes ?: 0
     val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
     val loadState = rememberImageLoadState(attachment.fileId)
-    val failureShown = linkState is AttachmentLinkState.Signed && loadState.showsFailure(refreshes)
+    val source = (linkState as? AttachmentLinkState.Signed)?.let { feedImageSource(it.link, box, LocalDensity.current.density) }
+    val failureShown = loadState.showsFailure(source?.url, refreshes)
     val menuLabel = stringResource(R.string.feed_message_actions)
     Box(
         Modifier
@@ -227,22 +244,15 @@ private fun ImagePreview(
             )
             else -> {
                 when {
-                    linkState is AttachmentLinkState.Signed -> {
-                        // The web's srcset choice: the 320px thumb only while it covers this box's physical pixels.
-                        val density = LocalDensity.current.density
-                        val thumb = linkState.link.thumbUrl
-                        val preview = linkState.link.previewUrl
-                        val large = thumb != null && preview != null && box.widthDp * density > 320f
-                        val url = if (large) preview else thumb ?: linkState.link.url
-                        val variant = if (large) "preview" else if (thumb != null) "thumb" else "original"
+                    linkState is AttachmentLinkState.Signed && source != null -> {
                         AsyncImage(
-                            model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, variant),
+                            model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, source.url, source.variant),
                             contentDescription = displayName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                             onSuccess = { loadState.onSuccess() },
                             onError = {
-                                loadState.onError(refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
+                                loadState.onError(source.url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
                             },
                         )
                         if (failureShown) ImageLoadFailedText()
@@ -562,7 +572,8 @@ private fun ZoomableImage(
     val refreshes = (linkState as? AttachmentLinkState.Signed)?.refreshes ?: 0
     val refreshFailed = (linkState as? AttachmentLinkState.Signed)?.refreshFailed == true
     val loadState = rememberImageLoadState(attachment.fileId)
-    val failureShown = linkState is AttachmentLinkState.Signed && loadState.showsFailure(refreshes)
+    val url = (linkState as? AttachmentLinkState.Signed)?.link?.let { it.previewUrl ?: it.url }
+    val failureShown = loadState.showsFailure(url, refreshes)
 
     fun coerceOffset(value: Offset, atScale: Float): Offset {
         if (atScale <= 1f || layoutSize == IntSize.Zero) return Offset.Zero
@@ -635,8 +646,7 @@ private fun ZoomableImage(
         ) {
             when {
                 attachment.status == "REJECTED" || linkState == AttachmentLinkState.Unavailable -> ViewerLoadFailed()
-                linkState is AttachmentLinkState.Signed -> {
-                    val url = linkState.link.previewUrl ?: linkState.link.url
+                linkState is AttachmentLinkState.Signed && url != null -> {
                     AsyncImage(
                         model = attachmentImageRequest(LocalContext.current, attachment, linkState.link, url, "preview"),
                         contentDescription = AttachmentDownloader.sanitiseFileName(attachment.name),
@@ -651,7 +661,7 @@ private fun ZoomableImage(
                             ),
                         onSuccess = { loadState.onSuccess() },
                         onError = {
-                            loadState.onError(refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
+                            loadState.onError(url, refreshes, refreshFailed) { actions.refreshLink(attachment.fileId) }
                         },
                     )
                     if (failureShown) {
