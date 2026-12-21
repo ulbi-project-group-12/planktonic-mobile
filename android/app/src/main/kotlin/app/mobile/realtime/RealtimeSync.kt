@@ -207,6 +207,19 @@ class RealtimeSync @Inject constructor(
                 val seq = text(data, "seq")?.toLongOrNull() ?: return
                 applyMentionCounter(channelId, seq, text(data, "authorId").orEmpty())
             }
+            FILE_READY -> {
+                val channelId = uuid(data, "channelId") ?: return
+                val messageId = uuid(data, "messageId") ?: return
+                val fileId = uuid(data, "fileId") ?: return
+                when (text(data, "status")) {
+                    "READY" -> {
+                        val width = number(data, "width")?.takeIf { it > 0 } ?: return
+                        val height = number(data, "height")?.takeIf { it > 0 } ?: return
+                        messages.applyFileReady(channelId, messageId, fileId, "READY", width, height)
+                    }
+                    "REJECTED" -> messages.applyFileReady(channelId, messageId, fileId, "REJECTED")
+                }
+            }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 counting {
@@ -405,6 +418,7 @@ class RealtimeSync @Inject constructor(
         const val CHANNEL_UPDATED = "channel:updated"
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
+        const val FILE_READY = "file:ready"
         private const val PENDING_LIMIT = 500
 
         internal const val FIRST_SETTLE_PAUSE_MS = 2_000L
@@ -416,6 +430,14 @@ class RealtimeSync @Inject constructor(
         private fun text(data: JsonObject, key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
 
         private fun number(data: JsonObject, key: String): Int? = text(data, key)?.toIntOrNull()
+
+        private fun uuid(data: JsonObject, key: String): String? = text(data, key)?.let { value ->
+            try {
+                java.util.UUID.fromString(value).toString()
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
 
         /** `MessageResponse`, read with the generated client's JSON setup (UUID, dates). */
         fun decodeMessage(element: JsonElement): MessagesList200ResponseMessagesInner =

@@ -17,9 +17,16 @@ import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.attachments
+import app.mobile.data.local.encodeAttachments
+import app.mobile.data.local.toLocal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +38,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -79,6 +87,9 @@ enum class LiveMessageKind { NEW, UPDATED, DELETED }
 
 /** A message as it arrived on the realtime connection. */
 data class LiveMessage(val kind: LiveMessageKind, val message: MessagesList200ResponseMessagesInner)
+
+/** How the file worker settled an attachment, as one `file:ready` event announced it. */
+data class FileSettlement(val status: String, val width: Int? = null, val height: Int? = null)
 
 /** One raw page read for an in-memory history window. */
 data class WindowPage(
@@ -218,6 +229,17 @@ class MessageRepository @Inject constructor(
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
     /**
+     * Settlements whose message rows have not arrived yet (`file:ready` is at most once), bounded like
+     * the other waiting realtime state. Keys are lowercase file ids; no link or file byte is kept here.
+     */
+    private val settledFilesLock = Any()
+    private val settledFiles = LinkedHashMap<String, FileSettlement>()
+    private val fileSettlementsState = MutableStateFlow<Map<String, FileSettlement>>(emptyMap())
+
+    /** Settlements remembered by file id, live like the web's settled-file query records. */
+    val fileSettlements: StateFlow<Map<String, FileSettlement>> = fileSettlementsState.asStateFlow()
+
+    /**
      * Every write to Room's messages that depends on what is stored reads and writes under this lock;
      * requests stay outside it. What follows an answer takes it inside [SignedIn.write], never the other
      * way round. An answer that was out meanwhile checks [removals] and the run again.
@@ -296,10 +318,105 @@ class MessageRepository @Inject constructor(
         write { dao.replaceMembers(slug, members.map { MemberEntity(slug, it.userId.toString(), it.name) }) }
     }
 
-    /** Reads the newest page; throws when the request fails. */
+    /** Reads the newest page; throws when the request fails. The settlement repair runs afterwards, apart. */
     suspend fun refreshLatest(channelId: String) = signIns.bound {
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, failures ->
-            storeNewest(channelId, page.messages.map { it.toEntity() }, page.hasMore, failures)
+            storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures)
+        }
+        schedulePendingAttachmentsRepair(channelId)
+    }
+
+    /** The same for rows that reached Room from a page read before the last reconnect. */
+    suspend fun repairPendingAttachments(channelId: String) = signIns.boundOr(Unit) { schedulePendingAttachmentsRepair(channelId) }
+
+    /** One channel's running settlement repair, and whether another one was asked for meanwhile. */
+    private class RepairRun {
+        lateinit var job: Job
+        var again = false
+    }
+
+    /** Guards [repairRuns] and what is in them. */
+    private val repairLock = Any()
+    private val repairRuns = mutableMapOf<String, RepairRun>()
+
+    /**
+     * Starts the settlement repair of one channel as its own coroutine, so opening or catching up a
+     * channel neither waits for it nor stays unfinished until it is done. The coroutine keeps the
+     * caller's dispatcher and sign-in binding but not its job — only sign-out cancels it, through the
+     * map above — and one channel never has two of them at once. Asked for while one is running, which
+     * may be about to fail, it makes one more pass after it, however often it was asked; a pass never
+     * asks for the next one itself.
+     */
+    private suspend fun SignedIn.schedulePendingAttachmentsRepair(channelId: String) {
+        val key = channelId.lowercase()
+        val scope = CoroutineScope(currentCoroutineContext().minusKey(Job))
+        val run = synchronized(repairLock) {
+            repairRuns[key]?.let { running ->
+                running.again = true
+                return
+            }
+            RepairRun().also { run ->
+                run.job = scope.launch(start = CoroutineStart.LAZY) {
+                    do {
+                        try {
+                            repairStoredPendingAttachments(channelId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Best-effort: the next open or catch-up runs another pass.
+                        }
+                    } while (goesAgain(key, run))
+                }
+                repairRuns[key] = run
+            }
+        }
+        run.job.invokeOnCompletion { synchronized(repairLock) { repairRuns.remove(key, run) } }
+        run.job.start()
+    }
+
+    /** Takes the request made during the pass; without one [run] ends here, so a later request starts anew. */
+    private fun goesAgain(key: String, run: RepairRun): Boolean = synchronized(repairLock) {
+        run.again.also { again -> if (again) run.again = false else repairRuns.remove(key, run) }
+    }
+
+    /**
+     * Re-reads the pages holding rows with a still-PENDING attachment, without writing them:
+     * `file:ready` is delivered at most once, so a row stored or shown before a missed event would
+     * otherwise keep "preparing" for good. At most [PENDING_REPAIR_PAGES] pages, and a failed page
+     * ends the pass rather than asking again: the next open or catch-up retries, never a loop.
+     */
+    suspend fun readPendingAttachmentRows(channelId: String, rows: List<MessageEntity>): List<MessageEntity> = signIns.bound {
+        val targets = pendingAttachmentTargets(rows)
+        if (targets.isEmpty()) return@bound emptyList()
+        val id = UUID.fromString(channelId)
+        val repaired = LinkedHashMap<String, MessageEntity>()
+        for (target in targets) {
+            val page = try {
+                messagesApi { messagesList(id, aroundSeq = target.toString(), limit = PENDING_REPAIR_PAGE_LIMIT.toString()) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                break
+            }
+            page.messages.forEach { wire ->
+                val row = entityFromWire(wire)
+                repaired[row.id ?: "${row.authorId}:${row.clientMsgId}"] = row
+            }
+        }
+        repaired.values.toList()
+    }
+
+    /** Best-effort after a successful read: the missed settlements of the stored rows reach Room. */
+    private suspend fun SignedIn.repairStoredPendingAttachments(channelId: String) {
+        val removals = removals(channelId)
+        val rows = readPendingAttachmentRows(channelId, dao.sent(channelId))
+        if (rows.isEmpty()) return
+        write {
+            runMutex.withLock {
+                // A newer page may have replaced the run meanwhile: a row it dropped would come back
+                // beside the new run, with a gap between them that nothing fills.
+                if (removals == removals(channelId)) store(rows.filter { storedCopy(it)?.seq != null })
+            }
         }
     }
 
@@ -364,7 +481,7 @@ class MessageRepository @Inject constructor(
                 // First load, also below an own message sent meanwhile, or a page that does not reach
                 // the run: start from it. Live messages newer than the page stay, and so do newer
                 // copies of its own messages.
-                val newest = rows.map { newerStored(it) ?: it }
+                val newest = rows.map { newerStored(it) ?: withStoredSettlements(it) }
                 dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
             // An answer older than the run that replaced what it was asked for.
@@ -398,7 +515,7 @@ class MessageRepository @Inject constructor(
         reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString()) } }) { page, _ ->
             // The run was replaced or extended meanwhile: the page is not the one before it.
             if (dao.minSeq(channelId) == oldest) {
-                store(withLiveChanges(page.messages.map { it.toEntity() }), ChannelHistoryEntity(channelId, page.hasMore))
+                store(withLiveChanges(page.messages.map(::entityFromWire)), ChannelHistoryEntity(channelId, page.hasMore))
             }
         }
     }
@@ -423,7 +540,7 @@ class MessageRepository @Inject constructor(
     suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
         val page = readPage { messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map { it.toEntity() },
+            messages = page.messages.map(::entityFromWire),
             hasMoreBefore = page.hasMore,
             hasMoreAfter = page.hasMoreAfter ?: true,
         )
@@ -433,7 +550,7 @@ class MessageRepository @Inject constructor(
     suspend fun readWindowBefore(channelId: String, beforeSeq: Long, limit: Int): WindowPage {
         val page = readPage { messagesList(UUID.fromString(channelId), beforeSeq = beforeSeq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map { it.toEntity() },
+            messages = page.messages.map(::entityFromWire),
             hasMoreBefore = page.hasMore,
             hasMoreAfter = false,
         )
@@ -443,7 +560,7 @@ class MessageRepository @Inject constructor(
     suspend fun readWindowAfter(channelId: String, afterSeq: Long, limit: Int): WindowPage {
         val page = readPage { messagesList(UUID.fromString(channelId), afterSeq = afterSeq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map { it.toEntity() },
+            messages = page.messages.map(::entityFromWire),
             hasMoreBefore = false,
             hasMoreAfter = page.hasMore,
         )
@@ -480,7 +597,66 @@ class MessageRepository @Inject constructor(
     }
 
     /** Converts a wire copy for a window or a live event. */
-    fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity = message.toEntity()
+    fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity = withRememberedSettlements(message.toEntity())
+
+    /**
+     * A `file:ready` event settles one still-PENDING attachment in place. The settlement is also
+     * remembered by file id first: the event can arrive before `message:new` brings its row.
+     */
+    suspend fun applyFileReady(channelId: String, messageId: String, fileId: String, status: String, width: Int? = null, height: Int? = null) {
+        val settlement = FileSettlement(status, width, height)
+        signIns.bound {
+            write {
+                runMutex.withLock {
+                    fileSettlementsState.value = synchronized(settledFilesLock) {
+                        if (settledFiles.size >= SETTLED_FILES_LIMIT && fileId !in settledFiles) {
+                            settledFiles.remove(settledFiles.keys.first())
+                        }
+                        settledFiles[fileId] = settlement
+                        settledFiles.toMap()
+                    }
+                    val row = dao.findById(messageId) ?: return@withLock
+                    if (!row.channelId.equals(channelId, ignoreCase = true)) return@withLock
+                    val updated = row.withSettlement(fileId, settlement) ?: return@withLock
+                    dao.upsert(listOf(updated))
+                }
+            }
+        }
+    }
+
+    private fun MessageEntity.withSettlement(fileId: String, settlement: FileSettlement): MessageEntity? {
+        var changed = false
+        val updated = attachments().map { attachment ->
+            if (attachment.fileId.equals(fileId, ignoreCase = true) && attachment.status == ATTACHMENT_PENDING) {
+                changed = true
+                attachment.copy(status = settlement.status, width = settlement.width, height = settlement.height)
+            } else {
+                attachment
+            }
+        }
+        return if (changed) copy(attachmentsJson = encodeAttachments(updated)) else null
+    }
+
+    /**
+     * [row] with every remembered still-PENDING settlement laid over it, whichever arrived first.
+     * The overlay is pure presentation of immutable metadata; signed links are never part of it.
+     */
+    fun withFileSettlements(row: MessageEntity, settlements: Map<String, FileSettlement> = fileSettlementsState.value): MessageEntity {
+        if (settlements.isEmpty()) return row
+        var changed = false
+        val updated = row.attachments().map { attachment ->
+            val settlement = settlements[attachment.fileId.lowercase()]
+            if (settlement != null && attachment.status == ATTACHMENT_PENDING) {
+                changed = true
+                attachment.copy(status = settlement.status, width = settlement.width, height = settlement.height)
+            } else {
+                attachment
+            }
+        }
+        return if (changed) row.copy(attachmentsJson = encodeAttachments(updated)) else row
+    }
+
+    private fun withRememberedSettlements(row: MessageEntity): MessageEntity = withFileSettlements(row)
 
     suspend fun send(channelId: String, body: String): SendResult {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
@@ -616,7 +792,7 @@ class MessageRepository @Inject constructor(
                         MessagesCreateRequest(clientMsgId = UUID.fromString(message.clientMsgId), body = message.body),
                     )
                 }
-                write { storeAnswer(saved.toEntity()) }
+                write { storeAnswer(entityFromWire(saved)) }
             } catch (error: HttpException) {
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
@@ -699,7 +875,7 @@ class MessageRepository @Inject constructor(
         ownChangesState.update { it.started(before, change) }
         try {
             result = try {
-                WindowChangeResult.Done(request().toEntity())
+                WindowChangeResult.Done(entityFromWire(request()))
             } catch (error: HttpException) {
                 when (error.code()) {
                     403 -> WindowChangeResult.Forbidden
@@ -731,7 +907,7 @@ class MessageRepository @Inject constructor(
      * way: the feed catches up from below the hole, which brings this message too.
      */
     suspend fun applyLive(message: MessagesList200ResponseMessagesInner) = signIns.bound {
-        val row = message.toEntity()
+        val row = entityFromWire(message)
         val channelId = row.channelId
         val seq = message.seq.toLong()
         val end = write {
@@ -823,7 +999,8 @@ class MessageRepository @Inject constructor(
                 // What follows a stored message always has older ones before it.
                 if (missed.hasMore) messagesApi { messagesList(id) } else missed.copy(hasMore = true)
             },
-        ) { page, failures -> storeNewest(channelId, page.messages.map { it.toEntity() }, page.hasMore, failures) }
+        ) { page, failures -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures) }
+        schedulePendingAttachmentsRepair(channelId)
     }
 
     /** Every feed loaded here catches up; one that fails does not stop the others. */
@@ -865,7 +1042,7 @@ class MessageRepository @Inject constructor(
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
     private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
-        val fresh = rows.filter { newerStored(it) == null }
+        val fresh = rows.map(::withRememberedSettlements).filter { newerStored(it) == null }.map { withStoredSettlements(it) }
         if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
     }
 
@@ -894,12 +1071,23 @@ class MessageRepository @Inject constructor(
         return storedCopy(row)?.takeIf { it.status == MessageStatus.SENT && isStaleCopy(it, row) }
     }
 
+    /**
+     * Under [runMutex]: [row] with the files the stored copy has settled. The server settles a file once
+     * and for good without a new message version, so a page still saying PENDING was read before that.
+     */
+    private suspend fun withStoredSettlements(row: MessageEntity): MessageEntity {
+        if (row.attachments().none { it.status == ATTACHMENT_PENDING }) return row
+        val settled = storedCopy(row)?.attachments().orEmpty().filter { it.status != ATTACHMENT_PENDING }
+        return withFileSettlements(row, settled.associate { it.fileId.lowercase() to FileSettlement(it.status, it.width, it.height) })
+    }
+
     private suspend fun storedCopy(row: MessageEntity): MessageEntity? =
         row.id?.let { dao.findById(it) } ?: dao.find(row.authorId, row.clientMsgId)
 
     /** Unsent messages go with the account: they were written as the user who signed out. */
     override suspend fun onSignOut() {
         scheduler.cancelAll()
+        synchronized(repairLock) { repairRuns.values.toList().also { repairRuns.clear() } }.forEach { it.job.cancel() }
         runMutex.withLock {
             withContext(NonCancellable) {
                 signOuts += 1
@@ -911,6 +1099,8 @@ class MessageRepository @Inject constructor(
                 liveDuringReads.clear()
                 behindState.value = emptySet()
                 ownChangesState.value = OwnChanges()
+                synchronized(settledFilesLock) { settledFiles.clear() }
+                fileSettlementsState.value = emptyMap()
             }
         }
     }
@@ -936,6 +1126,39 @@ class MessageRepository @Inject constructor(
 
         private val PERMANENT_FAILURES = setOf(400, 403, 404, 409, 413, 422)
 
+        private const val ATTACHMENT_PENDING = "PENDING"
+        private const val SETTLED_FILES_LIMIT = 500
+
+        /** The page size of a settlement re-read, centred on its target. */
+        private const val PENDING_REPAIR_PAGE_LIMIT = 100
+
+        /** Rows below its target that one page still covers: the target plus 49 reach the page's size/2. */
+        private const val PENDING_REPAIR_PAGE_REACH = PENDING_REPAIR_PAGE_LIMIT / 2 - 1
+
+        /** How many pages one pass re-reads at most, however many rows are still waiting. */
+        internal const val PENDING_REPAIR_PAGES = 4
+
+        /**
+         * The around-seq targets covering the rows with a still-PENDING attachment in as few pages as
+         * possible, newest first, at most [PENDING_REPAIR_PAGES]. The newest rows go first so files
+         * stuck for good cannot starve recent ones of the bounded pages, and because one page reaches
+         * its target plus half its size minus one more rows, a close row needs no page of its own.
+         */
+        internal fun pendingAttachmentTargets(rows: List<MessageEntity>): List<Long> {
+            val seqs = rows.filter { row -> row.seq != null && row.attachments().any { it.status == ATTACHMENT_PENDING } }
+                .mapNotNull { it.seq }.distinct().sortedDescending()
+            val targets = mutableListOf<Long>()
+            var lastTarget: Long? = null
+            for (seq in seqs) {
+                val last = lastTarget
+                if (last != null && seq >= last - PENDING_REPAIR_PAGE_REACH) continue
+                if (targets.size >= PENDING_REPAIR_PAGES) break
+                targets += seq
+                lastTarget = seq
+            }
+            return targets
+        }
+
         private fun MessagesList200ResponseMessagesInner.toEntity() = MessageEntity(
             authorId = authorId.toString(),
             clientMsgId = clientMsgId.toString(),
@@ -949,6 +1172,7 @@ class MessageRepository @Inject constructor(
             deletedByModerator = deletedByModerator,
             version = version,
             status = MessageStatus.SENT,
+            attachmentsJson = encodeAttachments(attachments.orEmpty().map { it.toLocal() }),
         )
     }
 }

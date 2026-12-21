@@ -84,6 +84,8 @@ import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
 import app.mobile.data.local.MessageStatus
+import app.mobile.files.AttachmentDownloadState
+import app.mobile.files.AttachmentLinkState
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
@@ -128,6 +130,8 @@ data class FeedUi(
     val markAllOutcome: MarkAllOutcome? = null,
     /** Text that could not be stored: back into the composer. */
     val unsentText: String? = null,
+    val attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
+    val attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -176,12 +180,16 @@ fun ChannelFeedRoute(channelId: String) {
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
     val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
     val unsentText by viewModel.unsentText.collectAsStateWithLifecycle()
+    val attachmentLinks by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
+    val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
             firstUnreadToken, markAllOutcome, unsentText,
+            attachmentLinks = attachmentLinks,
+            attachmentDownloads = attachmentDownloads,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -202,6 +210,11 @@ fun ChannelFeedRoute(channelId: String) {
             onDismissNotice = viewModel::consumeNotice,
             onUnsentTextTaken = viewModel::consumeUnsentText,
         ),
+        attachmentActions = AttachmentActions(
+            requestLink = viewModel::requestAttachmentLink,
+            refreshLink = viewModel::refreshAttachmentLink,
+            download = viewModel::downloadAttachment,
+        ),
     )
 }
 
@@ -221,8 +234,16 @@ fun ChannelFeed(
     onMarkAllRead: () -> Unit = {},
     onFeedCovered: (Boolean) -> Unit = {},
     actions: MessageActions = MessageActions(),
+    attachmentActions: AttachmentActions = AttachmentActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
+    // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
+    // strings are what rotation restores. The row's disappearance closes it again.
+    var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedImageFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    // One opening of the viewer. What it saved may stay unclaimed when the process ends with it open,
+    // because the feed comes back without messages first; the next opening must not take that over.
+    var openedImageVisit by rememberSaveable { mutableStateOf("") }
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
     // the page's focus too. Leaving the composition uncovers: nothing else would.
     val covered = deleting != null || !LocalWindowInfo.current.isWindowFocused
@@ -275,7 +296,14 @@ fun ChannelFeed(
                 else -> MessageList(
                     items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
                     onJumpToFirstUnread, onMarkAllRead,
-                    onEdit = actions.onEdit, onDelete = { deleting = it },
+                    onEdit = actions.onEdit,
+                    onDelete = { deleting = it },
+                    attachmentActions = attachmentActions,
+                    onOpenImage = { item, fileId ->
+                        openedImageMessageKey = item.key
+                        openedImageFileId = fileId
+                        openedImageVisit = UUID.randomUUID().toString()
+                    },
                 )
             }
         }
@@ -291,6 +319,34 @@ fun ChannelFeed(
             }
         }
         Composer(onSend, state.editing, state.unsentText, actions)
+    }
+
+    val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
+    val openedImages = openedMessage
+        ?.takeUnless { it.deleted }
+        ?.attachments
+        ?.filter { it.isImagePreview && it.status == "READY" }
+        .orEmpty()
+    val openedIndex = openedImages.indexOfFirst { it.fileId.equals(openedImageFileId, ignoreCase = true) }
+    if (openedImageMessageKey != null && (openedMessage == null || openedMessage.deleted || openedIndex < 0)) {
+        SideEffect {
+            openedImageMessageKey = null
+            openedImageFileId = null
+        }
+    } else if (openedMessage != null && openedIndex >= 0) {
+        key(openedImageVisit) {
+            ImageViewerDialog(
+                images = openedImages,
+                initialPage = openedIndex,
+                linkStates = state.attachmentLinks,
+                downloadStates = state.attachmentDownloads,
+                actions = attachmentActions,
+                onClose = {
+                    openedImageMessageKey = null
+                    openedImageFileId = null
+                },
+            )
+        }
     }
 }
 
@@ -420,6 +476,8 @@ private fun MessageList(
     onMarkAllRead: () -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
+    attachmentActions: AttachmentActions,
+    onOpenImage: (FeedItem, String) -> Unit,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
@@ -648,7 +706,16 @@ private fun MessageList(
                     if (focusTarget) Modifier.focusRequester(focusRequester).focusable() else Modifier,
                 ) {
                     if (item.key == dividerKey) NewMessagesDivider(Modifier.onSizeChanged { dividerHeight = it.height })
-                    MessageView(item, onRetry, onEdit, onDelete)
+                    MessageView(
+                        item,
+                        onRetry,
+                        onEdit,
+                        onDelete,
+                        state.attachmentLinks,
+                        state.attachmentDownloads,
+                        attachmentActions,
+                        onOpenImage = { fileId -> onOpenImage(item, fileId) },
+                    )
                 }
             }
             if (state.hasMoreBefore || state.loadingOlder) {
@@ -803,7 +870,16 @@ private fun NewMessagesPill(count: Int, backOnly: Boolean, onClick: () -> Unit, 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageView(item: FeedItem, onRetry: (FeedItem) -> Unit, onEdit: (FeedItem) -> Unit, onDelete: (FeedItem) -> Unit) {
+private fun MessageView(
+    item: FeedItem,
+    onRetry: (FeedItem) -> Unit,
+    onEdit: (FeedItem) -> Unit,
+    onDelete: (FeedItem) -> Unit,
+    attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
+    attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
+    attachmentActions: AttachmentActions = AttachmentActions(),
+    onOpenImage: (String) -> Unit = {},
+) {
     val failed = item.status == MessageStatus.FAILED
     val hasMenu = item.canEdit || item.canDelete
     var menu by remember { mutableStateOf(false) }
@@ -855,6 +931,14 @@ private fun MessageView(item: FeedItem, onRetry: (FeedItem) -> Unit, onEdit: (Fe
                 )
             } else {
                 Markdown(item.body)
+                MessageAttachments(
+                    item.attachments,
+                    attachmentLinks,
+                    attachmentDownloads,
+                    attachmentActions,
+                    onOpenImage = onOpenImage,
+                    onLongPress = if (hasMenu) ({ menu = true }) else null,
+                )
             }
             when (item.status) {
                 MessageStatus.PENDING -> Text(

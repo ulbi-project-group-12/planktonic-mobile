@@ -1,12 +1,14 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.attachments
 import app.mobile.ui.feed.FeedNotice
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
@@ -35,6 +37,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedViewModelTest {
@@ -63,9 +66,9 @@ class FeedViewModelTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private suspend fun opened(): FeedViewModel {
+    private suspend fun opened(realtime: FakeRealtime = FakeRealtime()): FeedViewModel {
         workspaces.refresh()
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
+        return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
     }
 
     @Test
@@ -80,6 +83,399 @@ class FeedViewModelTest {
         assertEquals("Ada", items.first().authorName)
         assertTrue(viewModel.hasMoreBefore.value)
         assertFalse(viewModel.refreshing.value)
+    }
+
+    @Test
+    fun aReconnectRetriesFailedLinkSigns() = runTest {
+        api.seed(5)
+        val filesApi = FakeFilesApi(now = { 1_000_000L }, time = { testScheduler.currentTime })
+        val links = app.mobile.files.FileLinkRepository(
+            filesApi = SessionApi(filesApi),
+            signIns = tokens.signIns,
+            clock = Clock { 1_000_000L },
+            applicationScope = this,
+        )
+        val realtime = FakeRealtime()
+        workspaces.refresh()
+        val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }, fileLinks = links)
+        viewModel.open(channel)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        // Every sign attempt fails: the link ends in the failure state, asking nothing more.
+        filesApi.failures = 10
+        filesApi.failure = java.io.IOException("offline")
+        val fileId = UUID.randomUUID().toString()
+        links.request(fileId)
+        advanceUntilIdle()
+        assertEquals(app.mobile.files.AttachmentLinkState.Failed, links.states.value[fileId])
+        val signsBefore = filesApi.signRequests.size
+
+        filesApi.failures = 0
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        assertTrue("a reconnect retries the failed sign", filesApi.signRequests.size > signsBefore)
+        assertTrue(links.states.value[fileId] is app.mobile.files.AttachmentLinkState.Signed)
+    }
+
+    @Test
+    fun fileReadySettlesAnImageInADetachedWindow() = runTest {
+        api.seed(300)
+        val fileId = UUID.randomUUID()
+        val index = api.server.indexOfFirst { it.seq == "50" }
+        val wire = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = fileId,
+                    height = null,
+                    mime = "image/png",
+                    name = "image.png",
+                    propertySize = 12_345,
+                    status = "PENDING",
+                    width = null,
+                ),
+            ),
+        )
+        api.server[index] = wire
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        val before = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("PENDING", before.status)
+
+        messages.applyFileReady(channel, wire.id.toString(), fileId.toString(), "READY", width = 640, height = 480)
+        advanceUntilIdle()
+
+        val settled = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("READY", settled.status)
+        assertEquals(640, settled.width)
+        assertEquals(480, settled.height)
+    }
+
+    @Test
+    fun reconnectRereadsAPendingImageInADetachedWindow() = runTest {
+        api.seed(300)
+        val fileId = UUID.randomUUID()
+        val pending = MessagesList200ResponseMessagesInnerAttachmentsInner(
+            fileId = fileId,
+            height = null,
+            mime = "image/png",
+            name = "image.png",
+            propertySize = 12_345,
+            status = "PENDING",
+            width = null,
+        )
+        val index = api.server.indexOfFirst { it.seq == "50" }
+        api.server[index] = api.server[index].copy(attachments = listOf(pending))
+        val realtime = FakeRealtime()
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("PENDING", viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single().status)
+
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                pending.copy(status = "READY", width = 640, height = 480),
+            ),
+        )
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        advanceUntilIdle()
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        val settled = viewModel.items.value.orEmpty().first { it.body == "m50" }.attachments.single()
+        assertEquals("READY", settled.status)
+        assertEquals(640, settled.width)
+        assertEquals(480, settled.height)
+    }
+
+    private val realtime = FakeRealtime()
+
+    private fun reconnect() {
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+    }
+
+    private fun setAttachment(seq: Long, status: String) {
+        val index = api.server.indexOfFirst { it.seq == "$seq" }
+        api.server[index] = api.server[index].copy(
+            attachments = listOf(
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = UUID(0, seq), height = null, mime = "image/png", name = "image.png",
+                    propertySize = 12_345, status = status, width = null,
+                ),
+            ),
+        )
+    }
+
+    /** A detached window at 50 with a PENDING file, and its re-read of a reconnect held until [release]. */
+    private suspend fun kotlinx.coroutines.test.TestScope.heldWindowRepair(release: CompletableDeferred<Unit>): FeedViewModel {
+        api.seed(300)
+        setAttachment(50, "PENDING")
+        setAttachment(150, "PENDING")
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        api.listArgs.clear()
+        api.beforeList = { _, _, aroundSeq -> if (aroundSeq == "50") release.await() }
+        reconnect()
+        advanceUntilIdle()
+        assertEquals(1, windowRepairs(50))
+        return viewModel
+    }
+
+    private fun windowRepairs(seq: Long) = api.listArgs.count { it.third == "$seq" }
+
+    private fun FeedViewModel.attachmentStatus(seq: Long) =
+        items.value.orEmpty().first { it.body == "m$seq" }.attachments.single().status
+
+    @Test
+    fun aReconnectDuringAFailingWindowRereadMakesOneMorePass() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50" && windowRepairs(50) == 1) java.io.IOException("offline") else null }
+        setAttachment(50, "READY")
+
+        reconnect()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("READY", viewModel.attachmentStatus(50))
+        assertEquals(2, windowRepairs(50))
+    }
+
+    @Test
+    fun reconnectsDuringAWindowRereadMakeOneMorePassAndNoLoop() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+
+        repeat(4) { reconnect() }
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        // The file stays PENDING, and nothing asks again until the next reconnect.
+        assertEquals("PENDING", viewModel.attachmentStatus(50))
+        assertEquals(2, windowRepairs(50))
+        api.listFailureFor = { _, _, aroundSeq -> if (aroundSeq == "50") java.io.IOException("offline") else null }
+        reconnect()
+        advanceUntilIdle()
+        assertEquals(3, windowRepairs(50))
+    }
+
+    @Test
+    fun anotherWindowDropsTheRememberedRereadAndGetsItsOwn() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        reconnect()
+
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(150))
+        setAttachment(150, "READY")
+        // The re-read of the window before is still out: this one does not wait for it.
+        reconnect()
+        advanceUntilIdle()
+        assertEquals("READY", viewModel.attachmentStatus(150))
+
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, windowRepairs(50))
+    }
+
+    /** [read] asks for the page with the PENDING file at [seq]; its answer waits while the connection drops. */
+    private suspend fun kotlinx.coroutines.test.TestScope.settledAcrossADrop(
+        seq: Long,
+        viewModel: FeedViewModel,
+        whileOut: () -> Unit = ::reconnect,
+        afterwards: () -> Unit = {},
+        read: () -> Unit,
+    ) {
+        setAttachment(seq, "PENDING")
+        val release = CompletableDeferred<Unit>()
+        var held = false
+        api.afterList = {
+            if (!held) {
+                held = true
+                release.await()
+            }
+        }
+        read()
+        advanceUntilIdle()
+        assertTrue(held)
+        setAttachment(seq, "READY")
+        whileOut()
+        advanceUntilIdle()
+        release.complete(Unit)
+        advanceUntilIdle()
+        afterwards()
+        advanceUntilIdle()
+
+        assertEquals("READY", viewModel.attachmentStatus(seq))
+    }
+
+    @Test
+    fun anOlderPageReadAcrossADropIsRereadInRoom() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        settledAcrossADrop(297, viewModel) { viewModel.loadOlder() }
+        // This one comes in before the state says connected again.
+        settledAcrossADrop(
+            294,
+            viewModel,
+            whileOut = { realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING },
+            afterwards = { realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED },
+        ) { viewModel.loadOlder() }
+        assertFalse(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun anOlderPageInRoomIsRereadAlsoWhenAWindowOpenedMeanwhile() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        setAttachment(100, "PENDING")
+        setAttachment(297, "PENDING")
+        val release = CompletableDeferred<Unit>()
+        api.afterList = { if (!release.isCompleted) release.await() }
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
+        release.complete(Unit)
+        advanceUntilIdle()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(100))
+        setAttachment(100, "READY")
+        setAttachment(297, "READY")
+
+        realtime.state.value = app.mobile.realtime.ConnectionState.CONNECTED
+        advanceUntilIdle()
+
+        assertTrue(viewModel.windowActive.value)
+        assertEquals("READY", viewModel.attachmentStatus(100))
+        assertEquals("READY", messages.observeConfirmed(channel).first().first { it.seq == 297L }.attachments().single().status)
+    }
+
+    @Test
+    fun pagesReadWithoutADropAskForNoReread() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        api.listArgs.clear()
+        setAttachment(297, "PENDING")
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(297))
+        assertEquals("Room's page", 0, api.listArgs.count { it.third != null })
+
+        setAttachment(150, "PENDING")
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        assertEquals("PENDING", viewModel.attachmentStatus(150))
+        viewModel.loadOlder()
+        advanceUntilIdle()
+        // Only the jump's own page.
+        assertEquals("the window's pages", 1, api.listArgs.count { it.third != null })
+    }
+
+    @Test
+    fun anOlderPageThatFollowsItsJoinedWindowToRoomIsRereadThere() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(240)
+        advanceUntilIdle()
+        assertTrue(viewModel.hasMoreAfter.value)
+        val older = viewModel.items.value.orEmpty().minOf { it.seq!! } - 1
+
+        settledAcrossADrop(
+            older,
+            viewModel,
+            whileOut = {
+                var pages = 0
+                while (viewModel.hasMoreAfter.value && pages++ < 5) {
+                    viewModel.loadNewer()
+                    testScheduler.advanceUntilIdle()
+                }
+                assertFalse("the window joined Room", viewModel.hasMoreAfter.value)
+                reconnect()
+            },
+        ) { viewModel.loadOlder() }
+    }
+
+    @Test
+    fun aWindowPageReadAcrossADropIsRereadOnceItIsIn() = runTest {
+        api.seed(300)
+        val viewModel = opened(realtime)
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+
+        settledAcrossADrop(150, viewModel) { viewModel.jumpTo(150) }
+        assertTrue(viewModel.windowActive.value)
+        val older = viewModel.items.value.orEmpty().minOf { it.seq!! } - 1
+        settledAcrossADrop(older, viewModel) { viewModel.loadOlder() }
+        val newer = viewModel.items.value.orEmpty().maxOf { it.seq!! } + 1
+        settledAcrossADrop(newer, viewModel) { viewModel.loadNewer() }
+        assertTrue(viewModel.windowActive.value)
+    }
+
+    @Test
+    fun aRememberedRereadDoesNotGoOnToAnotherWindow() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val viewModel = heldWindowRepair(release)
+        reconnect()
+        viewModel.jumpTo(150)
+        advanceUntilIdle()
+        api.listArgs.clear()
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        // It was read after the reconnect, so it lacks nothing.
+        assertEquals(0, api.listArgs.count { it.third != null })
+    }
+
+    @Test
+    fun aRememberedWindowRereadEndsWithTheVisitTheAccountAndTheScreen() = runTest {
+        val ends = listOf<suspend (FeedViewModel) -> Unit>(
+            { it.open(channel, "another visit") },
+            { tokens.save(null) },
+            { it.viewModelScope.cancel() },
+        )
+        for ((index, end) in ends.withIndex()) {
+            api.server.clear()
+            api.beforeList = null
+            tokens.save(app.mobile.auth.Tokens("access$index", "refresh$index"))
+            val release = CompletableDeferred<Unit>()
+            val viewModel = heldWindowRepair(release)
+            reconnect()
+
+            end(viewModel)
+            advanceUntilIdle()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("end $index", 1, windowRepairs(50))
+            viewModel.viewModelScope.cancel()
+        }
     }
 
     @Test

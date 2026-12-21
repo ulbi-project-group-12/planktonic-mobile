@@ -23,8 +23,14 @@ import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.attachments
 import app.mobile.data.local.MessageStatus
 import app.mobile.di.ApplicationScope
+import app.mobile.files.AttachmentDownloadState
+import app.mobile.files.AttachmentDownloader
+import app.mobile.files.AttachmentLinkState
+import app.mobile.files.FileLinkRepository
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.workspace.WorkspaceRepository
@@ -71,6 +77,7 @@ data class FeedItem(
     val seq: Long?,
     /** Written by the signed-in user. */
     val own: Boolean = false,
+    val attachments: List<MessageAttachment> = emptyList(),
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -108,6 +115,8 @@ private data class PresentedWindow(
     /** The connection drops counted when the page with its end was read. */
     val endReadAt: Int,
     val joined: Boolean = false,
+    /** The same through every change of this window; another jump or visit makes a new one. */
+    val identity: Any = Any(),
 )
 
 /** Whether [rows] are one contiguous run containing the window's whole seq range. */
@@ -150,9 +159,30 @@ class FeedViewModel @Inject constructor(
     private val tokens: TokenStore,
     private val clock: Clock,
     @ApplicationScope private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob()),
+    private val fileLinks: FileLinkRepository? = null,
+    private val attachmentDownloader: AttachmentDownloader? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
+
+    private val noAttachmentLinks = MutableStateFlow<Map<String, AttachmentLinkState>>(emptyMap())
+    private val noAttachmentDownloads = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
+
+    /** Attachment links and downloads, in memory only and shared with every open feed. */
+    val attachmentLinkStates: StateFlow<Map<String, AttachmentLinkState>> = fileLinks?.states ?: noAttachmentLinks
+    val attachmentDownloadStates: StateFlow<Map<String, AttachmentDownloadState>> = attachmentDownloader?.states ?: noAttachmentDownloads
+
+    fun requestAttachmentLink(fileId: String) {
+        fileLinks?.request(fileId)
+    }
+
+    fun refreshAttachmentLink(fileId: String) {
+        fileLinks?.request(fileId, force = true)
+    }
+
+    fun downloadAttachment(attachment: MessageAttachment) {
+        attachmentDownloader?.download(attachment.fileId, attachment.name, attachment.mime)
+    }
 
     /** Same across rotation, new after process death: saved feed tokens must not outlive it. */
     val restorationId: String = UUID.randomUUID().toString()
@@ -173,7 +203,11 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                combine(messages.observeConfirmed(id), names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { rows, authors, me, window, own ->
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
+                    rows.map { messages.withFileSettlements(it, settlements) } to settlements
+                }
+                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, window, own ->
+                    val (rows, settlements) = stored
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
                     if (presented != window && windowState.value === window) windowState.value = presented
@@ -189,7 +223,7 @@ class FeedViewModel @Inject constructor(
                         presented.window.messages.forEach { unsentInWindow -= it.authorId to it.clientMsgId }
                         shownRows(rows, presented, unsentInWindow)
                     }
-                    val shown = confirmed.map(own::over)
+                    val shown = confirmed.map(own::over).map { messages.withFileSettlements(it, settlements) }
                     val tracker = ensureReadTracker()
                     if (tracker != null && me != null) {
                         tracker.notePassable(shown.mapNotNull { row ->
@@ -396,7 +430,13 @@ class FeedViewModel @Inject constructor(
                     runIsCurrent = false
                     connectionDrops += 1
                 }
-                if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) retryVisibleReads()
+                if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
+                    retryVisibleReads()
+                    fileLinks?.retryFailed()
+                    channel.value?.let(::repairWindowAttachmentsLater)
+                    if (storedRepairOwed) channel.value?.let(::repairStoredAttachmentsLater)
+                    storedRepairOwed = false
+                }
                 previous = state
             }
         }
@@ -727,6 +767,7 @@ class FeedViewModel @Inject constructor(
                 moveReaderTo(target)
                 joinShown(id)
             }
+            repairIfReadAcrossADrop(id, endReadAt)
             return true
         } finally {
             if (reading) endWindowRead()
@@ -1167,6 +1208,79 @@ class FeedViewModel @Inject constructor(
         readTracker?.retryFailed()
     }
 
+    private var windowAttachmentRepair: Job? = null
+    private var repairedWindow: Any? = null
+    private var repairAgain = false
+
+    /**
+     * One re-read of the detached window at a time. Asked for while one is running, which may be about
+     * to fail, it makes one more pass after it, however often it was asked, unless that window is gone.
+     */
+    private fun repairWindowAttachmentsLater(id: String) {
+        val window = detachedWindow()?.identity ?: return
+        if (windowAttachmentRepair?.isActive == true) {
+            if (repairedWindow === window) {
+                repairAgain = true
+                return
+            }
+            windowAttachmentRepair?.cancel()
+        }
+        repairedWindow = window
+        repairAgain = false
+        windowAttachmentRepair = viewModelScope.launch {
+            do {
+                repairAgain = false
+                repairWindowAttachments(id, window)
+                // The window first: a pass over one that is gone leaves the flag to its successor.
+            } while (detachedWindow()?.identity === window && repairAgain)
+        }
+    }
+
+    /** A page came in between the catch-up and the connected state: Room's rows wait for the latter. */
+    private var storedRepairOwed = false
+
+    /**
+     * The page that came in was asked for before the connection dropped, so the reconnect's re-read may
+     * not have seen its rows.
+     */
+    private fun repairIfReadAcrossADrop(id: String, readAt: Int) {
+        if (readAt == connectionDrops) return
+        when {
+            connection.value != ConnectionState.CONNECTED -> storedRepairOwed = true
+            detachedWindow() != null -> repairWindowAttachmentsLater(id)
+            // No window, or one that has joined: its rows are in Room.
+            else -> repairStoredAttachmentsLater(id)
+        }
+    }
+
+    private fun repairStoredAttachmentsLater(id: String) {
+        viewModelScope.launch { messages.repairPendingAttachments(id) }
+    }
+
+    private fun detachedWindow(): PresentedWindow? = windowState.value?.takeUnless { it.joined }
+
+    /**
+     * A `file:ready` missed while a detached window was open never repeats: re-read the pages of its
+     * still-PENDING rows once, bounded inside [MessageRepository.readPendingAttachmentRows]. Only rows
+     * the window already shows change; a page read since the reconnect needs nothing.
+     */
+    private suspend fun repairWindowAttachments(id: String, window: Any) {
+        val presented = detachedWindow()?.takeIf { it.identity === window } ?: return
+        val rows = try {
+            messages.readPendingAttachmentRows(id, presented.window.messages)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return
+        }
+        if (rows.isEmpty()) return
+        joinMutex.withLock {
+            val current = detachedWindow()?.takeIf { it.identity === window } ?: return
+            val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
+            if (updated != current.window) windowState.value = current.copy(window = updated)
+        }
+    }
+
     /** The page above the oldest shown message; one at a time, and only while there is more. */
     fun loadOlder() {
         val id = channel.value ?: return
@@ -1178,7 +1292,9 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 if (presented == null || presented.joined) {
+                    val readAt = connectionDrops
                     messages.loadOlder(id)
+                    repairIfReadAcrossADrop(id, readAt)
                 } else {
                     loadWindowOlder(id, presented.window, generation, navigation)
                 }
@@ -1195,6 +1311,7 @@ class FeedViewModel @Inject constructor(
     private suspend fun loadWindowOlder(id: String, started: HistoryWindow, generation: Int, navigation: Int) {
         val first = started.firstSeq ?: return
         val removals = messages.removals(id)
+        val readAt = connectionDrops
         windowReads += 1
         try {
             val page = messages.readWindowBefore(id, first, WINDOW_PAGE_LIMIT)
@@ -1213,6 +1330,7 @@ class FeedViewModel @Inject constructor(
                     messages.joinWindow(id, rows, page.hasMoreBefore, removals)
                 }
             }
+            repairIfReadAcrossADrop(id, readAt)
         } finally {
             endWindowRead()
         }
@@ -1246,6 +1364,7 @@ class FeedViewModel @Inject constructor(
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = endReadAt)
                     joinShown(id)
                 }
+                repairIfReadAcrossADrop(id, endReadAt)
                 // The join took a while: an error since then belongs to a newer navigation or page.
                 if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
                 newerFailedState.value = false
@@ -1469,6 +1588,7 @@ class FeedViewModel @Inject constructor(
             status = status,
             seq = seq,
             own = me != null && authorId == me,
+            attachments = attachments(),
         )
     }
 }
