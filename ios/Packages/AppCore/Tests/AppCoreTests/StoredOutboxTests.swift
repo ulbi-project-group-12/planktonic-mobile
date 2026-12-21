@@ -118,7 +118,7 @@ struct StoredOutboxTests {
         await device.restart()
         #expect(device.app.session.user == nil)
         await device.server.failProfile(false)
-        await device.app.realtime.connected()
+        await device.app.realtime.connect()
         #expect(await eventually { await device.server.bodies() == ["written before"] })
     }
 

@@ -1,10 +1,12 @@
 // Tests for the spec normalization in scripts/gen-mobile.mjs (UL-491). Run: `npm test`.
 // The generators themselves run in the ios and android CI jobs (`npm run check:mobile`).
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   addSwiftUnknownVariant,
   addUnknownVariant,
@@ -21,6 +23,7 @@ import {
   markBooleanTags,
   normalizeSpec,
   reportStale,
+  schemaNodes,
 } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
@@ -567,7 +570,7 @@ describe('boolean tags of a union (UL-799)', () => {
   });
 });
 
-describe('a boolean tag the clients could not check (UL-826)', () => {
+describe('a boolean tag the clients could not check (UL-826, UL-832)', () => {
   const tag = (/** @type {boolean} */ value) => ({ type: 'boolean', enum: [value] });
   const variant = (/** @type {any} */ readable, /** @type {any} */ more = {}) => ({
     type: 'object',
@@ -580,7 +583,7 @@ describe('a boolean tag the clients could not check (UL-826)', () => {
     markBooleanTags(
       normalizeSpec({ components: { schemas: { Yes: tag(true), Thread: { oneOf } } } }),
     );
-  const refused = /#\/components\/schemas\/Thread: the boolean readable .* allOf or a \$ref/;
+  const refused = /#\/components\/schemas\/Thread: the clients cannot check the boolean readable /;
 
   it('fails the run in a variant wrapped in allOf', () => {
     assert.throws(() => mark({ allOf: [variant(tag(true), id)] }, variant(tag(false))), refused);
@@ -601,12 +604,169 @@ describe('a boolean tag the clients could not check (UL-826)', () => {
     assert.throws(() => markBooleanTags({ components: { schemas: { Loop, Thread } } }), refused);
   });
 
-  it('is accepted when the variants are told apart another way', () => {
+  it('fails the run when another part of an allOf declares the field again', () => {
+    const plain = { type: 'object', properties: { readable: { type: 'boolean' } } };
+    const either = {
+      type: 'object',
+      properties: { readable: { type: 'boolean', enum: [true, false] } },
+    };
+    for (const again of [plain, either]) {
+      assert.throws(
+        () => mark({ allOf: [variant(tag(true)), again] }, variant(tag(false))),
+        refused,
+      );
+      assert.throws(
+        () => mark({ allOf: [again, variant(tag(true))] }, variant(tag(false))),
+        refused,
+      );
+    }
+    // The variant's own field hides nothing either.
+    const { required } = variant(tag(true));
+    const own = { ...plain, required, allOf: [variant(tag(true))] };
+    assert.throws(() => mark(own, variant(tag(false))), refused);
+  });
+
+  it('fails the run when the other variant does not declare it', () => {
+    const other = { type: 'object', properties: id };
+    assert.throws(() => mark({ allOf: [variant(tag(true))] }, other), refused);
+    assert.throws(() => mark(other, variant(yes)), refused);
+  });
+
+  it('fails the run when the variants differ only in their required fields', () => {
+    const reason = { reason: { type: 'string' } };
+    assert.throws(() => mark(variant(yes, id), variant(tag(false), reason)), refused);
+    assert.throws(
+      () => mark(variant(yes, id), { type: 'object', properties: reason, required: ['reason'] }),
+      refused,
+    );
+  });
+
+  it('fails the run in a union nested in a variant', () => {
+    const more = { more: { type: 'string' } };
+    for (const nested of [
+      { oneOf: [variant(tag(true), id), variant(tag(true), more)] },
+      { anyOf: [variant(tag(true), id), { type: 'object', properties: more }] },
+      { allOf: [{ oneOf: [variant(tag(true), id), variant(tag(true), more)] }] },
+    ]) {
+      assert.throws(() => mark(nested, variant(tag(false))), refused);
+      assert.throws(() => mark(variant(tag(false)), nested), refused);
+    }
+    // One of its variants has the same value as the plain one, the other has not.
+    const both = { oneOf: [variant(tag(true), id), variant(tag(false), more)] };
+    assert.throws(() => mark(both, variant(tag(true))), refused);
+  });
+
+  it('fails the run when it can be null', () => {
+    for (const values of [[true], [true, null]]) {
+      const nullable = { type: 'boolean', enum: values, nullable: true };
+      assert.throws(() => mark(variant(nullable, id), variant(tag(false))), refused);
+    }
+  });
+
+  it('fails the run when a string field does not tell the variants apart', () => {
+    const kind = (/** @type {string[]} */ ...values) => ({
+      kind: { type: 'string', enum: values },
+    });
+    const shared = [variant(yes, kind('a', 'b')), variant(tag(false), kind('b'))];
+    // Not normalized: that would open the enum of two values.
+    const schemas = { Yes: tag(true), Thread: { oneOf: shared } };
+    assert.throws(() => markBooleanTags({ components: { schemas } }), refused);
+    // Required, but one of the variants does not say what it is.
+    const undeclared = (/** @type {any} */ readable) => ({
+      ...variant(readable),
+      required: ['readable', 'kind'],
+    });
+    assert.throws(() => mark(undeclared(yes), variant(tag(false), kind('b'))), refused);
+    assert.throws(() => mark(variant(yes, kind('a')), undeclared(tag(false))), refused);
+  });
+
+  it('fails the run when both variants are wrapped in allOf, which has no type', () => {
+    const wrapped = (/** @type {boolean} */ value) => ({ allOf: [variant(tag(value), id)] });
+    assert.throws(() => mark(wrapped(true), wrapped(false)), refused);
+  });
+
+  it('fails the run beside a nested union, which reads any object as unknown', () => {
+    const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
+    const primitives = { oneOf: [{ type: 'string' }, { type: 'integer' }] };
+    const schemas = { Yes: tag(true), Primitives: primitives };
+    for (const nested of [
+      primitives,
+      { anyOf: primitives.oneOf },
+      { type: 'string', ...primitives },
+      { type: 'string', nullable: true, allOf: [primitives] },
+      { $ref: '#/components/schemas/Primitives' },
+      { oneOf: [variant(tag(true)), variant(tag(true), id)] },
+    ]) {
+      const Thread = { oneOf: [nested, variant(yes, id)] };
+      const spec = normalizeSpec({ components: { schemas: { ...schemas, Thread } } });
+      assert.throws(() => markBooleanTags(spec), refused);
+    }
+    // The string enum is checked inside the nested union, which then reads the object as unknown.
+    const inner = { oneOf: [variant(yes, kind('A'))] };
+    assert.throws(() => mark(inner, variant(tag(false), kind('B'))), refused);
+  });
+
+  it('fails the run in a field that is a union itself', () => {
+    const field = { oneOf: [tag(true), { type: 'string' }] };
+    assert.throws(() => mark(variant(field, id), variant(tag(false))), refused);
+    assert.throws(() => mark(variant(yes, id), variant(field)), refused);
+    const either = { oneOf: [tag(true), tag(false)] };
+    assert.throws(() => mark(variant(either, id), variant(tag(false))), /or as a plain boolean/);
+  });
+
+  it('is found among many unions without trying their combinations', () => {
+    const unions = Array.from({ length: 40 }, (_, i) => ({
+      oneOf: ['a', 'b'].map((name) => ({ properties: { [`${name}${i}`]: { type: 'string' } } })),
+    }));
+    const wide = { allOf: [variant(yes, id), ...unions] };
+    assert.throws(() => mark(wide, variant(tag(false))), refused);
+    mark(wide, variant(tag(true)));
+    // A component that is reached by many paths is read once.
+    /** @type {Record<string, any>} */
+    const schemas = { S40: variant(tag(true), id), Thread: { oneOf: [] } };
+    for (let i = 0; i < 40; i += 1) {
+      const next = { $ref: `#/components/schemas/S${i + 1}` };
+      schemas[`S${i}`] = { allOf: [next, { ...next }] };
+    }
+    schemas.Thread.oneOf = [{ $ref: '#/components/schemas/S0' }, variant(tag(false))];
+    assert.throws(() => markBooleanTags({ components: { schemas } }), refused);
+  });
+
+  it('is accepted when no check is needed', () => {
     const kind = (/** @type {string} */ value) => ({ kind: { type: 'string', enum: [value] } });
     mark(variant(yes, kind('A')), variant(tag(false), kind('B')));
-    mark(variant(yes, id), variant(tag(false), { reason: { type: 'string' } }));
-    mark(variant(yes, id), { type: 'object', properties: { reason: {} }, required: ['reason'] });
     mark({ allOf: [variant(yes, id)] }, variant(tag(true)));
+    mark({ oneOf: [variant(yes, id), variant(tag(true))] }, variant(tag(true)));
+    mark(variant(yes, id), { type: 'string' });
+    // The other variant may leave the string out: the first one requires it.
+    const optional = { ...variant(tag(false), kind('B')), required: ['readable'] };
+    mark(variant(yes, kind('A')), optional);
+    // The variants of a nested union are not compared with each other.
+    const other = { type: 'object', properties: { more: { type: 'string' } } };
+    mark({ oneOf: [variant(tag(true), id), other] }, variant(tag(true)));
+    mark(variant(yes, id), { type: 'array', items: { oneOf: [{ type: 'string' }, {}] } });
+    mark({ oneOf: [variant(yes, id)] }, { type: 'string' });
+    // Alone in its union, optional, or either value: it tells nothing apart.
+    mark(variant(yes, id));
+    mark({ type: 'object', properties: { readable: yes, ...id } }, variant(tag(false)));
+    mark({ allOf: [variant({ type: 'boolean' }, id)] }, variant(tag(false)));
+    mark(variant({ type: 'boolean' }, id), { oneOf: [{ type: 'string' }, { type: 'integer' }] });
+  });
+});
+
+describe('the version of the document (UL-832)', () => {
+  it('fails the run when it is not 3.0', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gen-mobile-'));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const path = join(dir, 'openapi.json');
+    writeFileSync(path, JSON.stringify({ openapi: '3.1.0', paths: {} }));
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const script = join(root, 'scripts/gen-mobile.mjs');
+    const args = [script, '--platform', 'ios', '--spec', relative(root, path)];
+    // An empty PATH: a run that is not refused must not find a generator.
+    const run = spawnSync(process.execPath, args, { encoding: 'utf8', env: { PATH: dir } });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /OpenAPI 3\.0\.x, but the document is 3\.1\.0/);
   });
 });
 
@@ -753,6 +913,27 @@ describe('addSwiftUnknownVariant (UL-798)', () => {
   });
 });
 
+/**
+ * @param {any} spec
+ * @returns {string[]} each variant the clients check, as `its fields: its checks`
+ */
+function expectedChecks(spec) {
+  const variants = new Set();
+  for (const node of schemaNodes(spec)) {
+    for (const schema of [node.oneOf, node.anyOf].filter(Array.isArray).flat()) {
+      variants.add(schema.$ref ? spec.components.schemas[schema.$ref.split('/').pop()] : schema);
+    }
+  }
+  return [...variants].flatMap(({ properties = {}, required = [] }) => {
+    const checks = Object.entries(properties)
+      .filter(([name, { type, enum: values, nullable }]) => {
+        return type === 'boolean' && values?.length === 1 && !nullable && required.includes(name);
+      })
+      .map(([name, property]) => `guard self.${name} == ${property.enum[0]} else {`);
+    return checks.length ? [`${Object.keys(properties).sort()}: ${checks.sort()}`] : [];
+  });
+}
+
 describe('checkSwiftBooleanTags (UL-826)', () => {
   // The shape swift-openapi-generator 1.14 writes for a variant with a described property.
   const generated = [
@@ -856,12 +1037,41 @@ describe('checkSwiftBooleanTags (UL-826)', () => {
     assert.throws(() => checkSwiftBooleanTagsPatched({}, [out]), /0 variants .* but 1/);
   });
 
+  it('the checks expected of the committed client skip metadata and nullable fields', () => {
+    const { id, readable } = variant.properties;
+    const nullable = { properties: { id, readable: { ...readable, nullable: true } } };
+    const union = { oneOf: [variant, { ...nullable, required: ['readable'] }] };
+    const copy = () => structuredClone(union);
+    const A = { ...copy(), 'x-note': copy(), example: copy(), default: copy() };
+    const spec = { components: { schemas: { A } } };
+    assert.deepEqual(expectedChecks(spec), ['id,readable: guard self.readable == true else {']);
+    // As the generator does.
+    const marked = JSON.stringify(markBooleanTags(spec));
+    assert.equal(marked.split('Always true in this variant.').length, 2);
+  });
+
   it('the committed client checks every boolean tag of the pinned document', () => {
     const dir = new URL('../ios/Packages/APIClient/Sources/APIClient/Generated/', import.meta.url);
     const sources = readdirSync(dir).map((name) => readFileSync(new URL(name, dir), 'utf8'));
     const path = new URL('../openapi/openapi.json', import.meta.url);
     const spec = normalizeSpec(JSON.parse(readFileSync(path, 'utf8')));
-    assert.ok(sources.some((source) => source.includes('must be true in this variant')));
     checkSwiftBooleanTagsPatched(spec, sources);
+
+    const expected = expectedChecks(spec);
+    // The same from the code of each struct.
+    const actual = sources.flatMap((source) => {
+      const lines = source.split('\n');
+      return lines.flatMap((line, start) => {
+        const indent = /^( *)public struct /.exec(line)?.[1];
+        if (indent === undefined) return [];
+        const body = lines.slice(start, lines.indexOf(`${indent}}`, start));
+        const own = body.filter((text) => /^ */.exec(text)?.[0].length === indent.length + 8);
+        const checks = own.map((text) => text.trim()).filter((text) => text.startsWith('guard '));
+        const fields = own.flatMap((text) => /^ +case (\w+)$/.exec(text)?.[1] ?? []);
+        return checks.length ? [`${fields.sort()}: ${checks.sort()}`] : [];
+      });
+    });
+    assert.ok(expected.length > 0);
+    assert.deepEqual(actual.sort(), expected.sort());
   });
 });
