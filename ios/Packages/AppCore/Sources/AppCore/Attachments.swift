@@ -562,6 +562,12 @@ public final class AttachmentStore {
         if viewer(in: channelID) != nil { viewer = nil }
     }
 
+    /// A live deletion closes the viewer of that message, in every window. The feed may not have the
+    /// message any more (the newest page replaced it after a long disconnect), so it cannot tell.
+    public func messageDeleted(_ messageID: String, in channelID: String) {
+        if viewer(in: channelID)?.messageID.caseInsensitiveCompare(messageID) == .orderedSame { viewer = nil }
+    }
+
     /// Applies terminal feed facts to an open viewer. An empty replacement after a reconnect is
     /// only a gap being filled, not proof that the message disappeared, so the viewer stays open.
     public func closeViewerUnlessVisible(in channelID: String, messages: [FeedMessage], canSend: Bool) {

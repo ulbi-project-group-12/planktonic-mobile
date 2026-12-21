@@ -177,6 +177,8 @@ public final class RealtimeStore {
     @ObservationIgnored private let retryAttachments: () async -> Void
     /// Whether the open viewer's message was deleted while the socket was down; false: not answered.
     @ObservationIgnored private let checkViewer: @MainActor @Sendable () async -> Bool
+    /// Channel and message id of every live deletion, whether or not a feed has the message loaded.
+    @ObservationIgnored private let messageDeleted: @MainActor (String, String) -> Void
     @ObservationIgnored private var socket: RealtimeSocket?
     @ObservationIgnored private let makeSocket: (RealtimeSocket.Hooks) -> RealtimeSocket?
     @ObservationIgnored private var catchUps = 0
@@ -200,6 +202,7 @@ public final class RealtimeStore {
         currentUserID: @escaping () -> String? = { nil }, loadUser: @escaping () async -> Void = {},
         retryAttachments: @escaping () async -> Void = {},
         checkViewer: @escaping @MainActor @Sendable () async -> Bool = { true },
+        messageDeleted: @escaping @MainActor (_ channelID: String, _ messageID: String) -> Void = { _, _ in },
         token: @escaping @Sendable () async -> String?, refreshToken: @escaping @Sendable () async -> Void
     ) {
         self.directory = directory
@@ -207,6 +210,7 @@ public final class RealtimeStore {
         self.loadUser = loadUser
         self.retryAttachments = retryAttachments
         self.checkViewer = checkViewer
+        self.messageDeleted = messageDeleted
         self.timing = timing
         let url = RealtimeSocket.url(apiBaseURL: apiBaseURL)
         makeSocket = { partial in
@@ -465,6 +469,7 @@ public final class RealtimeStore {
             pins.applyPinRemoved(messageID: removed.messageId)
         case "message:updated", "message:deleted":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage else { return }
+            if event.name == "message:deleted" { messageDeleted(message.channelId, feed.id) }
             directory.savedMessagesList?.applyMessage(feed)
             if let open = directory.keptFeed(message.channelId) {
                 open.replace(feed)

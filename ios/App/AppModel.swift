@@ -49,6 +49,7 @@ enum AppModel {
             loadUser: { await session.refreshProfile() },
             retryAttachments: { session.attachments?.reconnect() },
             checkViewer: { await session.attachments?.checkViewer() ?? true },
+            messageDeleted: { session.attachments?.messageDeleted($1, in: $0) },
             token: { tokens.tokens?.accessToken },
             refreshToken: { _ = try? await authenticated.current.authMe() })
         return .ready(configuration, gate, session, workspaces, directory, realtime)

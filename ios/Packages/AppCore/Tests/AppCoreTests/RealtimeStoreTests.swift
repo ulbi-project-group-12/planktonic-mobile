@@ -699,6 +699,40 @@ struct RealtimeStoreTests {
         #expect(feed.messages.first { $0.seq == 6 }?.deletedAt != nil)
     }
 
+    /// Message 99 is not in the feed: the newest page replaced its row after a long disconnect.
+    @Test func aLiveDeletionClosesTheViewerOfAMessageThatIsNotLoaded() async {
+        let api: SessionClient = client(server(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let directory = ChannelDirectory(client: api)
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        await feed.loadLatest()
+        let attachments = AttachmentStore(client: api.current, accountID: ada)
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            messageDeleted: { attachments.messageDeleted($1, in: $0) },
+            token: { "a1" }, refreshToken: {})
+        func open(in channelID: String) {
+            attachments.viewer = AttachmentLightboxSelection(
+                channelID: channelID, messageID: pinMessageID(99), seq: 99, images: [], initialFileID: "")
+        }
+        func deleted(_ seq: Int) -> SocketEvent {
+            event("message:deleted", #"{"message":\#(wireMessage(seq: seq, body: "", deleted: true))}"#)
+        }
+        #expect(!feed.messages.contains { $0.seq == 99 })
+
+        open(in: channel)
+        await store.handle(deleted(98))
+        #expect(attachments.viewer != nil)
+        await store.handle(event("message:updated", #"{"message":\#(wireMessage(seq: 99, body: "fixed", edited: true))}"#))
+        #expect(attachments.viewer != nil)
+        await store.handle(deleted(99))
+        #expect(attachments.viewer == nil)
+
+        open(in: "0190f5c4-0000-7000-8000-0000000000c2")
+        await store.handle(deleted(99))
+        #expect(attachments.viewer != nil)
+    }
+
     /// Unanswered, the check is asked again with the rest of the catch-up.
     @Test func theOpenViewerIsCheckedAfterEveryReconnectUntilAnswered() async {
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
