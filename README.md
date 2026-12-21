@@ -38,6 +38,7 @@ holds a copy of that document, so a build never needs a planktonic checkout:
 - **No Docker for the Kotlin client**: push the branch and run the `android` workflow on it. When the
   committed client is stale, the run keeps the regenerated one as the `kotlin` artifact: replace
   `android/api/src/main/kotlin/app/mobile/api` and `android/api/.openapi-generator/FILES` with it.
+  A generation that stopped with an error leaves no artifact: fix the error first.
 - **Enums in responses are strings** (UL-778): the generated enums are closed, so a value added to
   the API would break every installed app. Compare with the values you know and always decide what
   an unknown one looks like: a general view, or left out. Requests keep their enums. The rules are

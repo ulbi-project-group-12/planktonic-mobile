@@ -34,7 +34,7 @@
 //
 // Zero dependencies: `node:` built-ins only.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -838,6 +838,9 @@ function main() {
     if (changes) {
       console.error('Generated mobile API client is stale. Run `npm run gen:mobile` and commit:');
       console.error(changes);
+      // For the android workflow: the generation and its checks passed, only the commit is stale. A
+      // generation that failed threw before this line, so its files are not offered (UL-826).
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'stale=true\n');
       process.exit(1);
     }
     console.log(`gen-mobile: ${outputs.join(', ')} match the OpenAPI document`);
