@@ -151,7 +151,8 @@ class LinkedAccounts @Inject constructor(
         }
     }
 
-    fun reload() = work { load() }
+    /** Not while [link] reads the list itself: a newer load would take its answer, and the tap would be lost. */
+    fun reload() = work { if (write { current.value.step != LinkStep.STARTING }) load() }
 
     /**
      * Links GitHub from a row that shows none. The row may be old (linked on the web meanwhile), so the
@@ -308,7 +309,9 @@ class LinkedAccounts @Inject constructor(
 
     private suspend fun SignedIn.complete(uri: String) {
         // Spent here, whatever comes of it: a second redirect finds nothing.
+        var startedIn = 0
         val flow = write {
+            startedIn = visit
             pending.load()?.also {
                 endFlow()
                 current.update { it.copy(step = LinkStep.COMPLETING, actionFailure = null, cancelled = false, question = null) }
@@ -316,20 +319,25 @@ class LinkedAccounts @Inject constructor(
         } ?: return
         val redirect = GitHubRedirect.parse(uri, flow.redirectUri)
         val code = when {
-            redirect == null || redirect.state != flow.state -> return finishLink(LinkedAccountsFailure.STATE_INVALID)
+            redirect == null || redirect.state != flow.state -> return finishLink(startedIn, LinkedAccountsFailure.STATE_INVALID)
             redirect is GitHubRedirect.Error ->
-                return if (redirect.error == "access_denied") finishLink(null, cancelled = true) else finishLink(LinkedAccountsFailure.UPSTREAM)
+                return if (redirect.error == "access_denied") finishLink(startedIn, null, cancelled = true) else finishLink(startedIn, LinkedAccountsFailure.UPSTREAM)
             else -> (redirect as GitHubRedirect.Code).code
         }
         val body = AuthCompleteGithubNativeRequest(code = code, codeVerifier = flow.verifier, state = flow.state)
         val answer = request { github { authCompleteGithubNativeLink(body) } }
         // Also after a failure: a lost answer may have linked the account.
         load()
-        finishLink((answer as? Answer.Failed)?.failure)
+        finishLink(startedIn, (answer as? Answer.Failed)?.failure)
     }
 
-    private suspend fun SignedIn.finishLink(failure: LinkedAccountsFailure?, cancelled: Boolean = false) = write {
-        current.update { it.copy(step = LinkStep.IDLE, actionFailure = failure, cancelled = cancelled) }
+    /**
+     * A failure after the user left is no news for the next visit. The first visit after a restart is the
+     * one the redirect came in, so its outcome waits for the screen.
+     */
+    private suspend fun SignedIn.finishLink(startedIn: Int, failure: LinkedAccountsFailure?, cancelled: Boolean = false) = write {
+        val here = visit == startedIn
+        current.update { it.copy(step = LinkStep.IDLE, actionFailure = failure.takeIf { here }, cancelled = cancelled && here) }
     }
 
     private suspend fun SignedIn.unlink(startedIn: Int) {

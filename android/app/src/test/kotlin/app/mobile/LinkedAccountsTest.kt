@@ -221,6 +221,52 @@ class LinkedAccountsTest {
     }
 
     @Test
+    fun aFailureAfterARestartWaitsForTheScreen() {
+        openGitHub()
+        restartProcess()
+        api.linkCompleteAnswer = { throw httpError(409, """{"code":"auth.github_account_taken"}""") }
+        redirects.deliver("$REDIRECT?code=abc&state=$LINK_STATE")
+        app()
+
+        accounts.enter()
+
+        assertEquals(LinkedAccountsFailure.ACCOUNT_TAKEN, state.actionFailure)
+    }
+
+    @Test
+    fun aLinkThatFailsAfterTheScreenWasLeftIsNoNewsForTheNextVisit() {
+        val gate = CompletableDeferred<Unit>()
+        api.linkCompleteAnswer = {
+            gate.await()
+            throw httpError(409, """{"code":"auth.github_account_taken"}""")
+        }
+        app()
+        openGitHub()
+        comeBack("code=abc&state=$LINK_STATE")
+
+        accounts.leave()
+        gate.complete(Unit)
+        accounts.enter()
+
+        assertNull(state.actionFailure)
+        assertEquals(LinkStep.IDLE, state.step)
+    }
+
+    @Test
+    fun aRefreshWhileTheListIsCheckedDoesNotLoseTheTap() {
+        accounts.enter()
+        val gate = CompletableDeferred<Unit>()
+        server.onList = { gate.await() }
+        accounts.link()
+
+        accounts.reload()
+        gate.complete(Unit)
+
+        assertEquals(LINK_PAGE, state.openInBrowser)
+        assertFalse(state.loading)
+    }
+
+    @Test
     fun aFlowLeftBeforeTheProcessEndedIsForgotten() {
         openGitHub()
         restartProcess()
