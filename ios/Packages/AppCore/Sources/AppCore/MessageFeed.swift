@@ -31,11 +31,13 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     public let version: Int
     /// The body parsed once, not on every redraw of the row.
     public let markdown: MessageMarkdown
+    /// Files sent with the message, in the server's order.
+    public let attachments: [FeedAttachment]
 
     public init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
-        delivery: Delivery = .sent, version: Int = 0
+        delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = []
     ) {
         self.id = id
         self.clientMsgId = clientMsgId
@@ -48,7 +50,19 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.deletedByModerator = deletedByModerator
         self.delivery = delivery
         self.version = version
+        self.attachments = attachments
         markdown = MessageMarkdown(deletedAt == nil ? body : "")
+    }
+
+    /// The same message with another attachment list; delivery is this device's state, not part
+    /// of the server copy, so it carries over.
+    public func replacingAttachments(_ attachments: [FeedAttachment]) -> FeedMessage {
+        let copy = FeedMessage(
+            id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body,
+            createdAt: createdAt, editedAt: editedAt, deletedAt: deletedAt,
+            deletedByModerator: deletedByModerator, delivery: delivery, version: version,
+            attachments: attachments)
+        return copy
     }
 }
 
@@ -134,6 +148,12 @@ public final class MessageFeed {
     /// before the change) cannot bring the old copy back. Applied when that id arrives.
     private var pendingChanges: [String: FeedMessage] = [:]
     private static let pendingChangesLimit = 500
+    /// `file:ready` settlements, remembered by file id because the worker can finish before the
+    /// row carrying the attachment arrives (UL-616). Bounded like pendingChanges.
+    private var attachmentSettlements = AttachmentSettlementMemory(limit: 500)
+    /// Images a page showed settled: an older page that answers later still says PENDING. Apart from
+    /// the events, so a long history cannot push out one whose message is still on its way.
+    private var pageSettlements = AttachmentSettlementMemory(limit: 1000)
     private var readTracker: ChannelReadTracker?
     private var readingActive = true
     private var highestArrivalSeq: Int64?
@@ -156,13 +176,21 @@ public final class MessageFeed {
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
+    /// `visits` counts open ones only, so it cannot tell a return from the first visit.
+    private var visitedBefore = false
     /// Events went past this feed, and no page has made up for them yet.
     private var behind = false
     /// How many times the channel came back to the lists.
     private var returns = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
+    var unverifiedSeqsForTests: Set<Int64> { unverified }
     private var verification: Task<Void, Never>?
+    private var attachmentSettling: Task<Void, Never>?
+    /// Page re-reads caused by one file, remembered across merges so a chatty channel cannot
+    /// restart them forever. A reconnect or a later visit can add one small round, to a hard cap.
+    private var attachmentSettleAttempts: [String: Int] = [:]
+    private var attachmentSettleBudgets: [String: Int] = [:]
     private var serverCounts = 0
     private var answeredQuestion: EndQuestion?
     private var endCheck: Task<Void, Never>?
@@ -282,6 +310,8 @@ public final class MessageFeed {
         // The screen was gone before its task started: nobody would end this visit.
         guard !Task.isCancelled else { return }
         visits += 1
+        if visitedBefore { grantAttachmentSettlingRound() }
+        visitedBefore = true
         // A channel opens at its newest row; a window says otherwise below.
         followsEnd = true
         // Rows seen beyond a gap are per-visit memory: a new visit starts with a clean stretch.
@@ -289,6 +319,7 @@ public final class MessageFeed {
         // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
         saved.refetch()
+        scheduleAttachmentSettling()
         // The caller's copy is from its last redraw; the feed itself hears every change, so at the
         // same pointer its own counts are the newer ones.
         if let unread, lastReadSeq.map({ unread.lastReadSeq > $0 }) ?? true { updateReadState(unread) }
@@ -791,6 +822,10 @@ public final class MessageFeed {
         endCheck?.cancel()
         endCheck = nil
         verification?.cancel()
+        attachmentSettling?.cancel()
+        attachmentSettling = nil
+        attachmentSettleAttempts = [:]
+        attachmentSettleBudgets = [:]
         unverified = []
         readTracker?.dispose(sending: false)
     }
@@ -1110,6 +1145,48 @@ public final class MessageFeed {
         return true
     }
 
+    /// The worker settled an image (`file:ready`). The settlement is remembered even when this
+    /// feed does not have its message yet; a page or a live row read before it is then corrected
+    /// as it arrives instead of staying PENDING.
+    public func settleAttachment(fileID: String, messageID: String, settlement: AttachmentSettlement) {
+        guard !retired else { return }
+        attachmentSettlements.remember(settlement, for: fileID)
+        guard let messageIndex = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let message = messages[messageIndex]
+        guard let attachmentIndex = message.attachments.firstIndex(where: { $0.fileId == fileID }),
+            let settled = message.attachments[attachmentIndex].applying(settlement)
+        else { return }
+        var attachments = message.attachments
+        attachments[attachmentIndex] = settled
+        merge([message.replacingAttachments(attachments)])
+    }
+
+    private func rememberSettledImages(of message: FeedMessage) {
+        for attachment in message.attachments where attachment.isInlineImage {
+            switch attachment.status {
+            case .ready:
+                pageSettlements.remember(
+                    .ready(width: attachment.width, height: attachment.height), for: attachment.fileId)
+            case .rejected: pageSettlements.remember(.rejected, for: attachment.fileId)
+            case .pending, .unknown: break
+            }
+        }
+    }
+
+    private func applyingKnownSettlements(to message: FeedMessage) -> FeedMessage {
+        var attachments = message.attachments
+        var changed = false
+        for index in attachments.indices {
+            let fileID = attachments[index].fileId
+            guard let settlement = attachmentSettlements[fileID] ?? pageSettlements[fileID],
+                let settled = attachments[index].applying(settlement)
+            else { continue }
+            attachments[index] = settled
+            changed = true
+        }
+        return changed ? message.replacingAttachments(attachments) : message
+    }
+
     /// An edit or a deletion that arrived live (`message:updated`, `message:deleted`): the shown
     /// copy is replaced in place; a message not loaded is left to its page.
     public func replace(_ message: FeedMessage) {
@@ -1129,6 +1206,7 @@ public final class MessageFeed {
     @discardableResult
     public func catchUp() async -> Bool {
         catchUps += 1
+        grantAttachmentSettlingRound()
         endLoads += 1
         defer {
             endLoads -= 1
@@ -1260,6 +1338,103 @@ public final class MessageFeed {
         if !joins { followUp = Task { await loadLatest() } }
     }
 
+    private static let attachmentSettlePauses: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]
+    private static let attachmentSettleTargets = 3
+    private static let attachmentSettleBaseBudget = 3
+    private static let attachmentSettleRoundBudget = 3
+    private static let attachmentSettleMaximumBudget = 9
+
+    private func attachmentSettleBudget(for fileID: String) -> Int {
+        attachmentSettleBudgets[fileID] ?? Self.attachmentSettleBaseBudget
+    }
+
+    /// One extra small round for files still pending, capped for the life of the feed. `merge`
+    /// deliberately never calls this: ordinary new messages must not reset the budget.
+    private func grantAttachmentSettlingRound() {
+        for message in messages {
+            for attachment in message.attachments where attachment.isInlineImage && attachment.status == .pending {
+                let budget = attachmentSettleBudget(for: attachment.fileId)
+                attachmentSettleBudgets[attachment.fileId] = min(
+                    Self.attachmentSettleMaximumBudget, budget + Self.attachmentSettleRoundBudget)
+            }
+        }
+        scheduleAttachmentSettling()
+    }
+
+    private func scheduleAttachmentSettling() {
+        guard !retired, attachmentSettling == nil,
+            !pendingAttachmentTargets(covered: []).isEmpty
+        else { return }
+        attachmentSettling = Task { await self.settlePendingAttachments() }
+    }
+
+    /// The messages with a pending inline image that still has budget, newest first. [covered]
+    /// holds files already read by another target in this one round.
+    private func pendingAttachmentTargets(covered: Set<String>) -> [(seq: Int64, fileIDs: [String])] {
+        messages.compactMap { message in
+            guard let seq = message.seq else { return nil }
+            let fileIDs = message.attachments.filter {
+                $0.isInlineImage && $0.status == .pending && !covered.contains($0.fileId)
+                    && (attachmentSettleAttempts[$0.fileId] ?? 0) < attachmentSettleBudget(for: $0.fileId)
+            }.map(\.fileId)
+            return fileIDs.isEmpty ? nil : (seq, fileIDs)
+        }.sorted { $0.seq > $1.seq }
+    }
+
+    private func settlePendingAttachments() async {
+        defer {
+            attachmentSettling = nil
+            // A reconnect or revisit during this round may have added budget. It gets its own
+            // delayed round here rather than being lost because the old task was still active.
+            scheduleAttachmentSettling()
+        }
+        for pause in Self.attachmentSettlePauses {
+            await clock.pause(until: clock.now + pause)
+            guard !Task.isCancelled, !retired else { return }
+            var covered: Set<String> = []
+            var reads = 0
+            while reads < Self.attachmentSettleTargets {
+                guard let target = pendingAttachmentTargets(covered: covered).first else { break }
+                await rereadAttachmentPage(around: target.seq, fileIDs: target.fileIDs, covered: &covered)
+                reads += 1
+                guard !Task.isCancelled, !retired else { return }
+            }
+            guard messages.contains(where: { message in
+                message.attachments.contains { $0.isInlineImage && $0.status == .pending }
+            }) else { return }
+        }
+    }
+
+    private func rereadAttachmentPage(around seq: Int64, fileIDs: [String], covered: inout Set<String>) async {
+        let started = historyGeneration
+        let returnsAtRequest = returns
+        // Even a failed read is one of the file's bounded attempts, and it is never chosen again
+        // in this round. Colocated files are counted below only when the page really covers them.
+        var counted: Set<String> = []
+        for fileID in fileIDs {
+            counted.insert(fileID)
+            covered.insert(fileID)
+            attachmentSettleAttempts[fileID, default: 0] += 1
+        }
+        do {
+            let page = try await client.messagesList(
+                path: .init(channelId: channelID),
+                query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
+            ).ok.body.json
+            guard started == historyGeneration, !retired else { return }
+            let rows = page.messages.compactMap(Self.message)
+            for row in rows {
+                for attachment in row.attachments where attachment.isInlineImage && attachment.status == .pending {
+                    covered.insert(attachment.fileId)
+                    if counted.insert(attachment.fileId).inserted {
+                        attachmentSettleAttempts[attachment.fileId, default: 0] += 1
+                    }
+                }
+            }
+            merge(rows, askedAt: returnsAtRequest)
+        } catch {}
+    }
+
     private func loadNames() async {
         namesRequested = true
         guard
@@ -1276,9 +1451,11 @@ public final class MessageFeed {
     private func merge(_ incoming: [FeedMessage], askedAt: Int? = nil) {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for var message in incoming {
+            rememberSettledImages(of: message)
             if let change = pendingChanges.removeValue(forKey: message.id), change.version > message.version {
                 message = change
             }
+            message = applyingKnownSettlements(to: message)
             if let shown = byID[message.id], shown.version > message.version { continue }
             byID[message.id] = message
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
@@ -1303,6 +1480,7 @@ public final class MessageFeed {
         // A message stored from another attempt (or seen in a page first) leaves the outbox.
         let own = incoming.filter { $0.authorId.caseInsensitiveCompare(authorID) == .orderedSame }
         unsent.confirm(Set(own.map(\.clientMsgId)), in: channelID)
+        scheduleAttachmentSettling()
     }
 
     private nonisolated static func message(
@@ -1313,7 +1491,17 @@ public final class MessageFeed {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version)
+            version: payload.version, attachments: attachments(payload.attachments))
+    }
+
+    private nonisolated static func attachments(
+        _ payloads: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload.AttachmentsPayload?
+    ) -> [FeedAttachment] {
+        (payloads ?? []).map {
+            FeedAttachment(
+                fileId: $0.fileId, name: $0.name, mime: $0.mime, size: $0.size,
+                status: FeedAttachmentStatus(rawValue: $0.status), width: $0.width, height: $0.height)
+        }
     }
 
     nonisolated static func message(
@@ -1324,7 +1512,17 @@ public final class MessageFeed {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version)
+            version: payload.version, attachments: attachments(payload.attachments))
+    }
+
+    private nonisolated static func attachments(
+        _ payloads: Operations.MessagesCreate.Output.Created.Body.JsonPayload.AttachmentsPayload?
+    ) -> [FeedAttachment] {
+        (payloads ?? []).map {
+            FeedAttachment(
+                fileId: $0.fileId, name: $0.name, mime: $0.mime, size: $0.size,
+                status: FeedAttachmentStatus(rawValue: $0.status), width: $0.width, height: $0.height)
+        }
     }
 
     private nonisolated static func isCancellation(_ error: any Error) -> Bool {

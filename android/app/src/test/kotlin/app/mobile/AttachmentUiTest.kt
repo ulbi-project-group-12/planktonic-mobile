@@ -12,12 +12,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageAttachment
@@ -721,5 +723,183 @@ class AttachmentUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("Edit").assertExists()
+    }
+
+    private val document = MessageAttachment(
+        fileId = "00000000-0000-4000-8000-0000000000f3",
+        mime = "application/pdf",
+        name = "report.pdf",
+        size = 10,
+        status = "READY",
+    )
+
+    private val application get() = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+
+    /** The action of the last started activity; asking takes it off the list. */
+    private fun startedAction() = org.robolectric.Shadows.shadowOf(application).nextStartedActivity?.action
+
+    /** [tap] asks for [file], whose copy is gone; the answer comes without Loading ever being seen, and once more. */
+    private fun opensEveryAnswer(file: MessageAttachment, tap: () -> Unit) {
+        // FileProvider remembers its folders for the process, and every Robolectric test has its own.
+        org.robolectric.util.ReflectionHelpers.getStaticField<MutableMap<*, *>>(androidx.core.content.FileProvider::class.java, "sCache").clear()
+        val copy = java.io.File(application.cacheDir, "attachments/1/${file.fileId}/${file.name}")
+        copy.parentFile!!.mkdirs()
+        copy.delete()
+        fun answer() {
+            ui = ui.copy(attachmentDownloads = mapOf(file.fileId to app.mobile.files.AttachmentDownloadState.Ready(copy.path, file.name, file.mime)))
+            compose.waitForIdle()
+        }
+        answer()
+        while (startedAction() != null) Unit
+
+        tap()
+        compose.waitForIdle()
+        assertEquals(1, downloadCalls)
+        assertEquals("the last answer is not this one's", null, startedAction())
+        copy.writeText("bytes")
+        answer()
+        assertEquals(android.content.Intent.ACTION_VIEW, startedAction())
+
+        // The copy is there: asked for all the same, so that the clean-up knows it is in use.
+        tap()
+        compose.waitForIdle()
+        assertEquals(2, downloadCalls)
+        assertEquals(null, startedAction())
+        answer()
+        assertEquals(android.content.Intent.ACTION_VIEW, startedAction())
+    }
+
+    @Test
+    fun aFileCardOpensAnAnswerEqualToTheLastOne() {
+        ui = FeedUi(listOf(message(1, listOf(document))))
+        show()
+        opensEveryAnswer(document) {
+            compose.onNodeWithText("report.pdf").performClick()
+        }
+    }
+
+    @Test
+    fun theViewerOpensAnAnswerEqualToTheLastOne() {
+        imageLoader()
+        ui = FeedUi(listOf(message(1, listOf(image))), attachmentLinks = mapOf(image.fileId to link("v1")))
+        show()
+        openImage("pic.png")
+        opensEveryAnswer(image) {
+            compose.onNodeWithContentDescription("Download original").performClick()
+        }
+    }
+
+    @Test
+    fun aRetryLoadsTheSameLinkAgain() {
+        var broken = true
+        imageLoader(fails = { broken })
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v0", refreshes = 1 + n))) }
+        show()
+        settle()
+        assertEquals(1, fetches["https://objects.example/v0/thumb"])
+
+        // Still broken: tried once, and it says so again.
+        compose.onNodeWithText("could not be loaded", substring = true).performClick()
+        settle()
+        assertEquals(2, fetches["https://objects.example/v0/thumb"])
+        assertEquals(2, refreshCalls)
+
+        broken = false
+        compose.onNodeWithText("could not be loaded", substring = true).performClick()
+        settle()
+        assertEquals(3, fetches["https://objects.example/v0/thumb"])
+        compose.onNodeWithText("could not be loaded", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun aRetryInTheViewerLoadsTheSameLinkAgain() {
+        var broken = true
+        imageLoader(fails = { url -> broken && "preview" in url })
+        failingFeedSetup()
+        refreshResult = { n -> ui = ui.copy(attachmentLinks = mapOf(image.fileId to link("v0", refreshes = 1 + n))) }
+        show()
+        openImage("pic.png")
+        settle()
+        assertEquals(1, fetches["https://objects.example/v0/preview"])
+
+        broken = false
+        compose.onNodeWithText("Try again").performClick()
+        settle()
+
+        assertEquals(2, fetches["https://objects.example/v0/preview"])
+        compose.onNodeWithText("download the original", substring = true).assertDoesNotExist()
+    }
+
+    private fun viewerImage() = compose.onNode(
+        androidx.compose.ui.test.hasContentDescription("pic.png") and
+            androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+    )
+
+    private fun openWideImage(known: Boolean = true) {
+        imageLoader()
+        val shown = if (known) image else image.copy(width = null, height = null)
+        ui = FeedUi(listOf(message(1, listOf(shown))), attachmentLinks = mapOf(image.fileId to link("v1")))
+        show()
+        openImage("pic.png")
+        settle(10)
+    }
+
+    @Test
+    fun aDoubleTapZoomsTheTouchedPlaceAndBack() {
+        openWideImage()
+        val screen = compose.onNode(androidx.compose.ui.test.isDialog())
+        val before = viewerImage().fetchSemanticsNode().positionInRoot
+        val width = viewerImage().fetchSemanticsNode().size.width
+
+        screen.performTouchInput { doubleClick(androidx.compose.ui.geometry.Offset(width * 0.25f, centerY)) }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("200%").assertExists()
+        // At 2x around x the left edge goes left by x.
+        assertEquals(before.x - width * 0.25f, viewerImage().fetchSemanticsNode().positionInRoot.x, 2f)
+
+        screen.performTouchInput { doubleClick(center) }
+        compose.waitForIdle()
+        compose.onNodeWithText("100%").assertExists()
+        assertEquals(before, viewerImage().fetchSemanticsNode().positionInRoot)
+    }
+
+    @Test
+    fun aPinchZoomsAroundTheFingers() {
+        openWideImage()
+        val screen = compose.onNode(androidx.compose.ui.test.isDialog())
+        val before = viewerImage().fetchSemanticsNode().positionInRoot
+        val width = viewerImage().fetchSemanticsNode().size.width
+        val x = width * 0.25f
+
+        screen.performTouchInput {
+            pinch(
+                start0 = androidx.compose.ui.geometry.Offset(x, centerY - 20f),
+                end0 = androidx.compose.ui.geometry.Offset(x, centerY - 40f),
+                start1 = androidx.compose.ui.geometry.Offset(x, centerY + 20f),
+                end1 = androidx.compose.ui.geometry.Offset(x, centerY + 40f),
+            )
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("200%").assertExists()
+        assertEquals(before.x - x, viewerImage().fetchSemanticsNode().positionInRoot.x, 2f)
+    }
+
+    @Test
+    fun anImageOfUnknownSizeKeepsToItsEdgesOnceItIsLoaded() {
+        openWideImage(known = false)
+        val screen = compose.onNode(androidx.compose.ui.test.isDialog())
+        val size = viewerImage().fetchSemanticsNode().size
+        val before = viewerImage().fetchSemanticsNode().positionInRoot
+
+        screen.performTouchInput { doubleClick(androidx.compose.ui.geometry.Offset(centerX, height * 0.9f)) }
+        compose.waitForIdle()
+
+        // 4:3, so at 2x it is at most this much higher than the screen, on each side.
+        val over = maxOf(0f, (size.width * 0.75f * 2 - size.height) / 2)
+        compose.onNodeWithText("200%").assertExists()
+        assertEquals(before.y - size.height / 2f - over, viewerImage().fetchSemanticsNode().positionInRoot.y, 2f)
     }
 }

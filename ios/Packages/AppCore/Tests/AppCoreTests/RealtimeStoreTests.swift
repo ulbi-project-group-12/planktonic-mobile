@@ -89,6 +89,16 @@ private func event(_ name: String, _ argument: String) -> SocketEvent {
     SocketEvent(payload: #"["\#(name)",\#(argument)]"#)!
 }
 
+private func withAttachments(_ message: String, _ attachments: String) -> String {
+    var copy = message
+    copy.removeLast()
+    return copy + #", "attachments": ["# + attachments + "]}"
+}
+
+private func pendingImage(fileId: String, name: String = "photo.png") -> String {
+    #"{"fileId":"\#(fileId)","name":"\#(name)","mime":"image/png","size":1200,"status":"PENDING","width":null,"height":null}"#
+}
+
 /// The same server, but with [channel] listed and unread up to 9 of 10.
 private func serverWithUnreadChannel() -> ScriptedTransport {
     let base = server()
@@ -108,6 +118,22 @@ private func serverWithUnreadChannel() -> ScriptedTransport {
 
 @MainActor
 struct RealtimeStoreTests {
+
+    @Test func aReconnectResumesFailedAttachments() async {
+        let transport = server()
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(transport, tokens))
+        await directory.load(workspace: "team")
+        let retries = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            retryAttachments: { _ = retries.next() },
+            token: { "a1" }, refreshToken: {})
+
+        await store.connected()
+
+        #expect(retries.value == 1)
+    }
     @Test func aNewMessageJoinsTheOpenFeed() async {
         let (store, _, feed) = await openChannel(server())
         await store.handle(event("message:new", #"{"message":\#(wireMessage(seq: 11, body: "live"))}"#))
@@ -413,13 +439,16 @@ struct RealtimeStoreTests {
         let feed = directory.feed(for: channel, authorID: ada)!
         await feed.loadLatest()
         let sleeps = Counter()
+        let pauseOver = Flag()
         let store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
             connector: FakeConnector([acceptingSocket()]),
             timing: .init(
+                // Ends only after the drop, however late this test gets its turn.
                 sleep: { _ in
                     _ = sleeps.next()
-                    try await Task.sleep(for: .milliseconds(100))
+                    await pauseOver.untilRaised()
+                    try Task.checkCancellation()
                 },
                 deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
             token: { "a1" }, refreshToken: {})
@@ -427,7 +456,8 @@ struct RealtimeStoreTests {
         // The catch-up failed and its retry is waiting; then the socket drops.
         #expect(await eventually { sleeps.value == 1 })
         store.apply(.reconnecting)
-        try? await Task.sleep(for: .milliseconds(300))
+        await pauseOver.raise()
+        await quiet()
         #expect(store.state == .reconnecting)
         #expect(attempts.value == 1)
         await store.stop()
@@ -641,6 +671,192 @@ struct RealtimeStoreTests {
         try? await Task.sleep(for: .milliseconds(400))
         #expect(directory.unread(for: channel) == ChannelUnread(lastReadSeq: 9, unreadCount: 1))
         await store.reset()
+    }
+
+
+    @Test func malformedAttachmentsDoNotDropTheirMessage() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000204"
+        let valid = #"{"fileId":"\#(file)","name":"doc.pdf","mime":"application/pdf","size":12,"status":"READY","width":null,"height":null}"#
+        let malformed = #"{"fileId":123,"name":"bad.pdf","mime":"application/pdf","size":-1,"status":"READY"}"#
+        let message = withAttachments(wireMessage(seq: 11), [valid, malformed, "42"].joined(separator: ","))
+
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        #expect(feed.messages.last?.seq == 11)
+        #expect(feed.messages.last?.attachments.map(\.fileId) == [file])
+    }
+
+    @Test func attachmentsThatAreNoListDoNotDropTheirMessage() async {
+        let (store, _, feed) = await openChannel(server())
+        func odd(_ message: String) -> String { message.dropLast() + #", "attachments": {}}"# }
+
+        await store.handle(event("message:new", #"{"message":\#(odd(wireMessage(seq: 11, body: "live")))}"#))
+        #expect(feed.messages.last?.body == "live")
+        await store.handle(event("message:updated", #"{"message":\#(odd(wireMessage(seq: 5, body: "fixed", edited: true)))}"#))
+        #expect(feed.messages.first { $0.seq == 5 }?.body == "fixed")
+        await store.handle(event("message:deleted", #"{"message":\#(odd(wireMessage(seq: 6, body: "", deleted: true)))}"#))
+        #expect(feed.messages.first { $0.seq == 6 }?.deletedAt != nil)
+    }
+
+    /// Message 99 is not in the feed: the newest page replaced its row after a long disconnect.
+    @Test func aLiveDeletionClosesTheViewerOfAMessageThatIsNotLoaded() async {
+        let api: SessionClient = client(server(), InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1")))
+        let directory = ChannelDirectory(client: api)
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        await feed.loadLatest()
+        let attachments = AttachmentStore(client: api.current, accountID: ada)
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            messageDeleted: { attachments.messageDeleted($1, in: $0) },
+            token: { "a1" }, refreshToken: {})
+        func open(in channelID: String) {
+            attachments.viewer = AttachmentLightboxSelection(
+                channelID: channelID, messageID: pinMessageID(99), seq: 99, images: [], initialFileID: "")
+        }
+        func deleted(_ seq: Int) -> SocketEvent {
+            event("message:deleted", #"{"message":\#(wireMessage(seq: seq, body: "", deleted: true))}"#)
+        }
+        #expect(!feed.messages.contains { $0.seq == 99 })
+
+        open(in: channel)
+        await store.handle(deleted(98))
+        #expect(attachments.viewer != nil)
+        await store.handle(event("message:updated", #"{"message":\#(wireMessage(seq: 99, body: "fixed", edited: true))}"#))
+        #expect(attachments.viewer != nil)
+        await store.handle(deleted(99))
+        #expect(attachments.viewer == nil)
+
+        open(in: "0190f5c4-0000-7000-8000-0000000000c2")
+        await store.handle(deleted(99))
+        #expect(attachments.viewer != nil)
+    }
+
+    /// Live events wait for `connected()`, so a slow check must not be a part of it.
+    @Test func aSlowViewerCheckHoldsUpNothingAndEndsWithTheSignIn() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(server(), tokens))
+        await directory.load(workspace: "team")
+        let checks = Counter()
+        let release = Flag()
+        let caughtUp = Flag()
+        let cancelled = Flag()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
+            checkViewer: {
+                _ = checks.next()
+                await release.untilRaised()
+                if Task.isCancelled { await cancelled.raise() }
+                return false
+            },
+            token: { "a1" }, refreshToken: {})
+
+        let connected = Task {
+            await store.connected()
+            await caughtUp.raise()
+        }
+        #expect(await eventually { await caughtUp.raised == 1 })
+        #expect(await eventually { checks.value == 1 })
+
+        await store.reset()
+        await release.raise()
+        #expect(await eventually { await cancelled.raised == 1 })
+        await connected.value
+        await quiet(rounds: 5)
+        #expect(checks.value == 1)
+    }
+
+    @Test func anUnansweredViewerCheckGivesUpAfterAFewTries() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let checks = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!,
+            directory: ChannelDirectory(client: client(server(), tokens)), connector: FakeConnector([]),
+            timing: .init(
+                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            checkViewer: { checks.next() < 0 },
+            token: { "a1" }, refreshToken: {})
+
+        await store.connected()
+
+        #expect(await eventually { checks.value == 5 })
+        await quiet(rounds: 5)
+        #expect(checks.value == 5)
+    }
+
+    /// Unanswered, the check is asked again.
+    @Test func theOpenViewerIsCheckedAfterEveryReconnectUntilAnswered() async {
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let directory = ChannelDirectory(client: client(server(), tokens))
+        await directory.load(workspace: "team")
+        let checks = Counter()
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in }, deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            checkViewer: { checks.next() > 0 },
+            token: { "a1" }, refreshToken: {})
+
+        await store.start()
+
+        #expect(await eventually { await store.state == .connected })
+        #expect(await eventually { checks.value == 2 })
+        await store.stop()
+    }
+
+    @Test func malformedFileReadyPayloadsAreIgnored() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000205"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":0,"height":480}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"REJECTED","width":640,"height":480}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+    }
+
+    @Test func fileReadySettlesAPendingImageInTheOpenFeed() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000201"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+        #expect(feed.messages.last?.attachments.first?.status == .pending)
+        #expect(feed.messages.last?.attachments.first?.width == nil)
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":640,"height":480}"#))
+
+        let attachment = feed.messages.last?.attachments.first
+        #expect(attachment?.status == .ready)
+        #expect(attachment?.width == 640)
+        #expect(attachment?.height == 480)
+    }
+
+    @Test func fileReadyBeforeItsMessageIsNotLost() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000202"
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"READY","width":640,"height":480}"#))
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        let attachment = feed.messages.last?.attachments.first
+        #expect(attachment?.status == .ready)
+        #expect(attachment?.width == 640)
+        #expect(attachment?.height == 480)
+    }
+
+    @Test func fileReadyRejectionMarksTheImageUnavailable() async {
+        let (store, _, feed) = await openChannel(server())
+        let file = "00000000-0000-4000-8000-000000000203"
+        let message = withAttachments(wireMessage(seq: 11), pendingImage(fileId: file))
+        await store.handle(event("message:new", #"{"message":\#(message)}"#))
+
+        await store.handle(event("file:ready", #"{"channelId":"\#(channel)","messageId":"\#(pinMessageID(11))","fileId":"\#(file)","status":"REJECTED"}"#))
+
+        #expect(feed.messages.last?.attachments.first?.status == .rejected)
     }
 
 }
