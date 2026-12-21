@@ -190,9 +190,22 @@ struct MessageFeedTests {
                 await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
             })
         }
+        #expect(await eventually { clock.waiting == 0 })
+
+        #expect(await feed.catchUp())
+        for (pause, count) in [(2, 7), (5, 8), (10, 9)] {
+            #expect(await eventually { clock.waiting == 1 })
+            clock.advance(by: .seconds(pause))
+            #expect(await eventually {
+                await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == count
+            })
+        }
+        #expect(await eventually { clock.waiting == 0 })
+
+        #expect(await feed.catchUp())
         clock.advance(by: .seconds(120))
         try? await Task.sleep(for: .milliseconds(20))
-        #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 6)
+        #expect(await transport.sent.filter { $0.path.contains("aroundSeq=11") }.count == 9)
     }
 
     @Test func pendingImageRereadsAreBounded() async {
