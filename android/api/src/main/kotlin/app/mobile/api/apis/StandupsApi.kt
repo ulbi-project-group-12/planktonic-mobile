@@ -10,9 +10,11 @@ import kotlinx.serialization.Serializable
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
 import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.StandupAnswer
 import app.mobile.api.models.StandupGetSettings200Response
 import app.mobile.api.models.StandupListRuns200Response
-import app.mobile.api.models.StandupRun
+import app.mobile.api.models.StandupRunDetail
+import app.mobile.api.models.StandupSubmitAnswerRequest
 import app.mobile.api.models.StandupUpdateSettingsRequest
 
 interface StandupsApi {
@@ -21,7 +23,7 @@ interface StandupsApi {
      * Get one standup day of a project
      * 
      * Responses:
-     *  - 200: The standup day
+     *  - 200: The standup day and the answer of the caller
      *  - 400: Invalid workspace slug, project key or date
      *  - 401: Authentication required
      *  - 404: Project or standup day not found
@@ -29,10 +31,10 @@ interface StandupsApi {
      * @param slug 
      * @param key 
      * @param localDate Local date of the standup day, &#x60;YYYY-MM-DD&#x60;.
-     * @return [StandupRun]
+     * @return [StandupRunDetail]
      */
     @GET("api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}")
-    suspend fun standupGetRun(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("localDate") localDate: kotlin.String): StandupRun
+    suspend fun standupGetRun(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("localDate") localDate: kotlin.String): StandupRunDetail
 
     /**
      * GET api/workspaces/{slug}/projects/{key}/standup
@@ -69,6 +71,28 @@ interface StandupsApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/standup/runs")
     suspend fun standupListRuns(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Query("before") before: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null): StandupListRuns200Response
+
+    /**
+     * PUT api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer
+     * Answer a standup day, or rewrite the own answer
+     * 
+     * Responses:
+     *  - 200: The stored answer
+     *  - 400: Invalid answers or path, a question that was not asked that day, or answers too long for one message
+     *  - 401: Authentication required
+     *  - 403: Not a project member, or may not send to the standup channel
+     *  - 404: Project or standup day not found
+     *  - 409: The day takes no answers, or the own answer changed since `base`
+     *  - 429: Too many messages
+     *
+     * @param slug 
+     * @param key 
+     * @param localDate Local date of the standup day, &#x60;YYYY-MM-DD&#x60;.
+     * @param standupSubmitAnswerRequest 
+     * @return [StandupAnswer]
+     */
+    @PUT("api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer")
+    suspend fun standupSubmitAnswer(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("localDate") localDate: kotlin.String, @Body standupSubmitAnswerRequest: StandupSubmitAnswerRequest): StandupAnswer
 
     /**
      * PUT api/workspaces/{slug}/projects/{key}/standup

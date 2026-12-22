@@ -426,6 +426,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/channels/{channelId}/messages/{messageId}/saved`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/{messageId}/saved/delete(SavedMessage_remove)`.
     func savedMessageRemove(_ input: Operations.SavedMessageRemove.Input) async throws -> Operations.SavedMessageRemove.Output
+    /// Read the notification level of a channel for the current user
+    ///
+    /// - Remark: HTTP `GET /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/get(NotificationLevel_get)`.
+    func notificationLevelGet(_ input: Operations.NotificationLevelGet.Input) async throws -> Operations.NotificationLevelGet.Output
+    /// Set the notification level of a channel for the current user
+    ///
+    /// `ALL`: mentions and thread digests; `MENTIONS`: mentions only; `NONE`: no notifications from this channel. Applies to notifications made from now on; unread counters do not change.
+    ///
+    /// - Remark: HTTP `PUT /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/put(NotificationLevel_set)`.
+    func notificationLevelSet(_ input: Operations.NotificationLevelSet.Input) async throws -> Operations.NotificationLevelSet.Output
     /// - Remark: HTTP `GET /api/channels/{channelId}/pins`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/pins/get(Pins_list)`.
     func pinsList(_ input: Operations.PinsList.Input) async throws -> Operations.PinsList.Output
@@ -829,6 +841,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/get(Standup_getRun)`.
     func standupGetRun(_ input: Operations.StandupGetRun.Input) async throws -> Operations.StandupGetRun.Output
+    /// Answer a standup day, or rewrite the own answer
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer/put(Standup_submitAnswer)`.
+    func standupSubmitAnswer(_ input: Operations.StandupSubmitAnswer.Input) async throws -> Operations.StandupSubmitAnswer.Output
     /// List the tasks of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/tasks`.
@@ -1837,6 +1854,36 @@ extension APIProtocol {
         try await savedMessageRemove(Operations.SavedMessageRemove.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Read the notification level of a channel for the current user
+    ///
+    /// - Remark: HTTP `GET /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/get(NotificationLevel_get)`.
+    public func notificationLevelGet(
+        path: Operations.NotificationLevelGet.Input.Path,
+        headers: Operations.NotificationLevelGet.Input.Headers = .init()
+    ) async throws -> Operations.NotificationLevelGet.Output {
+        try await notificationLevelGet(Operations.NotificationLevelGet.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Set the notification level of a channel for the current user
+    ///
+    /// `ALL`: mentions and thread digests; `MENTIONS`: mentions only; `NONE`: no notifications from this channel. Applies to notifications made from now on; unread counters do not change.
+    ///
+    /// - Remark: HTTP `PUT /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/put(NotificationLevel_set)`.
+    public func notificationLevelSet(
+        path: Operations.NotificationLevelSet.Input.Path,
+        headers: Operations.NotificationLevelSet.Input.Headers = .init(),
+        body: Operations.NotificationLevelSet.Input.Body
+    ) async throws -> Operations.NotificationLevelSet.Output {
+        try await notificationLevelSet(Operations.NotificationLevelSet.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// - Remark: HTTP `GET /api/channels/{channelId}/pins`.
@@ -2870,6 +2917,21 @@ extension APIProtocol {
         try await standupGetRun(Operations.StandupGetRun.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Answer a standup day, or rewrite the own answer
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/standup/runs/{localDate}/answer/put(Standup_submitAnswer)`.
+    public func standupSubmitAnswer(
+        path: Operations.StandupSubmitAnswer.Input.Path,
+        headers: Operations.StandupSubmitAnswer.Input.Headers = .init(),
+        body: Operations.StandupSubmitAnswer.Input.Body
+    ) async throws -> Operations.StandupSubmitAnswer.Output {
+        try await standupSubmitAnswer(Operations.StandupSubmitAnswer.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// List the tasks of a project
