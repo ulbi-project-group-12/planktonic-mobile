@@ -541,6 +541,18 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "standup.run_not_found")
     STANDUP_PERIOD_RUN_NOT_FOUND("standup.run_not_found"),
 
+    @SerialName(value = "standup.answer_forbidden")
+    STANDUP_PERIOD_ANSWER_FORBIDDEN("standup.answer_forbidden"),
+
+    @SerialName(value = "standup.answer_unavailable")
+    STANDUP_PERIOD_ANSWER_UNAVAILABLE("standup.answer_unavailable"),
+
+    @SerialName(value = "standup.answer_changed")
+    STANDUP_PERIOD_ANSWER_CHANGED("standup.answer_changed"),
+
+    @SerialName(value = "standup.answer_too_long")
+    STANDUP_PERIOD_ANSWER_TOO_LONG("standup.answer_too_long"),
+
     @SerialName(value = "channel.not_found")
     CHANNEL_PERIOD_NOT_FOUND("channel.not_found"),
 

@@ -22,6 +22,7 @@ src/main/kotlin/app/mobile/api/apis/LogoutApi.kt
 src/main/kotlin/app/mobile/api/apis/MeApi.kt
 src/main/kotlin/app/mobile/api/apis/MessagesApi.kt
 src/main/kotlin/app/mobile/api/apis/MobileConfigApi.kt
+src/main/kotlin/app/mobile/api/apis/NotificationLevelApi.kt
 src/main/kotlin/app/mobile/api/apis/NotificationsApi.kt
 src/main/kotlin/app/mobile/api/apis/PasskeyApi.kt
 src/main/kotlin/app/mobile/api/apis/PasswordResetApi.kt
@@ -246,6 +247,7 @@ src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatform.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatformConfig.kt
 src/main/kotlin/app/mobile/api/models/NativeTokenPair.kt
+src/main/kotlin/app/mobile/api/models/NotificationLevelResponse.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200Response.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerActor.kt
@@ -290,12 +292,19 @@ src/main/kotlin/app/mobile/api/models/ScheduledMessagesUpdateRequest.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200Response.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/SearchMessages200ResponseItemsInnerFragmentsInner.kt
+src/main/kotlin/app/mobile/api/models/SetNotificationLevelRequest.kt
+src/main/kotlin/app/mobile/api/models/StandupAnswer.kt
+src/main/kotlin/app/mobile/api/models/StandupAnswerAnswersInner.kt
 src/main/kotlin/app/mobile/api/models/StandupChannel.kt
 src/main/kotlin/app/mobile/api/models/StandupConfig.kt
 src/main/kotlin/app/mobile/api/models/StandupConfigQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/StandupGetSettings200Response.kt
 src/main/kotlin/app/mobile/api/models/StandupListRuns200Response.kt
 src/main/kotlin/app/mobile/api/models/StandupRun.kt
+src/main/kotlin/app/mobile/api/models/StandupRunDetail.kt
+src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequest.kt
+src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequestAnswersInner.kt
+src/main/kotlin/app/mobile/api/models/StandupSubmitAnswerRequestBase.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequest.kt
 src/main/kotlin/app/mobile/api/models/StandupUpdateSettingsRequestQuestionsInner.kt
 src/main/kotlin/app/mobile/api/models/TaskChecklistAddRequest.kt

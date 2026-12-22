@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
  * @param position
  * @param priority
  * @param title
+ * @param version
  */
 @Serializable
 
@@ -65,7 +66,10 @@ data class BoardGet200ResponseColumnsInnerTasksInner (
     val priority: kotlin.String,
 
     @SerialName(value = "title")
-    val title: kotlin.String
+    val title: kotlin.String,
+
+    @SerialName(value = "version")
+    val version: kotlin.Int
 
 ) {
 

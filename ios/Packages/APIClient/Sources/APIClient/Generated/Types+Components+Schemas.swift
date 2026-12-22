@@ -874,6 +874,10 @@ extension Components {
             case standup_localTimeInvalid = "standup.local_time_invalid"
             case standup_daysDuplicate = "standup.days_duplicate"
             case standup_runNotFound = "standup.run_not_found"
+            case standup_answerForbidden = "standup.answer_forbidden"
+            case standup_answerUnavailable = "standup.answer_unavailable"
+            case standup_answerChanged = "standup.answer_changed"
+            case standup_answerTooLong = "standup.answer_too_long"
             case channel_notFound = "channel.not_found"
             case channel_dmSelf = "channel.dm_self"
             case channel_nameTaken = "channel.name_taken"
@@ -1082,6 +1086,21 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case accessToken
                 case refreshToken
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/NotificationLevelResponse`.
+        public struct NotificationLevelResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/NotificationLevelResponse/level`.
+            public var level: Swift.String
+            /// Creates a new `NotificationLevelResponse`.
+            ///
+            /// - Parameters:
+            ///   - level:
+            public init(level: Swift.String) {
+                self.level = level
+            }
+            public enum CodingKeys: String, CodingKey {
+                case level
             }
         }
         /// - Remark: Generated from `#/components/schemas/Passkey`.
@@ -1727,6 +1746,105 @@ extension Components {
                 case token
             }
         }
+        /// - Remark: Generated from `#/components/schemas/SetNotificationLevelRequest`.
+        public struct SetNotificationLevelRequest: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/SetNotificationLevelRequest/level`.
+            @frozen public enum LevelPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case all = "ALL"
+                case mentions = "MENTIONS"
+                case none = "NONE"
+            }
+            /// - Remark: Generated from `#/components/schemas/SetNotificationLevelRequest/level`.
+            public var level: Components.Schemas.SetNotificationLevelRequest.LevelPayload
+            /// Creates a new `SetNotificationLevelRequest`.
+            ///
+            /// - Parameters:
+            ///   - level:
+            public init(level: Components.Schemas.SetNotificationLevelRequest.LevelPayload) {
+                self.level = level
+            }
+            public enum CodingKeys: String, CodingKey {
+                case level
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupAnswer`.
+        public struct StandupAnswer: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/AnswersPayload`.
+            public struct AnswersPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupAnswer/AnswersPayload/questionId`.
+                public var questionId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/StandupAnswer/AnswersPayload/text`.
+                public var text: Swift.String
+                /// Creates a new `AnswersPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - questionId:
+                ///   - text:
+                public init(
+                    questionId: Swift.String,
+                    text: Swift.String
+                ) {
+                    self.questionId = questionId
+                    self.text = text
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case questionId
+                    case text
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/answers`.
+            public typealias AnswersPayload = [Components.Schemas.StandupAnswer.AnswersPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/answers`.
+            public var answers: Components.Schemas.StandupAnswer.AnswersPayload
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/editedInThread`.
+            public var editedInThread: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/messageId`.
+            public var messageId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/runId`.
+            public var runId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/updatedAt`.
+            public var updatedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StandupAnswer/version`.
+            public var version: Swift.Int
+            /// Creates a new `StandupAnswer`.
+            ///
+            /// - Parameters:
+            ///   - answers:
+            ///   - createdAt:
+            ///   - editedInThread:
+            ///   - messageId:
+            ///   - runId:
+            ///   - updatedAt:
+            ///   - version:
+            public init(
+                answers: Components.Schemas.StandupAnswer.AnswersPayload,
+                createdAt: Foundation.Date,
+                editedInThread: Swift.Bool,
+                messageId: Swift.String,
+                runId: Swift.String,
+                updatedAt: Foundation.Date,
+                version: Swift.Int
+            ) {
+                self.answers = answers
+                self.createdAt = createdAt
+                self.editedInThread = editedInThread
+                self.messageId = messageId
+                self.runId = runId
+                self.updatedAt = updatedAt
+                self.version = version
+            }
+            public enum CodingKeys: String, CodingKey {
+                case answers
+                case createdAt
+                case editedInThread
+                case messageId
+                case runId
+                case updatedAt
+                case version
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/StandupChannel`.
         public struct StandupChannel: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/StandupChannel/archivedAt`.
@@ -1910,6 +2028,116 @@ extension Components {
                 case createdAt
                 case id
                 case localDate
+                case questions
+                case threadRootId
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupRunDetail`.
+        public struct StandupRunDetail: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/answerCount`.
+            public var answerCount: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/canAnswer`.
+            public var canAnswer: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/channelId`.
+            public var channelId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/id`.
+            public var id: Swift.String
+            /// Local date of the standup day, `YYYY-MM-DD`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/localDate`.
+            public var localDate: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/myAnswer`.
+            public struct MyAnswerPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupRunDetail/myAnswer/value1`.
+                public var value1: Components.Schemas.StandupAnswer
+                /// Creates a new `MyAnswerPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.StandupAnswer) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/myAnswer`.
+            public var myAnswer: Components.Schemas.StandupRunDetail.MyAnswerPayload?
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/QuestionsPayload`.
+            public struct QuestionsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupRunDetail/QuestionsPayload/id`.
+                public var id: Swift.String
+                /// - Remark: Generated from `#/components/schemas/StandupRunDetail/QuestionsPayload/text`.
+                public var text: Swift.String
+                /// Creates a new `QuestionsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - id:
+                ///   - text:
+                public init(
+                    id: Swift.String,
+                    text: Swift.String
+                ) {
+                    self.id = id
+                    self.text = text
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case id
+                    case text
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/questions`.
+            public typealias QuestionsPayload = [Components.Schemas.StandupRunDetail.QuestionsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/questions`.
+            public var questions: Components.Schemas.StandupRunDetail.QuestionsPayload
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/threadRootId`.
+            public var threadRootId: Swift.String?
+            /// Creates a new `StandupRunDetail`.
+            ///
+            /// - Parameters:
+            ///   - answerCount:
+            ///   - canAnswer:
+            ///   - channelId:
+            ///   - createdAt:
+            ///   - id:
+            ///   - localDate: Local date of the standup day, `YYYY-MM-DD`.
+            ///   - myAnswer:
+            ///   - questions:
+            ///   - threadRootId:
+            public init(
+                answerCount: Swift.Int? = nil,
+                canAnswer: Swift.Bool,
+                channelId: Swift.String? = nil,
+                createdAt: Foundation.Date,
+                id: Swift.String,
+                localDate: Swift.String,
+                myAnswer: Components.Schemas.StandupRunDetail.MyAnswerPayload? = nil,
+                questions: Components.Schemas.StandupRunDetail.QuestionsPayload,
+                threadRootId: Swift.String? = nil
+            ) {
+                self.answerCount = answerCount
+                self.canAnswer = canAnswer
+                self.channelId = channelId
+                self.createdAt = createdAt
+                self.id = id
+                self.localDate = localDate
+                self.myAnswer = myAnswer
+                self.questions = questions
+                self.threadRootId = threadRootId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case answerCount
+                case canAnswer
+                case channelId
+                case createdAt
+                case id
+                case localDate
+                case myAnswer
                 case questions
                 case threadRootId
             }
