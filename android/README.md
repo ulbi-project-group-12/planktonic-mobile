@@ -301,6 +301,13 @@ Versions without a path in their filter leave its links to the browser.
   Replacing and unlinking are asked about first, and the list is read again right before every change:
   another account than the one shown is asked about anew. The api takes no expected account, so a change
   in the moment between that read and the request is not noticed.
+- **Recovery without the second factor** (UL-723): "No access to the app or recovery codes?" on the code
+  entry opens a screen inside the same step, says what will happen and sends
+  `POST /api/auth/login/two-factor/recovery` with the sign-in's ticket, on the public client. The server
+  emails a letter that can cancel it (its link opens in the browser) and answers when the second factor
+  goes. The ticket stays good, so the code still signs in afterwards. One request for a sign-in: its state
+  lives and goes with the ticket, and an answer about an older ticket is dropped. A wait over a minute is
+  told without a countdown. The ticket and the typed code are in memory only, not in saved state.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
   Android 13 and older) over the api's WebAuthn routes (UL-530). The api's options go to the prompt
   as they are and the prompt's JSON answer goes back as it is (`auth/Passkeys.kt`). Signing in uses

@@ -17,6 +17,7 @@ import app.mobile.api.models.AuthMe200Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
+import app.mobile.api.models.AuthTwoFactorRecoveryRequestRequest
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
 import app.mobile.api.models.TokenPair
@@ -42,6 +43,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -98,6 +101,14 @@ sealed interface AuthResult {
 
     /** The sign-in ticket is used up or expired: back to the password, never a retry with it. */
     data object TwoFactorExpired : AuthResult
+
+    /** This account cannot switch its second factor off by email (UL-723): a platform admin, an unconfirmed address. */
+    data object RecoveryUnavailable : AuthResult
+
+    /** The server sends no recovery letters now. */
+    data object RecoveryMailUnavailable : AuthResult
+
+    data object RecoveryFailed : AuthResult
 
     data class RateLimited(val retryAfterSeconds: Int?) : AuthResult
 
@@ -236,6 +247,34 @@ class AuthRepository @Inject constructor(
         // A sign-in by the letter keeps its `next` through the second step (two-factor.service.ts).
         if (result == AuthResult.Success) onNext(AppDestination.parse(answer.next))
         result
+    }
+
+    /**
+     * Asks to switch two-factor authentication off when the device and the recovery codes are lost
+     * (UL-723). The server emails a letter that can cancel it, and [onSent] gets the time it happens
+     * unless cancelled, or null when that time cannot be read. The [ticket] stays good for a code.
+     */
+    suspend fun requestTwoFactorRecovery(ticket: String, onSent: (Instant?) -> Unit): AuthResult = call {
+        try {
+            val executeAt = try {
+                twoFactorApi.authTwoFactorRecoveryRequest(AuthTwoFactorRecoveryRequestRequest(ticket)).executeAt.toInstant()
+            } catch (_: DateTimeParseException) {
+                null
+            }
+            onSent(executeAt)
+            AuthResult.Success
+        } catch (error: HttpException) {
+            // By status: this public route has one meaning for each, and 503 comes with a general code.
+            when (error.code()) {
+                401 -> AuthResult.TwoFactorExpired
+                409 -> AuthResult.RecoveryUnavailable
+                429 -> throw error
+                503 -> AuthResult.RecoveryMailUnavailable
+                else -> AuthResult.RecoveryFailed
+            }
+        } catch (_: SerializationException) {
+            AuthResult.RecoveryFailed
+        }
     }
 
     /**

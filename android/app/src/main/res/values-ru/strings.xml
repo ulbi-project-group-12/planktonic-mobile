@@ -78,8 +78,20 @@
     <string name="two_factor_use_app">Ввести код из приложения</string>
     <string name="two_factor_action">Проверить и войти</string>
     <string name="two_factor_back">Назад к паролю</string>
+    <string name="two_factor_recovery_link">Нет доступа к приложению и кодам?</string>
+    <string name="two_factor_recovery_title">Восстановить доступ к аккаунту</string>
+    <string name="two_factor_recovery_hint">Мы отправим письмо с запросом на восстановление. Если его не отменить, двухфакторная аутентификация будет отключена после защитной задержки, а все сессии аккаунта завершатся.</string>
+    <string name="two_factor_recovery_action">Отправить письмо для восстановления</string>
+    <string name="two_factor_recovery_sent_title">Письмо для восстановления отправлено</string>
+    <string name="two_factor_recovery_sent_body">Если запрос не отменить, двухфакторная аутентификация будет отключена в %1$s. Проверьте почту: письмо позволяет отменить запрос.</string>
+    <string name="two_factor_recovery_sent_body_no_time">Если запрос не отменить, двухфакторная аутентификация будет отключена после защитной задержки. Проверьте почту: письмо позволяет отменить запрос.</string>
+    <string name="two_factor_recovery_back">Вернуться к вводу кода</string>
     <string name="error_two_factor_invalid">Код подтверждения неверный или уже использован.</string>
     <string name="error_two_factor_expired">Попытка входа истекла. Введите пароль ещё раз.</string>
+    <string name="error_two_factor_recovery_unavailable">Восстановление доступа недоступно для этого аккаунта. Обратитесь в поддержку.</string>
+    <string name="error_two_factor_recovery_mail_unavailable">Восстановление по почте сейчас недоступно на этом сервере.</string>
+    <string name="error_two_factor_recovery_failed">Не удалось запросить восстановление. Попробуйте ещё раз чуть позже.</string>
+    <string name="error_two_factor_recovery_later">Слишком много запросов на восстановление. Попробуйте позже.</string>
     <string name="error_can_retry">Можно попробовать снова.</string>
 
     <string name="error_invalid_credentials">Неверный email или пароль.</string>

@@ -131,6 +131,7 @@ private fun SignedOutFlow(viewModel: AuthViewModel, resetViewModel: PasswordRese
         screen = value
     }
     val twoFactorPending by viewModel.twoFactorPending.collectAsStateWithLifecycle()
+    val recovery by viewModel.recovery.collectAsStateWithLifecycle()
     val invitePending by viewModel.invitePending.collectAsStateWithLifecycle()
     val emailLinkSentTo by viewModel.emailLinkSentTo.collectAsStateWithLifecycle()
     val openInBrowser by viewModel.openInBrowser.collectAsStateWithLifecycle()
@@ -138,7 +139,15 @@ private fun SignedOutFlow(viewModel: AuthViewModel, resetViewModel: PasswordRese
     PasskeyPromptHost(viewModel, creating = false)
     GooglePromptHost(viewModel)
     when {
-        twoFactorPending -> TwoFactorScreen(form, onSubmit = viewModel::completeTwoFactor, onBack = viewModel::cancelTwoFactor)
+        twoFactorPending -> TwoFactorScreen(
+            form,
+            onSubmit = viewModel::completeTwoFactor,
+            onBack = viewModel::cancelTwoFactor,
+            access = recovery,
+            onOpenRecovery = viewModel::openRecovery,
+            onRequestRecovery = viewModel::requestRecovery,
+            onCloseRecovery = viewModel::closeRecovery,
+        )
         // Shown after an opened link failed too: the form explains why, whatever screen was open.
         screen == SignedOutScreen.REGISTER ->
             RegisterScreen(
@@ -308,7 +317,8 @@ fun EmailLinkScreen(
     onPassword: () -> Unit,
 ) {
     var email by rememberSaveable { mutableStateOf("") }
-    var code by rememberSaveable(sentTo) { mutableStateOf("") }
+    // Not saved, like the passwords: it signs in.
+    var code by retain(sentTo) { mutableStateOf("") }
     val retryIn = rememberRetryCountdown(form.result)
     FormColumn {
         Text(stringResource(R.string.email_link_title), style = MaterialTheme.typography.headlineMedium)
@@ -414,13 +424,27 @@ fun RegisterScreen(
 /**
  * The second factor (UL-512): one field for both a 6-digit authenticator code and a `XXXX-XXXX`
  * recovery code. The keyboard is digits for the authenticator and letters for a recovery code, so
- * the switch below is needed, not decoration.
+ * the switch below is needed, not decoration. While [access] is open, recovery without either
+ * (UL-723) takes the place of the form, which keeps what was typed.
  */
 @Composable
-fun TwoFactorScreen(form: FormState, onSubmit: (String) -> Unit, onBack: () -> Unit) {
-    var code by rememberSaveable { mutableStateOf("") }
+fun TwoFactorScreen(
+    form: FormState,
+    onSubmit: (String) -> Unit,
+    onBack: () -> Unit,
+    access: RecoveryState = RecoveryState(),
+    onOpenRecovery: () -> Unit = {},
+    onRequestRecovery: () -> Unit = {},
+    onCloseRecovery: () -> Unit = {},
+) {
+    // Not saved, like the passwords: a recovery code is good until it is used.
+    var code by retain { mutableStateOf("") }
     var recovery by rememberSaveable { mutableStateOf(false) }
     val retryIn = rememberRetryCountdown(form.result)
+    if (access.open) {
+        TwoFactorRecoveryScreen(access, onRequest = onRequestRecovery, onBack = onCloseRecovery)
+        return
+    }
     FormColumn {
         Text(stringResource(R.string.two_factor_title), style = MaterialTheme.typography.headlineMedium)
         Text(
@@ -449,6 +473,9 @@ fun TwoFactorScreen(form: FormState, onSubmit: (String) -> Unit, onBack: () -> U
             enabled = !form.busy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(stringResource(if (recovery) R.string.two_factor_use_app else R.string.two_factor_use_recovery)) }
+        TextButton(onClick = onOpenRecovery, enabled = !form.busy, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.two_factor_recovery_link))
+        }
         ResultText(form.result, retryIn)
         Button(
             onClick = { onSubmit(code) },
@@ -478,7 +505,7 @@ fun rememberRetryCountdown(result: AuthResult?): Int {
     return remaining
 }
 
-private const val MAX_RETRY_WAIT = 60
+internal const val MAX_RETRY_WAIT = 60
 
 /** An invitation link was opened while signed out: it is accepted right after sign-in (UL-515). */
 @Composable
@@ -530,6 +557,9 @@ fun ResultText(result: AuthResult?, retryIn: Int) {
         is AuthResult.TwoFactorRequired -> return
         AuthResult.TwoFactorInvalid -> stringResource(R.string.error_two_factor_invalid)
         AuthResult.TwoFactorExpired -> stringResource(R.string.error_two_factor_expired)
+        AuthResult.RecoveryUnavailable -> stringResource(R.string.error_two_factor_recovery_unavailable)
+        AuthResult.RecoveryMailUnavailable -> stringResource(R.string.error_two_factor_recovery_mail_unavailable)
+        AuthResult.RecoveryFailed -> stringResource(R.string.error_two_factor_recovery_failed)
         is AuthResult.RateLimited ->
             if (retryIn > 0) stringResource(R.string.error_rate_limited_seconds, retryIn) else stringResource(R.string.error_can_retry)
         AuthResult.EmailTaken -> stringResource(R.string.error_email_taken)

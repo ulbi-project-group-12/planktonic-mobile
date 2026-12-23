@@ -1,0 +1,82 @@
+package app.mobile.ui.auth
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import app.mobile.R
+import app.mobile.auth.AuthResult
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+/**
+ * Recovery without the authenticator and the recovery codes (UL-723), inside the second step: what will
+ * happen and the button, then when it happens. Back returns to the code entry, which still works.
+ */
+@Composable
+internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit, onBack: () -> Unit) {
+    // A request on its way keeps the screen: its answer says whether the letter was sent.
+    BackHandler(onBack = onBack)
+    val sent = state.sent
+    FormColumn {
+        ResetTitle(if (sent == null) R.string.two_factor_recovery_title else R.string.two_factor_recovery_sent_title)
+        if (sent == null) {
+            Note(stringResource(R.string.two_factor_recovery_hint))
+            val retryIn = rememberRetryCountdown(state.form.result)
+            RecoveryResult(state.form.result, retryIn)
+            Button(onClick = onRequest, enabled = !state.form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.two_factor_recovery_action))
+            }
+        } else {
+            val locale = LocalConfiguration.current.locales[0]
+            Note(
+                sent.disabledAt?.let { stringResource(R.string.two_factor_recovery_sent_body, recoveryTime(it, locale)) }
+                    ?: stringResource(R.string.two_factor_recovery_sent_body_no_time),
+            )
+        }
+        TextButton(onClick = onBack, enabled = !state.form.busy, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.two_factor_recovery_back))
+        }
+    }
+}
+
+/** The phone's date and time, as the web shows them (medium date, short time). */
+internal fun recoveryTime(at: Instant, locale: Locale, zone: ZoneId = ZoneId.systemDefault()): String =
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withLocale(locale).withZone(zone).format(at)
+
+/** The limits last for minutes or a day: only a wait that ends within the minute is counted down. */
+@Composable
+private fun RecoveryResult(result: AuthResult?, retryIn: Int) {
+    // Always there: TalkBack reads what changes in a live region, not a new one.
+    Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+        val wait = (result as? AuthResult.RateLimited)?.let { it.retryAfterSeconds ?: Int.MAX_VALUE }
+        when {
+            wait == null || (wait <= MAX_RETRY_WAIT && retryIn == 0) -> ResultText(result, retryIn)
+            wait > MAX_RETRY_WAIT -> Text(
+                stringResource(R.string.error_two_factor_recovery_later),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            else -> {
+                // Read out once, not at every second.
+                val spoken = stringResource(R.string.error_rate_limited_seconds, wait)
+                Box(Modifier.clearAndSetSemantics { contentDescription = spoken }) { ResultText(result, retryIn) }
+            }
+        }
+    }
+}
