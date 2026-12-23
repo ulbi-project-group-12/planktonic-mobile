@@ -31,7 +31,7 @@ private actor ChannelServer {
     /// Rows left out of every answer, although nobody deleted them.
     private var hidden: Set<Int> = []
     private var failures: [(part: String, left: Int)] = []
-    private var holds: [(part: String, reached: Flag, release: Flag)] = []
+    private var holds: [(part: String, reached: Flag, release: Flag, fails: Bool)] = []
     private let limit = 50
 
     var newest: Int { rows.last?.seq ?? 0 }
@@ -66,10 +66,10 @@ private actor ChannelServer {
     func fail(_ part: String, times: Int) { failures.append((part, times)) }
     func heal() { failures = [] }
     /// The next request whose path contains [part] is answered from the state of now, and the answer
-    /// travels until it is released.
-    func hold(_ part: String) -> (reached: Flag, release: Flag) {
+    /// travels until it is released. With [failing] it is a 503.
+    func hold(_ part: String, failing: Bool = false) -> (reached: Flag, release: Flag) {
         let flags = (reached: Flag(), release: Flag())
-        holds.append((part, flags.reached, flags.release))
+        holds.append((part, flags.reached, flags.release, failing))
         return flags
     }
 
@@ -155,6 +155,7 @@ private actor ChannelServer {
             let hold = holds.remove(at: index)
             await hold.reached.raise()
             await hold.release.untilRaised()
+            if hold.fails { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         }
         return answer
     }
@@ -1260,6 +1261,370 @@ struct FeedCompletenessTests {
         await quiet()
         #expect(await differs(feed).isEmpty)
         #expect(await rereads() == 1)
+    }
+
+    // MARK: 6. what comes while a jump is on its way (UL-891)
+
+    /// Starts a jump whose answer is read now and stays on its way until it is released.
+    private func startJump(
+        _ feed: MessageFeed, to seq: Int64, failing: Bool = false
+    ) async -> (outcome: Task<MessageFeed.JumpOutcome, Never>, release: Flag) {
+        let held = await server.hold("aroundSeq=\(seq)&", failing: failing)
+        let jumping = Task { await feed.jump(to: seq) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        return (jumping, held.release)
+    }
+
+    /// The page of the jump was read before the edit of 80 and the deletion of 81, both shown here.
+    @Test func aChangeOfAShownRowSurvivesAJump() async {
+        let feed = await openWindow()
+        let jump = await startJump(feed, to: 90)
+        await server.edit(80)
+        await server.delete(81)
+        for seq in [80, 81] { await store.handle(server.change(seq)) }
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(seqs(feed) == Array(65...114))
+        #expect(feed.messages.first { $0.seq == 80 }?.body == "v2")
+        #expect(feed.messages.first { $0.seq == 81 }?.deletedAt != nil)
+        #expect(await differs(feed).isEmpty)
+    }
+
+    /// The same when the newest page takes the place of rows it does not join.
+    @Test(arguments: [false, true]) func aChangeOfAShownRowSurvivesTheNewestPage(deleted: Bool) async throws {
+        let feed = await open()
+        await server.post(60, by: ada)
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await server.fail("/messages", times: 1)
+        await create.release.raise()
+        await sending.value
+        #expect(seqs(feed) == [1, 2, 3, 64])
+        let held = await server.hold("/messages")
+        let returning = Task { await feed.jumpToLatest() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        if deleted { await server.delete(64) } else { await server.edit(64) }
+        await store.handle(server.change(64))
+        await held.release.raise()
+        #expect(await returning.value)
+        #expect(seqs(feed) == Array(15...64))
+        #expect(await differs(feed).isEmpty)
+    }
+
+    /// The count was one too high, and is right by the time the answer comes: the same number now
+    /// stands for a message lost after the page was read.
+    @Test func anAnswerDoesNotSettleWhatTheListsSaidLater() async {
+        let feed = await open()
+        await server.count(tooHighBy: 1)
+        await directory.load(workspace: "team")
+        let held = await server.hold("afterSeq")
+        #expect(await pass(upTo: 3) { await held.reached.raised == 1 })
+        await server.post()
+        await server.count(tooHighBy: 0)
+        await directory.load(workspace: "team")
+        await held.release.raise()
+        #expect(await pass(upTo: 10) { seqs(feed) == [1, 2, 3, 4] })
+        let pages = await server.pages
+        await pass(seconds: 130)
+        #expect(await server.pages == pages)
+    }
+
+    /// Lists that load again during every check do not make it ask without a pause.
+    @Test func listsLoadedDuringEveryCheckMakeNoLoop() async {
+        let feed = await open()
+        await server.count(tooHighBy: 1)
+        await directory.load(workspace: "team")
+        let pages = await server.pages
+        for _ in 0..<8 {
+            let held = await server.hold("afterSeq")
+            #expect(await pass(upTo: 61) { await held.reached.raised == 1 })
+            await directory.load(workspace: "team")
+            await held.release.raise()
+            await quiet(rounds: 6)
+        }
+        // 1, 2, 4, 8, 16, 32, 60 and 60 seconds: the next one is a minute away.
+        #expect(await server.pages == pages + 8)
+        await pass(seconds: 50)
+        #expect(await server.pages == pages + 8)
+        #expect(seqs(feed) == [1, 2, 3])
+    }
+
+    enum Interruption: CaseIterable { case reconnect, gap, ownMessage, returnToTheLists }
+
+    /// None of these is the reader's own newer navigation. What each of them brings is in the feed
+    /// once the reader is back at the end.
+    @Test(arguments: Interruption.allCases, [false, true])
+    func aJumpIsNotCancelledByTheFeedsOwnLoads(_ kind: Interruption, fails: Bool) async throws {
+        // 200 stays unread, so the reader's own two from another device do not move the pointer: no
+        // count tells about them.
+        let feed = await open(200, read: 199)
+        await server.post(2, by: ada)
+        let key = kind == .ownMessage ? try #require(feed.enqueue("mine")) : nil
+        let create = await server.hold("/messages")
+        let sending = Task { if let key { await feed.deliver(key) } }
+        if key != nil { #expect(await eventually { await create.reached.raised == 1 }) } else { await drop(create) }
+        let jump = await startJump(feed, to: 75, failing: fails)
+        await server.edit(60)
+        switch kind {
+        case .reconnect:
+            store.apply(.reconnecting)
+            await store.connect()
+        case .gap:
+            await store.handle(server.change(60))
+            await arrive(server.post())
+        case .ownMessage:
+            await store.handle(server.change(60))
+            await create.release.raise()
+            await sending.value
+        case .returnToTheLists:
+            await server.list(false)
+            await directory.load(workspace: "team")
+            await server.list(true)
+            await directory.load(workspace: "team")
+        }
+        await quiet()
+        let pages = await server.pages
+        await jump.release.raise()
+        #expect(await jump.outcome.value == (fails ? .failed : .opened))
+        if fails {
+            // The old rows stay, and what the jump put off is made up for.
+            let newest = await server.newest
+            #expect(await pass(upTo: 5) { feed.messages.last?.seq == Int64(newest) && !feed.hasNewer })
+        } else {
+            #expect(feed.jumpSeq == 75)
+            await pass(seconds: 5)
+            #expect(seqs(feed) == Array(50...99) && feed.hasNewer)
+        }
+        #expect(await differs(feed).isEmpty)
+        #expect(await server.pages <= pages + 3)
+        #expect(await feed.jumpToLatest())
+        #expect(await seqs(feed).suffix(50) == Array((server.newest - 49)...server.newest))
+        await pass(seconds: 5)
+        let settled = await server.pages
+        await pass(seconds: 130)
+        #expect(await server.pages == settled)
+    }
+
+    /// Nothing asked for this answer: takes the hold back.
+    private func drop(_ held: (reached: Flag, release: Flag)) async {
+        await held.release.raise()
+        _ = await server.send("GET", "/messages", "")
+    }
+
+    /// The first page of the visit is a window: a saved message or a notification opened the channel.
+    @Test(arguments: [false, true]) func aReconnectDoesNotCancelTheOpeningJump(fails: Bool) async {
+        await server.post(200)
+        await server.read(through: 200)
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        let held = await server.hold("aroundSeq=75", failing: fails)
+        let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 75) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await store.connect()
+        await held.release.raise()
+        await opening.value
+        if fails {
+            // The screen says so and offers the same target again.
+            #expect(feed.loadFailure != nil && !feed.loadedOnce)
+            #expect(await feed.retryOpen())
+        }
+        #expect(feed.loadFailure == nil)
+        #expect(feed.jumpSeq == 75)
+        #expect(seqs(feed) == Array(50...99))
+    }
+
+    /// Sent from a window and stored only after the reader set out for another one.
+    @Test func aMessageSentBeforeAJumpDoesNotCancelIt() async throws {
+        let feed = await openWindow()
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        let jump = await startJump(feed, to: 30)
+        await create.release.raise()
+        await sending.value
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 30 && seqs(feed) == Array(5...54))
+        #expect(feed.hasNewer && feed.outbox.isEmpty)
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.last?.clientMsgId == key)
+    }
+
+    /// The window ends at the live end: going on from there is the whole catch-up.
+    @Test func aJumpThroughAReconnectAsksOnlyForWhatItMisses() async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 190)
+        await server.post(by: ada)
+        store.apply(.reconnecting)
+        await store.connect()
+        let pages = await server.pages
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(await pass(upTo: 5) { feed.messages.last?.seq == 201 && !feed.hasNewer })
+        await pass(seconds: 130)
+        // What follows the window, and its rows once more.
+        #expect(await server.pages == pages + 2)
+    }
+
+    /// Writing after the tap is the newer action: the message takes the reader to the end.
+    @Test func aMessageWrittenDuringAJumpWinsOverIt() async throws {
+        let feed = await openWindow()
+        let jump = await startJump(feed, to: 30)
+        let key = try #require(feed.enqueue("mine"))
+        await feed.deliver(key)
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer && feed.followsEnd)
+    }
+
+    /// Whatever the answer is, it says nothing to a reader who signed out or lost the channel.
+    @Test(arguments: Ending.allCases, [false, true])
+    func aJumpAnsweredAfterTheEndIsDropped(ending: Ending, fails: Bool) async {
+        let feed = await openWindow()
+        let jump = await startJump(feed, to: 150, failing: fails)
+        switch ending {
+        case .signOut: directory.reset()
+        case .removed: directory.forget(channels: [channel])
+        }
+        let asked = await server.asked.count
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        #expect(seqs(feed) == Array(50...99))
+        #expect(feed.loadFailure == nil)
+        await pass(seconds: 5)
+        #expect(await server.asked.count == asked)
+    }
+
+    // MARK: 7. a jump past the end (UL-891)
+
+    @Test(arguments: [false, true]) func aJumpPastTheEndOpensTheEnd(fromAWindow: Bool) async {
+        let feed = await open(200, read: 190)
+        if fromAWindow { #expect(await feed.jumpTo(seq: 30)) }
+        let (token, pointer) = (feed.jumpToken, feed.lastReadSeq)
+        #expect(await feed.jump(to: 999) == .opened)
+        // No row to go to: the screen scrolls to the newest one, an unsent message included.
+        #expect(feed.jumpSeq == nil && feed.jumpToken == token + 1)
+        #expect(feed.messages.last?.seq == 200 && !feed.hasNewer)
+        #expect(feed.followsEnd)
+        await pass(seconds: 5)
+        #expect(feed.lastReadSeq == pointer && feed.unreadCount == 10)
+        await arrive(server.post())
+        #expect(feed.messages.last?.seq == 201)
+    }
+
+    /// The target was posted after the page was read.
+    @Test func aJumpToAMessagePostedMeanwhileReachesIt() async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 201)
+        await arrive(server.post())
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 201)
+        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer)
+    }
+
+    /// Another jump, or the end of the feed, while it looks for that target.
+    @Test(arguments: [false, true]) func aJumpPastTheEndGivesWayWhileItLooks(signOut: Bool) async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 201)
+        await arrive(server.post())
+        let forward = await server.hold("afterSeq=200")
+        await jump.release.raise()
+        #expect(await eventually { await forward.reached.raised == 1 })
+        if signOut { directory.reset() } else { #expect(await feed.jump(to: 30) == .opened) }
+        await forward.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        #expect(feed.jumpSeq == (signOut ? nil : 30))
+    }
+
+    @Test func aJumpInAnEmptyChannelStaysAtItsEnd() async {
+        let feed = await open(0)
+        #expect(await feed.jump(to: 5) == .opened)
+        #expect(feed.jumpSeq == nil && feed.followsEnd && !feed.hasNewer)
+        await arrive(server.post())
+        #expect(seqs(feed) == [1])
+    }
+
+    // MARK: 8. conditions of UL-806 that had no test (UL-891)
+
+    /// The pause between two tries grows to a minute and no further.
+    @Test func thePauseOfARereadGrowsToAMinute() async {
+        let feed = await openWindow()
+        await server.delete(70)
+        await server.fail("afterSeq=49", times: .max)
+        await store.connect()
+        await pass(seconds: 250)
+        // After 0, 1, 3, 7, 15, 31, 63 seconds and then every 60.
+        #expect(await rereads() == 10)
+        await server.heal()
+        #expect(await pass(upTo: 61) { await differs(feed).isEmpty })
+    }
+
+    /// The channel leaves the lists and comes back once more while its rows are read again: that
+    /// answer is from before the second return.
+    @Test func aRereadFromBeforeANewerReturnVerifiesNothing() async {
+        let feed = await openWindow()
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.list(true)
+        let held = await server.hold("afterSeq=49")
+        await directory.load(workspace: "team")
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.list(false)
+        await directory.load(workspace: "team")
+        await server.delete(70)
+        await server.list(true)
+        await directory.load(workspace: "team")
+        await held.release.raise()
+        #expect(await eventually { await differs(feed).isEmpty })
+        #expect(await rereads() == 2)
+    }
+
+    /// An older page explains a part of the settled count. What is unread beyond the rest is a new
+    /// question, although it is far below the number that was settled.
+    @Test func anOlderPageLowersTheSettledCount() async throws {
+        let feed = await openBelowUnread(own: 20)
+        await pass(seconds: 10)
+        await feed.loadOlder()
+        let pages = await server.pages
+        await pass(seconds: 5)
+        #expect(await server.pages == pages)
+        let newest = await server.post()
+        let state = try #require(feed.unreadState)
+        feed.updateReadState(
+            ChannelUnread(lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount + 1, mentionCount: 0))
+        #expect(await pass(upTo: 10) { feed.messages.last?.seq == Int64(newest) })
+    }
+
+    @Test(arguments: Ending.allCases) func aLookPastTheEndThatWaitsEndsWithTheFeed(ending: Ending) async {
+        let feed = await open()
+        await server.post()
+        await directory.load(workspace: "team")
+        #expect(await eventually { clock.waiting == 1 })
+        switch ending {
+        case .signOut: directory.reset()
+        case .removed: directory.forget(channels: [channel])
+        }
+        #expect(await eventually { clock.waiting == 0 })
+        let pages = await server.pages
+        await pass(seconds: 5)
+        #expect(await server.pages == pages)
+        #expect(seqs(feed) == [1, 2, 3])
+    }
+
+    /// Reaching the position that was missing is a find, after however many failures.
+    @Test func aFoundPositionMakesThePauseShortAgain() async {
+        let feed = await open()
+        await server.fail("afterSeq", times: 4)
+        await server.post()
+        await directory.load(workspace: "team")
+        #expect(await pass(upTo: 40) { seqs(feed) == Array(1...4) })
+        await server.post()
+        await directory.load(workspace: "team")
+        #expect(await pass(upTo: 3) { seqs(feed) == Array(1...5) })
     }
 
     // MARK: everything together

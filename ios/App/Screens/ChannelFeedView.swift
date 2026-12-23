@@ -256,7 +256,8 @@ private struct FeedContent: View {
             // The jump is the new baseline even when its window ends at the same newest seq, so
             // the next live arrival still counts.
             newestChanged(using: proxy)
-            scrollToJump(using: proxy)
+            // Past the channel's end there is no row to go to: the end itself is the place.
+            if feed.jumpSeq == nil { scrollToNewest(using: proxy) } else { scrollToJump(using: proxy) }
         }
         // A saved message of this channel chosen while it is already open (the iPad columns).
         .onChange(of: navigation.messageTarget) { _, _ in
