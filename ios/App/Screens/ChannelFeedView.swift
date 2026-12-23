@@ -123,7 +123,10 @@ private struct FeedContent: View {
         }
         .alert("Couldn't open the message.", isPresented: jumpFailurePresented, presenting: failedJumpSeq) { seq in
             Button("Try again") { jumpToMessage(seq) }
-            Button("OK", role: .cancel) { failedJumpSeq = nil }
+            Button("OK", role: .cancel) {
+                failedJumpSeq = nil
+                feed.giveUpJump(to: seq)
+            }
         }
         .alert("Couldn't update your saved messages. Try again.", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
@@ -263,6 +266,10 @@ private struct FeedContent: View {
         .onChange(of: navigation.messageTarget) { _, _ in
             if let seq = navigation.takeMessageTarget(for: feed.channelID) { jumpToMessage(seq) }
         }
+        // A message written meanwhile took the reader elsewhere: the alert offers a place given up.
+        .onChange(of: feed.failedTarget) { _, target in
+            if target == nil { failedJumpSeq = nil }
+        }
         .onChange(of: feed.messages.last?.seq, initial: true) { _, _ in
             newestChanged(using: proxy)
         }
@@ -280,14 +287,12 @@ private struct FeedContent: View {
         }
         .onDisappear {
             onScreen = false
-            if visiting { feed.endVisit() }
-            visiting = false
             // Under a cover or in a rotation this view may go while the channel stays open.
-            if navigation.section != .chats
+            let leaving = navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
-            {
-                attachments?.channelLeft(feed.channelID, window: navigation.windowID)
-            }
+            if visiting { feed.endVisit(leaving: leaving) }
+            visiting = false
+            if leaving { attachments?.channelLeft(feed.channelID, window: navigation.windowID) }
         }
         .onChange(of: feed.unreadCount) { _, count in
             if count == 0 { markAllLeftSome = false }
@@ -470,8 +475,8 @@ private struct FeedContent: View {
     }
 
     /// Opens the history around a chosen pin or saved message. A failed load leaves the shown
-    /// history in place, so it says so and offers the same message again: the feed's own retry goes
-    /// back to the visit's start.
+    /// history in place, so it says so and offers the same message again. A rotation takes the alert
+    /// away: the next screen offers it in its banner, unless the reader pressed "OK".
     /// Only a genuine failure of the latest pick says so: a jump that another navigation superseded
     /// (a later pin, "Back to latest", the visit's retry) stays silent, or its alert would offer the
     /// old pin over the history that replaced it.

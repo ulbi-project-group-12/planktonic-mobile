@@ -65,6 +65,8 @@ private actor ChannelServer {
     /// The next [times] requests whose path contains [part] answer 503.
     func fail(_ part: String, times: Int) { failures.append((part, times)) }
     func heal() { failures = [] }
+    /// Takes back the holds nothing asked for.
+    func dropHolds() { holds = [] }
     /// The next request whose path contains [part] is answered from the state of now, and the answer
     /// travels until it is released. With [failing] it is a 503.
     func hold(_ part: String, failing: Bool = false) -> (reached: Flag, release: Flag) {
@@ -1963,7 +1965,412 @@ struct FeedCompletenessTests {
         #expect(await pass(upTo: 3) { seqs(feed) == Array(1...5) })
     }
 
+    // MARK: 9. a jump is not lost silently (UL-892)
+
+    /// The view of a layout goes and another one comes for the same channel: in either order, and the
+    /// first one's task is cancelled with it.
+    enum Turn: CaseIterable { case newFirst, oldFirst }
+
+    /// Starts the visit of the new view and ends the one of the old view.
+    private func turn(
+        _ order: Turn, _ feed: MessageFeed, cancelling task: Task<Void, Never>? = nil
+    ) async -> Task<Void, Never> {
+        let unread = directory.unread(for: channel)
+        if order == .oldFirst {
+            task?.cancel()
+            feed.endVisit(leaving: false)
+            await quiet()
+        }
+        let visit = Task { await feed.beginVisit(unread: unread) }
+        await quiet()
+        if order == .newFirst {
+            task?.cancel()
+            feed.endVisit(leaving: false)
+        }
+        return visit
+    }
+
+    /// The channel with 200 read messages, opened at 75 by a notification; the answer waits.
+    private func openAtATarget(
+        cached: Bool, failing: Bool = false
+    ) async throws -> (feed: MessageFeed, opening: Task<Void, Never>, release: Flag) {
+        await server.post(200)
+        await server.read(through: 200)
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: channel, authorID: ada))
+        if cached {
+            await feed.beginVisit(unread: directory.unread(for: channel))
+            feed.endVisit()
+        }
+        let held = await server.hold("aroundSeq=75", failing: failing)
+        let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 75) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        return (feed, opening, held.release)
+    }
+
+    @Test(arguments: Turn.allCases, [false, true])
+    func aRotationKeepsTheOpeningJump(order: Turn, cached: Bool) async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: cached)
+        let visit = await turn(order, feed, cancelling: opening)
+        await release.raise()
+        await opening.value
+        await visit.value
+        #expect(feed.jumpSeq == 75 && seqs(feed) == Array(50...99))
+        #expect(feed.loadFailure == nil)
+        // It is reached: the next layout has nothing to repeat.
+        await turn(order, feed).value
+        #expect(feed.jumpSeq == nil && feed.messages.last?.seq == 200)
+    }
+
+    /// The jump belongs to a screen that is gone when its answer comes: the new one tells of a failure.
+    @Test(arguments: Turn.allCases, [false, true])
+    func aRotationKeepsAJumpToAPin(order: Turn, fails: Bool) async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 75)
+        if fails { await server.fail("aroundSeq=75", times: 1) }
+        let visit = await turn(order, feed)
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        await visit.value
+        if fails {
+            #expect(feed.loadFailure == .unavailable && feed.messages.last?.seq == 200)
+            #expect(await feed.retryOpen())
+        }
+        #expect(feed.jumpSeq == 75 && seqs(feed) == Array(50...99))
+        #expect(feed.loadFailure == nil)
+    }
+
+    /// The jump had failed before the rotation. The new screen offers it again and does not go there
+    /// by itself: the reader may be reading.
+    @Test(arguments: Turn.allCases, [false, true])
+    func aRotationKeepsAFailedJump(order: Turn, refused: Bool) async {
+        // Something is unread far above: that must not take the place of the target either.
+        let feed = await open(200, read: 100)
+        #expect(await feed.jumpToLatest())
+        await server.fail("aroundSeq=75", times: 1)
+        #expect(await feed.jump(to: 75) == .failed)
+        #expect(feed.failedTarget == 75)
+        if refused { feed.giveUpJump(to: 75) }
+        await turn(order, feed).value
+        if refused {
+            #expect(feed.loadFailure == nil && feed.jumpSeq == 101)
+            return
+        }
+        #expect(feed.loadFailure == .unavailable)
+        #expect(feed.messages.last?.seq == 200 && !feed.hasNewer)
+        #expect(await feed.retryOpen())
+        #expect(feed.jumpSeq == 75 && feed.loadFailure == nil)
+    }
+
+    /// Nothing is on screen yet, so the new visit tries by itself.
+    @Test func aRotationRepeatsAnOpeningThatFailed() async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: false, failing: true)
+        await release.raise()
+        await opening.value
+        #expect(feed.loadFailure != nil && !feed.loadedOnce)
+        await turn(.newFirst, feed).value
+        #expect(feed.jumpSeq == 75 && feed.loadFailure == nil)
+    }
+
+    /// The rows of an earlier visit are caught up; the target is still offered.
+    @Test func aReconnectKeepsAFailedOpeningOverKeptRows() async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: true, failing: true)
+        await release.raise()
+        await opening.value
+        await server.post()
+        await store.connect()
+        #expect(store.state == .connected && feed.messages.last?.seq == 201)
+        #expect(feed.loadFailure == .unavailable)
+        #expect(await feed.retryOpen())
+        #expect(feed.jumpSeq == 75 && feed.loadFailure == nil)
+    }
+
+    /// To leave the channel is an action of the reader: they come back to the newest message.
+    @Test(arguments: [false, true]) func aReaderWhoLeavesGivesTheJumpUp(fails: Bool) async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 75, failing: fails)
+        feed.endVisit()
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        #expect(feed.messages.last?.seq == 200 && feed.loadFailure == nil)
+        await feed.beginVisit(unread: directory.unread(for: channel))
+        #expect(feed.jumpSeq == nil && feed.messages.last?.seq == 200)
+    }
+
+    /// "Back to latest" is one too, even when it fails.
+    @Test func aReaderWhoGoesBackToTheEndGivesTheJumpUp() async {
+        let feed = await openWindow()
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 30) == .failed)
+        await server.fail("/messages", times: 1)
+        #expect(await !feed.jumpToLatest())
+        #expect(await feed.retryOpen())
+        #expect(feed.messages.last?.seq == 200 && !feed.hasNewer)
+    }
+
+    /// Between the two views nobody has the channel open: a reconnect goes nowhere by itself.
+    @Test func nothingIsRepeatedWhileNoVisitIsOpen() async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        await release.raise()
+        await opening.value
+        #expect(feed.followsEnd)
+        feed.endVisit(leaving: false)
+        let token = feed.jumpToken
+        await store.connect()
+        #expect(store.state == .connected && feed.jumpToken == token)
+    }
+
+    /// The channel is not even loaded then: the reconnect fills it, and the target stays for the next
+    /// screen.
+    @Test func aReconnectBetweenTwoScreensLeavesTheTarget() async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: false)
+        opening.cancel()
+        feed.endVisit(leaving: false)
+        await release.raise()
+        await opening.value
+        await store.connect()
+        #expect(store.state == .connected && feed.jumpSeq == nil)
+        await feed.beginVisit(unread: directory.unread(for: channel))
+        #expect(feed.jumpSeq == 75 && seqs(feed) == Array(50...99))
+    }
+
+    /// The new screen shows the newest page, which is not complete either. A reconnect does not take
+    /// the reader from there to the target that failed before.
+    @Test func aReconnectAfterARotationStaysAtTheNewestPage() async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        await release.raise()
+        await opening.value
+        let held = await server.hold("/messages")
+        let visit = await turn(.newFirst, feed)
+        #expect(await eventually { await held.reached.raised == 1 })
+        await arrive(server.post())
+        await server.fail("afterSeq", times: 1)
+        await held.release.raise()
+        await visit.value
+        #expect(feed.hasNewer && feed.followsEnd && feed.failedTarget == 201)
+        let token = feed.jumpToken
+        await store.connect()
+        #expect(store.state == .connected)
+        #expect(feed.jumpToken == token && feed.failedTarget == 201)
+    }
+
+    /// The message was written after the tap and is stored only after the rotation.
+    @Test(arguments: Turn.allCases) func aMessageWrittenBeforeARotationWinsOverTheJump(order: Turn) async throws {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 75)
+        let key = try #require(feed.enqueue("mine"))
+        let again = await server.hold("aroundSeq=75")
+        let visit = await turn(order, feed)
+        await jump.release.raise()
+        #expect(await eventually { await again.reached.raised == 1 })
+        await feed.deliver(key)
+        await again.release.raise()
+        await visit.value
+        #expect(await jump.outcome.value == .superseded)
+        #expect(feed.messages.last?.clientMsgId == key && !feed.hasNewer && feed.jumpSeq == nil)
+        await turn(order, feed).value
+        #expect(feed.messages.last?.clientMsgId == key && feed.jumpSeq == nil)
+    }
+
+    enum Behind: CaseIterable { case gap, window, notOpenYet }
+
+    /// Only the event tells that the message is stored, and it does not join the rows.
+    @Test(arguments: Behind.allCases) func anEventOfAMessageWrittenDuringAJumpTakesItOver(_ kind: Behind) async throws {
+        let (feed, jump) = try await jumpFrom(kind)
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages", failing: true)
+        await server.post()
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await arrive(server.newest)
+        #expect(feed.outbox.isEmpty)
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        await feed.followUp?.value
+        await create.release.raise()
+        await sending.value
+        #expect(feed.messages.last?.clientMsgId == key && !feed.hasNewer && feed.followsEnd)
+        #expect(feed.loadedOnce && feed.jumpSeq == nil)
+        #expect(seqs(feed).suffix(50) == Array(153...202))
+    }
+
+    private func jumpFrom(
+        _ kind: Behind
+    ) async throws -> (feed: MessageFeed, jump: (outcome: Task<MessageFeed.JumpOutcome, Never>, release: Flag)) {
+        let feed: MessageFeed
+        switch kind {
+        case .gap: feed = await open(200)
+        case .window: feed = await openWindow()
+        case .notOpenYet:
+            await server.post(200)
+            await server.read(through: 200)
+            await directory.load(workspace: "team")
+            feed = try #require(directory.feed(for: channel, authorID: ada))
+        }
+        return (feed, await startJump(feed, to: 30))
+    }
+
+    /// Somebody else's message, one from another device, and one written before the jump leave it alone.
+    @Test(arguments: Behind.allCases, [0, 1, 2])
+    func otherEventsDuringAJumpLeaveItAlone(_ kind: Behind, whose: Int) async throws {
+        let feed: MessageFeed
+        switch kind {
+        case .gap: feed = await open(200)
+        case .window: feed = await openWindow()
+        case .notOpenYet:
+            await server.post(200)
+            await server.read(through: 200)
+            await directory.load(workspace: "team")
+            feed = try #require(directory.feed(for: channel, authorID: ada))
+        }
+        let key = whose == 2 ? feed.enqueue("mine") : nil
+        let jump = await startJump(feed, to: 30)
+        await server.post()
+        if let key {
+            let create = await server.hold("/messages")
+            let sending = Task { await feed.deliver(key) }
+            #expect(await eventually { await create.reached.raised == 1 })
+            await arrive(server.newest)
+            await create.release.raise()
+            await sending.value
+        } else {
+            await arrive(server.post(by: whose == 0 ? grace : ada))
+        }
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 30 && seqs(feed) == Array(5...54))
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.last?.seq == 202)
+    }
+
+    /// The opening has a page and still looks for its target when the message is stored, and the
+    /// newest page cannot be fetched: "Try again" leads to the message.
+    @Test func aSendTakesTheRetryOfTheOpeningToo() async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await server.fail("/messages", times: 1)
+        await create.release.raise()
+        await sending.value
+        await feed.followUp?.value
+        await release.raise()
+        await opening.value
+        #expect(feed.loadFailure == .unavailable)
+        #expect(await feed.retryOpen())
+        #expect(feed.jumpSeq == nil && feed.messages.last?.clientMsgId == key && !feed.hasNewer)
+    }
+
+    /// The opening failed over kept rows. A message written after that, during another jump or not,
+    /// takes the banner and its target away.
+    @Test(arguments: [false, true]) func aSendClearsAnOpeningThatFailed(jumping: Bool) async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: true, failing: true)
+        await release.raise()
+        await opening.value
+        #expect(feed.loadFailure == .unavailable)
+        let jump = jumping ? await startJump(feed, to: 30) : nil
+        let key = try #require(feed.enqueue("mine"))
+        await feed.deliver(key)
+        await jump?.release.raise()
+        if let jump { #expect(await jump.outcome.value == .superseded) }
+        #expect(feed.loadFailure == nil && feed.failedTarget == nil)
+        #expect(feed.messages.last?.clientMsgId == key)
+        #expect(await feed.retryOpen())
+        #expect(feed.jumpSeq == nil && feed.messages.last?.clientMsgId == key)
+    }
+
+    /// "Try again" comes after the message: that is the newer wish.
+    @Test func aRetryIsNewerThanAMessageWrittenBeforeIt() async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: true, failing: true)
+        await release.raise()
+        await opening.value
+        let key = try #require(feed.enqueue("mine"))
+        let held = await server.hold("aroundSeq=75")
+        let retry = Task { await feed.retryOpen() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        await feed.deliver(key)
+        await held.release.raise()
+        #expect(await retry.value)
+        #expect(feed.jumpSeq == 75)
+    }
+
+    enum Loading: CaseIterable { case jump, older, newest }
+
+    /// More changes of rows not shown came during a load than are kept: its page is read again.
+    @Test(arguments: Loading.allCases) func changesThatDoNotFitAreReadAgain(_ kind: Loading) async throws {
+        await server.post(700)
+        await server.read(through: 700)
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: channel, authorID: ada))
+        if kind != .newest { await feed.beginVisit(unread: directory.unread(for: channel)) }
+        let held = await server.hold(
+            kind == .jump ? "aroundSeq=620" : kind == .older ? "beforeSeq=651" : "/messages")
+        let loading = Task {
+            switch kind {
+            case .jump: _ = await feed.jump(to: 620)
+            case .older: await feed.loadOlder()
+            case .newest: await feed.beginVisit(unread: directory.unread(for: channel))
+            }
+        }
+        #expect(await eventually { await held.reached.raised == 1 })
+        let seq = kind == .newest ? 690 : 620
+        await server.edit(seq)
+        await server.delete(seq + 1)
+        for changed in [seq, seq + 1] { feed.replace(try await feedMessage(changed)) }
+        for changed in 1...500 {
+            await server.edit(changed)
+            feed.replace(try await feedMessage(changed))
+        }
+        await held.release.raise()
+        await loading.value
+        #expect(seqs(feed).contains(seq))
+        #expect(await eventually { await differs(feed).isEmpty })
+        await pass(seconds: 5)
+        let asked = await server.asked.count
+        await pass(seconds: 130)
+        #expect(await server.asked.count == asked)
+    }
+
+    /// Row [seq] as its last event brings it.
+    private func feedMessage(_ seq: Int) async throws -> FeedMessage {
+        let row = await server.rows[seq - 1]
+        return FeedMessage(
+            id: "0190f5c4-0000-7000-9000-" + String(format: "%012d", seq), clientMsgId: row.key, seq: Int64(seq),
+            authorId: row.author, body: row.body, createdAt: Date(timeIntervalSince1970: 0),
+            deletedAt: row.deleted ? Date(timeIntervalSince1970: 1) : nil, version: row.version)
+    }
+
     // MARK: everything together
+
+    /// A notification opens the channel and the layout turns while its jump is on the way; changes
+    /// come, and maybe the reader writes. The target is reached or still offered, unless the message
+    /// took its place.
+    private func turnDuringAJump(_ feed: MessageFeed, using random: inout SeededRandom) async {
+        let target = await Int.random(in: 1...server.newest, using: &random)
+        feed.endVisit()
+        let held = await server.hold("aroundSeq=\(target)&", failing: Int.random(in: 0..<4, using: &random) == 0)
+        let unread = directory.unread(for: channel)
+        let opening = Task { await feed.beginVisit(unread: unread, target: Int64(target)) }
+        await quiet()
+        let key = Int.random(in: 0..<4, using: &random) == 0 ? feed.enqueue("mine") : nil
+        let writtenFirst = Bool.random(using: &random)
+        if let key, writtenFirst { await feed.deliver(key) }
+        let visit = await turn(Bool.random(using: &random) ? .newFirst : .oldFirst, feed, cancelling: opening)
+        for _ in 0..<Int.random(in: 0...5, using: &random) {
+            let seq = await Int.random(in: 1...server.newest, using: &random)
+            await server.edit(seq)
+            await store.handle(server.change(seq))
+        }
+        if let key, !writtenFirst { await feed.deliver(key) }
+        await held.release.raise()
+        await opening.value
+        await visit.value
+        await feed.followUp?.value
+        await server.dropHolds()
+        let stored = await server.rows.contains { $0.key == key }
+        #expect(feed.jumpSeq == Int64(target) || feed.failedTarget == Int64(target) || stored)
+    }
 
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
     /// more list answer and some time bring the feed and the count to the server's real state, and
@@ -1971,9 +2378,10 @@ struct FeedCompletenessTests {
     @Test(arguments: Array(0..<15) + [95, 132]) func anyOrderEndsAtTheServersState(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
         let feed = await open(60, read: 55)
+        feed.pendingChangesLimit = 2
         var shown: Set<Int> = []
         for _ in 0..<40 {
-            switch Int.random(in: 0..<20, using: &random) {
+            switch Int.random(in: 0..<23, using: &random) {
             case 0, 1, 2: await arrive(server.post())
             case 3: await server.post(Int.random(in: 1...3, using: &random))
             case 4: await server.post(by: ada)
@@ -1985,6 +2393,7 @@ struct FeedCompletenessTests {
                 if Bool.random(using: &random) { await server.edit(seq) } else { await server.delete(seq) }
                 // While the lists miss the channel, its events may stop.
                 if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
+            case 20, 21: await turnDuringAJump(feed, using: &random)
             case 5: await directory.load(workspace: "team")
             case 6: await store.connect()
             case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
