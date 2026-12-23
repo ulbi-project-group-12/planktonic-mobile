@@ -1469,15 +1469,50 @@ struct FeedCompletenessTests {
         #expect(await server.pages == pages + 2)
     }
 
-    /// Writing after the tap is the newer action: the message takes the reader to the end.
-    @Test func aMessageWrittenDuringAJumpWinsOverIt() async throws {
-        let feed = await openWindow()
+    enum Origin: CaseIterable { case window, liveEnd, notOpenYet }
+
+    /// Writing after the tap is the newer action: the reader is at the end, with the message.
+    @Test(arguments: Origin.allCases) func aMessageWrittenDuringAJumpWinsOverIt(origin: Origin) async throws {
+        let feed: MessageFeed
+        switch origin {
+        case .window: feed = await openWindow()
+        case .liveEnd: feed = await open(200)
+        case .notOpenYet:
+            await server.post(200)
+            await server.read(through: 200)
+            await directory.load(workspace: "team")
+            feed = try #require(directory.feed(for: channel, authorID: ada))
+        }
         let jump = await startJump(feed, to: 30)
         let key = try #require(feed.enqueue("mine"))
         await feed.deliver(key)
         await jump.release.raise()
         #expect(await jump.outcome.value == .superseded)
-        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer && feed.followsEnd)
+        #expect(feed.messages.last?.clientMsgId == key && !feed.hasNewer && feed.followsEnd)
+        #expect(feed.loadedOnce && feed.hasOlder)
+        #expect(seqs(feed).suffix(50) == Array(152...201))
+    }
+
+    /// The jump's request hangs through a reconnect. What came meanwhile waits for it, but not long.
+    @Test func aJumpThatHangsFailsAtItsDeadline() async {
+        // 200 stays unread, so no count tells about the reader's own 201.
+        let feed = await open(200, read: 199)
+        let jump = await startJump(feed, to: 75)
+        await server.post(by: ada)
+        store.apply(.reconnecting)
+        await store.connect()
+        #expect(store.state == .connected)
+        await pass(seconds: 14)
+        #expect(feed.messages.last?.seq == 200 && feed.loadFailure == nil)
+        await pass(seconds: 1)
+        #expect(await eventually { await feed.loadFailure == .offline })
+        #expect(await pass(upTo: 3) { feed.messages.last?.seq == 201 })
+        // The late answer changes nothing.
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .failed)
+        await quiet()
+        #expect(seqs(feed) == Array(151...201) && !feed.hasNewer)
+        #expect(await feed.jump(to: 75) == .opened)
     }
 
     /// Whatever the answer is, it says nothing to a reader who signed out or lost the channel.

@@ -593,6 +593,32 @@ public final class MessageFeed {
         loadingNewer = false
     }
 
+    /// The feed's own loads wait for a window, so a request that hangs must not hold them for long.
+    private static let windowDeadline: Duration = .seconds(15)
+
+    /// Past the deadline [request] fails as a timeout. It is not waited for then: a token refresh
+    /// shared with other requests does not stop with it.
+    private func withinWindowDeadline<Page: Sendable>(
+        _ request: @escaping @Sendable () async throws -> Page
+    ) async throws -> Page {
+        let deadline = clock.now + Self.windowDeadline
+        let (outcomes, outcome) = AsyncStream.makeStream(of: Result<Page, any Error>.self)
+        let asking = Task {
+            do { outcome.yield(.success(try await request())) } catch { outcome.yield(.failure(error)) }
+        }
+        let waiting = Task { [clock] in
+            await clock.pause(until: deadline)
+            if !Task.isCancelled { outcome.yield(.failure(URLError(.timedOut))) }
+        }
+        defer {
+            asking.cancel()
+            waiting.cancel()
+        }
+        for await first in outcomes { return try first.get() }
+        // Nothing came: the caller itself was cancelled.
+        throw CancellationError()
+    }
+
     private func loadAround(_ seq: Int64) async -> JumpOutcome {
         beginNavigation()
         let started = historyGeneration
@@ -606,9 +632,12 @@ public final class MessageFeed {
             checkEnd()
         }
         do {
-            let page = try await client.messagesList(
-                path: .init(channelId: channelID), query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
-            ).ok.body.json
+            let page = try await withinWindowDeadline { [client, channelID] in
+                try await client.messagesList(
+                    path: .init(channelId: channelID),
+                    query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
+                ).ok.body.json
+            }
             guard started == historyGeneration, !retired else { return .superseded }
             // Pages asked for while this one was on its way belong to the rows it replaces.
             beginNavigation()
@@ -1503,8 +1532,12 @@ public final class MessageFeed {
         }
         let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
         merge([message])
-        // Others wrote in between: fetch the newest page so no hole is left above the message.
-        if !joins { followUp = Task { if leaving { await catchUp() } else { await loadLatest() } } }
+        // Written after the jump began: the reader stays here with the message.
+        let takesOver = windowLoadInProgress && wroteDuringWindowLoad
+        if takesOver { beginNavigation() }
+        // Others wrote in between: fetch the newest page so no hole is left above the message. The
+        // same when this message took over the jump that was to open the feed.
+        if !joins || (takesOver && !loadedOnce) { followUp = Task { if leaving { await catchUp() } else { await loadLatest() } } }
     }
 
     private static let attachmentSettlePauses: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]

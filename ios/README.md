@@ -175,7 +175,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - An answer settles nothing when the server counted again while it was on its way: the new count asks its own question.
 - **Jumps** (UL-763, UL-891) to a pin, a saved or found message or the first unread one put a window of the history in the place of the rows.
   - A row shown before and after keeps its newer version, so an edit or a deletion that came while the page was on its way stays.
-  - Only the reader's newer action takes a jump over: another jump, "Back to latest", a message written after it. The feed's own loads (a reconnect, a missed message, a message stored late) wait for it. The window then makes up for them, or, if the jump fails, the look past the end does. A failed jump says so and offers "Try again".
+  - Only the reader's newer action takes a jump over: another jump, "Back to latest", a message written after it (once it is stored). The feed's own loads (a reconnect, a missed message, a message stored late) wait for it. The window then makes up for them, or, if the jump fails, the look past the end does. A failed jump says so and offers "Try again"; a request without an answer fails after 15 seconds.
   - A jump past the channel's end opens the end.
 - **Reading** (UL-769). A message is read after a second on screen in the active app, and the mark moves only along an unbroken stretch from the first unread one (`ChannelReadTracker`).
   - A jump moves neither the mark nor the counter. What was seen past a gap counts once the stretch reaches it.
