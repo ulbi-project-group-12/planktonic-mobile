@@ -1092,6 +1092,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
 }
 
 private fun noticeText(notice: FeedNotice): Int = when (notice) {
+    FeedNotice.NOT_STORED -> R.string.feed_not_stored
     FeedNotice.FORBIDDEN -> R.string.feed_change_forbidden
     FeedNotice.GONE -> R.string.feed_change_gone
     FeedNotice.OFFLINE -> R.string.error_offline

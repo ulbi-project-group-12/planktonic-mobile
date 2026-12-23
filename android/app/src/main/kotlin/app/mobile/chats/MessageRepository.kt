@@ -772,13 +772,15 @@ class MessageRepository @Inject constructor(
 
     /**
      * [attachments] are uploaded files, in the order to show; with one the text may be empty. [asOf] is
-     * [removals] when Send was pressed: a channel removed since then gets no new message.
+     * [removals] when Send was pressed: a channel removed since then gets no new message. With a
+     * [clientMsgId] of the caller's the same message is stored once, however often it is asked for.
      */
     suspend fun send(
         channelId: String,
         body: String,
         attachments: List<MessageAttachment> = emptyList(),
         asOf: Int = removals(channelId),
+        clientMsgId: String? = null,
     ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
@@ -788,7 +790,7 @@ class MessageRepository @Inject constructor(
         val now = clock.now()
         val message = MessageEntity(
             authorId = author,
-            clientMsgId = Uuid7.generate(now).toString(),
+            clientMsgId = clientMsgId ?: Uuid7.generate(now).toString(),
             channelId = channelId,
             id = null,
             seq = null,
@@ -805,6 +807,7 @@ class MessageRepository @Inject constructor(
             // Stored now, it would go out as the next user.
             if (signedOut != signOuts) return SendResult.SignedOut
             if (asOf != removals(channelId)) return SendResult.ChannelRemoved
+            if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 dao.upsert(listOf(message))
@@ -817,6 +820,8 @@ class MessageRepository @Inject constructor(
             SendResult.Queued
         }
     }
+
+    suspend fun isStored(authorId: String, clientMsgId: String): Boolean = dao.find(authorId, clientMsgId) != null
 
     /** Messages whose process ended before their worker was asked for: at each start and connect. */
     suspend fun resumeSending() {

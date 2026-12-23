@@ -64,8 +64,9 @@ class MessageEditingTest {
         server += serverMessage(1, author = ME, body = "mine")
         server += serverMessage(2, author = ME, body = "other")
     }
+    private val dao = FakeMessageDao()
     private val messages = MessageRepository(
-        FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { now }, signIns,
+        dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { now }, signIns,
     )
     private val workspaces = WorkspaceRepository(
         FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), signIns,
@@ -320,8 +321,6 @@ class MessageEditingTest {
         model.cancelEdit()
         model.startEdit(model.row(1))
         saveNow(model, "mine")
-        assertEquals(LatestText(2, "my text"), model.edit.latest)
-        saveNow(model, "mine", reviewed = 2)
         assertNull(model.editing.value)
         assertEquals("mine", api.server[0].body)
     }
@@ -333,7 +332,7 @@ class MessageEditingTest {
         saveNow(model)
         api.changeFailure = { httpError(429) }
         saveNow(model, "another text")
-        assertEquals("my text", model.edit.sent)
+        assertEquals(listOf("my text"), model.edit.sent)
     }
 
     @Test
@@ -434,6 +433,188 @@ class MessageEditingTest {
         live(deleted(), LiveMessageKind.DELETED)
         assertNull(model.editing.value)
         assertEquals(FeedNotice.GONE, model.notice.value)
+    }
+
+    @Test
+    fun aDeletionThatOvertakesTheAnswerKeepsWhatWasTypedSince() = runTest {
+        val model = editing("first")
+        val answer = holdAnswer()
+        saveNow(model)
+        model.setEditText("second")
+        live(api.server[0].copy(body = "", deletedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z"), version = 3), LiveMessageKind.DELETED)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertEquals("second", model.edit.text)
+    }
+
+    @Test
+    fun theOldTextTypedBackDuringAnUncertainSaveOutlivesADeletion() = runTest {
+        val model = editing("first")
+        val answer = holdAnswer(IOException("offline"))
+        saveNow(model)
+        model.setEditText("mine")
+        live(deleted(), LiveMessageKind.DELETED)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertEquals("mine", model.edit.text)
+    }
+
+    @Test
+    fun aLostAnswerIsSettledByTheEventOfAMessageThatLeftTheDevice() = runTest {
+        for (eventFirst in listOf(true, false)) {
+            val model = editing("text $eventFirst")
+            dao.messages.value = emptyList()
+            dao.history.value = emptyMap()
+            advanceUntilIdle()
+            val answer = CompletableDeferred<Unit>()
+            api.changeFailure = {
+                changeElsewhere(api.updates.last().body)
+                answer.await()
+                IOException("timeout")
+            }
+            saveNow(model)
+            if (eventFirst) live(api.server[0])
+            answer.complete(Unit)
+            advanceUntilIdle()
+            if (!eventFirst) live(api.server[0])
+            assertNull("event first: $eventFirst", model.editing.value)
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun anotherTextAfterALostAnswerIsNoConflictWithOnesOwnSave() = runTest {
+        val model = editing("first")
+        loseTheAnswer()
+        saveNow(model)
+        // Two more that never arrived: the first may still be the one the server has.
+        api.changeFailure = { IOException("offline") }
+        saveNow(model, "second")
+        api.changeFailure = null
+        saveNow(model, "third")
+        assertNull(model.editing.value)
+        assertEquals("third" to 3, api.server[0].body to api.server[0].version)
+    }
+
+    @Test
+    fun anEarlierSaveThatShowsUpKeepsTheReasonOfTheLastOne() = runTest {
+        val model = editing("first")
+        loseTheAnswer()
+        saveNow(model)
+        api.changeFailure = { IOException("offline") }
+        saveNow(model, "second")
+        live(api.server[0])
+        assertEquals(EditProblem.OFFLINE, model.edit.problem)
+        assertEquals("second", model.edit.text)
+        assertEquals(2, model.edit.version)
+    }
+
+    private fun TestScope.gone(): FeedViewModel = editing().also {
+        api.changeFailure = { httpError(404) }
+        saveNow(it)
+        assertEquals(EditProblem.GONE, it.edit.problem)
+    }
+
+    private fun newOnes() = dao.messages.value.filter { it.body.startsWith("my text") }
+
+    @Test
+    fun theEditGoesOnlyOnceTheNewMessageIsStored() = runTest {
+        val model = gone()
+        val insert = CompletableDeferred<Unit>()
+        dao.afterFind = { insert.await() }
+        assertTrue(model.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        assertTrue(newOnes().isEmpty())
+        assertTrue(model.edit.sendingNew)
+        assertFalse("a second press", model.sendEditAsNew("my text"))
+        model.cancelEdit()
+        assertEquals("my text", model.edit.text)
+        assertNotNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+        model.setEditText("my text and more")
+
+        insert.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("my text"), newOnes().map { it.body })
+        assertEquals("typed after the press", "my text and more", model.edit.text)
+        assertFalse(model.edit.sendingNew)
+        assertTrue(model.sendEditAsNew("my text and more"))
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+        assertEquals(2, newOnes().size)
+    }
+
+    @Test
+    fun aNewMessageThatCannotBeStoredBringsTheEditBack() = runTest {
+        val model = gone()
+        dao.upsertFailure = IOException("disk")
+        assertTrue(model.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        assertEquals("my text", model.edit.text)
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertFalse(model.edit.sendingNew)
+        assertEquals(FeedNotice.NOT_STORED, model.notice.value)
+        assertNull("not into the draft", model.unsentText.value)
+
+        dao.upsertFailure = null
+        assertTrue(model.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        assertEquals(1, newOnes().size)
+    }
+
+    @Test
+    fun theEndOfTheProcessBeforeTheNewMessageIsStoredKeepsTheText() = runTest {
+        val model = gone()
+        val insert = CompletableDeferred<Unit>()
+        dao.afterFind = { insert.await() }
+        model.sendEditAsNew("my text")
+        advanceUntilIdle()
+        val saved = savedBy("an earlier one")
+        // It never got to the insert.
+        model.viewModelScope.cancel()
+        dao.upsertFailure = IOException("ended")
+        insert.complete(Unit)
+        advanceUntilIdle()
+        dao.upsertFailure = null
+
+        val restored = opened(saved)
+        assertEquals("my text", restored.edit.text)
+        assertEquals(EditProblem.GONE, restored.edit.problem)
+        assertFalse(restored.edit.sendingNew)
+        assertTrue(restored.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        assertNull(restored.editing.value)
+        assertEquals(1, newOnes().size)
+    }
+
+    @Test
+    fun theEndOfTheProcessAfterTheNewMessageIsStoredDoesNotShowItTwice() = runTest {
+        val model = gone()
+        val insert = CompletableDeferred<Unit>()
+        dao.afterFind = { insert.await() }
+        model.sendEditAsNew("my text")
+        advanceUntilIdle()
+        val saved = savedBy("an earlier one")
+        insert.complete(Unit)
+        advanceUntilIdle()
+        model.viewModelScope.cancel()
+        assertEquals(1, newOnes().size)
+
+        assertNull(opened(saved).editing.value)
+        assertNull(saved.get<String>(FeedViewModel.SAVED_EDIT))
+    }
+
+    @Test
+    fun theSameNewMessageIsStoredOnce() = runTest {
+        val id = "00000000-0000-7000-8000-000000000001"
+        repeat(2) { messages.send("$CHANNEL", "my text", clientMsgId = id) }
+        messages.drain("$CHANNEL")
+        val delivered = newOnes().single()
+        messages.send("$CHANNEL", "my text", clientMsgId = id)
+        assertEquals("not pending again", delivered, newOnes().single())
     }
 
     @Test

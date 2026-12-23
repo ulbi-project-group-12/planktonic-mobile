@@ -46,6 +46,10 @@ enum class EditProblem {
     INTERRUPTED,
 }
 
+/** [clientMsgId] is chosen before the message is stored, so that it is never stored twice. */
+@Serializable
+data class NewMessage(val clientMsgId: String, val text: String)
+
 @Serializable
 data class LatestText(val version: Int, val body: String)
 
@@ -68,14 +72,21 @@ data class MessageEdit(
     /** What is in the field. */
     val text: String,
     val saving: Boolean = false,
-    /** The text of a save that is out, or that ended without a clear answer: the server may have it. */
-    val sent: String? = null,
+    /** The texts of saves that are out, or that ended without a clear answer, the last one last: the server may have one. */
+    val sent: List<String> = emptyList(),
     val problem: EditProblem? = null,
     /** When a rate limit ends, on the wall clock. */
     val retryAt: Long? = null,
     val latest: LatestText? = null,
     val readingLatest: Boolean = false,
+    /** The text of a deleted message on its way into the send queue, or the last try of that. */
+    val newMessage: NewMessage? = null,
+    val sendingNew: Boolean = false,
 ) {
+    /** The send queue has [newMessage]: null, or what was typed after the press. */
+    fun afterNewMessage(): MessageEdit? =
+        if (text == newMessage?.text) null else copy(newMessage = null, sendingNew = false)
+
     /** The same as [FeedItem.key]. */
     val key: String get() = "$authorId:$clientMsgId"
 
@@ -110,11 +121,17 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
-            if (edit.saving || edit.readingLatest) {
-                val waitsFor = stringResource(if (edit.saving) R.string.feed_edit_saving else R.string.feed_edit_latest)
+            if (edit.saving || edit.readingLatest || edit.sendingNew) {
+                val waitsFor = stringResource(
+                    when {
+                        edit.saving -> R.string.feed_edit_saving
+                        edit.sendingNew -> R.string.feed_sending
+                        else -> R.string.feed_edit_latest
+                    },
+                )
                 CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = waitsFor }, strokeWidth = 2.dp)
             }
-            TextButton(onClick = actions.onCancelEdit, enabled = !edit.saving) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(onClick = actions.onCancelEdit, enabled = !edit.saving && !edit.sendingNew) { Text(stringResource(R.string.action_cancel)) }
         }
         edit.problem?.let { ProblemText(it, edit.retryAt) }
         edit.latest?.let { latest ->
@@ -145,7 +162,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
             }
         }
         if (edit.problem == EditProblem.GONE) {
-            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = fits) { Text(stringResource(R.string.feed_edit_send_as_new)) }
+            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = fits && !edit.sendingNew) { Text(stringResource(R.string.feed_edit_send_as_new)) }
         }
     }
 }

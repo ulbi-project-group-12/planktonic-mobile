@@ -164,6 +164,7 @@
     <string name="feed_edit_overwrite">Сохранить мой текст поверх</string>
     <string name="feed_edit_latest_failed">Не удалось загрузить последнюю сохранённую версию.</string>
     <string name="feed_edit_send_as_new">Отправить как новое сообщение</string>
+    <string name="feed_not_stored">Не удалось сохранить сообщение на устройстве. Попробуйте ещё раз.</string>
     <string name="feed_edit_refused">Сервер не принял этот текст. Измените его и сохраните ещё раз.</string>
     <string name="feed_edit_unauthorized">Не удалось подтвердить вход. Попробуйте ещё раз.</string>
     <string name="feed_edit_interrupted">Сохранение прервалось. Сохраните текст ещё раз.</string>

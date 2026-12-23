@@ -158,6 +158,10 @@ class MessageEditingUiTest {
         compose.onNodeWithContentDescription("Сохранить").assertIsNotEnabled()
         compose.onNodeWithText("Отправить как новое сообщение").performClick()
         assertEquals(listOf("my text"), sentAsNew)
+
+        ui = ui.copy(editing = ui.editing?.copy(sendingNew = true))
+        compose.onNodeWithText("Отправить как новое сообщение").assertIsNotEnabled()
+        compose.onNodeWithText("Отмена").assertIsNotEnabled()
     }
 
     @Test

@@ -158,6 +158,7 @@
     <string name="feed_edit_overwrite">Save my text over it</string>
     <string name="feed_edit_latest_failed">Couldn’t load the latest saved version.</string>
     <string name="feed_edit_send_as_new">Send as a new message</string>
+    <string name="feed_not_stored">The message could not be stored on this device. Try again.</string>
     <string name="feed_edit_refused">The server did not accept this text. Change it and save again.</string>
     <string name="feed_edit_unauthorized">Your sign-in could not be confirmed. Try again.</string>
     <string name="feed_edit_interrupted">Saving was interrupted. Save the text again.</string>
