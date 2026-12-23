@@ -252,6 +252,21 @@ also when that turns out only after the link was opened: `RootView` hands it ove
   reset, since someone else may have set them up.
 - A sign-in that waits for its 2FA code continues when the reset is cancelled; a finished reset ends it.
 
+### Recovery without the second factor
+
+"No access to the app or recovery codes?" on the code step asks for the recovery letter (UL-722).
+Unless its link cancels the request, the server switches two-factor authentication off at the time it
+names and ends every session of the account.
+
+- `SessionStore` makes one `TwoFactorRecovery` per 2FA ticket, and the two go together: a late answer
+  about an older sign-in cannot touch a newer one. The ticket stays in memory only.
+- The request does not spend the ticket, so the code entry still works afterwards. A 401 means that the
+  ticket is over: the sign-in starts again. The route is public (`AuthMiddleware.publicOperations`), so
+  that 401 never refreshes or ends a session.
+- After a 429 nothing is sent until the server's time is over. Up to a minute counts down; a longer wait
+  (the daily limit lasts hours) only says "Try again later".
+- The cancel link opens in the browser: the api does not list its path for the app.
+
 ## Theme and language
 
 The theme follows the system unless the user picks Light or Dark in Settings. The brand colour is the

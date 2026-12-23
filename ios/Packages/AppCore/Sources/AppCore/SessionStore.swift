@@ -63,6 +63,13 @@ public enum AuthFailure: Error, Equatable, Sendable {
     case twoFactorInvalid
     /// The ticket is used, expired or unknown: the sign-in starts again from the first factor.
     case twoFactorExpired
+    /// The account cannot be recovered by a letter (409): its address is not confirmed, it is a
+    /// platform admin's, or two-factor authentication is off already.
+    case recoveryUnavailable
+    /// The server sends no recovery letters now (503).
+    case recoveryMailUnavailable
+    /// The recovery letter was not asked for, for any other reason.
+    case recoveryFailed
     case rateLimited(retryAfterSeconds: Int?)
     case emailTaken
     /// The server rejected a field: [code] is its error code, e.g. `auth.password_too_short`.
@@ -147,7 +154,10 @@ public final class SessionStore {
     private var resetLinksOpened = 0
     /// The ticket of a sign-in that waits for its second factor, in memory only. Here and not in the
     /// sign-in screen, which a reset link replaces.
-    public private(set) var twoFactorTicket: String?
+    public var twoFactorTicket: String? { twoFactorRecovery?.ticket }
+    /// Recovering access without the second factor, for the sign-in of [twoFactorTicket]: they come and
+    /// go together, so clearing this ends the code step.
+    public private(set) var twoFactorRecovery: TwoFactorRecovery?
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
@@ -208,14 +218,14 @@ public final class SessionStore {
     /// A sign-in answered `.twoFactorRequired`: its code step opens. Not once another sign-in has
     /// succeeded: the step would come up after the next sign-out.
     public func waitForTwoFactor(ticket: String) {
-        guard tokens.tokens == nil else { return }
-        twoFactorTicket = ticket
+        guard tokens.tokens == nil, twoFactorTicket != ticket else { return }
+        twoFactorRecovery = TwoFactorRecovery(ticket: ticket, session: self, clock: clock)
     }
 
     /// Leaves the code step of [ticket]; false when a newer sign-in has taken its place, which stays.
     public func leaveTwoFactor(ticket: String) -> Bool {
         guard twoFactorTicket == ticket else { return false }
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         return true
     }
 
@@ -237,6 +247,36 @@ public final class SessionStore {
         // can never succeed, so the sign-in starts again from the password.
         case .invalidCredentials?, .linkUsed?: return .twoFactorExpired
         default: return failure
+        }
+    }
+
+    /// Asks for the recovery letter of a sign-in that waits for its second factor (UL-722). The value is
+    /// when two-factor authentication goes off, nil when the server's time cannot be read. The ticket
+    /// is not spent.
+    func requestTwoFactorRecovery(ticket: String) async -> Result<Date?, AuthFailure> {
+        do {
+            let answer = try await client.authTwoFactorRecoveryRequest(body: .json(.init(ticket: ticket)))
+                .ok.body.json
+            return .success(answer.executeAt)
+        } catch {
+            // The server said yes, so the letter is out, whatever its time looks like.
+            if let error = error as? ClientError, error.response?.status.code == 200,
+                error.underlyingError is DecodingError
+            {
+                return .success(nil)
+            }
+            // By status: on this route the general mapping would name a wrong password or a used link.
+            switch error.apiError?.status {
+            case 401?: return .failure(.twoFactorExpired)
+            case 409?: return .failure(.recoveryUnavailable)
+            case 503?: return .failure(.recoveryMailUnavailable)
+            default: break
+            }
+            switch AuthFailure(error) {
+            case .offline: return .failure(.offline)
+            case .rateLimited(let seconds): return .failure(.rateLimited(retryAfterSeconds: seconds))
+            default: return .failure(.recoveryFailed)
+            }
         }
     }
 
@@ -376,7 +416,7 @@ public final class SessionStore {
                 body: .json(.init(confirmPassword: confirmation, password: password, token: token))
             ).ok
             // The server has ended the account's unfinished sign-ins.
-            self.twoFactorTicket = nil
+            self.twoFactorRecovery = nil
         }
     }
 
@@ -586,7 +626,7 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         tokens.save(nil)
         endOutbox()
         endAttachments()
@@ -635,7 +675,7 @@ public final class SessionStore {
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         endOutbox()
         endAttachments()
         state = .signedOut
@@ -664,7 +704,7 @@ public final class SessionStore {
         endAttachments()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         incomingLinkToken = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         destination = next.map { AppDestination(next: $0) }
         state = .signedIn(nil)
         await refreshProfile()

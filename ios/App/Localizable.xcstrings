@@ -1702,6 +1702,116 @@
         }
       }
     },
+    "No access to the app or recovery codes?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет доступа к приложению и кодам?"
+          }
+        }
+      }
+    },
+    "Recover account access": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановить доступ к аккаунту"
+          }
+        }
+      }
+    },
+    "We will email you a recovery request. If it is not cancelled, two-factor authentication will be disabled after a safety delay and every session of the account will end.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мы отправим письмо с запросом на восстановление. Если его не отменить, двухфакторная аутентификация будет отключена после защитной задержки, а все сессии аккаунта завершатся."
+          }
+        }
+      }
+    },
+    "Send recovery email": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить письмо для восстановления"
+          }
+        }
+      }
+    },
+    "Recovery email sent": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Письмо для восстановления отправлено"
+          }
+        }
+      }
+    },
+    "If the request is not cancelled, two-factor authentication will be disabled at %@. Check your email: the letter can cancel the request.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если запрос не отменить, двухфакторная аутентификация будет отключена в %@. Проверьте почту: письмо позволяет отменить запрос."
+          }
+        }
+      }
+    },
+    "If the request is not cancelled, two-factor authentication will be disabled after a safety delay. Check your email: the letter can cancel the request.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если запрос не отменить, двухфакторная аутентификация будет отключена после защитной задержки. Проверьте почту: письмо позволяет отменить запрос."
+          }
+        }
+      }
+    },
+    "Back to code entry": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вернуться к вводу кода"
+          }
+        }
+      }
+    },
+    "Couldn’t request recovery": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось запросить восстановление"
+          }
+        }
+      }
+    },
+    "Recovery isn’t available for this account. Contact your workspace admin or support.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановление недоступно для этого аккаунта. Обратитесь к администратору пространства или в поддержку."
+          }
+        }
+      }
+    },
+    "Recovery by email isn’t available on this server right now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановление по почте сейчас недоступно на этом сервере."
+          }
+        }
+      }
+    },
     "Used for dates, reminders and meeting times.": {
       "localizations": {
         "ru": {
