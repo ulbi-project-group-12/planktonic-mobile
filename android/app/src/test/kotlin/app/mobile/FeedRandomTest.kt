@@ -104,7 +104,7 @@ class FeedRandomTest {
         private val channel = CHANNEL.toString()
         private val job = SupervisorJob()
         private val scope = CoroutineScope(job + StandardTestDispatcher(test.testScheduler))
-        private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope)
+        private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = random)
         private val realtime = FakeRealtime(ConnectionState.CONNECTED, sync::onState)
         private val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1L })
 
@@ -129,7 +129,7 @@ class FeedRandomTest {
             readApi.answer = { id, seq ->
                 val to = seq.toLong()
                 api.server
-                    .filter { it.seq.toLong() in (readTo + 1)..to && it.authorId != ME && it.deletedAt == null && it.version == 1 }
+                    .filter { it.seq.toLong() in (readTo + 1)..to && it.authorId != ME && it.deletedAt == null }
                     .firstOrNull { it.seq.toLong() !in seen }
                     ?.let { problems += "marked read unseen: ${it.seq} by $to" }
                 readTo = maxOf(readTo, to)

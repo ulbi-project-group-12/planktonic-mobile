@@ -251,7 +251,9 @@ Versions without a path in their filter leave its links to the browser.
   connection is up, after 2 seconds and then with a doubled pause of at most a minute, one read at a
   time per channel and four in all; a refused channel (403, 404) every ten minutes, or once a list has it.
   Until then the feed says "Could not load new messages." with Retry. When more than a page was missed, a
-  reader who had scrolled up keeps the old rows as a history window, and the way down closes the gap.
+  reader who had scrolled up keeps the old rows as a history window, and the way down closes the gap; they
+  go back to Room only once they are read again, since a text may have been deleted meanwhile. An event lost
+  on a live connection is noticed only by a later sign of it: the next message, the unread count or a reconnect.
 - **Edit and delete** (UL-519): a long press on one's own sent message opens a menu (TalkBack gets
   the same as custom actions). Edit puts the text in the composer; delete asks first. Both apply
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it

@@ -143,9 +143,27 @@ private data class PresentedWindow(
     val joined: Boolean = false,
     /** The same through every change of this window; another jump or visit makes a new one. */
     val identity: Any = Any(),
-    /** Its rows were Room's until a replacement: a change that reached Room in the instant before it was never seen here. */
-    val mayLag: Boolean = false,
-)
+    /** Its rows were Room's until a replacement left them only here, so Room has no copy to correct them by. */
+    val kept: Boolean = false,
+    /** Of a [kept] window, the rows that may have changed unheard since they were read: Room gets none of them. */
+    val doubtful: Set<Long> = emptySet(),
+    /** Only its [doubtful] rows keep it from joining Room's run. */
+    val joinWaits: Boolean = false,
+) {
+    /** Nothing it has was read since. */
+    fun doubted(): PresentedWindow = if (kept) copy(doubtful = window.messages.mapNotNullTo(mutableSetOf()) { it.seq }) else this
+
+    /** With [page] in its window, asked for before the last change of the connection if [late]. */
+    fun with(page: WindowPage, late: Boolean): PresentedWindow =
+        if (kept && late) copy(doubtful = doubtful + page.messages.mapNotNull { it.seq }) else this
+
+    /** The server has just said how the rows of [page] are. */
+    fun settledBy(page: WindowPage): PresentedWindow {
+        val first = page.messages.firstOrNull()?.seq ?: return this
+        val last = page.messages.last().seq ?: return this
+        return copy(doubtful = doubtful.filterTo(mutableSetOf()) { it < first || it > last })
+    }
+}
 
 /** Room's gapless run as the feed last took it, with [MessageRepository.removals] then. */
 private class TakenRun(val channelId: String, val rows: List<MessageEntity>, val removals: Int)
@@ -480,6 +498,9 @@ class FeedViewModel @Inject constructor(
      */
     private var connectionChanges = 0
 
+    /** The re-read of a detached window that still asks for pages, by the window's identity. */
+    private var windowReread: Pair<Any, Job>? = null
+
     /** Room's run as [items] last had it, to see what a catch-up made of it. */
     private var takenRun: TakenRun? = null
 
@@ -547,7 +568,7 @@ class FeedViewModel @Inject constructor(
                 // Messages are missed from here on, until a read reaches the end again.
                 if (state != ConnectionState.CONNECTED) {
                     runIsCurrent = false
-                    connectionChanges += 1
+                    noteConnectionChange()
                     rereads.coroutineContext.cancelChildren()
                 }
                 if (state == ConnectionState.CONNECTED && previous != ConnectionState.CONNECTED) {
@@ -555,7 +576,7 @@ class FeedViewModel @Inject constructor(
                     fileLinks?.retryFailed()
                     // A connection that was up already when this feed was made has missed nothing.
                     if (previous != null) {
-                        connectionChanges += 1
+                        noteConnectionChange()
                         channel.value?.let(::rereadChannelLater)
                         checkVisibleLater()
                     }
@@ -668,7 +689,7 @@ class FeedViewModel @Inject constructor(
         val last = rows.last().seq ?: return
         val place = readersPlace?.takeIf { !navigationLoadingState.value && it.first >= first && it.last < last } ?: return
         // Whether there is more above is known only of the new run: the channel starts at 1.
-        val kept = PresentedWindow(HistoryWindow(place.first, rows, hasMoreBefore = first > 1, hasMoreAfter = true), removals, connectionChanges, mayLag = true)
+        val kept = PresentedWindow(HistoryWindow(place.first, rows, hasMoreBefore = first > 1, hasMoreAfter = true), removals, connectionChanges, kept = true).doubted()
         windowState.value = kept
         // Before the connection is up it reads them again itself.
         if (connection.value == ConnectionState.CONNECTED) rereadWindowLater(id, kept)
@@ -990,6 +1011,13 @@ class FeedViewModel @Inject constructor(
     private suspend fun join(id: String, presented: PresentedWindow): Boolean {
         val window = presented.window
         if (!canJoin(window, messages.seqRange(id))) return false
+        if (presented.doubtful.isNotEmpty()) {
+            // It joins once they are read again, see [storeReread]: Room could not tell a deleted text from a good one.
+            detachedWindow()?.takeIf { it.identity === presented.identity }?.let { windowState.value = it.copy(joinWaits = true) }
+            val reading = windowReread?.let { (identity, job) -> identity === presented.identity && job.isActive } == true
+            if (!reading && connection.value == ConnectionState.CONNECTED) rereadWindowLater(id, presented)
+            return false
+        }
         return messages.joinWindow(id, window.messages, window.hasMoreBefore, presented.removals)
     }
 
@@ -1438,10 +1466,22 @@ class FeedViewModel @Inject constructor(
     private fun rereadWindowLater(id: String, shown: PresentedWindow) {
         val first = shown.window.firstSeq ?: return
         val last = shown.window.endSeq ?: return
-        if (offScreen) rereadOwed = true else reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity, checkedToo = shown.mayLag) }
+        if (offScreen) {
+            rereadOwed = true
+            return
+        }
+        windowReread = shown.identity to reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
     }
 
-    private fun reread(block: suspend (key: Any) -> Unit) {
+    private fun doubtfulIn(identity: Any?): Set<Long> = detachedWindow()?.takeIf { it.identity === identity }?.doubtful.orEmpty()
+
+    /** What was read until now may have changed unheard. */
+    private fun noteConnectionChange() {
+        connectionChanges += 1
+        detachedWindow()?.let { windowState.value = it.doubted() }
+    }
+
+    private fun reread(block: suspend (key: Any) -> Unit): Job =
         rereads.launch {
             val key = Any()
             rereadsLeft.update { it + (key to null) }
@@ -1451,7 +1491,6 @@ class FeedViewModel @Inject constructor(
                 rereadsLeft.update { it - key }
             }
         }
-    }
 
     /** A screen shows the feed, after [open]. What it was not read again for meanwhile is read now. */
     fun noteShown() {
@@ -1500,10 +1539,12 @@ class FeedViewModel @Inject constructor(
      * they are. A page that fails is asked for again after a growing pause. It goes on as long as the rows
      * are in Room or in the detached window [identity], wherever the reader jumps in the channel. Only rows
      * that are here already change, and one missing from an answer stays: a deletion comes as a deleted copy.
-     * Rows that something else has read meanwhile are passed over, unless [checkedToo].
+     * Rows that something else has read meanwhile are passed over. A window whose join waits is read to its end.
      */
-    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null, checkedToo: Boolean = false) {
+    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null) {
         suspend fun held(): Boolean = isHeld(id, range, removals, identity)
+        fun settled(seq: Long) = messages.unverifiedAt(id, listOf(seq)) == null && seq !in doubtfulIn(identity)
+        fun mayRead(pages: Int) = pages < REREAD_PAGES || (doubtfulIn(identity).isNotEmpty() && detachedWindow()?.joinWaits == true)
 
         /** Null once nobody needs the rows any more. While [rows] keep failing, others need not wait for them. */
         suspend fun read(rows: SeqRange, request: suspend () -> WindowPage): WindowPage? = retrying {
@@ -1527,22 +1568,24 @@ class FeedViewModel @Inject constructor(
         var above = start.messages.firstOrNull()?.seq?.takeIf { start.hasMoreBefore } ?: range.first
         var below = start.messages.lastOrNull()?.seq?.takeIf { start.hasMoreAfter } ?: range.last
         var pages = 1
-        while (pages < REREAD_PAGES) {
+        while (mayRead(pages)) {
             // The rows on screen may have been read meanwhile, see [checkVisible].
-            while (!checkedToo && below < range.last && messages.unverifiedAt(id, listOf(below + 1)) == null) below += 1
-            while (!checkedToo && above > range.first && messages.unverifiedAt(id, listOf(above - 1)) == null) above -= 1
+            while (below < range.last && settled(below + 1)) below += 1
+            while (above > range.first && settled(above - 1)) above -= 1
             if (below >= range.last && above <= range.first) break
             if (below < range.last) {
                 val page = read(SeqRange(below + 1, below + WINDOW_PAGE_LIMIT)) { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
                 below = page.messages.lastOrNull()?.seq ?: range.last
                 pages += 1
             }
-            if (pages < REREAD_PAGES && above > range.first) {
+            if (mayRead(pages) && above > range.first) {
                 val page = read(SeqRange(above - WINDOW_PAGE_LIMIT, above - 1)) { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
                 above = page.messages.firstOrNull()?.seq ?: range.first
                 pages += 1
             }
         }
+        // A join that begins to wait from here on needs another re-read.
+        if (windowReread?.first === identity) windowReread = null
         // Beyond the limit a file that has settled would stay "preparing": Room's rows have a repair of
         // their own, those of a window only this one.
         val left = detachedWindow()?.takeIf { it.identity === identity }?.window?.messages.orEmpty()
@@ -1614,7 +1657,7 @@ class FeedViewModel @Inject constructor(
 
     /** The same for a whole page, which counts as checked from then on. */
     private suspend fun storeReread(id: String, page: WindowPage, removals: Int, asked: Long? = null, held: suspend () -> Boolean): Boolean {
-        val stored = storeReread(id, page.messages, removals, held)
+        val stored = storeReread(id, page.messages, removals, held) { it.settledBy(page) }
         if (stored) messages.noteRead(id, page, removals, asked)
         return stored
     }
@@ -1637,14 +1680,16 @@ class FeedViewModel @Inject constructor(
     }
 
     /** Puts [rows] over the older copies in the detached window and in Room; false when nobody needs them. */
-    private suspend fun storeReread(id: String, rows: List<MessageEntity>, removals: Int, held: suspend () -> Boolean): Boolean =
+    private suspend fun storeReread(id: String, rows: List<MessageEntity>, removals: Int, held: suspend () -> Boolean, settle: (PresentedWindow) -> PresentedWindow = { it }): Boolean =
         joinMutex.withLock {
             if (!held()) return false
             messages.storeReread(id, rows, removals)
             // Read after Room's write, which a live change may have overtaken.
             detachedWindow()?.let { current ->
                 val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
-                if (updated != current.window) windowState.value = current.copy(window = updated)
+                val settled = settle(if (updated != current.window) current.copy(window = updated) else current)
+                if (settled != current) windowState.value = settled
+                if (settled.joinWaits && settled.doubtful.isEmpty()) joinShown(id)
             }
             true
         }
@@ -1717,6 +1762,7 @@ class FeedViewModel @Inject constructor(
                     // A jump to the same message started over: its window does not touch this page.
                     if (current.window.firstSeq != first) return
                     windowState.value = current.copy(window = current.window.merged(rows).copy(hasMoreBefore = page.hasMoreBefore))
+                        .with(page, late = readAt != connectionChanges)
                     // The page may have closed the gap between a window at the live end and Room's run.
                     joinShown(id)
                 } else if (windowState.value == null || windowState.value?.joined == true) {
@@ -1758,6 +1804,7 @@ class FeedViewModel @Inject constructor(
                     if (!hasMore) noteKnownEnd(updated.endSeq)
                     noteVisitSeq(updated.endSeq)
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = readAt)
+                        .with(page, late = readAt != connectionChanges)
                     joinShown(id)
                 }
                 noteWindowPage(id, page, removals)

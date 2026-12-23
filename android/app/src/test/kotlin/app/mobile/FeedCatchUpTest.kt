@@ -3,6 +3,7 @@ package app.mobile
 import androidx.lifecycle.viewModelScope
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
@@ -16,6 +17,7 @@ import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -39,7 +42,7 @@ import org.junit.Test
 import java.io.IOException
 import java.time.OffsetDateTime
 
-/** An open feed makes up for lost events by itself, and says so while it cannot (UL-893). */
+/** An open feed makes up by itself for events it learns it has lost, and says so while it cannot (UL-893). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeedCatchUpTest {
     private val tokens = signedInStore()
@@ -553,6 +556,207 @@ class FeedCatchUpTest {
         viewModel.noteShown()
         advanceTimeBy(5_000)
         assertTrue(viewModel.items.value.orEmpty().single { it.seq == 180L }.deleted)
+    }
+
+    /** All of [last] messages are in Room, and the reader is a little above their end. */
+    private suspend fun TestScope.scrolledUpInAll(last: Int): FeedViewModel {
+        api.seed(last)
+        listed(lastRead = last.toLong(), unread = 0)
+        val viewModel = opened()
+        repeat((last - 1) / 50) {
+            viewModel.loadOlder()
+            advanceTimeBy(1_000)
+        }
+        assertEquals((1L..last).toList(), viewModel.seqs())
+        viewModel.noteVisibleSeqs((last - 50L..last - 40L).toSet())
+        advanceTimeBy(1_000)
+        return viewModel
+    }
+
+    private fun deleteUnheard(seq: Int) {
+        api.server[seq - 1] = serverMessage(seq.toLong(), body = "").copy(version = 2, deletedAt = OffsetDateTime.parse("2026-12-03T10:00:00Z"))
+    }
+
+    /** The pages down get through, those that read the old rows again do not. */
+    private fun failRereads() {
+        api.listFailureFor = { _, before, around -> IOException("timeout").takeIf { before != null || around != null } }
+    }
+
+    /** Every text Room gets for [seq] from now on. */
+    private fun TestScope.textsInRoom(seq: Long): Set<String> {
+        val texts = mutableSetOf<String>()
+        backgroundScope.launch { dao.messages.collect { rows -> rows.filter { it.seq == seq }.mapTo(texts) { it.body } } }
+        return texts
+    }
+
+    private fun TestScope.closeTheGap(viewModel: FeedViewModel) = repeat(5) {
+        viewModel.loadNewer()
+        advanceTimeBy(1_000)
+    }
+
+    /** The rows join Room by themselves once they are read again, and the text of [seq] never comes there. */
+    private fun TestScope.joinsWithout(viewModel: FeedViewModel, seq: Long, last: Long, texts: Set<String>) {
+        api.listFailureFor = null
+        advanceTimeBy(120_000)
+        assertFalse(viewModel.windowActive.value)
+        assertEquals((1L..last).toList(), viewModel.seqs())
+        assertTrue(viewModel.items.value.orEmpty().single { it.seq == seq }.deleted)
+        assertTrue(dao.messages.value.single { it.seq == seq }.deleted)
+        assertEquals(setOf(""), texts)
+    }
+
+    @Test
+    fun aTextDeletedDuringTheGapIsNotWrittenBackWhenTheGapCloses() = runFeedTest {
+        val viewModel = scrolledUpInAll(200)
+        drop()
+        runCurrent()
+        lost(300)
+        deleteUnheard(20)
+        failRereads()
+        connect()
+        advanceTimeBy(1_000)
+        val texts = textsInRoom(20)
+        closeTheGap(viewModel)
+        assertEquals((1L..300L).toList(), viewModel.seqs())
+        assertEquals("Room has no copy yet", emptySet<String>(), texts)
+        api.listArgs.clear()
+        advanceTimeBy(60_000)
+        assertEquals("one re-read, with its pauses", 4, api.listArgs.count { (_, _, around) -> around == "150" })
+
+        joinsWithout(viewModel, seq = 20, last = 300, texts)
+    }
+
+    @Test
+    fun rowsKeptOverAnotherReconnectAreReadAgainBeforeTheyJoin() = runFeedTest {
+        val viewModel = scrolledUpInAll(200)
+        drop()
+        runCurrent()
+        lost(300)
+        connect()
+        advanceTimeBy(5_000)
+        drop()
+        runCurrent()
+        deleteUnheard(20)
+        failRereads()
+        connect()
+        advanceTimeBy(1_000)
+        val texts = textsInRoom(20)
+        closeTheGap(viewModel)
+        assertEquals("Room has no copy yet", emptySet<String>(), texts)
+
+        joinsWithout(viewModel, seq = 20, last = 300, texts)
+    }
+
+    @Test
+    fun aPageAskedForBeforeAReconnectIsReadAgainBeforeItJoins() = runFeedTest {
+        val viewModel = scrolledUpInAll(200)
+        drop()
+        runCurrent()
+        lost(400)
+        connect()
+        advanceTimeBy(5_000)
+        val answer = holdAnswer()
+        viewModel.loadNewer()
+        runCurrent()
+        drop()
+        runCurrent()
+        deleteUnheard(210)
+        connect()
+        advanceTimeBy(5_000)
+        failRereads()
+        val texts = textsInRoom(210)
+        answer.complete(Unit)
+        advanceTimeBy(1_000)
+        closeTheGap(viewModel)
+        assertEquals("Room has no copy yet", emptySet<String>(), texts)
+
+        joinsWithout(viewModel, seq = 210, last = 400, texts)
+    }
+
+    @Test
+    fun anOlderPageAskedForBeforeAReconnectIsReadAgainBeforeItJoins() = runFeedTest {
+        val viewModel = scrolledUpAndMissed(last = 300)
+        val answer = holdAnswer()
+        viewModel.loadOlder()
+        runCurrent()
+        drop()
+        runCurrent()
+        deleteUnheard(20)
+        connect()
+        advanceTimeBy(5_000)
+        failRereads()
+        val texts = textsInRoom(20)
+        answer.complete(Unit)
+        advanceTimeBy(1_000)
+        closeTheGap(viewModel)
+        assertEquals("Room has no copy yet", emptySet<String>(), texts)
+
+        joinsWithout(viewModel, seq = 20, last = 300, texts)
+    }
+
+    @Test
+    fun aLongKeptHistoryIsReadToItsEndOnlyForTheJoin() = runFeedTest {
+        val viewModel = scrolledUpInAll(2_600)
+        drop()
+        runCurrent()
+        lost(2_800)
+        deleteUnheard(20)
+        connect()
+        advanceTimeBy(5_000)
+        assertFalse("further than a re-read goes", viewModel.items.value.orEmpty().single { it.seq == 20L }.deleted)
+        val texts = textsInRoom(20)
+        closeTheGap(viewModel)
+
+        joinsWithout(viewModel, seq = 20, last = 2_800, texts)
+    }
+
+    @Test
+    fun aJoinThatBeginsToWaitAfterTheLastPageIsReadForToo() = runFeedTest {
+        val viewModel = scrolledUpInAll(1_300)
+        drop()
+        runCurrent()
+        lost(1_500)
+        deleteUnheard(20)
+        // The re-read ends with the unsettled files beyond its limit, and that answer takes its time.
+        val file = MessagesList200ResponseMessagesInnerAttachmentsInner(
+            fileId = idOf("file"), height = null, mime = "image/png", name = "image.png", propertySize = 12_345, status = "PENDING", width = null,
+        )
+        dao.messages.value = dao.messages.value.map { row ->
+            if (row.seq == 100L) messages.entityFromWire(serverMessage(100).copy(attachments = listOf(file))) else row
+        }
+        val files = CompletableDeferred<Unit>()
+        var filesAsked = false
+        api.beforeList = { _, _, around ->
+            if (around == "100") {
+                filesAsked = true
+                files.await()
+            }
+        }
+        connect()
+        advanceTimeBy(5_000)
+        assertTrue(filesAsked)
+        val texts = textsInRoom(20)
+        closeTheGap(viewModel)
+
+        joinsWithout(viewModel, seq = 20, last = 1_500, texts)
+    }
+
+    /** The app's own scope has more than one thread: a repair may start before the constructor is over. */
+    @Test
+    fun aRepairThatStartsWithTheAppFindsTheConnection() = runFeedTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        api.listFailure = { IOException("timeout") }
+        lost(12)
+        live(api.server.last())
+        assertTrue(channel in messages.behind.value)
+        val failures = mutableListOf<Throwable>()
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + UnconfinedTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> failures += failure })
+        RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope)
+        runCurrent()
+        job.cancel()
+        assertEquals(emptyList<Throwable>(), failures)
     }
 
     @Test

@@ -50,6 +50,7 @@ class RealtimeSync @Inject constructor(
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
     private val uploads: AttachmentUploads? = null,
+    private val random: Random = Random.Default,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -83,6 +84,9 @@ class RealtimeSync @Inject constructor(
 
     @Volatile
     private var currentUserId: String? = null
+
+    /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
+    private val connected = MutableStateFlow(false)
 
     init {
         // Beside the connection, not in it: a slow list must hold up neither the next event nor the
@@ -130,9 +134,6 @@ class RealtimeSync @Inject constructor(
         }
     }
 
-    /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
-    private val connected = MutableStateFlow(false)
-
     private enum class Repair { NONE, BEHIND, REFUSED }
 
     /**
@@ -174,7 +175,7 @@ class RealtimeSync @Inject constructor(
     private suspend fun repairFeed(channelId: String, turns: Semaphore) {
         var pause = FIRST_SETTLE_PAUSE_MS
         suspend fun rest() {
-            delay(Random.nextLong(pause * 3 / 4, pause + 1))
+            delay(random.nextLong(pause * 3 / 4, pause + 1))
             pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
         }
         // The catch-up of the connect has asked just now, for every channel.
