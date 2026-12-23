@@ -38,6 +38,7 @@ import kotlinx.serialization.Contextual
 /**
  * @param assignee
  * @param author
+ * @param blockedReason
  * @param column
  * @param createdAt
  * @param description
@@ -63,6 +64,9 @@ data class TaskList200ResponseInner (
 
     @SerialName(value = "author")
     val author: InviteList200ResponseInnerCreatedBy,
+
+    @SerialName(value = "blockedReason")
+    val blockedReason: kotlin.String?,
 
     @SerialName(value = "column")
     val column: TaskListMine200ResponseInnerColumn,

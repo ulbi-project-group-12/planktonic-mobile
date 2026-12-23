@@ -39,7 +39,7 @@ import kotlinx.serialization.Contextual
 data class DecisionList200ResponseInnerSourceMessage (
 
     @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+    val channelId: java.util.UUID?,
 
     @SerialName(value = "channelReadable")
     val channelReadable: kotlin.Boolean,
@@ -48,7 +48,7 @@ data class DecisionList200ResponseInnerSourceMessage (
     val deleted: kotlin.Boolean,
 
     @Contextual @SerialName(value = "messageId")
-    val messageId: java.util.UUID
+    val messageId: java.util.UUID?
 
 ) {
 

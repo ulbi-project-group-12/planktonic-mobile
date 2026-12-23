@@ -76166,6 +76166,721 @@ public enum Operations {
             }
         }
     }
+    /// Transfer the workspace to a member; the former owner becomes an admin
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/members/{userId}/ownership`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)`.
+    public enum WorkspaceTransferOwnership {
+        public static let id: Swift.String = "Workspace_transferOwnership"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/path/slug`.
+                public var slug: Swift.String
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/path/userId`.
+                public var userId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - slug:
+                ///   - userId:
+                public init(
+                    slug: Swift.String,
+                    userId: Swift.String
+                ) {
+                    self.slug = slug
+                    self.userId = userId
+                }
+            }
+            public var path: Operations.WorkspaceTransferOwnership.Input.Path
+            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WorkspaceTransferOwnership.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.WorkspaceTransferOwnership.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.WorkspaceTransferOwnership.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.WorkspaceTransferOwnership.Input.Path,
+                headers: Operations.WorkspaceTransferOwnership.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content/json/name`.
+                        public var name: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content/json/role`.
+                        public var role: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content/json/userId`.
+                        public var userId: Swift.String
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - name:
+                        ///   - role:
+                        ///   - userId:
+                        public init(
+                            name: Swift.String,
+                            role: Swift.String,
+                            userId: Swift.String
+                        ) {
+                            self.name = name
+                            self.role = role
+                            self.userId = userId
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case name
+                            case role
+                            case userId
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/200/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.Ok.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.Ok.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The new owner
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.WorkspaceTransferOwnership.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.WorkspaceTransferOwnership.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/code`.
+                        public var code: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload`.
+                        public struct IssuesPayloadPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/code`.
+                            public var code: Swift.String
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/message`.
+                            public var message: Swift.String
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/params`.
+                            public struct ParamsPayload: Codable, Hashable, Sendable {
+                                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/params/value1`.
+                                public var value1: Components.Schemas.ErrorParams
+                                /// Creates a new `ParamsPayload`.
+                                ///
+                                /// - Parameters:
+                                ///   - value1:
+                                public init(value1: Components.Schemas.ErrorParams) {
+                                    self.value1 = value1
+                                }
+                                public init(from decoder: any Swift.Decoder) throws {
+                                    self.value1 = try .init(from: decoder)
+                                }
+                                public func encode(to encoder: any Swift.Encoder) throws {
+                                    try self.value1.encode(to: encoder)
+                                }
+                            }
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/params`.
+                            public var params: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload?
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/IssuesPayload/path`.
+                            public var path: Swift.String
+                            /// Creates a new `IssuesPayloadPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - code:
+                            ///   - message:
+                            ///   - params:
+                            ///   - path:
+                            public init(
+                                code: Swift.String,
+                                message: Swift.String,
+                                params: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload.ParamsPayload? = nil,
+                                path: Swift.String
+                            ) {
+                                self.code = code
+                                self.message = message
+                                self.params = params
+                                self.path = path
+                            }
+                            public enum CodingKeys: String, CodingKey {
+                                case code
+                                case message
+                                case params
+                                case path
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/issues`.
+                        public typealias IssuesPayload = [Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload.IssuesPayloadPayload]
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/issues`.
+                        public var issues: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload.IssuesPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - issues:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Swift.String,
+                            issues: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload.IssuesPayload,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.issues = issues
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case issues
+                            case message
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/400/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body
+                /// Creates a new `BadRequest`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.BadRequest.Body) {
+                    self.body = body
+                }
+            }
+            /// Invalid workspace slug or user ID
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.WorkspaceTransferOwnership.Output.BadRequest)
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.WorkspaceTransferOwnership.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Unauthorized: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content/json/code`.
+                        public var code: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - message:
+                        ///   - statusCode:
+                        public init(
+                            code: Swift.String,
+                            message: Swift.String,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.message = message
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case message
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/401/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.Unauthorized.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.Unauthorized.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.Unauthorized.Body
+                /// Creates a new `Unauthorized`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.Unauthorized.Body) {
+                    self.body = body
+                }
+            }
+            /// Authentication required
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/401`.
+            ///
+            /// HTTP response code: `401 unauthorized`.
+            case unauthorized(Operations.WorkspaceTransferOwnership.Output.Unauthorized)
+            /// The associated value of the enum case if `self` is `.unauthorized`.
+            ///
+            /// - Throws: An error if `self` is not `.unauthorized`.
+            /// - SeeAlso: `.unauthorized`.
+            public var unauthorized: Operations.WorkspaceTransferOwnership.Output.Unauthorized {
+                get throws {
+                    switch self {
+                    case let .unauthorized(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unauthorized",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Forbidden: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/code`.
+                        public var code: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/params`.
+                        public var params: Operations.WorkspaceTransferOwnership.Output.Forbidden.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Swift.String,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.WorkspaceTransferOwnership.Output.Forbidden.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/403/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.Forbidden.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.Forbidden.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.Forbidden.Body
+                /// Creates a new `Forbidden`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.Forbidden.Body) {
+                    self.body = body
+                }
+            }
+            /// Not the owner, or re-authentication required (auth.reauth_required)
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/403`.
+            ///
+            /// HTTP response code: `403 forbidden`.
+            case forbidden(Operations.WorkspaceTransferOwnership.Output.Forbidden)
+            /// The associated value of the enum case if `self` is `.forbidden`.
+            ///
+            /// - Throws: An error if `self` is not `.forbidden`.
+            /// - SeeAlso: `.forbidden`.
+            public var forbidden: Operations.WorkspaceTransferOwnership.Output.Forbidden {
+                get throws {
+                    switch self {
+                    case let .forbidden(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "forbidden",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/code`.
+                        public var code: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/params`.
+                        public var params: Operations.WorkspaceTransferOwnership.Output.NotFound.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Swift.String,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.WorkspaceTransferOwnership.Output.NotFound.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/404/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.NotFound.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.NotFound.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.NotFound.Body
+                /// Creates a new `NotFound`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.NotFound.Body) {
+                    self.body = body
+                }
+            }
+            /// Workspace or member not found
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.WorkspaceTransferOwnership.Output.NotFound)
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.WorkspaceTransferOwnership.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Conflict: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json`.
+                    public struct JsonPayload: Codable, Hashable, Sendable {
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/code`.
+                        public var code: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/error`.
+                        public var error: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/message`.
+                        public var message: Swift.String
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/params`.
+                        public struct ParamsPayload: Codable, Hashable, Sendable {
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/params/value1`.
+                            public var value1: Components.Schemas.ErrorParams
+                            /// Creates a new `ParamsPayload`.
+                            ///
+                            /// - Parameters:
+                            ///   - value1:
+                            public init(value1: Components.Schemas.ErrorParams) {
+                                self.value1 = value1
+                            }
+                            public init(from decoder: any Swift.Decoder) throws {
+                                self.value1 = try .init(from: decoder)
+                            }
+                            public func encode(to encoder: any Swift.Encoder) throws {
+                                try self.value1.encode(to: encoder)
+                            }
+                        }
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/params`.
+                        public var params: Operations.WorkspaceTransferOwnership.Output.Conflict.Body.JsonPayload.ParamsPayload?
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/json/statusCode`.
+                        public var statusCode: Swift.Int
+                        /// Creates a new `JsonPayload`.
+                        ///
+                        /// - Parameters:
+                        ///   - code:
+                        ///   - error:
+                        ///   - message:
+                        ///   - params:
+                        ///   - statusCode:
+                        public init(
+                            code: Swift.String,
+                            error: Swift.String,
+                            message: Swift.String,
+                            params: Operations.WorkspaceTransferOwnership.Output.Conflict.Body.JsonPayload.ParamsPayload? = nil,
+                            statusCode: Swift.Int
+                        ) {
+                            self.code = code
+                            self.error = error
+                            self.message = message
+                            self.params = params
+                            self.statusCode = statusCode
+                        }
+                        public enum CodingKeys: String, CodingKey {
+                            case code
+                            case error
+                            case message
+                            case params
+                            case statusCode
+                        }
+                    }
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/members/{userId}/ownership/POST/responses/409/content/application\/json`.
+                    case json(Operations.WorkspaceTransferOwnership.Output.Conflict.Body.JsonPayload)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Operations.WorkspaceTransferOwnership.Output.Conflict.Body.JsonPayload {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.WorkspaceTransferOwnership.Output.Conflict.Body
+                /// Creates a new `Conflict`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.WorkspaceTransferOwnership.Output.Conflict.Body) {
+                    self.body = body
+                }
+            }
+            /// A role changed concurrently
+            ///
+            /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)/responses/409`.
+            ///
+            /// HTTP response code: `409 conflict`.
+            case conflict(Operations.WorkspaceTransferOwnership.Output.Conflict)
+            /// The associated value of the enum case if `self` is `.conflict`.
+            ///
+            /// - Throws: An error if `self` is not `.conflict`.
+            /// - SeeAlso: `.conflict`.
+            public var conflict: Operations.WorkspaceTransferOwnership.Output.Conflict {
+                get throws {
+                    switch self {
+                    case let .conflict(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
     /// Change a workspace member role
     ///
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/members/{userId}/role`.
@@ -81926,6 +82641,8 @@ public enum Operations {
                                 }
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/board/GET/responses/200/content/json/ColumnsPayload/TasksPayload/assignee`.
                                 public var assignee: Operations.BoardGet.Output.Ok.Body.JsonPayload.ColumnsPayloadPayload.TasksPayloadPayload.AssigneePayload?
+                                /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/board/GET/responses/200/content/json/ColumnsPayload/TasksPayload/blockedReason`.
+                                public var blockedReason: Swift.String?
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/board/GET/responses/200/content/json/ColumnsPayload/TasksPayload/dueAt`.
                                 public var dueAt: Foundation.Date?
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/board/GET/responses/200/content/json/ColumnsPayload/TasksPayload/id`.
@@ -81946,6 +82663,7 @@ public enum Operations {
                                 ///
                                 /// - Parameters:
                                 ///   - assignee:
+                                ///   - blockedReason:
                                 ///   - dueAt:
                                 ///   - id:
                                 ///   - key:
@@ -81956,6 +82674,7 @@ public enum Operations {
                                 ///   - version:
                                 public init(
                                     assignee: Operations.BoardGet.Output.Ok.Body.JsonPayload.ColumnsPayloadPayload.TasksPayloadPayload.AssigneePayload? = nil,
+                                    blockedReason: Swift.String? = nil,
                                     dueAt: Foundation.Date? = nil,
                                     id: Swift.String,
                                     key: Swift.String,
@@ -81966,6 +82685,7 @@ public enum Operations {
                                     version: Swift.Int
                                 ) {
                                     self.assignee = assignee
+                                    self.blockedReason = blockedReason
                                     self.dueAt = dueAt
                                     self.id = id
                                     self.key = key
@@ -81977,6 +82697,7 @@ public enum Operations {
                                 }
                                 public enum CodingKeys: String, CodingKey {
                                     case assignee
+                                    case blockedReason
                                     case dueAt
                                     case id
                                     case key
@@ -84614,13 +85335,13 @@ public enum Operations {
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/GET/responses/200/content/JsonPayload/sourceMessage`.
                         public struct SourceMessagePayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/GET/responses/200/content/JsonPayload/sourceMessage/channelId`.
-                            public var channelId: Swift.String
+                            public var channelId: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/GET/responses/200/content/JsonPayload/sourceMessage/channelReadable`.
                             public var channelReadable: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/GET/responses/200/content/JsonPayload/sourceMessage/deleted`.
                             public var deleted: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/GET/responses/200/content/JsonPayload/sourceMessage/messageId`.
-                            public var messageId: Swift.String
+                            public var messageId: Swift.String?
                             /// Creates a new `SourceMessagePayload`.
                             ///
                             /// - Parameters:
@@ -84629,10 +85350,10 @@ public enum Operations {
                             ///   - deleted:
                             ///   - messageId:
                             public init(
-                                channelId: Swift.String,
+                                channelId: Swift.String? = nil,
                                 channelReadable: Swift.Bool,
                                 deleted: Swift.Bool,
-                                messageId: Swift.String
+                                messageId: Swift.String? = nil
                             ) {
                                 self.channelId = channelId
                                 self.channelReadable = channelReadable
@@ -85411,13 +86132,13 @@ public enum Operations {
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/POST/responses/201/content/json/sourceMessage`.
                         public struct SourceMessagePayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/POST/responses/201/content/json/sourceMessage/channelId`.
-                            public var channelId: Swift.String
+                            public var channelId: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/POST/responses/201/content/json/sourceMessage/channelReadable`.
                             public var channelReadable: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/POST/responses/201/content/json/sourceMessage/deleted`.
                             public var deleted: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/POST/responses/201/content/json/sourceMessage/messageId`.
-                            public var messageId: Swift.String
+                            public var messageId: Swift.String?
                             /// Creates a new `SourceMessagePayload`.
                             ///
                             /// - Parameters:
@@ -85426,10 +86147,10 @@ public enum Operations {
                             ///   - deleted:
                             ///   - messageId:
                             public init(
-                                channelId: Swift.String,
+                                channelId: Swift.String? = nil,
                                 channelReadable: Swift.Bool,
                                 deleted: Swift.Bool,
-                                messageId: Swift.String
+                                messageId: Swift.String? = nil
                             ) {
                                 self.channelId = channelId
                                 self.channelReadable = channelReadable
@@ -86173,13 +86894,13 @@ public enum Operations {
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/GET/responses/200/content/json/sourceMessage`.
                         public struct SourceMessagePayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/GET/responses/200/content/json/sourceMessage/channelId`.
-                            public var channelId: Swift.String
+                            public var channelId: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/GET/responses/200/content/json/sourceMessage/channelReadable`.
                             public var channelReadable: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/GET/responses/200/content/json/sourceMessage/deleted`.
                             public var deleted: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/GET/responses/200/content/json/sourceMessage/messageId`.
-                            public var messageId: Swift.String
+                            public var messageId: Swift.String?
                             /// Creates a new `SourceMessagePayload`.
                             ///
                             /// - Parameters:
@@ -86188,10 +86909,10 @@ public enum Operations {
                             ///   - deleted:
                             ///   - messageId:
                             public init(
-                                channelId: Swift.String,
+                                channelId: Swift.String? = nil,
                                 channelReadable: Swift.Bool,
                                 deleted: Swift.Bool,
-                                messageId: Swift.String
+                                messageId: Swift.String? = nil
                             ) {
                                 self.channelId = channelId
                                 self.channelReadable = channelReadable
@@ -86973,13 +87694,13 @@ public enum Operations {
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/POST/responses/201/content/json/sourceMessage`.
                         public struct SourceMessagePayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/POST/responses/201/content/json/sourceMessage/channelId`.
-                            public var channelId: Swift.String
+                            public var channelId: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/POST/responses/201/content/json/sourceMessage/channelReadable`.
                             public var channelReadable: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/POST/responses/201/content/json/sourceMessage/deleted`.
                             public var deleted: Swift.Bool
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/POST/responses/201/content/json/sourceMessage/messageId`.
-                            public var messageId: Swift.String
+                            public var messageId: Swift.String?
                             /// Creates a new `SourceMessagePayload`.
                             ///
                             /// - Parameters:
@@ -86988,10 +87709,10 @@ public enum Operations {
                             ///   - deleted:
                             ///   - messageId:
                             public init(
-                                channelId: Swift.String,
+                                channelId: Swift.String? = nil,
                                 channelReadable: Swift.Bool,
                                 deleted: Swift.Bool,
-                                messageId: Swift.String
+                                messageId: Swift.String? = nil
                             ) {
                                 self.channelId = channelId
                                 self.channelReadable = channelReadable
@@ -94682,6 +95403,8 @@ public enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/author`.
                         public var author: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.AuthorPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/blockedReason`.
+                        public var blockedReason: Swift.String?
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/ChecklistPayload`.
                         public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/GET/responses/200/content/JsonPayload/ChecklistPayload/done`.
@@ -95016,6 +95739,7 @@ public enum Operations {
                         /// - Parameters:
                         ///   - assignee:
                         ///   - author:
+                        ///   - blockedReason:
                         ///   - checklist:
                         ///   - column:
                         ///   - createdAt:
@@ -95034,6 +95758,7 @@ public enum Operations {
                         public init(
                             assignee: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.AssigneePayload? = nil,
                             author: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.AuthorPayload,
+                            blockedReason: Swift.String? = nil,
                             checklist: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.ChecklistPayload? = nil,
                             column: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload.ColumnPayload,
                             createdAt: Foundation.Date,
@@ -95052,6 +95777,7 @@ public enum Operations {
                         ) {
                             self.assignee = assignee
                             self.author = author
+                            self.blockedReason = blockedReason
                             self.checklist = checklist
                             self.column = column
                             self.createdAt = createdAt
@@ -95071,6 +95797,7 @@ public enum Operations {
                         public enum CodingKeys: String, CodingKey {
                             case assignee
                             case author
+                            case blockedReason
                             case checklist
                             case column
                             case createdAt
@@ -95756,6 +96483,8 @@ public enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/author`.
                         public var author: Operations.TaskCreate.Output.Created.Body.JsonPayload.AuthorPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/blockedReason`.
+                        public var blockedReason: Swift.String?
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/ChecklistPayload`.
                         public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/POST/responses/201/content/json/ChecklistPayload/done`.
@@ -96090,6 +96819,7 @@ public enum Operations {
                         /// - Parameters:
                         ///   - assignee:
                         ///   - author:
+                        ///   - blockedReason:
                         ///   - checklist:
                         ///   - column:
                         ///   - createdAt:
@@ -96108,6 +96838,7 @@ public enum Operations {
                         public init(
                             assignee: Operations.TaskCreate.Output.Created.Body.JsonPayload.AssigneePayload? = nil,
                             author: Operations.TaskCreate.Output.Created.Body.JsonPayload.AuthorPayload,
+                            blockedReason: Swift.String? = nil,
                             checklist: Operations.TaskCreate.Output.Created.Body.JsonPayload.ChecklistPayload? = nil,
                             column: Operations.TaskCreate.Output.Created.Body.JsonPayload.ColumnPayload,
                             createdAt: Foundation.Date,
@@ -96126,6 +96857,7 @@ public enum Operations {
                         ) {
                             self.assignee = assignee
                             self.author = author
+                            self.blockedReason = blockedReason
                             self.checklist = checklist
                             self.column = column
                             self.createdAt = createdAt
@@ -96145,6 +96877,7 @@ public enum Operations {
                         public enum CodingKeys: String, CodingKey {
                             case assignee
                             case author
+                            case blockedReason
                             case checklist
                             case column
                             case createdAt
@@ -97198,6 +97931,8 @@ public enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/author`.
                         public var author: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.AuthorPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/blockedReason`.
+                        public var blockedReason: Swift.String?
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/ChecklistPayload`.
                         public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/GET/responses/200/content/json/ChecklistPayload/done`.
@@ -97532,6 +98267,7 @@ public enum Operations {
                         /// - Parameters:
                         ///   - assignee:
                         ///   - author:
+                        ///   - blockedReason:
                         ///   - checklist:
                         ///   - column:
                         ///   - createdAt:
@@ -97550,6 +98286,7 @@ public enum Operations {
                         public init(
                             assignee: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.AssigneePayload? = nil,
                             author: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.AuthorPayload,
+                            blockedReason: Swift.String? = nil,
                             checklist: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ChecklistPayload? = nil,
                             column: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload.ColumnPayload,
                             createdAt: Foundation.Date,
@@ -97568,6 +98305,7 @@ public enum Operations {
                         ) {
                             self.assignee = assignee
                             self.author = author
+                            self.blockedReason = blockedReason
                             self.checklist = checklist
                             self.column = column
                             self.createdAt = createdAt
@@ -97587,6 +98325,7 @@ public enum Operations {
                         public enum CodingKeys: String, CodingKey {
                             case assignee
                             case author
+                            case blockedReason
                             case checklist
                             case column
                             case createdAt
@@ -98174,6 +98913,8 @@ public enum Operations {
                 public struct JsonPayload: Codable, Hashable, Sendable {
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/assigneeId`.
                     public var assigneeId: Swift.String?
+                    /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/blockedReason`.
+                    public var blockedReason: Swift.String?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/columnId`.
                     public var columnId: Swift.String?
                     /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/requestBody/json/description`.
@@ -98197,6 +98938,7 @@ public enum Operations {
                     ///
                     /// - Parameters:
                     ///   - assigneeId:
+                    ///   - blockedReason:
                     ///   - columnId:
                     ///   - description:
                     ///   - dueAt:
@@ -98205,6 +98947,7 @@ public enum Operations {
                     ///   - version:
                     public init(
                         assigneeId: Swift.String? = nil,
+                        blockedReason: Swift.String? = nil,
                         columnId: Swift.String? = nil,
                         description: Swift.String? = nil,
                         dueAt: Foundation.Date? = nil,
@@ -98213,6 +98956,7 @@ public enum Operations {
                         version: Swift.Int
                     ) {
                         self.assigneeId = assigneeId
+                        self.blockedReason = blockedReason
                         self.columnId = columnId
                         self.description = description
                         self.dueAt = dueAt
@@ -98222,6 +98966,7 @@ public enum Operations {
                     }
                     public enum CodingKeys: String, CodingKey {
                         case assigneeId
+                        case blockedReason
                         case columnId
                         case description
                         case dueAt
@@ -98306,6 +99051,8 @@ public enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/author`.
                         public var author: Operations.TaskUpdate.Output.Ok.Body.JsonPayload.AuthorPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/blockedReason`.
+                        public var blockedReason: Swift.String?
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/ChecklistPayload`.
                         public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/200/content/json/ChecklistPayload/done`.
@@ -98640,6 +99387,7 @@ public enum Operations {
                         /// - Parameters:
                         ///   - assignee:
                         ///   - author:
+                        ///   - blockedReason:
                         ///   - checklist:
                         ///   - column:
                         ///   - createdAt:
@@ -98658,6 +99406,7 @@ public enum Operations {
                         public init(
                             assignee: Operations.TaskUpdate.Output.Ok.Body.JsonPayload.AssigneePayload? = nil,
                             author: Operations.TaskUpdate.Output.Ok.Body.JsonPayload.AuthorPayload,
+                            blockedReason: Swift.String? = nil,
                             checklist: Operations.TaskUpdate.Output.Ok.Body.JsonPayload.ChecklistPayload? = nil,
                             column: Operations.TaskUpdate.Output.Ok.Body.JsonPayload.ColumnPayload,
                             createdAt: Foundation.Date,
@@ -98676,6 +99425,7 @@ public enum Operations {
                         ) {
                             self.assignee = assignee
                             self.author = author
+                            self.blockedReason = blockedReason
                             self.checklist = checklist
                             self.column = column
                             self.createdAt = createdAt
@@ -98695,6 +99445,7 @@ public enum Operations {
                         public enum CodingKeys: String, CodingKey {
                             case assignee
                             case author
+                            case blockedReason
                             case checklist
                             case column
                             case createdAt
@@ -99394,6 +100145,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/author`.
                             public var author: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.AuthorPayload
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/blockedReason`.
+                            public var blockedReason: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/ChecklistPayload`.
                             public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/PATCH/responses/409/content/json/task/ChecklistPayload/done`.
@@ -99728,6 +100481,7 @@ public enum Operations {
                             /// - Parameters:
                             ///   - assignee:
                             ///   - author:
+                            ///   - blockedReason:
                             ///   - checklist:
                             ///   - column:
                             ///   - createdAt:
@@ -99746,6 +100500,7 @@ public enum Operations {
                             public init(
                                 assignee: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.AssigneePayload? = nil,
                                 author: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.AuthorPayload,
+                                blockedReason: Swift.String? = nil,
                                 checklist: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.ChecklistPayload? = nil,
                                 column: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload.ColumnPayload,
                                 createdAt: Foundation.Date,
@@ -99764,6 +100519,7 @@ public enum Operations {
                             ) {
                                 self.assignee = assignee
                                 self.author = author
+                                self.blockedReason = blockedReason
                                 self.checklist = checklist
                                 self.column = column
                                 self.createdAt = createdAt
@@ -99783,6 +100539,7 @@ public enum Operations {
                             public enum CodingKeys: String, CodingKey {
                                 case assignee
                                 case author
+                                case blockedReason
                                 case checklist
                                 case column
                                 case createdAt
@@ -105930,6 +106687,8 @@ public enum Operations {
                         }
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/author`.
                         public var author: Operations.TaskMove.Output.Ok.Body.JsonPayload.AuthorPayload
+                        /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/blockedReason`.
+                        public var blockedReason: Swift.String?
                         /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/ChecklistPayload`.
                         public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/200/content/json/ChecklistPayload/done`.
@@ -106266,6 +107025,7 @@ public enum Operations {
                         /// - Parameters:
                         ///   - assignee:
                         ///   - author:
+                        ///   - blockedReason:
                         ///   - checklist:
                         ///   - column:
                         ///   - createdAt:
@@ -106285,6 +107045,7 @@ public enum Operations {
                         public init(
                             assignee: Operations.TaskMove.Output.Ok.Body.JsonPayload.AssigneePayload? = nil,
                             author: Operations.TaskMove.Output.Ok.Body.JsonPayload.AuthorPayload,
+                            blockedReason: Swift.String? = nil,
                             checklist: Operations.TaskMove.Output.Ok.Body.JsonPayload.ChecklistPayload? = nil,
                             column: Operations.TaskMove.Output.Ok.Body.JsonPayload.ColumnPayload,
                             createdAt: Foundation.Date,
@@ -106304,6 +107065,7 @@ public enum Operations {
                         ) {
                             self.assignee = assignee
                             self.author = author
+                            self.blockedReason = blockedReason
                             self.checklist = checklist
                             self.column = column
                             self.createdAt = createdAt
@@ -106324,6 +107086,7 @@ public enum Operations {
                         public enum CodingKeys: String, CodingKey {
                             case assignee
                             case author
+                            case blockedReason
                             case checklist
                             case column
                             case createdAt
@@ -107024,6 +107787,8 @@ public enum Operations {
                             }
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/author`.
                             public var author: Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.AuthorPayload
+                            /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/blockedReason`.
+                            public var blockedReason: Swift.String?
                             /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/ChecklistPayload`.
                             public struct ChecklistPayloadPayload: Codable, Hashable, Sendable {
                                 /// - Remark: Generated from `#/paths/api/workspaces/{slug}/projects/{key}/tasks/{taskKey}/move/POST/responses/409/content/json/task/ChecklistPayload/done`.
@@ -107358,6 +108123,7 @@ public enum Operations {
                             /// - Parameters:
                             ///   - assignee:
                             ///   - author:
+                            ///   - blockedReason:
                             ///   - checklist:
                             ///   - column:
                             ///   - createdAt:
@@ -107376,6 +108142,7 @@ public enum Operations {
                             public init(
                                 assignee: Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.AssigneePayload? = nil,
                                 author: Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.AuthorPayload,
+                                blockedReason: Swift.String? = nil,
                                 checklist: Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.ChecklistPayload? = nil,
                                 column: Operations.TaskMove.Output.Conflict.Body.JsonPayload.TaskPayload.ColumnPayload,
                                 createdAt: Foundation.Date,
@@ -107394,6 +108161,7 @@ public enum Operations {
                             ) {
                                 self.assignee = assignee
                                 self.author = author
+                                self.blockedReason = blockedReason
                                 self.checklist = checklist
                                 self.column = column
                                 self.createdAt = createdAt
@@ -107413,6 +108181,7 @@ public enum Operations {
                             public enum CodingKeys: String, CodingKey {
                                 case assignee
                                 case author
+                                case blockedReason
                                 case checklist
                                 case column
                                 case createdAt
