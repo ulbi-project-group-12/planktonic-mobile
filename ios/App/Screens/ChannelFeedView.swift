@@ -92,6 +92,8 @@ private struct FeedContent: View {
     @State private var saveFailed = false
     /// A failed message the device could neither delete nor mark as never to send (UL-822).
     @State private var discardFailed = false
+    /// The stored message whose deletion waits for the confirmation (UL-507).
+    @State private var deleting: FeedMessage?
     /// The pin whose part of the history could not be opened, kept so "Try again" goes there.
     @State private var failedJumpSeq: Int64?
     @State private var markingAllRead = false
@@ -139,6 +141,8 @@ private struct FeedContent: View {
         .alert("Couldn't download the file. Try again.", isPresented: $downloadFailed) {
             Button("OK", role: .cancel) {}
         }
+        .modifier(MessageChangeDialogs(
+            changes: feed.changes, deleting: $deleting, authorName: authorName(for:), onDelete: delete))
         .fullScreenCover(item: lightbox) { selection in
             AttachmentLightbox(selection: selection, store: attachments, window: navigation.windowID)
                 .coversFeed(navigation)
@@ -226,9 +230,11 @@ private struct FeedContent: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Composer(feed: feed, directory: directory, focused: $composing) { sentID in
-                withAnimation { anchor = sentID }
-            }
+            Composer(
+                feed: feed, directory: directory, focused: $composing,
+                onSent: { sentID in withAnimation { anchor = sentID } },
+                // A save goes on when the reader leaves; its result is not for the next screen.
+                announce: { text in if onScreen { announce(text) } })
         }
         .task {
             // The screen can be gone before its task starts.
@@ -611,6 +617,29 @@ private struct FeedContent: View {
     @ViewBuilder private func messageMenuItems(for message: FeedMessage) -> some View {
         pinMenuItems(for: message)
         saveMenuItems(for: message)
+        changeMenuItems(for: message)
+    }
+
+    /// Edit one's own message, delete it, or somebody else's as a moderator (UL-507, web UL-478).
+    @ViewBuilder private func changeMenuItems(for message: FeedMessage) -> some View {
+        let actions = feed.changes.actions(for: message, blocked: directory.composerBlock(for: feed) != nil)
+        if actions.edit {
+            Button { feed.changes.beginEdit(message.id) } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+        }
+        if actions.delete {
+            Button(role: .destructive) { deleting = message } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    /// The feed owns the request, so it goes on when the reader leaves the channel.
+    private func delete(_ message: FeedMessage) {
+        Task {
+            if await feed.changes.delete(message), onScreen { announce(String(localized: "Message deleted")) }
+        }
     }
 
     private func setSaved(_ saved: Bool, _ message: FeedMessage) {
@@ -698,6 +727,58 @@ private struct FeedContent: View {
             // Keep the message that was on top where it was, instead of jumping to the new top;
             // not if the reader has scrolled away meanwhile.
             if let first, anchor == nil || anchor == first { anchor = first }
+        }
+    }
+}
+
+/// The question before a deletion, and what became of a change that has no editor to say it in.
+private struct MessageChangeDialogs: ViewModifier {
+    let changes: MessageChanges
+    @Binding var deleting: FeedMessage?
+    let authorName: (String) -> String
+    let onDelete: (FeedMessage) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                title, isPresented: asking, titleVisibility: .visible, presenting: deleting
+            ) { message in
+                Button("Delete", role: .destructive) { onDelete(message) }
+                Button("Cancel", role: .cancel) {}
+            } message: { message in
+                if changes.isOwn(message) {
+                    Text("Are you sure you want to delete this message? This action cannot be undone.")
+                } else {
+                    Text("This is \(authorName(message.authorId))'s message, not yours. Everyone in the channel will see “Message deleted by admin”. This action cannot be undone.")
+                }
+            }
+            .alert(noticeTitle, isPresented: noticed, presenting: changes.notice) { notice in
+                if case .deleteFailed(let message) = notice {
+                    Button("Try again") { onDelete(message) }
+                    Button("Cancel", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            }
+    }
+
+    private var title: LocalizedStringKey {
+        deleting.map(changes.isOwn) == false ? "Delete member's message" : "Delete message"
+    }
+
+    private var asking: Binding<Bool> {
+        Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
+    }
+
+    private var noticed: Binding<Bool> {
+        Binding(get: { changes.notice != nil }, set: { if !$0 { changes.notice = nil } })
+    }
+
+    private var noticeTitle: LocalizedStringKey {
+        switch changes.notice {
+        case .deletedWhileEditing: "The message you were editing was deleted."
+        case .deleteForbidden: "You cannot delete this message."
+        case .deleteFailed, nil: "Couldn't delete the message."
         }
     }
 }
@@ -1027,8 +1108,12 @@ private struct MessageRow: View {
                 Spacer(minLength: 0)
                 DeliveryMark(delivery: message.delivery)
             }
+            // The menu for VoiceOver. A combined row takes the actions over from here; in a row with
+            // attachments the author line keeps them.
+            .accessibilityElement(children: .combine)
+            .accessibilityActions { menuContent }
             if message.deletedAt != nil {
-                Text(message.deletedByModerator ? "Message deleted by a moderator" : "Message deleted")
+                Text(message.deletedByModerator ? "Message deleted by admin" : "Message deleted")
                     .font(.callout.italic())
                     .foregroundStyle(.secondary)
             } else {
@@ -1161,13 +1246,15 @@ private struct Composer: View {
     let focused: FocusState<Bool>.Binding
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
+    /// The result of an action, spoken while this channel is still on screen.
+    let announce: (String) -> Void
     /// The device could not store the message: the text stays, and the user decides.
     @State private var notStored = false
 
     /// SwiftUI's field does not expose its caret; its composer edits at the end in practice for
     /// the trigger popup, so the mention logic still takes a caret but the view passes the end.
     private var trigger: MentionTrigger? {
-        findMentionTrigger(feed.draft, caret: feed.draft.utf16.count)
+        findMentionTrigger(feed.composerText, caret: feed.composerText.utf16.count)
     }
 
     private var block: ChannelDirectory.ComposerBlock? { directory.composerBlock(for: feed) }
@@ -1177,14 +1264,25 @@ private struct Composer: View {
         return filterMentionCandidates(feed.mentionCandidates, query: trigger.query, offerHere: feed.offersHere)
     }
 
-    /// The body the server would get, including mention tokens; the server limit counts this.
-    private var encodedDraft: String {
-        encodeMentions(feed.draft, picks: keepPresentPicks(feed.draft, picks: feed.mentionPicks))
+    private var edit: MessageEdit? { feed.changes.edit }
+
+    /// The draft, or the open edit. The field writes only into the one it was drawn for.
+    private var text: Binding<String> {
+        let token = edit?.token
+        return Binding(get: { feed.composerText }, set: { feed.setComposerText($0, editing: token) })
     }
 
     var body: some View {
-        @Bindable var feed = feed
+        // The body the server would get, including mention tokens; the server limit counts this.
+        let body = feed.composerBody
         VStack(alignment: .leading, spacing: 6) {
+            if let edit {
+                EditBar(
+                    edit: edit, latestText: edit.latest.map { feed.editorText(of: $0.body) },
+                    blocked: block != nil, fits: MessageFeed.fits(body),
+                    onCancel: { feed.changes.cancelEdit() }, onOverwrite: { save(token: edit.token, over: $0) },
+                    onRetryLatest: { Task { await feed.changes.retryLatest() } })
+            }
             if !suggestions.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(suggestions, id: \.userId) { option in
@@ -1220,7 +1318,7 @@ private struct Composer: View {
                 EmptyView()
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $feed.draft, axis: .vertical)
+                TextField("Message", text: text, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
                     // As on the web: an archived channel shows the draft but takes no typing.
@@ -1228,18 +1326,20 @@ private struct Composer: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
+                    .accessibilityLabel(edit == nil ? "Message" : "Edit message")
                 Button {
-                    send(evenIfNotStored: false)
+                    if let edit { save(token: edit.token) } else { send(evenIfNotStored: false) }
                 } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.title)
+                    Image(systemName: edit == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.title)
                 }
-                .disabled(block != nil || !MessageFeed.fits(encodedDraft))
+                .disabled(
+                    block != nil || !MessageFeed.fits(body) || edit?.saving == true || edit?.problem == .conflict)
                 .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Send")
+                .accessibilityLabel(edit == nil ? "Send" : "Save")
             }
         }
         .overlay(alignment: .topTrailing) {
-            let length = encodedDraft.utf16.count
+            let length = body.utf16.count
             if length > MessageFeed.maxLength - 200 {
                 Text(verbatim: "\(length)/\(MessageFeed.maxLength)")
                     .font(.caption2)
@@ -1250,8 +1350,18 @@ private struct Composer: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.bar)
-        .onChange(of: feed.draft) { _, _ in
+        .onChange(of: feed.composerText) { _, _ in
             feed.pruneMentionPicks()
+        }
+        .onChange(of: edit?.token) { _, token in
+            if token != nil { focused.wrappedValue = true }
+        }
+        .onChange(of: edit?.problem) { _, problem in
+            #if os(iOS)
+            if let problem {
+                UIAccessibility.post(notification: .announcement, argument: String(localized: EditBar.text(of: problem)))
+            }
+            #endif
         }
         .onChange(of: block) { _, block in
             guard block == .archived else { return }
@@ -1274,10 +1384,21 @@ private struct Composer: View {
     private func pick(_ option: MentionCandidate) {
         guard let trigger else { return }
         let label = option.userId == mentionHerePickID ? mentionHerePickID : (option.label ?? option.name)
-        let result = insertMention(feed.draft, trigger: trigger, caret: feed.draft.utf16.count, label: label)
-        feed.draft = result.value
+        let text = feed.composerText
+        let result = insertMention(text, trigger: trigger, caret: text.utf16.count, label: label)
+        feed.setComposerText(result.value, editing: edit?.token)
         feed.recordMentionPick(label: label, userId: option.userId)
         focused.wrappedValue = true
+    }
+
+    private func save(token: Int, over reviewed: Int? = nil) {
+        Task {
+            switch await directory.saveEdit(of: feed, token: token, over: reviewed) {
+            case .saved: announce(String(localized: "Changes saved."))
+            case .outdated: announce(String(localized: EditBar.text(of: .conflict)))
+            case .unchanged, .refused, .failed, .superseded: break
+            }
+        }
     }
 
     private func send(evenIfNotStored: Bool) {
@@ -1288,6 +1409,82 @@ private struct Composer: View {
             onSent(id)
         case .notStored: notStored = true
         case .refused: break
+        }
+    }
+}
+
+/// Above the field while a message is edited: what is edited, the way out, and what went wrong.
+private struct EditBar: View {
+    let edit: MessageEdit
+    /// The newer copy of a conflict, mentions as names.
+    let latestText: String?
+    let blocked: Bool
+    /// The text is neither empty nor too long.
+    let fits: Bool
+    let onCancel: () -> Void
+    /// With the version shown when the button was drawn.
+    let onOverwrite: (Int) -> Void
+    let onRetryLatest: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Label("Editing message", systemImage: "pencil")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tint)
+                Spacer(minLength: 0)
+                if edit.saving {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Saving")
+                }
+                Button("Cancel", action: onCancel)
+                    .font(.caption)
+                    // A save under way cannot be taken back.
+                    .disabled(edit.saving)
+            }
+            if let problem = edit.problem {
+                Text(Self.text(of: problem))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            if edit.problem == .conflict { conflict }
+        }
+    }
+
+    @ViewBuilder private var conflict: some View {
+        if let latest = edit.latest {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Latest saved version")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: latestText ?? latest.body)
+                    .font(.callout)
+                    .lineLimit(6)
+            }
+            .accessibilityElement(children: .combine)
+            Button("Save my text over it") { onOverwrite(latest.version) }
+                .font(.caption)
+                .buttonStyle(.bordered)
+                .disabled(blocked || !fits || edit.readingLatest)
+        } else if edit.readingLatest {
+            ProgressView().controlSize(.mini)
+        } else if edit.latestFailed {
+            HStack(spacing: 8) {
+                Text("Couldn't load the latest saved version.")
+                    .foregroundStyle(.secondary)
+                Button("Try again", action: onRetryLatest)
+            }
+            .font(.caption)
+        }
+    }
+
+    static func text(of problem: MessageEdit.Problem) -> LocalizedStringResource {
+        switch problem {
+        case .conflict: "The message was edited elsewhere. Review it and try again."
+        case .forbidden: "You cannot edit this message."
+        case .notFound: "Message not found."
+        case .failed: "Couldn't save the message. Try again."
         }
     }
 }

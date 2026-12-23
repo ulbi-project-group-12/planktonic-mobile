@@ -533,4 +533,99 @@ class FeedStaleRowsTest {
         assertTrue(messages.observeConfirmed(channel).first().first { it.seq == 210L }.deleted)
         assertTrue(checked(210))
     }
+
+    /** A lost event drops no connection and moves nothing on screen: the feed must hear of it otherwise. */
+    @Test
+    fun aLostEventIsMadeUpForWhereTheReaderStands() = runTest {
+        storedEarlier(300)
+        val viewModel = opened()
+        viewModel.scrollTo(290L..300L)
+        advanceUntilIdle()
+        api.listArgs.clear()
+        change(295, deleted = true)
+
+        messages.doubt(UUID.randomUUID().toString())
+        advanceUntilIdle()
+        assertEquals("another channel", emptyList<String>(), asked)
+        messages.doubt(channel)
+        testScheduler.advanceTimeBy(1_000)
+
+        assertTrue(viewModel.item(295).deleted)
+        assertEquals(listOf(around(290)), asked)
+    }
+
+    @Test
+    fun anAnswerFromBeforeALostEventDoesNotCount() = runTest {
+        storedEarlier(300)
+        val viewModel = opened()
+        api.listArgs.clear()
+        val release = CompletableDeferred<Unit>()
+        val answers = ArrayDeque(listOf(release))
+        api.afterList = { answers.removeFirstOrNull()?.await() }
+        viewModel.scrollTo(125L..135L)
+        testScheduler.advanceTimeBy(1_000)
+        assertTrue("the page is out", answers.isEmpty())
+        change(130, deleted = true)
+        messages.doubt(channel)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.item(130).deleted)
+        assertEquals(listOf(around(125), around(125)), asked)
+    }
+
+    @Test
+    fun aStreamOfLostEventsIsNoRequestLoop() = runTest {
+        storedEarlier(300)
+        val viewModel = opened()
+        viewModel.scrollTo(290L..300L)
+        advanceUntilIdle()
+        api.listArgs.clear()
+
+        repeat(300) {
+            messages.doubt(channel)
+            testScheduler.advanceTimeBy(200)
+        }
+        val stream = asked.size
+        advanceUntilIdle()
+
+        // At once, then after 2, 4, 8, 16 and 32 seconds.
+        assertTrue("$stream", stream in 3..6)
+        assertTrue(checked(290))
+        api.listArgs.clear()
+        messages.doubt(channel)
+        testScheduler.advanceTimeBy(1_000)
+        assertEquals("quiet again, so at once", listOf(around(290)), asked)
+    }
+
+    @Test
+    fun aRereadThatKeepsFailingElsewhereDoesNotHoldBackTheRowsOnScreen() = runTest {
+        storedEarlier(300)
+        val viewModel = opened()
+        viewModel.scrollTo(290L..300L)
+        advanceUntilIdle()
+        api.listArgs.clear()
+        change(105, deleted = true)
+        change(20, deleted = true)
+        var failing = true
+        api.listFailureFor = { _, _, around -> if (failing && around == "290") IOException("offline") else null }
+        reconnect()
+        testScheduler.advanceTimeBy(1_000)
+        val own = asked
+
+        viewModel.scrollTo(100L..110L)
+        testScheduler.advanceTimeBy(500)
+        val soon = asked
+        val deleted = viewModel.item(105).deleted
+        failing = false
+        advanceUntilIdle()
+
+        assertEquals("the rows it asks for itself are not asked for twice", listOf(around(290)), own)
+        assertEquals(listOf(around(290), around(100)), soon)
+        assertTrue(deleted)
+        assertTrue(viewModel.item(20).deleted)
+        // 50..149 are here already.
+        assertEquals(soon + listOf(around(290), "null/240/null", "null/50/null"), asked)
+    }
 }

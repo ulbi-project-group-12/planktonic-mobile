@@ -144,4 +144,57 @@ struct MentionInputTests {
         #expect(mentionToken(ann.uppercased()) == "<@\(ann)>")
         #expect(mentionedUserIDs("<@\(ann.uppercased())> and <@\(ivan)> then <@\(ann)>") == [ann, ivan])
     }
+
+    // MARK: decoding for the editor (UL-507)
+
+    @Test func aStoredBodyOpensWithNamesAndTheirPicks() {
+        let (text, picks) = decodeMentions("<@\(ann)>, <!here> and <@\(annLee)>", candidates: people)
+        #expect(text == "@Ann, @here and @Ann Lee")
+        #expect(Set(picks.map(\.userId)) == [ann, annLee, mentionHerePickID])
+    }
+
+    @Test func aRenamedMemberShowsTheNameOfNow() {
+        let renamed = [MentionCandidate(userId: ann, name: "Anna K.")]
+        #expect(decodeMentions("hi <@\(ann)>", candidates: renamed).text == "hi @Anna K.")
+    }
+
+    @Test func peopleWithOneNameStayApart() {
+        let twins = withMentionLabels([
+            MentionCandidate(userId: ann, name: "Ann"), MentionCandidate(userId: annLee, name: "Ann"),
+        ])
+        let body = "<@\(annLee)> not <@\(ann)>"
+        let (text, picks) = decodeMentions(body, candidates: twins)
+        #expect(text == "@Ann (2) not @Ann (1)")
+        #expect(encodeMentions(text, picks: picks) == body)
+    }
+
+    @Test func whatCannotComeBackStaysAToken() {
+        let stranger = "0190a6f2-7c4e-7a10-8b2a-bbbbbbbbbbbb"
+        for body in [
+            "hi <@\(stranger)>", "`<@\(ann)>`", "<@\(ann)>s", "<@\(ann.uppercased())>", "@Ann is not <@\(ann)>",
+        ] {
+            #expect(decodeMentions(body, candidates: people).text == body)
+        }
+        // The one in code stays, the same person outside it gets the name.
+        #expect(decodeMentions("`<@\(ann)>` <@\(ann)>", candidates: people).text == "`<@\(ann)>` @Ann")
+        // Only the token that cannot come back stays.
+        #expect(decodeMentions("<@\(ann)>s and <@\(ivan)>", candidates: people).text == "<@\(ann)>s and @Ivan Petrov")
+    }
+
+    @Test func decodingAndEncodingGivesTheBodyBack() {
+        let pieces = [
+            "<@\(ann)>", "<@\(annLee)>", "<@\(ivan)>", "<!here>", "@Ann", "@here", " Lee", " ", "x", "`", "```\n", "\n",
+            "    ", "\u{1F469}\u{200D}\u{1F4BB}", "e\u{301}", "<@", ">", "\\", "\r\n", "(", "<@0190a6f2-7c4e-7a10-8b2a-bbbbbbbbbbbb>",
+        ]
+        var seed: UInt64 = 507
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        for _ in 0..<2_000 {
+            let body = (0..<(1 + next(9))).map { _ in pieces[next(pieces.count)] }.joined()
+            let (text, picks) = decodeMentions(body, candidates: people)
+            #expect(Array(encodeMentions(text, picks: picks).utf16) == Array(body.utf16), "\(body.debugDescription)")
+        }
+    }
 }

@@ -442,6 +442,58 @@ public func encodeMentions(_ text: String, picks: [MentionPick]) -> String {
     return result
 }
 
+/// The inverse of `encodeMentions`, for editing a stored body: the token of a known person becomes
+/// `@label` with its pick, `<!here>` becomes `@here`. [candidates] carry unique labels
+/// (`withMentionLabels`). `encodeMentions(text, picks:)` always gives [body] back unit for unit: a
+/// token that could not come back as it was (an unknown person, a letter right after it, the same
+/// `@label` typed by hand elsewhere, code) stays a token.
+public func decodeMentions(
+    _ body: String, candidates: [MentionCandidate]
+) -> (text: String, picks: [MentionPick]) {
+    guard let expression = try? NSRegularExpression(pattern: userMentionPattern + "|" + hereMentionToken) else {
+        return (body, [])
+    }
+    var labels = [mentionHerePickID: mentionHerePickID]
+    for candidate in candidates where !candidate.name.isEmpty {
+        labels[candidate.userId.lowercased()] = candidate.label ?? candidate.name
+    }
+    let units = utf16(body)
+    let code = codeRanges(body)
+    let tokens: [(range: Range<Int>, userId: String)] = expression
+        .matches(in: body, range: NSRange(location: 0, length: units.count)).compactMap { match in
+            guard let range = Range(match.range), !inRanges(range.lowerBound, code) else { return nil }
+            let userId = Range(match.range(at: 1)).map { utf16Slice(units, $0).lowercased() } ?? mentionHerePickID
+            return labels[userId] == nil ? nil : (range, userId)
+        }
+
+    func decoded(_ userIds: [String]) -> (text: String, picks: [MentionPick])? {
+        var text: [UInt16] = []
+        var cursor = 0
+        for token in tokens where userIds.contains(token.userId) {
+            text += units[cursor..<token.range.lowerBound]
+            text += "@\(labels[token.userId] ?? "")".utf16
+            cursor = token.range.upperBound
+        }
+        text += units[cursor...]
+        let result = String(decoding: text, as: UTF16.self)
+        let picks = userIds.map { MentionPick(label: labels[$0] ?? "", userId: $0) }
+        return utf16(encodeMentions(result, picks: picks)) == units ? (result, picks) : nil
+    }
+
+    var userIds: [String] = []
+    for token in tokens where !userIds.contains(token.userId) { userIds.append(token.userId) }
+    if let whole = decoded(userIds) { return whole }
+    // Somebody's token would not come back: leave out only those.
+    var best: (text: String, picks: [MentionPick]) = (body, [])
+    var kept: [String] = []
+    for userId in userIds {
+        guard let next = decoded(kept + [userId]) else { continue }
+        kept.append(userId)
+        best = next
+    }
+    return best
+}
+
 /// The distinct user ids mentioned in `body`, lower-cased, in order of first appearance.
 public func mentionedUserIDs(_ body: String) -> [String] {
     guard let expression = try? NSRegularExpression(pattern: userMentionPattern) else { return [] }

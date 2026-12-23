@@ -50,7 +50,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +57,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -66,7 +66,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -341,7 +340,14 @@ class FeedViewModel @Inject constructor(
     private var visibleCheck: Job? = null
 
     /** Grows with every change of what is on screen. */
-    private var visibleMoves = 0
+    private val visibleMoves = MutableStateFlow(0)
+
+    /** The [rereads] of a reconnect that are not done, each with the rows it fails to get, if it does. */
+    private val rereadsLeft = MutableStateFlow<Map<Any, SeqRange?>>(emptyMap())
+
+    /** The open channel's rows became doubtful since the last check; the pause grows while that goes on. */
+    private var doubted = false
+    private var doubtPause = 0L
 
     private val noticeState = MutableStateFlow<FeedNotice?>(null)
     val notice: StateFlow<FeedNotice?> = noticeState.asStateFlow()
@@ -507,6 +513,15 @@ class FeedViewModel @Inject constructor(
             messages.liveMessages.collect(::onLiveMessage)
         }
         viewModelScope.launch {
+            messages.doubts.filter { it.equals(channel.value, ignoreCase = true) }.collectLatest {
+                doubted = true
+                checkVisibleLater()
+                // Quiet again.
+                delay(RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+                doubtPause = 0
+            }
+        }
+        viewModelScope.launch {
             slug.collect { current ->
                 if (watchedSlug != null && current != watchedSlug) clearNavigationState()
                 if (current != null) watchedSlug = current
@@ -575,7 +590,11 @@ class FeedViewModel @Inject constructor(
         if (activeVisitId == visitId && channel.value == channelId) return
         activeVisitId = visitId
         val switching = channel.value != channelId
-        if (switching) rereadOwed = false
+        if (switching) {
+            rereadOwed = false
+            doubted = false
+            doubtPause = 0
+        }
         visibleCheck?.cancel()
         readTracker?.dispose(sending = true)
         readTracker = null
@@ -1082,7 +1101,7 @@ class FeedViewModel @Inject constructor(
     fun noteVisibleSeqs(seqs: Collection<Long>, first: Long? = seqs.minOrNull()) {
         val next = if (navigationLoadingState.value) emptySet() else seqs.toSet()
         val nextFirst = first.takeUnless { navigationLoadingState.value }
-        if (next != visibleSeqs || nextFirst != firstVisibleSeq) visibleMoves += 1
+        if (next != visibleSeqs || nextFirst != firstVisibleSeq) visibleMoves.value += 1
         firstVisibleSeq = nextFirst
         next.maxOrNull()?.let(::moveReaderTo)
         val removed = visibleSeqs - next
@@ -1296,11 +1315,23 @@ class FeedViewModel @Inject constructor(
             val first = shown.window.firstSeq
             val last = shown.window.endSeq
             if (first != null && last != null) {
-                rereads.launch { rereadRows(id, SeqRange(first, last), shown.removals, shown.identity) }
+                reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
             }
         }
         val removals = messages.removals(id)
-        rereads.launch { retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals) } }
+        reread { key -> retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals, key) } }
+    }
+
+    private fun reread(block: suspend (key: Any) -> Unit) {
+        rereads.launch {
+            val key = Any()
+            rereadsLeft.update { it + (key to null) }
+            try {
+                block(key)
+            } finally {
+                rereadsLeft.update { it - key }
+            }
+        }
     }
 
     /** A screen shows the feed, after [open]. What it was not read again for meanwhile is read now. */
@@ -1317,7 +1348,7 @@ class FeedViewModel @Inject constructor(
         if (screens > 0) return
         offScreen = true
         // The next screen says itself what it shows: a check of the rows on this one is not owed.
-        if (rereads.coroutineContext.job.children.any { it.isActive && it !== visibleCheck }) rereadOwed = true
+        if (rereadsLeft.value.isNotEmpty()) rereadOwed = true
         rereads.coroutineContext.cancelChildren()
     }
 
@@ -1351,12 +1382,18 @@ class FeedViewModel @Inject constructor(
      * are in Room or in the detached window [identity], wherever the reader jumps in the channel. Only rows
      * that are here already change, and one missing from an answer stays: a deletion comes as a deleted copy.
      */
-    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, identity: Any? = null) {
+    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null) {
         suspend fun held(): Boolean = isHeld(id, range, removals, identity)
 
-        /** Null once nobody needs the rows any more. */
-        suspend fun read(request: suspend () -> WindowPage): WindowPage? = retrying {
-            if (held()) request().takeIf { storeReread(id, it, removals, held = ::held) } else null
+        /** Null once nobody needs the rows any more. While [rows] keep failing, others need not wait for them. */
+        suspend fun read(rows: SeqRange, request: suspend () -> WindowPage): WindowPage? = retrying {
+            try {
+                (if (held()) request().takeIf { storeReread(id, it, removals, held = ::held) } else null)
+                    .also { rereadsLeft.update { it + (key to null) } }
+            } catch (failure: Exception) {
+                if (failure !is CancellationException) rereadsLeft.update { it + (key to rows) }
+                throw failure
+            }
         }
 
         val place = if (range.last - range.first < WINDOW_PAGE_LIMIT) {
@@ -1365,18 +1402,23 @@ class FeedViewModel @Inject constructor(
         } else {
             (firstVisibleSeq ?: jumpSeqState.value ?: range.last).coerceIn(range.first, range.last)
         }
-        val start = read { messages.readWindowAround(id, place, WINDOW_PAGE_LIMIT) } ?: return
+        val half = WINDOW_PAGE_LIMIT / 2
+        val start = read(SeqRange(place - half, place + half - 1)) { messages.readWindowAround(id, place, WINDOW_PAGE_LIMIT) } ?: return
         var above = start.messages.firstOrNull()?.seq?.takeIf { start.hasMoreBefore } ?: range.first
         var below = start.messages.lastOrNull()?.seq?.takeIf { start.hasMoreAfter } ?: range.last
         var pages = 1
-        while (pages < REREAD_PAGES && (below < range.last || above > range.first)) {
+        while (pages < REREAD_PAGES) {
+            // The rows on screen may have been read meanwhile, see [checkVisible].
+            while (below < range.last && messages.unverifiedAt(id, listOf(below + 1)) == null) below += 1
+            while (above > range.first && messages.unverifiedAt(id, listOf(above - 1)) == null) above -= 1
+            if (below >= range.last && above <= range.first) break
             if (below < range.last) {
-                val page = read { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
+                val page = read(SeqRange(below + 1, below + WINDOW_PAGE_LIMIT)) { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
                 below = page.messages.lastOrNull()?.seq ?: range.last
                 pages += 1
             }
             if (pages < REREAD_PAGES && above > range.first) {
-                val page = read { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
+                val page = read(SeqRange(above - WINDOW_PAGE_LIMIT, above - 1)) { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
                 above = page.messages.firstOrNull()?.seq ?: range.first
                 pages += 1
             }
@@ -1414,18 +1456,26 @@ class FeedViewModel @Inject constructor(
      * fails is asked for again after a growing pause while its row is on screen; nothing is shown for it.
      */
     private suspend fun checkVisible(id: String) {
-        val self = currentCoroutineContext().job
         while (true) {
-            val moves = visibleMoves
+            val moves = visibleMoves.value
             delay(VISIBLE_CHECK_PAUSE_MS)
-            if (moves != visibleMoves) continue
-            // The reconnect's re-read starts at the reader's place, and what it has read is not asked for twice.
-            val others = rereads.coroutineContext.job.children.filter { it !== self && it.isActive }.toList()
-            if (others.isNotEmpty()) {
-                others.joinAll()
-                continue
+            if (moves != visibleMoves.value) continue
+            if (doubted) {
+                // One lost event is made up for at once; if Room fails for each, a busy channel is no request loop.
+                delay(doubtPause)
+                doubtPause = (doubtPause * 2).coerceIn(RealtimeSync.FIRST_SETTLE_PAUSE_MS, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+                // The page read now is asked for after all that came during the pause.
+                doubted = false
+                if (moves != visibleMoves.value) continue
             }
             val seq = messages.unverifiedAt(id, onScreen()) ?: return
+            // The reconnect's re-read starts at the reader's place, and what it has read is not asked for twice.
+            // One that fails is waited for only by the rows it fails to get: it asks for those again itself.
+            fun waits(left: Map<Any, SeqRange?>) = left.values.any { it == null || seq in it }
+            if (waits(rereadsLeft.value)) {
+                combine(rereadsLeft, visibleMoves) { left, now -> now != moves || !waits(left) }.first { it }
+                continue
+            }
             val removals = messages.removals(id)
             val identity = detachedWindow()?.identity
             suspend fun held(): Boolean = isHeld(id, SeqRange(seq, seq), removals, identity)
@@ -1438,7 +1488,7 @@ class FeedViewModel @Inject constructor(
                 }
             }
             // The rows have gone and the screen has not said so yet: it will, and that starts the next check.
-            if (!kept && moves == visibleMoves) return
+            if (!kept && moves == visibleMoves.value) return
         }
     }
 
@@ -1497,7 +1547,7 @@ class FeedViewModel @Inject constructor(
         }
         val window = detachedWindow()
         val removals = window?.removals ?: messages.removals(id)
-        rereads.launch { rereadRows(id, place, removals, window?.identity) }
+        reread { rereadRows(id, place, removals, it, window?.identity) }
     }
 
     private fun WindowPage.place(): SeqRange? {

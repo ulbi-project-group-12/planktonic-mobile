@@ -107,7 +107,7 @@ struct SavedMessagesSheet: View {
         let channel = channelLabel(item)
         let date = item.message.createdAt.formatted(.dateTime.day().month().year().hour().minute())
         let text = item.message.deletedAt != nil
-            ? String(localized: item.message.deletedByModerator ? "Message deleted by a moderator" : "Message deleted")
+            ? String(localized: item.message.deletedByModerator ? "Message deleted by admin" : "Message deleted")
             : MessageMarkdown.plainPreview(
                 item.message.body, names: list.names, currentUserID: user?.id ?? "",
                 unknownUserLabel: String(localized: "unknown user", comment: "A mention of a user the client does not know"))
