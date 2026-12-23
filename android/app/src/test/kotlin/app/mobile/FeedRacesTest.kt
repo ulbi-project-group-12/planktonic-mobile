@@ -82,6 +82,7 @@ class FeedRacesTest {
     private fun withSync(test: suspend TestScope.() -> Unit) = runTest {
         val job = SupervisorJob()
         RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+            .onState(ConnectionState.CONNECTED)
         try {
             test()
         } finally {
@@ -541,10 +542,11 @@ class FeedRacesTest {
     }
 
     @Test
-    fun aRefusedChannelIsAskedForAgainOnlyOnceItIsListedOpenedOrReconnected() = runTest {
+    fun aRefusedChannelIsAskedForAgainAtOnceWhenItIsListedOpenedOrReconnected() = runTest {
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
+            sync.onState(ConnectionState.CONNECTED)
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }
             var listed = false
@@ -561,8 +563,8 @@ class FeedRacesTest {
                     var reads = 0
                     api.listFailure = { reads++; httpError(code) }
                     runCatching { messages.catchUpAll() }
-                    advanceTimeBy(3_600_000)
-                    assertEquals("no read after the refusal", 1, reads)
+                    advanceTimeBy(500_000)
+                    assertEquals("no read soon after the refusal", 1, reads)
                     listed = false
                     sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
                     advanceTimeBy(60_000)
@@ -636,6 +638,7 @@ class FeedRacesTest {
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher(testScheduler)))
         try {
+            sync.onState(ConnectionState.CONNECTED)
             workspaces.refresh()
             workspaceApi.projects = { listOf(project("CORE")) }
             val listed = listOf(channel("general").copy(id = CHANNEL))

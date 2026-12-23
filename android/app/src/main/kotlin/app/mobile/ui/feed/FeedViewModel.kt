@@ -138,12 +138,15 @@ private data class PresentedWindow(
     val window: HistoryWindow,
     /** [MessageRepository.removals] before its first page was read. */
     val removals: Int,
-    /** The connection drops counted when the page with its end was read. */
+    /** The [FeedViewModel.connectionChanges] when the page with its end was asked for. */
     val endReadAt: Int,
     val joined: Boolean = false,
     /** The same through every change of this window; another jump or visit makes a new one. */
     val identity: Any = Any(),
 )
+
+/** Room's gapless run as the feed last took it, with [MessageRepository.removals] then. */
+private class TakenRun(val channelId: String, val rows: List<MessageEntity>, val removals: Int)
 
 /** Whether [rows] are one contiguous run containing the window's whole seq range. */
 private fun covers(rows: List<MessageEntity>, window: HistoryWindow): Boolean {
@@ -246,8 +249,9 @@ class FeedViewModel @Inject constructor(
                 val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
-                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, window, own ->
+                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, shownWindow, own ->
                     val (rows, settlements) = stored
+                    val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
                     val presented = window?.run { copy(window = this.window.following(rows)) }
                     if (presented != window && windowState.value === window) windowState.value = presented
@@ -314,8 +318,13 @@ class FeedViewModel @Inject constructor(
 
     private val syncFailedState = MutableStateFlow(false)
 
-    /** The last read failed: what shows is what was stored. */
-    val syncFailed: StateFlow<Boolean> = syncFailedState.asStateFlow()
+    /**
+     * The last read failed, whoever asked: what shows is what was stored. A catch-up that fails says so
+     * only on a live connection, since the connection's own banner tells the rest.
+     */
+    val syncFailed: StateFlow<Boolean> = combine(syncFailedState, messages.failing, channel, connection) { failed, failing, id, state ->
+        failed || (state == ConnectionState.CONNECTED && id in failing)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads that clear the sync error themselves once they succeed, but only their own. */
     private enum class SyncErrorOf { NEWER_PAGE, JUMP }
@@ -450,18 +459,30 @@ class FeedViewModel @Inject constructor(
     /** Room's run was read up to the live end in this visit; live events keep it there. */
     private var runIsCurrent = false
 
+    /** The last read of [MessageRepository.caughtUp] when the visit began or missed messages showed: it proves nothing. */
+    private var doubtedRead = 0L
+
+    private fun doubtRun() {
+        runIsCurrent = false
+        doubtedRead = messages.caughtUp.value[channel.value] ?: 0
+    }
+
     /** The end and the read state for which [readMissedEnd] has asked, and whether an answer is out. */
     private var missedEndAsked: Pair<Long, ChannelUnread>? = null
     private var missedEndReading = false
 
-    /** A page that was out while the connection dropped says nothing about the messages after it. */
-    private var connectionDrops = 0
-
     /**
      * Drops and reconnects together. A page asked for before the last of them may lack changes that were
-     * made until then: also one asked for without a connection, whose answer comes after the reconnect.
+     * made until then, and messages after it: also one asked for without a connection, whose answer comes
+     * after the reconnect.
      */
     private var connectionChanges = 0
+
+    /** Room's run as [items] last had it, to see what a catch-up made of it. */
+    private var takenRun: TakenRun? = null
+
+    /** The rows on screen that the reader stopped at; null from a navigation until its rows show. */
+    private var readersPlace: SeqRange? = null
 
     /** A join and the answer to a window change take turns, so neither misses the other's copy. */
     private val joinMutex = Mutex()
@@ -524,7 +545,6 @@ class FeedViewModel @Inject constructor(
                 // Messages are missed from here on, until a read reaches the end again.
                 if (state != ConnectionState.CONNECTED) {
                     runIsCurrent = false
-                    connectionDrops += 1
                     connectionChanges += 1
                     rereads.coroutineContext.cancelChildren()
                 }
@@ -537,8 +557,18 @@ class FeedViewModel @Inject constructor(
                         channel.value?.let(::rereadChannelLater)
                         checkVisibleLater()
                     }
+                    noteCaughtUp()
                 }
                 previous = state
+            }
+        }
+        viewModelScope.launch {
+            messages.caughtUp.collect { noteCaughtUp() }
+        }
+        viewModelScope.launch {
+            messages.failing.map { channel.value in it }.distinctUntilChanged().collect { failing ->
+                // The read that failed was made up for by one that nobody here asked for.
+                if (!failing && syncErrorOf == null) noteSync(failed = false)
             }
         }
         viewModelScope.launch {
@@ -596,6 +626,52 @@ class FeedViewModel @Inject constructor(
         if (seq != null && seq > visitSeq) visitSeq = seq
     }
 
+    /** The catch-up of the connection, or a repair after it, has read Room's run up to the live end. */
+    private fun noteCaughtUp() {
+        if (runIsCurrent || connection.value != ConnectionState.CONNECTED) return
+        if ((messages.caughtUp.value[channel.value] ?: 0) <= doubtedRead) return
+        runIsCurrent = true
+        refreshUnreadAbove()
+        readMissedEnd()
+    }
+
+    /**
+     * What a new state of Room's [rows] means for the feed: messages after the old end are known now,
+     * also below a window. When more than a page was missed, Room starts anew from the newest one: a
+     * reader who stands above the old end keeps the old rows as a window, and the way down closes the
+     * gap. True when the window changed.
+     */
+    private fun takeRun(id: String, rows: List<MessageEntity>): Boolean {
+        if (id != channel.value) return false
+        val removals = messages.removals(id)
+        val end = MessageRepository.syncedSeq(rows.mapNotNull { it.seq }) ?: 0
+        val run = rows.filter { row -> row.seq.let { it != null && it <= end } }
+        val before = takenRun?.takeIf { it.channelId == id && it.removals == removals }?.rows.orEmpty()
+        takenRun = TakenRun(id, run, removals)
+        val oldEnd = before.lastOrNull()?.seq ?: return false
+        if (end <= oldEnd) return false
+        val shown = windowState.value
+        val apart = (run.first().seq ?: 0) > oldEnd + 1
+        if (shown == null && apart) keepReadersPlace(id, before, removals)
+        noteKnownEnd(end)
+        detachedWindow()?.takeIf { end > (it.window.endSeq ?: 0) }?.let {
+            windowState.value = it.copy(window = it.window.noteArrival(end).copy(hasMoreAfter = true))
+        }
+        return windowState.value !== shown
+    }
+
+    /** At the end of [rows], or on the way somewhere else, the feed goes on with the newest page. */
+    private fun keepReadersPlace(id: String, rows: List<MessageEntity>, removals: Int) {
+        val first = rows.first().seq ?: return
+        val last = rows.last().seq ?: return
+        val place = readersPlace?.takeIf { !navigationLoadingState.value && it.first >= first && it.last < last } ?: return
+        // Whether there is more above is known only of the new run: the channel starts at 1.
+        val kept = PresentedWindow(HistoryWindow(place.first, rows, hasMoreBefore = first > 1, hasMoreAfter = true), removals, connectionChanges)
+        windowState.value = kept
+        // Before the connection is up it reads them again itself.
+        if (connection.value == ConnectionState.CONNECTED) rereadWindowLater(id, kept)
+    }
+
     /** [proven]: [seq] is a message's own, not a guess from a count. */
     private fun noteKnownEnd(seq: Long?, proven: Boolean = true) {
         if (proven) noteVisitSeq(seq)
@@ -629,6 +705,7 @@ class FeedViewModel @Inject constructor(
             doubted = false
             doubtPause = 0
         }
+        takenRun = null
         visibleCheck?.cancel()
         readTracker?.dispose(sending = true)
         readTracker = null
@@ -651,12 +728,12 @@ class FeedViewModel @Inject constructor(
         knownEndSeq = 0
         readerPositionSeq = 0
         countableAfterSeq = 0
-        runIsCurrent = false
         newerFailedState.value = false
         noteSync(failed = false)
         retryJumpSeq = null
         conversationSeen = false
         channel.value = channelId
+        doubtRun()
         val generation = beginNavigation(suppressReads = true)
         viewModelScope.launch { openChannel(channelId, generation) }
     }
@@ -800,13 +877,11 @@ class FeedViewModel @Inject constructor(
             }
 
             val removals = messages.removals(id)
-            var endReadAt: Int
             var readAt: Int
             windowReads += 1
             reading = true
             var page: WindowPage
             while (true) {
-                endReadAt = connectionDrops
                 readAt = connectionChanges
                 page = try {
                     messages.readWindowAround(id, target, WINDOW_PAGE_LIMIT)
@@ -880,7 +955,7 @@ class FeedViewModel @Inject constructor(
                 }
                 if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
                 noteVisitSeq(adjusted.endSeq)
-                windowState.value = PresentedWindow(adjusted, removals, endReadAt)
+                windowState.value = PresentedWindow(adjusted, removals, readAt)
                 retryJumpSeq = null
                 noteSync(failed = false)
                 jumpSeqState.value = target
@@ -928,7 +1003,7 @@ class FeedViewModel @Inject constructor(
             if (latest == shown) {
                 windowState.value = latest.copy(joined = true)
                 if (shown.window.hasMoreAfter) return
-                if (latest.endReadAt != connectionDrops) {
+                if (latest.endReadAt != connectionChanges || connection.value == ConnectionState.SYNCING) {
                     // Messages may have been missed since its end was read, and the catch-up of the
                     // reconnect passes over a channel Room did not have yet.
                     viewModelScope.launch { fetchLatest(id) }
@@ -1005,13 +1080,12 @@ class FeedViewModel @Inject constructor(
     }
 
     private suspend fun fetchLatest(id: String): Boolean {
-        val drops = connectionDrops
         val readAt = connectionChanges
         return try {
             // Also the first page of a channel, which had no rows yet to read again at the reconnect.
             rereadIfReadAcrossADrop(id, readAt, messages.refreshLatest(id))
             if (channel.value == id) {
-                if (drops == connectionDrops && connection.value == ConnectionState.CONNECTED) runIsCurrent = true
+                if (readAt == connectionChanges && connection.value == ConnectionState.CONNECTED) runIsCurrent = true
                 dropOutrunJoin(id)
                 readMissedEnd()
             }
@@ -1076,6 +1150,7 @@ class FeedViewModel @Inject constructor(
         retryJumpSeq = null
         missedArrivalSeq = null
         if (suppressReads) {
+            readersPlace = null
             navigationLoadingState.value = true
             newerFailedState.value = false
             updateReadingActivity()
@@ -1108,7 +1183,9 @@ class FeedViewModel @Inject constructor(
         knownEndSeq = 0
         readerPositionSeq = 0
         countableAfterSeq = 0
-        runIsCurrent = false
+        doubtRun()
+        takenRun = null
+        readersPlace = null
         firstUnreadSeqState.value = null
         jumpSeqState.value = null
         retryJumpSeq = null
@@ -1137,6 +1214,7 @@ class FeedViewModel @Inject constructor(
         val nextFirst = first.takeUnless { navigationLoadingState.value }
         if (next != visibleSeqs || nextFirst != firstVisibleSeq) visibleMoves.value += 1
         firstVisibleSeq = nextFirst
+        readersPlace = nextFirst?.let { SeqRange(it, maxOf(it, next.maxOrNull() ?: it)) }
         next.maxOrNull()?.let(::moveReaderTo)
         val removed = visibleSeqs - next
         val added = next - visibleSeqs
@@ -1237,11 +1315,10 @@ class FeedViewModel @Inject constructor(
                 // Rows that Room has already are on their way to the screen, and ask again from there.
                 val ahead = (messages.seqRange(id)?.last ?: 0) > end
                 if (channel.value == id) {
-                    if (ahead) return@launch
-                    missedEndAsked = missed
-                    runIsCurrent = false
-                    val ok = fetchLatest(id)
-                    if (!ok && isCurrent(id, generation)) noteSync(failed = true)
+                    // Some that came to the screen meanwhile found this look under way: their turn now.
+                    val moved = shownItems().mapNotNull { it.seq }.maxOrNull() != end
+                    if (ahead && !moved) return@launch
+                    if (!ahead) lookPast(id, missed, generation)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1253,6 +1330,12 @@ class FeedViewModel @Inject constructor(
             }
             readMissedEnd()
         }
+    }
+
+    private suspend fun lookPast(id: String, missed: Pair<Long, ChannelUnread>, generation: Int) {
+        missedEndAsked = missed
+        doubtRun()
+        if (!fetchLatest(id) && isCurrent(id, generation)) noteSync(failed = true)
     }
 
     /** The rows of the open channel, never those of the one before it. */
@@ -1345,15 +1428,15 @@ class FeedViewModel @Inject constructor(
     private fun rereadChannelLater(id: String) {
         rereadOwed = offScreen
         if (offScreen) return
-        detachedWindow()?.let { shown ->
-            val first = shown.window.firstSeq
-            val last = shown.window.endSeq
-            if (first != null && last != null) {
-                reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
-            }
-        }
+        detachedWindow()?.let { rereadWindowLater(id, it) }
         val removals = messages.removals(id)
         reread { key -> retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals, key) } }
+    }
+
+    private fun rereadWindowLater(id: String, shown: PresentedWindow) {
+        val first = shown.window.firstSeq ?: return
+        val last = shown.window.endSeq ?: return
+        if (offScreen) rereadOwed = true else reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
     }
 
     private fun reread(block: suspend (key: Any) -> Unit) {
@@ -1658,7 +1741,6 @@ class FeedViewModel @Inject constructor(
         newerFailedState.value = false
         viewModelScope.launch {
             windowReads += 1
-            val endReadAt = connectionDrops
             val readAt = connectionChanges
             val removals = messages.removals(id)
             try {
@@ -1672,7 +1754,7 @@ class FeedViewModel @Inject constructor(
                     val hasMore = page.hasMoreAfter || (updated.highestArrivalSeq ?: 0) > (updated.endSeq ?: 0)
                     if (!hasMore) noteKnownEnd(updated.endSeq)
                     noteVisitSeq(updated.endSeq)
-                    windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = endReadAt)
+                    windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = readAt)
                     joinShown(id)
                 }
                 noteWindowPage(id, page, removals)

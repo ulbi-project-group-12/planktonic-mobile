@@ -16,13 +16,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -127,27 +130,58 @@ class RealtimeSync @Inject constructor(
         }
     }
 
+    /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
+    private val connected = MutableStateFlow(false)
+
+    private enum class Repair { NONE, BEHIND, REFUSED }
+
     /**
      * A feed that lacks messages reads them, at once and then with a growing pause: the connection can
-     * outlive a failed read, and nothing else would ask again. One coroutine per channel, so one that
-     * cannot be read holds up no other; it waits while nothing is missing. The pauses vary, so feeds
-     * that failed together do not all ask together.
+     * outlive a failed read, and nothing else would ask again. One that the server refuses is asked for
+     * seldom. One coroutine per channel, so one that cannot be read holds up no other; it waits while
+     * nothing is missing, and without a connection, since the next one catches up. The pauses vary, so
+     * feeds that failed together do not all ask together, and only [REPAIRS_AT_ONCE] ask at one time.
      */
     private suspend fun repairFeeds() {
         val watched = mutableSetOf<String>()
-        messages.behind.collect { channels ->
+        val turns = Semaphore(REPAIRS_AT_ONCE)
+        combine(messages.behind, messages.refused) { behind, refused -> behind + refused }.collect { channels ->
             for (channelId in channels.filter(watched::add)) {
                 scope.launch {
-                    messages.behind.map { channelId in it }.distinctUntilChanged().collectLatest { behind ->
-                        var pause = FIRST_SETTLE_PAUSE_MS
-                        while (behind) {
-                            if (messages.repair(channelId)) pause = FIRST_SETTLE_PAUSE_MS
-                            delay(Random.nextLong(pause * 3 / 4, pause + 1))
-                            pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+                    combine(connected, messages.behind, messages.refused) { up, behind, refused ->
+                        when {
+                            !up -> Repair.NONE
+                            channelId in behind -> Repair.BEHIND
+                            channelId in refused -> Repair.REFUSED
+                            else -> Repair.NONE
+                        }
+                    }.distinctUntilChanged().collectLatest { repair ->
+                        when (repair) {
+                            Repair.NONE -> Unit
+                            Repair.BEHIND -> repairFeed(channelId, turns)
+                            Repair.REFUSED -> {
+                                delay(REFUSED_PAUSE_MS)
+                                messages.askRefusedAgain(channelId)
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    /** Until the caller sees that nothing is missing any more, and cancels this. */
+    private suspend fun repairFeed(channelId: String, turns: Semaphore) {
+        var pause = FIRST_SETTLE_PAUSE_MS
+        suspend fun rest() {
+            delay(Random.nextLong(pause * 3 / 4, pause + 1))
+            pause = minOf(pause * 2, LONGEST_SETTLE_PAUSE_MS)
+        }
+        // The catch-up of the connect has asked just now, for every channel.
+        if (channelId in messages.failing.value) rest()
+        while (true) {
+            if (turns.withPermit { messages.repair(channelId) }) pause = FIRST_SETTLE_PAUSE_MS
+            rest()
         }
     }
 
@@ -167,7 +201,10 @@ class RealtimeSync @Inject constructor(
     }
 
     /** Here and not from a screen: what a drop makes doubtful is doubtful for every channel and every feed. */
-    override fun onState(state: ConnectionState) = messages.noteConnection(state)
+    override fun onState(state: ConnectionState) {
+        messages.noteConnection(state)
+        connected.value = state == ConnectionState.CONNECTED
+    }
 
     override suspend fun onConnected() {
         messages.resumeSending()
@@ -443,6 +480,12 @@ class RealtimeSync @Inject constructor(
 
         internal const val FIRST_SETTLE_PAUSE_MS = 2_000L
         internal const val LONGEST_SETTLE_PAUSE_MS = 60_000L
+
+        /** How long a refused channel waits before it is asked for again, unless a list or an event says more. */
+        internal const val REFUSED_PAUSE_MS = 600_000L
+
+        /** Feeds that are read at one time to make up for what they lack. */
+        internal const val REPAIRS_AT_ONCE = 4
 
         /** Doubts again within this time after a settling reload double the pause before the next one. */
         private const val SETTLE_BACKOFF_WINDOW_MS = 120_000L
