@@ -1,5 +1,8 @@
 package app.mobile.ui.auth
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,6 +23,8 @@ import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PasskeyStart
 import app.mobile.auth.Session
+import app.mobile.data.Clock
+import app.mobile.files.secondsUntil
 import app.mobile.workspace.PendingInvite
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
@@ -30,6 +35,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -42,8 +48,16 @@ data class FormState(val busy: Boolean = false, val result: AuthResult? = null)
 /** An accepted recovery request (UL-723): [disabledAt] is when the second factor goes, null when the answer's time was unreadable. */
 data class RecoverySent(val disabledAt: Instant?)
 
-/** Recovery without the second factor, inside its step: [open] while its screen is in place of the code entry. */
-data class RecoveryState(val open: Boolean = false, val form: FormState = FormState(), val sent: RecoverySent? = null)
+/**
+ * Recovery without the second factor, inside its step: [open] while its screen is in place of the code
+ * entry. After a 429 nothing is sent before [retryAt], on [Clock.elapsedRealtime].
+ */
+data class RecoveryState(
+    val open: Boolean = false,
+    val form: FormState = FormState(),
+    val sent: RecoverySent? = null,
+    val retryAt: Long? = null,
+)
 
 /** The sign-ins that run in a Custom Tab. */
 enum class BrowserSignIn { GITHUB, APPLE }
@@ -63,6 +77,7 @@ class AuthViewModel @Inject constructor(
     private val apple: AppleSignIn,
     private val linkedAccounts: LinkedAccounts,
     pendingInvite: PendingInvite,
+    private val clock: Clock,
 ) : ViewModel() {
     /** An invitation link waits for the sign-in (UL-515); the forms say so. */
     val invitePending: StateFlow<Boolean> = pendingInvite.token.map { it != null }
@@ -85,6 +100,12 @@ class AuthViewModel @Inject constructor(
 
     /** Belongs to the current ticket and goes with it. */
     val recovery: StateFlow<RecoveryState> = recoveryState.asStateFlow()
+
+    /**
+     * The pasted email confirmation link or token: in memory only, since it is a secret, and here because
+     * a reset link replaces the screen for a while.
+     */
+    var confirmationLink by mutableStateOf("")
 
     private val noticeState = MutableStateFlow<Notice?>(null)
     val notice: StateFlow<Notice?> = noticeState.asStateFlow()
@@ -133,7 +154,7 @@ class AuthViewModel @Inject constructor(
                 } else {
                     setTwoFactorTicket(null)
                     emailLinkAddress.value = null
-                    submit { twoFactorOr(repository.signInWithEmailLink(token, ::arrive)) }
+                    submit { twoFactorOr { repository.signInWithEmailLink(token, ::arrive) } }
                 }
             }
         }
@@ -143,7 +164,20 @@ class AuthViewModel @Inject constructor(
             apple.forgetStale()
             linkedAccounts.forgetStale()
         }
-        viewModelScope.launch { repository.signIns.collect { if (it == null) linkedAccounts.forgetEndedSession() } }
+        viewModelScope.launch {
+            repository.signIns.collect {
+                confirmationLink = ""
+                if (it == null) linkedAccounts.forgetEndedSession()
+            }
+        }
+        // A finished password reset: the ticket and its recovery are over, also while a code is on its way.
+        viewModelScope.launch {
+            repository.unfinishedEnded.drop(1).collect {
+                if (twoFactorTicket.value == null) return@collect
+                setTwoFactorTicket(null)
+                if (!formState.value.busy) formState.value = FormState()
+            }
+        }
         // The browser flows' redirect, also when it restarted the process.
         viewModelScope.launch { redirects.pending.filterNotNull().collect { completeRedirect() } }
     }
@@ -171,7 +205,7 @@ class AuthViewModel @Inject constructor(
         passkeyState.value = null
         passkeyJob = viewModelScope.launch {
             when (prompt) {
-                is PasskeyPrompt.SignIn -> finish(formState, twoFactorOr(passkeys.signIn(outcome)))
+                is PasskeyPrompt.SignIn -> finish(formState, twoFactorOr { passkeys.signIn(outcome) })
                 is PasskeyPrompt.Create -> {
                     val result = passkeys.register(outcome)
                     finish(addPasskeyState, result)
@@ -223,7 +257,7 @@ class AuthViewModel @Inject constructor(
         if (googleState.value == null) return
         googleState.value = null
         googleJob = viewModelScope.launch {
-            val result = twoFactorOr(google.complete(outcome))
+            val result = twoFactorOr { google.complete(outcome) }
             formState.value = FormState(result = result.takeUnless { it == AuthResult.Success || it == AuthResult.GoogleCancelled })
         }
     }
@@ -311,14 +345,14 @@ class AuthViewModel @Inject constructor(
         formState.value = FormState(busy = true)
         // Every provider ends in the same two-factor challenge as the password (UL-512).
         val result = try {
-            twoFactorOr(complete(uri))
+            twoFactorOr { complete(uri) }
         } finally {
             completing = false
         }
         formState.value = FormState(result = result.takeUnless { it == AuthResult.Success })
     }
 
-    fun signIn(email: String, password: String) = submit { twoFactorOr(repository.signIn(email, password)) }
+    fun signIn(email: String, password: String) = submit { twoFactorOr { repository.signIn(email, password) } }
 
     /** Emails a sign-in link and code; on success the screen switches to entering the code. */
     fun requestEmailLink(email: String) = submit {
@@ -330,7 +364,7 @@ class AuthViewModel @Inject constructor(
     /** The letter's 6-digit code, typed instead of opening the link. */
     fun signInWithEmailCode(code: String) {
         val email = emailLinkAddress.value ?: return
-        submit { twoFactorOr(repository.signInWithEmailCode(email, code, ::arrive)) }
+        submit { twoFactorOr { repository.signInWithEmailCode(email, code, ::arrive) } }
     }
 
     /** Back from "check your email" to the address field. */
@@ -350,13 +384,14 @@ class AuthViewModel @Inject constructor(
     }
 
     /** A sign-in that needs a second factor opens that step instead of showing an error. */
-    private fun twoFactorOr(result: AuthResult): AuthResult =
-        if (result is AuthResult.TwoFactorRequired) {
-            setTwoFactorTicket(result.ticket)
-            AuthResult.Success
-        } else {
-            result
-        }
+    private suspend fun twoFactorOr(signIn: suspend () -> AuthResult): AuthResult {
+        val ended = repository.unfinishedEnded.value
+        val result = signIn()
+        if (result !is AuthResult.TwoFactorRequired) return result
+        // A password reset meanwhile has ended this ticket too.
+        if (repository.unfinishedEnded.value == ended) setTwoFactorTicket(result.ticket)
+        return AuthResult.Success
+    }
 
     private fun setTwoFactorTicket(ticket: String?) {
         twoFactorTicket.value = ticket
@@ -368,6 +403,8 @@ class AuthViewModel @Inject constructor(
         val ticket = twoFactorTicket.value ?: return
         submit {
             val result = repository.completeTwoFactor(ticket, code, ::arrive)
+            // A password reset ended this step meanwhile: a refused code is nobody's news.
+            if (result != AuthResult.Success && twoFactorTicket.value != ticket) return@submit AuthResult.Success
             if (result == AuthResult.Success || result == AuthResult.TwoFactorExpired) setTwoFactorTicket(null)
             if (result == AuthResult.Success) emailLinkAddress.value = null
             result
@@ -387,36 +424,44 @@ class AuthViewModel @Inject constructor(
         recoveryState.value = recoveryState.value.copy(open = true)
     }
 
-    /** Back to the code entry, which still works after a request. */
+    /**
+     * Back to the code entry, which still works, also while a request is out: a slow one must not hold the
+     * user here. A failure goes with the screen; the server's wait and a letter that was sent stay.
+     */
     fun closeRecovery() {
         val current = recoveryState.value
-        if (!current.form.busy) recoveryState.value = RecoveryState(sent = current.sent)
+        recoveryState.value = if (current.form.busy || recoveryWaits()) current.copy(open = false) else RecoveryState(sent = current.sent)
     }
+
+    private fun recoveryWaits() = secondsUntil(recoveryState.value.retryAt, clock.elapsedRealtime()) > 0
 
     /** Asks for the recovery letter, once for a sign-in. */
     fun requestRecovery() {
         val ticket = twoFactorTicket.value ?: return
         val current = recoveryState.value
-        if (current.form.busy || current.sent != null || formState.value.busy) return
-        recoveryState.value = current.copy(form = FormState(busy = true))
+        if (!current.open || current.form.busy || current.sent != null || recoveryWaits()) return
+        recoveryState.value = RecoveryState(open = true, form = FormState(busy = true))
         viewModelScope.launch {
             var sent: RecoverySent? = null
             val result = repository.requestTwoFactorRecovery(ticket) { sent = RecoverySent(it) }
             // The sign-in that asked is over or replaced: its answer says nothing about this one.
             if (twoFactorTicket.value != ticket) return@launch
-            if (result == AuthResult.TwoFactorExpired) {
-                // A code on its way with the same ticket brings its own answer.
-                if (formState.value.busy) {
-                    recoveryState.value = RecoveryState()
-                } else {
-                    setTwoFactorTicket(null)
-                    formState.value = FormState(result = result)
-                }
+            val open = recoveryState.value.open
+            if (result == AuthResult.TwoFactorExpired && open) {
+                setTwoFactorTicket(null)
+                formState.value = FormState(result = result)
                 return@launch
             }
-            recoveryState.value = recoveryState.value.copy(
-                form = FormState(result = result.takeUnless { it == AuthResult.Success }),
+            // Back at the code entry nothing disturbs it: a code on its way may be what spent the ticket.
+            // Only what matters before another request waits for the recovery to be opened again.
+            val shown = result.takeIf {
+                it != AuthResult.Success && (open || it is AuthResult.RateLimited || it == AuthResult.RecoveryUnconfirmed)
+            }
+            recoveryState.value = RecoveryState(
+                open = open,
+                form = FormState(result = shown),
                 sent = sent,
+                retryAt = (result as? AuthResult.RateLimited)?.retryAfterSeconds?.let { clock.elapsedRealtime() + it * 1_000L },
             )
         }
     }
@@ -425,7 +470,9 @@ class AuthViewModel @Inject constructor(
         submit { repository.register(name, email, password, confirmPassword) }
 
     fun confirmEmail(tokenOrLink: String) =
-        submit(Notice.EMAIL_CONFIRMED) { repository.confirmEmail(tokenOrLink) }
+        submit(Notice.EMAIL_CONFIRMED) {
+            repository.confirmEmail(tokenOrLink).also { if (it == AuthResult.Success) confirmationLink = "" }
+        }
 
     fun resendConfirmation() = submit(Notice.CONFIRMATION_SENT) { repository.resendConfirmation() }
 

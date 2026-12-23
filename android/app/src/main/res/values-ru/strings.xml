@@ -91,6 +91,7 @@
     <string name="error_two_factor_recovery_unavailable">Восстановление доступа недоступно для этого аккаунта. Обратитесь в поддержку.</string>
     <string name="error_two_factor_recovery_mail_unavailable">Восстановление по почте сейчас недоступно на этом сервере.</string>
     <string name="error_two_factor_recovery_failed">Не удалось запросить восстановление. Попробуйте ещё раз чуть позже.</string>
+    <string name="error_two_factor_recovery_unconfirmed">Не удалось получить ответ сервера. Возможно, письмо уже отправлено: проверьте почту, прежде чем пробовать снова.</string>
     <string name="error_two_factor_recovery_later">Слишком много запросов на восстановление. Попробуйте позже.</string>
     <string name="error_can_retry">Можно попробовать снова.</string>
 

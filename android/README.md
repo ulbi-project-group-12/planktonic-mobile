@@ -313,9 +313,13 @@ Versions without a path in their filter leave its links to the browser.
   `POST /api/auth/login/two-factor/recovery` with the sign-in's ticket, on the public client. The server
   emails a letter that can cancel it (its link opens in the browser) and answers when the second factor
   goes. The ticket stays good, so the code still signs in afterwards. One request for a sign-in: its state
-  lives and goes with the ticket, and an answer about an older ticket is dropped. A wait over a minute is
-  told without a countdown. The answer may take 20 seconds: the server sends the letter first. A finished
-  password reset ends the step, as the server does. The ticket and the typed code are in memory only, not in saved state.
+  lives and goes with the ticket, and an answer about an older ticket is dropped. The way back to the code
+  works while a request is out, and its late refusal never disturbs the code entry. After a 429 nothing is
+  sent until the server's time is over, also after a way back or a rotation; a wait over a minute is told
+  without a countdown. The answer may take 20 seconds in all: the server sends the letter first. Without
+  one the text says that the letter may be on its way. A finished password reset ends every unfinished
+  sign-in (`SignIns.endUnfinished`), as the server does for its account: the app cannot tell whose the
+  reset was. The ticket and the typed code are in memory only, not in saved state.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
   Android 13 and older) over the api's WebAuthn routes (UL-530). The api's options go to the prompt
   as they are and the prompt's JSON answer goes back as it is (`auth/Passkeys.kt`). Signing in uses

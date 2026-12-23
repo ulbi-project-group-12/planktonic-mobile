@@ -28,6 +28,7 @@ import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -109,6 +110,9 @@ sealed interface AuthResult {
     data object RecoveryMailUnavailable : AuthResult
 
     data object RecoveryFailed : AuthResult
+
+    /** No answer that says whether the letter was sent. */
+    data object RecoveryUnconfirmed : AuthResult
 
     data class RateLimited(val retryAfterSeconds: Int?) : AuthResult
 
@@ -256,13 +260,15 @@ class AuthRepository @Inject constructor(
      */
     suspend fun requestTwoFactorRecovery(ticket: String, onSent: (Instant?) -> Unit): AuthResult = call {
         try {
-            val executeAt = try {
-                twoFactorApi.authTwoFactorRecoveryRequest(AuthTwoFactorRecoveryRequestRequest(ticket)).executeAt.toInstant()
-            } catch (_: DateTimeParseException) {
-                null
-            }
-            onSent(executeAt)
-            AuthResult.Success
+            withTimeoutOrNull(RECOVERY_TIMEOUT_MS) {
+                val executeAt = try {
+                    twoFactorApi.authTwoFactorRecoveryRequest(AuthTwoFactorRecoveryRequestRequest(ticket)).executeAt.toInstant()
+                } catch (_: DateTimeParseException) {
+                    null
+                }
+                onSent(executeAt)
+                AuthResult.Success
+            } ?: AuthResult.RecoveryUnconfirmed
         } catch (error: HttpException) {
             // By status: this public route has one meaning for each, and 503 comes with a general code.
             when (error.code()) {
@@ -270,10 +276,13 @@ class AuthRepository @Inject constructor(
                 409 -> AuthResult.RecoveryUnavailable
                 429 -> throw error
                 503 -> AuthResult.RecoveryMailUnavailable
+                in 500..599 -> AuthResult.RecoveryUnconfirmed
                 else -> AuthResult.RecoveryFailed
             }
+        } catch (_: IOException) {
+            AuthResult.RecoveryUnconfirmed
         } catch (_: SerializationException) {
-            AuthResult.RecoveryFailed
+            AuthResult.RecoveryUnconfirmed
         }
     }
 
@@ -391,6 +400,9 @@ class AuthRepository @Inject constructor(
 
     /** [signIn] as it changes; a token refresh keeps it. */
     val signIns: Flow<Int?> = signInWork.changes
+
+    /** Grows when a password reset has ended the sign-ins that waited for their second factor. */
+    val unfinishedEnded: StateFlow<Int> = signInWork.unfinishedEnded
 
     /**
      * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
@@ -548,6 +560,9 @@ class AuthRepository @Inject constructor(
 
     companion object {
         private const val LOGOUT_TIMEOUT_MS = 10_000L
+
+        /** In all: the server sends the letter before it answers, for up to 10 seconds. */
+        private const val RECOVERY_TIMEOUT_MS = 20_000L
 
         /** The longest window of the api's limits; a longer wait is a mistake. */
         private const val MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60.0

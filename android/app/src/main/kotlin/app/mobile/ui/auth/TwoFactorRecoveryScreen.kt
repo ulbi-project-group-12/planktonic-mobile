@@ -8,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -18,6 +19,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import app.mobile.R
 import app.mobile.auth.AuthResult
+import app.mobile.ui.feed.rememberSecondsUntil
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -30,14 +32,14 @@ import java.util.Locale
  */
 @Composable
 internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit, onBack: () -> Unit) {
-    // A request on its way keeps the screen: its answer says whether the letter was sent.
     BackHandler(onBack = onBack)
     val sent = state.sent
     FormColumn {
         ResetTitle(if (sent == null) R.string.two_factor_recovery_title else R.string.two_factor_recovery_sent_title)
         if (sent == null) {
             Note(stringResource(R.string.two_factor_recovery_hint))
-            val retryIn = rememberRetryCountdown(state.form.result)
+            // From the deadline, not from the answer: a rotation or a way back does not start it again.
+            val retryIn = rememberSecondsUntil(state.retryAt)
             RecoveryResult(state.form.result, retryIn)
             Button(onClick = onRequest, enabled = !state.form.busy && retryIn == 0, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.two_factor_recovery_action))
@@ -49,7 +51,7 @@ internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit
                     ?: stringResource(R.string.two_factor_recovery_sent_body_no_time),
             )
         }
-        TextButton(onClick = onBack, enabled = !state.form.busy, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.two_factor_recovery_back))
         }
     }
@@ -66,7 +68,7 @@ private fun RecoveryResult(result: AuthResult?, retryIn: Int) {
     Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
         val wait = (result as? AuthResult.RateLimited)?.let { it.retryAfterSeconds ?: Int.MAX_VALUE }
         when {
-            wait == null || (wait <= MAX_RETRY_WAIT && retryIn == 0) -> ResultText(result, retryIn)
+            wait == null || (retryIn == 0 && wait != Int.MAX_VALUE) -> ResultText(result, retryIn)
             wait > MAX_RETRY_WAIT -> Text(
                 stringResource(R.string.error_two_factor_recovery_later),
                 color = MaterialTheme.colorScheme.error,
@@ -74,7 +76,8 @@ private fun RecoveryResult(result: AuthResult?, retryIn: Int) {
             )
             else -> {
                 // Read out once, not at every second.
-                val spoken = stringResource(R.string.error_rate_limited_seconds, wait)
+                val left = remember(result) { retryIn }
+                val spoken = stringResource(R.string.error_rate_limited_seconds, left)
                 Box(Modifier.clearAndSetSemantics { contentDescription = spoken }) { ResultText(result, retryIn) }
             }
         }

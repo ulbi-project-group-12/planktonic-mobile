@@ -1,15 +1,23 @@
 package app.mobile
 
+import app.mobile.api.apis.PasswordResetApi
+import app.mobile.api.models.AuthConfirmPasswordResetRequest
+import app.mobile.api.models.AuthRequestPasswordResetRequest
+import app.mobile.api.models.PasswordResetConfirmResponse
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
+import app.mobile.auth.PasswordResetRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
+import app.mobile.data.Clock
 import app.mobile.di.AppModule
 import app.mobile.ui.auth.FormState
+import app.mobile.ui.auth.PasswordResetViewModel
 import app.mobile.ui.auth.RecoverySent
 import app.mobile.ui.auth.RecoveryState
+import app.mobile.ui.auth.ResetStep
 import app.mobile.version.AppVersion
 import java.io.IOException
 import java.net.InetAddress
@@ -20,8 +28,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -43,7 +53,13 @@ class TwoFactorRecoveryTest {
     private val emailLinkSignIn = FakeEmailLinkSignInApi()
     private val appLinks = appLinksFor()
     private val repository = repository(twoFactor)
-    private val viewModel by lazy { authViewModel(repository, store, appLinks) }
+    private var elapsed = 5_000L
+    private val clock = object : Clock {
+        override fun now() = error("not used")
+
+        override fun elapsedRealtime() = elapsed
+    }
+    private val viewModel by lazy { authViewModel(repository, store, appLinks, clock = clock) }
     private val executeAt = Instant.parse("2026-12-24T10:00:00Z")
 
     private fun repository(api: app.mobile.api.apis.TwoFactorApi) = AuthRepository(
@@ -96,9 +112,11 @@ class TwoFactorRecoveryTest {
         reachRecovery()
         viewModel.requestRecovery()
         viewModel.requestRecovery()
-        // On its way it keeps the screen: the answer must be seen.
+        // A slow one does not hold the user, and is still the only one when they come back.
         viewModel.closeRecovery()
-        assertEquals(RecoveryState(open = true, form = FormState(busy = true)), viewModel.recovery.value)
+        assertEquals(RecoveryState(form = FormState(busy = true)), viewModel.recovery.value)
+        viewModel.openRecovery()
+        viewModel.requestRecovery()
         assertEquals(1, twoFactor.recoveryTickets.size)
 
         gate.complete("2026-12-24T10:00:00Z")
@@ -177,7 +195,7 @@ class TwoFactorRecoveryTest {
     }
 
     @Test
-    fun aRecoveryRefusedWhileACodeIsOnItsWayLeavesTheCodeItsAnswer() = runTest {
+    fun aLateRefusalBackAtTheCodeEntryLeavesTheCodeItsAnswer() = runTest {
         val gate = CompletableDeferred<Unit>()
         twoFactor.recoveryAnswer = {
             gate.await()
@@ -191,7 +209,9 @@ class TwoFactorRecoveryTest {
         )
         val viewModel = authViewModel(slow, store, appLinks)
         viewModel.signIn("ada@example.com", "pw")
+        viewModel.openRecovery()
         viewModel.requestRecovery()
+        viewModel.closeRecovery()
         viewModel.completeTwoFactor("123456")
         gate.complete(Unit)
         advanceUntilIdle()
@@ -209,7 +229,7 @@ class TwoFactorRecoveryTest {
         reachRecovery()
         viewModel.requestRecovery()
         advanceUntilIdle()
-        assertEquals(RecoveryState(open = true, form = FormState(result = AuthResult.Offline)), viewModel.recovery.value)
+        assertEquals(RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryUnconfirmed)), viewModel.recovery.value)
         assertNull("the code entry shows nothing of it", viewModel.form.value.result)
 
         viewModel.closeRecovery()
@@ -219,6 +239,149 @@ class TwoFactorRecoveryTest {
         viewModel.requestRecovery()
         advanceUntilIdle()
         assertEquals(RecoverySent(executeAt), viewModel.recovery.value.sent)
+    }
+
+    @Test
+    fun aRequestWithoutAnAnswerEndsAfterTwentySecondsAndSaysTheLetterMayBeOut() = runTest {
+        // Over the scheduler of this test, so the wait is virtual.
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        for (left in listOf(false, true)) {
+            twoFactor.recoveryAnswer = { awaitCancellation() }
+            reachRecovery()
+            viewModel.requestRecovery()
+            if (left) viewModel.closeRecovery()
+            advanceTimeBy(19_999)
+            assertTrue("left: $left", viewModel.recovery.value.form.busy)
+            advanceTimeBy(2)
+
+            assertEquals("left: $left", RecoveryState(open = !left, form = FormState(result = AuthResult.RecoveryUnconfirmed)), viewModel.recovery.value)
+            viewModel.cancelTwoFactor()
+        }
+    }
+
+    @Test
+    fun theWaitOfA429OutlivesTheWayBackAndHoldsTheRequest() = runTest {
+        for (wait in listOf(20, 21_600)) {
+            twoFactor.recoveryTickets.clear()
+            twoFactor.recoveryAnswer = { throw httpError(429, """{"code":"x","retryAfterSeconds":$wait}""") }
+            reachRecovery()
+            viewModel.requestRecovery()
+            advanceUntilIdle()
+            val limited = RecoveryState(open = true, form = FormState(result = AuthResult.RateLimited(wait)), retryAt = elapsed + wait * 1_000L)
+            assertEquals(limited, viewModel.recovery.value)
+
+            elapsed += wait * 1_000L - 1
+            viewModel.closeRecovery()
+            viewModel.openRecovery()
+            assertEquals("the same deadline", limited, viewModel.recovery.value)
+            viewModel.requestRecovery()
+            advanceUntilIdle()
+            assertEquals(1, twoFactor.recoveryTickets.size)
+
+            elapsed += 1
+            viewModel.requestRecovery()
+            advanceUntilIdle()
+            assertEquals(2, twoFactor.recoveryTickets.size)
+
+            // The wait is this sign-in's, not the next one's.
+            viewModel.cancelTwoFactor()
+        }
+        reachRecovery()
+    }
+
+    private val resetApi = object : PasswordResetApi {
+        override suspend fun authConfirmPasswordReset(authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest): PasswordResetConfirmResponse {
+            resetAnswer()
+            return PasswordResetConfirmResponse("password_reset")
+        }
+
+        override suspend fun authRequestPasswordReset(authRequestPasswordResetRequest: AuthRequestPasswordResetRequest) = error("not used")
+    }
+    private var resetAnswer: suspend () -> Unit = {}
+    private val resets = PasswordResetRepository(resetApi, SessionApi(FakeMeApi { me() }), store.signIns)
+
+    @Test
+    fun aPasswordResetEndsTheSecondStepAlsoWhileACodeIsOnItsWay() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val slowCode = object : app.mobile.api.apis.TwoFactorApi by twoFactor {
+            override suspend fun authTwoFactorLogin(authTwoFactorLoginRequest: app.mobile.api.models.AuthTwoFactorLoginRequest): app.mobile.api.models.TokenPair {
+                gate.await()
+                throw httpError(401, """{"code":"auth.two_factor_invalid"}""")
+            }
+        }
+        val viewModel = authViewModel(repository(slowCode), store, appLinks)
+        viewModel.signIn("ada@example.com", "pw")
+        viewModel.openRecovery()
+        viewModel.requestRecovery()
+        viewModel.closeRecovery()
+        viewModel.completeTwoFactor("123456")
+        assertTrue(viewModel.form.value.busy)
+
+        assertEquals(AuthResult.Success, resets.confirm("t1", "p1", "p1"))
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("the refused code is nobody's news", FormState(), viewModel.form.value)
+        assertFalse(viewModel.twoFactorPending.value)
+    }
+
+    @Test
+    fun aRefusedPasswordResetLeavesTheSecondStep() = runTest {
+        reachRecovery()
+        resetAnswer = { throw httpError(410) }
+        assertEquals(AuthResult.LinkExpired, resets.confirm("t1", "p1", "p1"))
+        assertTrue(viewModel.twoFactorPending.value)
+        assertTrue(viewModel.recovery.value.open)
+    }
+
+    @Test
+    fun aSignInAnsweredAfterThePasswordResetOpensNoSecondStep() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val slowLogin = object : app.mobile.api.apis.LoginApi {
+            override suspend fun authLogin(authLoginRequest: app.mobile.api.models.AuthLoginRequest): app.mobile.api.models.TokenPair {
+                gate.await()
+                throw ticket("first")
+            }
+        }
+        val slow = AuthRepository(
+            store, FakeCurrentUserDao(), slowLogin, FakeRegisterApi(), SessionApi(FakeMeApi { me() }), FakeEmailVerificationApi(),
+            SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), twoFactor, FakeEmailLinkApi(), emailLinkSignIn,
+            SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+        )
+        val viewModel = authViewModel(slow, store, appLinks)
+        viewModel.signIn("ada@example.com", "pw")
+        resets.confirm("t1", "p1", "p1")
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(FormState(), viewModel.form.value)
+
+        // The next one, with the new password, is no older ticket.
+        viewModel.signIn("ada@example.com", "new")
+        advanceUntilIdle()
+        assertTrue(viewModel.twoFactorPending.value)
+    }
+
+    @Test
+    fun aResetThatANewerLinkTookTheScreenFromStillEndsTheSecondStep() = runTest {
+        reachRecovery()
+        viewModel.requestRecovery()
+        val gate = CompletableDeferred<Unit>()
+        resetAnswer = { gate.await() }
+        val screen = PasswordResetViewModel(appLinks, resets)
+        appLinks.offer("https://app.example.com/reset-password#$LINK_TOKEN")
+        screen.password = "correct horse battery"
+        screen.confirmation = "correct horse battery"
+        screen.submit()
+        appLinks.offer("https://app.example.com/reset-password#${LINK_TOKEN.reversed()}")
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("the newer link's own screen", ResetStep.NewPassword, screen.open.value?.step)
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(RecoveryState(), viewModel.recovery.value)
     }
 
     @Test
@@ -248,8 +411,8 @@ class TwoFactorRecoveryTest {
             assertEquals(AuthResult.RecoveryMailUnavailable, ask(503, """{"code":"service.unavailable"}"""))
             assertEquals(AuthResult.RateLimited(21_600), ask(429, """{"code":"auth.too_many_two_factor_recovery_requests","retryAfterSeconds":21600}"""))
             assertEquals(AuthResult.RecoveryFailed, ask(400, """{"code":"validation.failed"}"""))
-            assertEquals(AuthResult.RecoveryFailed, ask(500, "<html>"))
-            assertEquals(AuthResult.RecoveryFailed, ask(200, "<html>"))
+            assertEquals("it may have failed after the letter", AuthResult.RecoveryUnconfirmed, ask(500, "<html>"))
+            assertEquals(AuthResult.RecoveryUnconfirmed, ask(200, "<html>"))
             assertTrue(sent.isEmpty())
 
             assertEquals(setOf("/api/auth/login/two-factor/recovery"), server.received.map { it.path }.toSet())

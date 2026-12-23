@@ -109,9 +109,6 @@ fun SessionRoot(
     }
     val current = session ?: return
     val opened = reset
-    // The reset ended every half-finished sign-in of its account and a recovery asked for in one.
-    val resetDone = opened?.step is ResetStep.Done
-    LaunchedEffect(resetDone) { if (resetDone) viewModel.cancelTwoFactor() }
     when {
         opened != null -> PasswordResetScreen(opened, resetViewModel, signedIn = current is Session.SignedIn)
         current is Session.SignedIn -> screens.SaveableStateProvider(SIGNED_IN_SCREENS) { signedIn(current.user, viewModel::signOut) }
@@ -562,6 +559,7 @@ fun ResultText(result: AuthResult?, retryIn: Int) {
         AuthResult.TwoFactorExpired -> stringResource(R.string.error_two_factor_expired)
         AuthResult.RecoveryUnavailable -> stringResource(R.string.error_two_factor_recovery_unavailable)
         AuthResult.RecoveryMailUnavailable -> stringResource(R.string.error_two_factor_recovery_mail_unavailable)
+        AuthResult.RecoveryUnconfirmed -> stringResource(R.string.error_two_factor_recovery_unconfirmed)
         AuthResult.RecoveryFailed -> stringResource(R.string.error_two_factor_recovery_failed)
         is AuthResult.RateLimited ->
             if (retryIn > 0) stringResource(R.string.error_rate_limited_seconds, retryIn) else stringResource(R.string.error_can_retry)
