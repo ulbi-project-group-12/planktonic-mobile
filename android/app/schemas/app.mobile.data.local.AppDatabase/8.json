@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 8,
-    "identityHash": "002186a874de943436fb857dcf0a7da1",
+    "identityHash": "6480f19beec8edbe45d5c3f375bf7a17",
     "entities": [
       {
         "tableName": "mobile_config",
@@ -204,7 +204,7 @@
       },
       {
         "tableName": "messages",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, `status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, PRIMARY KEY(`authorId`, `clientMsgId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, `status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, `signInId` TEXT, PRIMARY KEY(`authorId`, `clientMsgId`))",
         "fields": [
           {
             "fieldPath": "authorId",
@@ -289,6 +289,11 @@
             "fieldPath": "keptAt",
             "columnName": "keptAt",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "signInId",
+            "columnName": "signInId",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -368,7 +373,7 @@
       },
       {
         "tableName": "kept_messages",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, `status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, PRIMARY KEY(`authorId`, `clientMsgId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, `status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, `signInId` TEXT, PRIMARY KEY(`authorId`, `clientMsgId`))",
         "fields": [
           {
             "fieldPath": "message.authorId",
@@ -453,6 +458,11 @@
             "fieldPath": "message.keptAt",
             "columnName": "keptAt",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "message.signInId",
+            "columnName": "signInId",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -466,7 +476,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '002186a874de943436fb857dcf0a7da1')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6480f19beec8edbe45d5c3f375bf7a17')"
     ]
   }
 }

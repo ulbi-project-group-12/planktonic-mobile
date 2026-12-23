@@ -238,7 +238,11 @@ class SignInBindingTest {
                 db.query("SELECT * FROM `$table`", null).use { row ->
                     generateSequence {
                         // Chosen at random for a message written here.
-                        if (row.moveToNext()) row.columnNames.filter { it != "clientMsgId" }.map { row.getString(row.getColumnIndexOrThrow(it)) } else null
+                        if (row.moveToNext()) row.columnNames.filter { it != "clientMsgId" }.map {
+                            val value = row.getString(row.getColumnIndexOrThrow(it))
+                            // A random id: what counts is whether it is the sign-in of now.
+                            if (it == "signInId" && value != null) "of now: ${value == tokens.signIns.currentId}" else value
+                        } else null
                     }.map { "$table $it" }.sorted().toList()
                 }
             }

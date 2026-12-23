@@ -23,6 +23,9 @@ data class Tokens(val accessToken: String, val refreshToken: String)
  */
 data class StoredSession(val tokens: Tokens, val signIn: Int, val signInId: String = "")
 
+/** A sign-in that may be over. [userId] is its token's, null when that cannot be read. */
+data class LastSignIn(val signIn: Int, val id: String, val userId: String?)
+
 /** The user an access token names (its `sub`), unverified; null when it cannot be read. */
 fun tokenUserId(accessToken: String): String? = try {
     val claims = accessToken.split('.').takeIf { it.size == 3 }?.let { Base64.getUrlDecoder().decode(it[1]).decodeToString() }

@@ -190,6 +190,7 @@ class SendQueueTest {
             val result = async { messages.send(channel, "hello") }
             runCurrent()
             launch {
+                tokens.noteSignOut()
                 users.clear()
                 messages.onSignOut()
             }

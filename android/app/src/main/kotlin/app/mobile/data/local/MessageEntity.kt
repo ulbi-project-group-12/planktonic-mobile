@@ -57,6 +57,11 @@ data class MessageEntity(
      * again once the server is known not to have it (`settleKept` in MessageRepository).
      */
     val keptAt: Long? = null,
+    /**
+     * Of an unsent message: the sign-in it was written in, or given back to (`StoredSession.signInId`). When
+     * the person signs out of that one, it goes. Null in a row from before version 8.
+     */
+    val signInId: String? = null,
 )
 
 /**
@@ -198,11 +203,19 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE status != 'SENT'")
     abstract suspend fun unsent(): List<MessageEntity>
 
-    @Query("DELETE FROM messages WHERE status != 'SENT'")
-    abstract suspend fun deleteUnsent()
+    @Query("DELETE FROM messages WHERE status != 'SENT' AND signInId IN (:signIns)")
+    abstract suspend fun deleteUnsentIn(signIns: Set<String>)
 
-    @Query("DELETE FROM messages WHERE authorId = :authorId AND status != 'SENT'")
-    abstract suspend fun deleteUnsentBy(authorId: String)
+    @Query("DELETE FROM kept_messages WHERE signInId IN (:signIns)")
+    abstract suspend fun deleteKeptIn(signIns: Set<String>)
+
+    /** The author signed in again: from now on they belong to that sign-in. */
+    @Query("UPDATE kept_messages SET signInId = :signIn WHERE authorId = :authorId")
+    abstract suspend fun claimKept(authorId: String, signIn: String)
+
+    /** Rows from before version 8 belong to the session of the first start after it. */
+    @Query("UPDATE messages SET signInId = :signIn WHERE status != 'SENT' AND signInId IS NULL")
+    abstract suspend fun claimUnsent(signIn: String)
 
     @Query("DELETE FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT'")
     abstract suspend fun deleteUnsent(authorId: String, clientMsgId: String)
@@ -238,32 +251,38 @@ abstract class MessageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertMissing(messages: List<MessageEntity>)
 
+    /** The person signed out of these sign-ins: nothing they did not send in them stays, wherever it is. */
+    @Transaction
+    open suspend fun eraseSignedOut(signIns: Set<String>) {
+        deleteUnsentIn(signIns)
+        deleteKeptIn(signIns)
+    }
+
     /**
-     * The server ended the session: the unsent messages are put aside as not sent, everything else goes,
-     * in one step. Their authors are returned: only the account that was signed in has unsent ones.
+     * The session is over: the unsent messages are put aside as not sent, but for those of [signedOut], and
+     * everything else goes, in one step. What waited for [author], the user of [signIn], is part of that sign-in,
+     * though its profile may never have come; not before what they signed out of earlier is erased.
      */
     @Transaction
-    open suspend fun keepUnsent(now: Long): Set<String> {
-        val unsent = unsent()
-        upsertKept(unsent.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+    open suspend fun keepUnsent(now: Long, signedOut: Set<String>, author: String? = null, signIn: String? = null) {
+        eraseSignedOut(signedOut)
+        if (signIn != null) {
+            claimUnsent(signIn)
+            if (author != null) claimKept(author, signIn)
+            eraseSignedOut(signedOut)
+        }
+        upsertKept(unsent().map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         clear()
-        return unsent.mapTo(mutableSetOf()) { it.authorId }
     }
 
     /** The author is signed in again. Returns what came back. */
     @Transaction
-    open suspend fun restoreKept(authorId: String): List<MessageEntity> {
+    open suspend fun restoreKept(authorId: String, signIn: String, signedOut: Set<String>): List<MessageEntity> {
+        eraseSignedOut(signedOut)
+        claimKept(authorId, signIn)
         val kept = kept(authorId).map { it.message }
         insertMissing(kept)
         deleteKeptOf(authorId)
         return kept
-    }
-
-    /** The person signs out: nothing they did not send stays, wherever it is. Null: whoever is in the feeds. */
-    @Transaction
-    open suspend fun deleteUnsentOf(authorId: String?) {
-        if (authorId == null) return deleteUnsent()
-        deleteUnsentBy(authorId)
-        deleteKeptOf(authorId)
     }
 }

@@ -59,20 +59,11 @@ import kotlin.math.ceil
  * session starts, so its data is never shown to the next account.
  */
 fun interface SignOutHook {
-    /** The person signed out: everything of the account goes. */
-    suspend fun onSignOut()
-
-    /** The session ended without that: what the person would lose for good may wait for them, unseen (UL-876). */
-    suspend fun onSessionEnded() = onSignOut()
-
     /**
-     * "Sign out" was pressed, and the server is still to be told. [userId] is null when nobody knows it, or
-     * when the session had ended already.
+     * The session is over, whoever ended it: everything of the account goes. What the person would lose for good
+     * may wait for them, unseen, unless they signed out of it ([SignIns.signedOut], UL-876).
      */
-    suspend fun onSignOutAsked(userId: String?) {}
-
-    /** The next session is stored: a sign-out of the last one has nothing to do any more. */
-    suspend fun onSessionBegun() {}
+    suspend fun onSignOut()
 
     /** The app starts, signed in or not. */
     suspend fun onStart() {}
@@ -250,10 +241,6 @@ class AuthRepository @Inject constructor(
     // The sign-in the last sign-out ended; read and written in [SignIns.change].
     private var signedOut: Int? = null
 
-    /** Under the sign-in lock. */
-    @Volatile
-    private var sessionsBegun = 0
-
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())
@@ -353,10 +340,8 @@ class AuthRepository @Inject constructor(
         signInWork.change {
             // The profile first, as in [signOut]: a message being written must not find it after the hooks.
             users.clear()
-            signOutHooks.forEach { it.onSessionEnded() }
+            signOutHooks.forEach { it.onSignOut() }
             store.save(tokens)
-            sessionsBegun += 1
-            signOutHooks.forEach { it.onSessionBegun() }
         }
         refreshProfile()
     }
@@ -555,9 +540,10 @@ class AuthRepository @Inject constructor(
      * the request (a closed screen) must not leave the user signed in.
      */
     suspend fun signOut(): Boolean = withContext(NonCancellable) {
-        val begun = sessionsBegun
-        val ending = store.session.value
-        signOutAsked(ending, begun)
+        // Before anything that waits: the 401 of the request, or the end of the process, looks like a session the
+        // server ended, and then the unsent messages would be kept.
+        val asked = store.noteSignOut()
+        val ending = store.session.value?.takeIf { it.signIn == asked?.signIn }
         if (ending != null) {
             try {
                 withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
@@ -571,39 +557,15 @@ class AuthRepository @Inject constructor(
             }
         }
         signInWork.change {
-            val current = store.session.value
-            if (current != null && current.signIn != ending?.signIn) return@change false
             // No session is no proof that it is this one's end: another may have begun and ended meanwhile.
-            if (begun != sessionsBegun) return@change false
-            if (ending != null && ending.signIn == signedOut) return@change false
+            if (store.last?.signIn != asked?.signIn) return@change false
+            if (asked != null && asked.signIn == signedOut) return@change false
             store.save(null)
             users.clear()
             // Everything else cached for this account (workspaces, ...) goes with the session.
             signOutHooks.forEach { it.onSignOut() }
-            signedOut = ending?.signIn
+            signedOut = asked?.signIn
             true
-        }
-    }
-
-    /**
-     * Before the request: its 401, or the end of the process, looks like a session the server ended, and
-     * then the unsent messages would be kept.
-     */
-    private suspend fun signOutAsked(ending: StoredSession?, begun: Int) = signInWork.change {
-        if (begun != sessionsBegun || store.session.value?.signIn != ending?.signIn) return@change
-        try {
-            // The token first: Room may fail, and the hooks must hear of it all the same.
-            val userId = ending?.let {
-                tokenUserId(it.tokens.accessToken) ?: try {
-                    users.observe().first()?.id
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            signOutHooks.forEach { it.onSignOutAsked(userId) }
-        } catch (error: Exception) {
-            // The hooks of the sign-out itself delete the same.
-            if (BuildConfig.DEBUG) Log.w("AuthRepository", "sign-out: ${error::class.simpleName}")
         }
     }
 

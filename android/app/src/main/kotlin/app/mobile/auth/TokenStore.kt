@@ -39,11 +39,20 @@ interface TokenStore {
      */
     fun rotate(refreshToken: String, tokens: Tokens?): Boolean
 
+    /** The sign-in of [session], or the one before when there is none; null when this process had none. */
+    val last: LastSignIn?
+
     /**
-     * Whose unsent messages are still to be erased because the person signed out; "" for a user nobody knows.
-     * Outlives the session and the process, so a failed erase is not taken for an end by the server (UL-876).
+     * The sign-ins ([StoredSession.signInId]) the person signed out of. What was written in one of them is to be
+     * erased, whatever else happens; an id is never used again, so an old one covers nothing later (UL-876).
      */
-    var eraseAsked: Set<String>
+    val signedOut: Set<String>
+
+    /** The person signs out of [last]: noted before anything else is done for it, and also for the next process. */
+    fun noteSignOut(): LastSignIn?
+
+    /** Everything written in the sign-ins that earlier processes noted is erased. */
+    fun forgetEarlierSignOuts()
 }
 
 /** Encrypts and decrypts a small secret; the Keystore in the app, a fake in tests. */
@@ -76,16 +85,27 @@ private class StoredTokens(val accessToken: String, val refreshToken: String, va
 class EncryptedTokenStore(
     private val cipher: SecretCipher,
     private val file: SecretFile,
-    private val eraseFile: SecretFile,
+    private val signedOutFile: SecretFile,
 ) : TokenStore {
     @Inject
-    constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context), PreferencesSecretFile(context, "erase"))
+    constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context), PreferencesSecretFile(context, "signed_out"))
+
+    // One preferences file holds both: whenever the end of a session is on disk, so is the note before it.
+    private val earlier = signedOutFile.read()?.decodeToString()?.split('\n')?.toSet().orEmpty()
+
+    @Volatile
+    override var signedOut: Set<String> = earlier
+        private set
 
     private var signIn = 0
     private val sessionState = MutableStateFlow(load()?.let { StoredSession(Tokens(it.accessToken, it.refreshToken), signIn, it.signInId) })
     override val session: StateFlow<StoredSession?> = sessionState.asStateFlow()
     private val tokensState = MutableStateFlow(sessionState.value?.tokens)
     override val tokens: StateFlow<Tokens?> = tokensState.asStateFlow()
+
+    @Volatile
+    override var last: LastSignIn? = sessionState.value?.let(::lastOf)
+        private set
 
     @Synchronized
     override fun save(tokens: Tokens?) {
@@ -99,22 +119,38 @@ class EncryptedTokenStore(
         return true
     }
 
-    override var eraseAsked: Set<String>
-        get() = eraseFile.read()?.decodeToString()?.split('\n')?.toSet().orEmpty()
-        set(value) = eraseFile.write(value.takeIf { it.isNotEmpty() }?.joinToString("\n")?.toByteArray())
+    @Synchronized
+    override fun noteSignOut(): LastSignIn? = last?.also { note(signedOut + it.id) }
+
+    @Synchronized
+    override fun forgetEarlierSignOuts() {
+        if (signedOut.any { it in earlier }) note(signedOut - earlier)
+    }
+
+    private fun note(ids: Set<String>) {
+        signedOut = ids
+        signedOutFile.write(ids.takeIf { it.isNotEmpty() }?.joinToString("\n")?.toByteArray())
+    }
+
+    private fun lastOf(session: StoredSession) = LastSignIn(session.signIn, session.signInId, tokenUserId(session.tokens.accessToken))
 
     private fun store(tokens: Tokens?, signIn: Int, signInId: String) {
         val stored = tokens?.let { StoredTokens(it.accessToken, it.refreshToken, signInId) }
         file.write(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
         this.signIn = signIn
-        sessionState.value = tokens?.let { StoredSession(it, signIn, signInId) }
+        val session = tokens?.let { StoredSession(it, signIn, signInId) }
+        sessionState.value = session
+        // After it: what is asked in between is still the former user's.
+        if (session != null) last = lastOf(session)
         tokensState.value = tokens
     }
 
     private fun load(): StoredTokens? {
         val sealed = file.read() ?: return null
         return try {
-            json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString())
+            // The process ended in the middle of a sign-out: it is finished here.
+            json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString()).takeIf { it.signInId !in earlier }
+                .also { if (it == null) file.write(null) }
         } catch (_: GeneralSecurityException) {
             file.write(null)
             null

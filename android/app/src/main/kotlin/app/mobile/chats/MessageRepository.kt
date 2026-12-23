@@ -303,22 +303,12 @@ class MessageRepository @Inject constructor(
     @Volatile
     private var signOuts = 0
 
-    /** How often the person asked to sign out: nothing written before that is stored after it. */
+    /** The id of a sign-in and its user, once its profile was there; changed under [runMutex]. */
     @Volatile
-    private var signOutsAsked = 0
+    private var signedInAs: Pair<String, String>? = null
 
-    /** Under [runMutex]: the sign-in that is being signed out, until its data is gone. */
-    private var signingOut: Int? = null
-
-    /** The user of the sign-in, once its profile was there; changed under [runMutex]. Gone with the session. */
-    @Volatile
-    private var signedInAs: Pair<Int, String>? = null
-
-    /** Under [runMutex]: the sign-in whose session was ended without a sign-out, until the next one begins. */
-    private var endedSignIn: Int? = null
-
-    /** Under [runMutex]: the user of a session the server ended, until the next one begins. */
-    private var lastUser: String? = null
+    /** Under [runMutex]: the last sign-in whose messages were put aside. Its session may still be stored for a moment. */
+    private var ended: String? = null
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
     fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
@@ -908,14 +898,12 @@ class MessageRepository @Inject constructor(
     ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
-        // Before the author: a sign-out clears the profile first, then counts.
         val signedOut = signOuts
-        val asked = signOutsAsked
-        val signIn = signIns.current
-        // Now, not after a wait: by then it may be the next user's session.
-        val known = signedInAs?.takeIf { signIn == null || it.first == signIn }?.second ?: signIn?.let(signIns::userId)
-        val author = known
-            ?: currentUserDao.observe().first()?.id?.takeIf { signIns.current == signIn && signOuts == signedOut }
+        // Whose message it is, is settled now and not after a wait: by then it may be the next user's session.
+        val signIn = signIns.last ?: return SendResult.SignedOut
+        val author = signIn.userId
+            ?: signedInAs?.takeIf { it.first == signIn.id }?.second
+            ?: currentUserDao.observe().first()?.id?.takeIf { signIns.last?.id == signIn.id }
             ?: return SendResult.SignedOut
         val now = clock.now()
         val message = MessageEntity(
@@ -932,19 +920,19 @@ class MessageRepository @Inject constructor(
             version = 1,
             status = MessageStatus.PENDING,
             attachmentsJson = encodeAttachments(attachments),
+            signInId = signIn.id,
         )
         return runMutex.withLock {
-            if (asked != signOutsAsked || (signingOut != null && (signIn == null || signIn == signingOut))) return SendResult.SignedOut
-            eraseAsked()
-            val ended = signOuts - signedOut
-            if (asOf + ended != removals(channelId)) return SendResult.ChannelRemoved
-            // Over, or in the middle of its end: the next user's session may not be stored yet.
-            if (signIn == endedSignIn || signIn != signIns.current) {
-                // Stored as usual, it would go out as the next user. The server ended the session after Send
-                // was pressed: the message waits for its author with the others. The author cannot be back yet: nothing
-                // but the lock was waited for since the author was read, and it is fair.
+            if (signIn.id in signIns.signedOut) return SendResult.SignedOut
+            if (asOf + (signOuts - signedOut) != removals(channelId)) return SendResult.ChannelRemoved
+            val current = signIns.currentId
+            if (signIn.id == ended || signIn.id != current) {
+                // Stored as usual, it would go out as the next user. The session ended without a sign-out after
+                // Send was pressed: the message waits for its author with the others, or is with them already.
+                val unsent = message.copy(status = MessageStatus.FAILED)
+                val back = current != null && current != ended && signedInAs == current to author
                 withContext(NonCancellable) {
-                    dao.upsertKept(listOf(KeptMessageEntity(message.copy(status = MessageStatus.FAILED, keptAt = now))))
+                    if (back) dao.upsert(listOf(unsent.copy(signInId = current))) else dao.upsertKept(listOf(KeptMessageEntity(unsent.copy(keptAt = now))))
                 }
                 return SendResult.Queued
             }
@@ -1065,8 +1053,9 @@ class MessageRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
-        runMutex.withLock { eraseAsked() }
         for (message in dao.pending(channelId)) {
+            // A sign-out is on its way: nothing more goes out.
+            if (message.signInId in signIns.signedOut) continue
             var delivered = false
             var stored = false
             try {
@@ -1444,74 +1433,36 @@ class MessageRepository @Inject constructor(
     private suspend fun storedCopy(row: MessageEntity): MessageEntity? =
         row.id?.let { dao.findById(it) } ?: dao.find(row.authorId, row.clientMsgId)
 
-    /** Unsent messages go with the account: they were written as the user who signed out. */
+    /**
+     * What the person signed out of is erased, by the note of it ([SignIns.signedOut]) and not by who ended the
+     * session: the two may come in any order, and Room may have failed before. Other unsent messages wait, unseen
+     * and unsent, until their author signs in again, for [KEPT_FOR_MS] at most (UL-876).
+     */
     override suspend fun onSignOut() = endSession {
-        signedInAs = null
-        // After that: a message that counts from here on finds no user any more.
-        signOutsAsked += 1
-        eraseAsked()
-        dao.clear()
-        signingOut = null
-    }
-
-    /**
-     * The server ended the session: the user's own unsent messages wait, unseen and unsent, until the user
-     * signs in again, for [KEPT_FOR_MS] at most (UL-876). Another account's stay where they are.
-     */
-    override suspend fun onSessionEnded() = endSession {
-        val user = signedInAs?.second
-        signedInAs = null
-        endedSignIn = signIns.current
-        eraseAsked()
         val now = clock.now()
-        val authors = dao.keepUnsent(now)
+        val last = signIns.last
+        ended = last?.id
+        dao.keepUnsent(now, signIns.signedOut, last?.userId, last?.id)
         dao.deleteKeptUntil(now - KEPT_FOR_MS)
-        lastUser = user ?: authors.firstOrNull() ?: lastUser
-    }
-
-    /**
-     * From here on nothing is stored for this sign-in, and what it did not send is gone. That is written down
-     * first, outside of Room: if Room fails or the process ends, the next chance erases too, and keeps nothing.
-     */
-    override suspend fun onSignOutAsked(userId: String?) {
-        signIns.eraseAsked += userId ?: lastUser ?: ""
-        scheduler.cancelAll()
-        runMutex.withLock {
-            signOutsAsked += 1
-            signingOut = signIns.current
-            lastUser = null
-            eraseAsked()
-        }
-    }
-
-    /** Under [runMutex]. Throws when Room fails: then nothing may be kept, sent or stored either. */
-    private suspend fun eraseAsked() {
-        val users = signIns.eraseAsked
-        if (users.isEmpty()) return
-        withContext(NonCancellable) {
-            users.forEach { dao.deleteUnsentOf(it.ifEmpty { null }) }
-            signIns.eraseAsked = emptySet()
-        }
-    }
-
-    override suspend fun onSessionBegun() = runMutex.withLock {
-        signingOut = null
-        endedSignIn = null
-        lastUser = null
     }
 
     /** Without waiting for a profile, which may not come for long. */
     override suspend fun onStart() = runMutex.withLock {
-        eraseAsked()
-        dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
+        withContext(NonCancellable) {
+            dao.eraseSignedOut(signIns.signedOut)
+            signIns.currentId?.let { dao.claimUnsent(it) }
+            dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
+            signIns.forgetEarlierSignOuts()
+        }
     }
 
     /** What waited for this user is in the feeds again, as not sent. The server's copy of one, if it is here, stays. */
     override suspend fun onSignedIn(userId: String) {
+        val signIn = signIns.currentId ?: return
         val restored = runMutex.withLock {
             withContext(NonCancellable) {
                 dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
-                dao.restoreKept(userId).also { signedInAs = signIns.current?.let { it to userId } }
+                dao.restoreKept(userId, signIn, signIns.signedOut).also { signedInAs = signIn to userId }
             }
         }
         signIns.boundOr(Unit) {

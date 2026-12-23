@@ -415,6 +415,7 @@ class MessageEditingTest {
             assertEquals("text $byEvent", model.items.value?.last()?.body)
             model.viewModelScope.cancel()
             messages.onSignOut()
+            tokens.save(Tokens("next", "r"))
         }
     }
 

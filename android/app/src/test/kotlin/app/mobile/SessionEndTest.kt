@@ -79,8 +79,7 @@ class SessionEndTest {
     private inner class Phone(private val test: TestScope) {
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries()
             .setQueryCoroutineContext(StandardTestDispatcher(test.testScheduler)).build()
-        private val secrets = MemorySecretFile()
-        private val eraseFile = MemorySecretFile()
+        val preferences = FakePreferences()
         val server = FakeMessagesApi(pageSize = 50).apply { seed(5) }
         val scheduler = FakeSendScheduler()
         var now = 1_800_000_000_000L
@@ -104,7 +103,8 @@ class SessionEndTest {
         fun start(cleanUp: Boolean = true) {
             if (::process.isInitialized) process.cancel()
             process = CoroutineScope(SupervisorJob() + StandardTestDispatcher(test.testScheduler))
-            store = EncryptedTokenStore(FakeCipher(), secrets, eraseFile)
+            preferences.restart()
+            store = EncryptedTokenStore(FakeCipher(), preferences.file("tokens"), preferences.file("signed_out"))
             signIns = SignIns(store)
             val users = db.currentUserDao()
             workspaces = WorkspaceRepository(
@@ -119,10 +119,9 @@ class SessionEndTest {
                     emitAll(users.observe().onEach { afterProfile?.await() })
                 }
             }
-            messages = MessageRepository(db.messageDao(), SessionApi(server), SessionApi(FakeWorkspaceApi()), slowUsers, scheduler, Clock { now }, signIns)
+            messages = MessageRepository(db.messageDao(), SessionApi(server), SessionApi(FakeWorkspaceApi()), slowUsers, scheduler, Clock { atClock?.let { atClock = null; it() }; now }, signIns)
             val broken = object : SignOutHook {
-                override suspend fun onSignOut() = Unit
-                override suspend fun onSessionEnded() = if (signIns.current == null && brokenHook) throw IOException("disk") else Unit
+                override suspend fun onSignOut() = if (signIns.current == null && brokenHook) throw IOException("disk") else Unit
             }
             val hooks = linkedSetOf(broken, messages, conversations, workspaces, ShownNotifications(context))
             auth = AuthRepository(
@@ -137,6 +136,9 @@ class SessionEndTest {
 
         var brokenHook = false
 
+        /** Happens once, in a message being written: its author is settled, and it does not wait for the lock yet. */
+        var atClock: (() -> Unit)? = null
+
         /** Holds a message being written that reads its author. */
         var holdProfile: CompletableDeferred<Unit>? = null
 
@@ -144,6 +146,9 @@ class SessionEndTest {
         var afterProfile: CompletableDeferred<Unit>? = null
 
         fun kill() = process.cancel()
+
+        /** What the test itself starts, in no process. */
+        val scope get() = test.backgroundScope
 
         /** What runs beside the test comes to its end. */
         fun settle() = if (timeStands) test.runCurrent() else test.advanceUntilIdle()
@@ -522,7 +527,6 @@ class SessionEndTest {
             disk(fails = false)
             next()
             assertEquals(0, rows("messages") + rows("kept_messages"))
-            assertEquals("done, and not asked again", emptySet<String>(), store.eraseAsked)
             out.cancel()
             kill()
             db.close()
@@ -530,20 +534,17 @@ class SessionEndTest {
     }
 
     @Test
-    fun aSignOutThatCouldNotEraseIsRememberedByTheNextProcess() = failedErase {
-        start(cleanUp = false)
-        serverEndsTheSession()
+    fun aSignOutThatCouldNotEraseIsFinishedByTheNextProcess() = failedErase {
         start()
+        assertNull("signed out, as asked", store.session.value)
+        assertEquals("nothing is left to erase", emptySet<String>(), store.signedOut)
     }
 
     @Test
-    fun aSignOutThatCouldNotEraseIsRememberedWhileStillSignedIn() = failedErase { start() }
-
-    @Test
     fun whatWasToBeErasedIsNotSent() = failedErase {
-        start(cleanUp = false)
         messages.drain(channel)
         assertEquals(emptyList<Any>(), server.createRequests)
+        start()
     }
 
     /** The first user's session was replaced, the next one's ended before anybody knew who it was. */
@@ -562,20 +563,16 @@ class SessionEndTest {
     @Test
     fun aSignOutThatCouldNotEraseIsNotTakenForAnEndByTheServer() = failedErase { serverEndsTheSession() }
 
+    /** Pressed when the session was over already, before the screen changed. */
     @Test
-    fun whatWasToBeErasedTakesNoLaterMessageAlong() = failedErase {
-        start(cleanUp = false)
-        messages.send(channel, "later")
-        val later = feed().single()
-        assertEquals("later", later.body)
-        messages.delete(later.authorId, later.clientMsgId)
-    }
-
-    @Test
-    fun nothingIsStoredWhileSignedOut() = onPhone {
+    fun aMessageSentRightAfterTheEndWaitsToo() = onPhone {
         signIn()
         serverEndsTheSession()
-        assertEquals(SendResult.SignedOut, messages.send(channel, "late"))
+        assertEquals(SendResult.Queued, messages.send(channel, "late"))
+        assertEquals(0, rows("messages"))
+        assertEquals(listOf("late"), waiting())
+        auth.signOut()
+        assertEquals(SendResult.SignedOut, messages.send(channel, "later"))
         assertEquals(0, rows("messages") + rows("kept_messages"))
     }
 
@@ -635,6 +632,182 @@ class SessionEndTest {
         assertTrue("none came late", kept > 0)
     }
 
+    /** The session ends between the press and the sign-out's first turn. */
+    @Test
+    fun aSignOutPressedInTheMomentOfTheEndErases() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            signIn()
+            messages.send(channel, "mine")
+            val busy = CompletableDeferred<Unit>()
+            launch { signIns.change { busy.await() } }
+            runCurrent()
+            store.rotate("r", null)
+            runCurrent()
+            val out = async { auth.signOut() }
+            runCurrent()
+            busy.complete(Unit)
+            assertTrue(out.await())
+            settle()
+            assertEquals(0, rows("messages") + rows("kept_messages"))
+            kill()
+            db.close()
+        }
+    }
+
+    @Test
+    fun aSignOutPressedJustBeforeTheEndErases() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            signIn()
+            messages.send(channel, "mine")
+            val busy = CompletableDeferred<Unit>()
+            launch { signIns.change { busy.await() } }
+            runCurrent()
+            val out = async { auth.signOut() }
+            runCurrent()
+            store.rotate("r", null)
+            runCurrent()
+            busy.complete(Unit)
+            assertTrue(out.await())
+            settle()
+            assertEquals(0, rows("messages") + rows("kept_messages"))
+            kill()
+            db.close()
+        }
+    }
+
+    /** What notes that the person signed out cannot be taken back: later messages are not covered by it. */
+    @Test
+    fun aNoteThatCannotBeClearedErasesNoLaterMessage() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        disk(fails = true)
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        val out = scope.launch { runCatching { auth.signOut() } }
+        settle()
+        out.cancel()
+        disk(fails = false)
+        preferences.fails = true
+        start()
+        if (store.session.value == null) signIn()
+        assertEquals(SendResult.Queued, messages.send(channel, "later"))
+        start()
+        settle()
+        if (store.session.value == null) signIn()
+        assertEquals(listOf("later"), feed().map { it.body })
+    }
+
+    /** A row from version 7 does not say which sign-in it is of: the stored one, there was no other. */
+    @Test
+    fun aMessageFromBeforeTheUpdateGoesWithASignOut() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        auth.signOut()
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    @Test
+    fun aMessageFromBeforeTheUpdateGoesWithASignOutOfTheLastProcess() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        start()
+        disk(fails = true)
+        runCatching { auth.signOut() }
+        disk(fails = false)
+        start()
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    /** The author's messages were given back before this one reached the lock: it joins them. */
+    @Test
+    fun aMessageThatComesAfterItsAuthorIsBackIsShown() = onPhone {
+        timeStands = true
+        signIn(accessToken = token(ME))
+        atClock = {
+            scope.launch {
+                serverEndsTheSession()
+                signIn(accessToken = token(ME))
+            }
+            settle()
+        }
+        assertEquals(SendResult.Queued, messages.send(channel, "late"))
+        settle()
+        assertEquals(listOf("late" to MessageStatus.FAILED) to emptyList<String>(), unsent() to waiting())
+        auth.signOut()
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    /** Two sign-ins passed before it reached the lock: it is not of the last one that ended, nor of this one. */
+    @Test
+    fun aMessageThatComesInALaterSignInWaitsForItsAuthor() = onPhone {
+        timeStands = true
+        signIn(accessToken = token(ME))
+        atClock = {
+            scope.launch {
+                serverEndsTheSession()
+                signIn(bob, token(bob))
+                serverEndsTheSession()
+                signIn(bob, token(bob))
+            }
+            settle()
+        }
+        assertEquals(SendResult.Queued, messages.send(channel, "late"))
+        settle()
+        assertEquals(bob.toString(), db.currentUserDao().observe().first()?.id)
+        assertEquals(emptyList<Any>() to listOf("late"), unsent() to waiting())
+    }
+
+    /** Room failed until now: a message of a sign-in that was signed out of is not taken over by the next one. */
+    @Test
+    fun whatIsToBeErasedIsNeitherClaimedNorGivenBack() = onPhone {
+        val dao = db.messageDao()
+        for (next in listOf<suspend () -> Unit>({ dao.keepUnsent(2, setOf("old"), "$ME", "new") }, { dao.restoreKept("$ME", "new", setOf("old")) })) {
+            signIn()
+            messages.send(channel, "mine")
+            serverEndsTheSession()
+            dao.claimKept("$ME", "old")
+            next()
+            assertEquals(0, rows("messages") + rows("kept_messages"))
+        }
+    }
+
+    /** The send waits for the lock before the sign-out does. */
+    @Test
+    fun aMessageSentRightBeforeTheSignOutIsNotPostedMeanwhile() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            for (steps in 0..40) {
+                timeStands = false
+                logout.answer = {}
+                signIn()
+                timeStands = true
+                val answer = CompletableDeferred<Unit>()
+                logout.answer = { answer.await() }
+                repeat(3) { launch { repeat(4) { messages.delete("$ME", "no such message") } } }
+                launch {
+                    repeat(steps) { yield() }
+                    messages.send(channel, "late")
+                }
+                val out = async {
+                    repeat(4) { yield() }
+                    auth.signOut()
+                }
+                runCurrent()
+                messages.drain(channel)
+                assertEquals("sent at step $steps", emptyList<Any>(), server.createRequests)
+                answer.complete(Unit)
+                out.await()
+                assertEquals("sent at step $steps", 0, rows("messages") + rows("kept_messages"))
+            }
+            kill()
+            db.close()
+        }
+    }
+
     @Test
     fun theyExpireAtAStartWithoutAProfile() = onPhone {
         signIn()
@@ -677,9 +850,9 @@ class SessionEndTest {
             runCurrent()
             assertEquals("written after the press", SendResult.SignedOut, messages.send(channel, "late"))
 
-            // The server has taken it, and the next process hears that the session is over.
+            // The next process finishes it, whatever the server has heard.
             start()
-            serverEndsTheSession()
+            assertNull(store.session.value)
             assertEquals(0, rows("messages") + rows("kept_messages"))
             out.join()
             kill()
@@ -894,8 +1067,8 @@ class SessionEndTest {
         val refresher = TokenRefresher(store, FakeRefreshApi { throw httpError(401) })
         refresher.refresh(session)
         refresher.refresh(session)
-        signIns.change { messages.onSessionEnded() }
-        signIns.change { messages.onSessionEnded() }
+        signIns.change { messages.onSignOut() }
+        signIns.change { messages.onSignOut() }
         assertEquals(listOf("mine"), waiting())
         signIn()
         assertEquals(failed("mine"), unsent())

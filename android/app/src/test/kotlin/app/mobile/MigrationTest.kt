@@ -122,13 +122,13 @@ class MigrationTest {
         try {
             val dao = room.messageDao()
             val sent = checkNotNull(dao.find("ada", "sent1"))
-            assertEquals(listOf("id-sent1", "[]", null, null), listOf(sent.id, sent.attachmentsJson, sent.writtenAfterSeq, sent.keptAt))
+            assertEquals(listOf("id-sent1", "[]", null, null, null), listOf(sent.id, sent.attachmentsJson, sent.writtenAfterSeq, sent.keptAt, sent.signInId))
             assertEquals("general", dao.pendingChannels("ada").single())
             assertNotNull(dao.history("general"))
             // The new table takes and gives back a message.
-            assertEquals(setOf("ada"), dao.keepUnsent(5))
-            assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada").map { it.clientMsgId to it.keptAt })
-            assertNotNull(dao.find("ada", "pending1"))
+            dao.keepUnsent(5, setOf("signed out"))
+            assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf("signed out")).map { it.clientMsgId to it.keptAt })
+            assertEquals("now", dao.find("ada", "pending1")?.signInId)
         } finally {
             room.close()
         }

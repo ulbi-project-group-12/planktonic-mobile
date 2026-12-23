@@ -221,10 +221,13 @@ Versions without a path in their filter leave its links to the browser.
   else reads that table, so another person neither sees nor deletes them. Once the profile says that the
   author is signed in again they go back to the feeds with Retry and Delete; nothing sends them by itself.
   They are deleted 30 days after the app heard of the end, at the next start or sign-in: nothing runs for
-  that while the app is closed. A sign-out by the person deletes the unsent messages before its request, so
-  that neither the 401 of that request nor the end of the process turns it into a session the server ended.
-  That it was asked for is written down first, outside of Room (`TokenStore.eraseAsked`): if Room fails, the
-  next start, sign-in, send or end of the session erases before it does anything else. A sign-out that is
+  that while the app is closed. Whether they stay is not decided by who ended the session but by a note:
+  "Sign out" first writes the id of the sign-in it ends outside of Room (`TokenStore.signedOut`), before the
+  request whose 401 looks like an end by the server. An unsent message knows its sign-in (`signInId`; given
+  back, it belongs to the new one), and one of a noted sign-in is not stored, sent, kept or given back, but
+  erased at the end of the session, or at the next start if Room failed. An id is never used again, so a note
+  that is still there covers nothing written later. A start that finds the session still stored for a noted
+  sign-in finishes the sign-out. A sign-out that is
   over only after somebody else signed in deletes nothing. A message has the author of the sign-in in which
   Send was pressed, also when the session ends meanwhile.
   If the server has a kept message after all (its answer was lost), the pages after the place it was written

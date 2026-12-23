@@ -56,11 +56,12 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN writtenAfterSeq INTEGER")
                 db.execSQL("ALTER TABLE messages ADD COLUMN keptAt INTEGER")
+                db.execSQL("ALTER TABLE messages ADD COLUMN signInId TEXT")
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `kept_messages` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, " +
                         "`channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
                         "`editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, " +
-                        "`status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, " +
+                        "`status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, `signInId` TEXT, " +
                         "PRIMARY KEY(`authorId`, `clientMsgId`))",
                 )
             }

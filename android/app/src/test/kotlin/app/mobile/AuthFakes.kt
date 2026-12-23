@@ -76,6 +76,29 @@ class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
     }
 }
 
+/**
+ * The app's one preferences file: a commit that fails still changes what this process reads, and the next one
+ * that works writes everything. [restart] is a new process.
+ */
+class FakePreferences {
+    private var memory = emptyMap<String, ByteArray>()
+    private var disk = emptyMap<String, ByteArray>()
+    var fails = false
+
+    fun file(key: String) = object : SecretFile {
+        override fun read() = memory[key]
+
+        override fun write(bytes: ByteArray?) {
+            memory = if (bytes == null) memory - key else memory + (key to bytes)
+            if (!fails) disk = memory
+        }
+    }
+
+    fun restart() {
+        memory = disk
+    }
+}
+
 class FakeCurrentUserDao : CurrentUserDao {
     val user = MutableStateFlow<CurrentUserEntity?>(null)
 

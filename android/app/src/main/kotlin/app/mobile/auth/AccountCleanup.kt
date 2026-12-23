@@ -49,7 +49,7 @@ class AccountCleanup @Inject constructor(
     }
 
     private suspend fun endSession() {
-        each { it.onSessionEnded() }
+        each { it.onSignOut() }
         try {
             users.clear()
         } catch (cancelled: CancellationException) {
