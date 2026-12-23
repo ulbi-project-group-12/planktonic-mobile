@@ -48,14 +48,21 @@ public struct UploadSource: Sendable {
 
 /// A file that the system gives only for the length of a call (`Transferable`): copied at once, and
 /// moved to its upload afterwards. The failure is kept, since the system may replace an error thrown
-/// inside the call.
+/// inside the call. The copy goes with the value: the system drops it when the load was cancelled.
 public struct HandedOverFile: Sendable {
-    private let folder: URL
+    private final class Folder: Sendable {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+        deinit { remove() }
+        func remove() { UploadFiles.remove(url) }
+    }
+
+    private let folder: Folder
     private let copy: Result<UploadOriginal, UploadFailure>
 
     public init(_ file: URL, root: URL = UploadFiles.defaultRoot) {
         let folder = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        self.folder = folder
+        self.folder = Folder(folder)
         let name = file.lastPathComponent
         copy = Result {
             try UploadFiles.makeFolder(folder)
@@ -68,7 +75,7 @@ public struct HandedOverFile: Sendable {
 
     /// Once: nothing is left of it here, whatever comes of the move.
     public func moved(into target: URL, contentType: UTType? = nil) throws -> UploadOriginal {
-        defer { UploadFiles.remove(folder) }
+        defer { folder.remove() }
         let original = try copy.get()
         let file = target.appending(path: original.file.lastPathComponent)
         try UploadFiles.writing { try FileManager.default.moveItem(at: original.file, to: file) }

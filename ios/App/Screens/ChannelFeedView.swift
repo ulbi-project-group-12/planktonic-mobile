@@ -1380,6 +1380,10 @@ private struct Composer: View {
         .onChange(of: feed.composerText) { _, _ in
             feed.pruneMentionPicks()
         }
+        // Not in the strip: too many files picked at once are left out before it is there.
+        .onChange(of: feed.uploads.skipped) { _, skipped in
+            if let skipped { announce(String(localized: UploadTexts.skipped(skipped))) }
+        }
         .onChange(of: edit?.token) { _, token in
             if token != nil { focused.wrappedValue = true }
         }

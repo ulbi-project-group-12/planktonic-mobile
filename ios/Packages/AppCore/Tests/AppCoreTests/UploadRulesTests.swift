@@ -150,6 +150,20 @@ struct UploadRulesTests {
         }
     }
 
+    /// Removed or signed out while the library was handing it over: the system drops the value.
+    @Test func aFileHandedOverToNobodyIsDeleted() async throws {
+        try await inFolder { folder in
+            let root = folder.appending(path: "root")
+            let given = folder.appending(path: "IMG_1.jpeg")
+            try Data("jpeg".utf8).write(to: given)
+            var kept: HandedOverFile? = HandedOverFile(given, root: root)
+            #expect(kept != nil)
+            #expect(storedFiles(root).count == 1)
+            kept = nil
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path()).isEmpty)
+        }
+    }
+
     @Test func aHugePhotoIsDecodedAtAReducedSize() {
         #expect(ImageWork.longestSide(width: 4032, height: 3024) == 4032)
         #expect(ImageWork.longestSide(width: 8064, height: 6048) == 8064)

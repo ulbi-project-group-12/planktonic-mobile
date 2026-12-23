@@ -176,9 +176,6 @@ struct UploadStrip: View {
                 }
             }
         }
-        .onChange(of: uploads.skipped) { _, skipped in
-            if let skipped { announce(String(localized: UploadTexts.skipped(skipped))) }
-        }
         .onChange(of: failures) { old, new in
             // Only a new failure: a removed or retried one is the user's own doing.
             if new.contains(where: { !old.contains($0) }) {
