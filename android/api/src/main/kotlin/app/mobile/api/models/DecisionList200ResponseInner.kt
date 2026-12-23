@@ -24,6 +24,7 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.DecisionList200ResponseInnerSourceMessage
+import app.mobile.api.models.DecisionList200ResponseInnerSupersededBy
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
 
 import kotlinx.serialization.Serializable
@@ -38,6 +39,9 @@ import kotlinx.serialization.Contextual
  * @param projectKey
  * @param sourceMessage
  * @param status
+ * @param supersedeReason
+ * @param supersededBy
+ * @param supersedes
  * @param title
  */
 @Serializable
@@ -64,6 +68,15 @@ data class DecisionList200ResponseInner (
 
     @SerialName(value = "status")
     val status: kotlin.String,
+
+    @SerialName(value = "supersedeReason")
+    val supersedeReason: kotlin.String?,
+
+    @SerialName(value = "supersededBy")
+    val supersededBy: DecisionList200ResponseInnerSupersededBy?,
+
+    @SerialName(value = "supersedes")
+    val supersedes: DecisionList200ResponseInnerSupersededBy?,
 
     @SerialName(value = "title")
     val title: kotlin.String

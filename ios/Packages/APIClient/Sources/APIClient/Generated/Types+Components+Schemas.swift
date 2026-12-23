@@ -389,6 +389,8 @@ extension Components {
             public var citations: [Components.Schemas.AiCitation]
             /// - Remark: Generated from `#/components/schemas/AiResult/sufficient`.
             public var sufficient: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/AiResult/taskDrafts`.
+            public var taskDrafts: [Components.Schemas.AiTaskDraft]?
             /// - Remark: Generated from `#/components/schemas/AiResult/text`.
             public var text: Swift.String
             /// Creates a new `AiResult`.
@@ -396,19 +398,23 @@ extension Components {
             /// - Parameters:
             ///   - citations:
             ///   - sufficient:
+            ///   - taskDrafts:
             ///   - text:
             public init(
                 citations: [Components.Schemas.AiCitation],
                 sufficient: Swift.Bool,
+                taskDrafts: [Components.Schemas.AiTaskDraft]? = nil,
                 text: Swift.String
             ) {
                 self.citations = citations
                 self.sufficient = sufficient
+                self.taskDrafts = taskDrafts
                 self.text = text
             }
             public enum CodingKeys: String, CodingKey {
                 case citations
                 case sufficient
+                case taskDrafts
                 case text
             }
         }
@@ -607,6 +613,35 @@ extension Components {
                 case let .case4(value):
                     try value.encode(to: encoder)
                 }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AiTaskDraft`.
+        public struct AiTaskDraft: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AiTaskDraft/assigneeId`.
+            public var assigneeId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AiTaskDraft/description`.
+            public var description: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AiTaskDraft/title`.
+            public var title: Swift.String
+            /// Creates a new `AiTaskDraft`.
+            ///
+            /// - Parameters:
+            ///   - assigneeId:
+            ///   - description:
+            ///   - title:
+            public init(
+                assigneeId: Swift.String? = nil,
+                description: Swift.String,
+                title: Swift.String
+            ) {
+                self.assigneeId = assigneeId
+                self.description = description
+                self.title = title
+            }
+            public enum CodingKeys: String, CodingKey {
+                case assigneeId
+                case description
+                case title
             }
         }
         /// - Remark: Generated from `#/components/schemas/AppUpdateRequiredResponse`.
@@ -815,6 +850,7 @@ extension Components {
             case platform_twoFactorRequired = "platform.two_factor_required"
             case platform_adminHasNoWorkspaceRoles = "platform.admin_has_no_workspace_roles"
             case platform_adminModeRequired = "platform.admin_mode_required"
+            case admin_userNotFound = "admin.user_not_found"
             case settings_unknownKey = "settings.unknown_key"
             case settings_envOnly = "settings.env_only"
             case settings_lockedByEnv = "settings.locked_by_env"
@@ -868,6 +904,7 @@ extension Components {
             case decision_readForbidden = "decision.read_forbidden"
             case decision_writeForbidden = "decision.write_forbidden"
             case decision_sourceMessageForbidden = "decision.source_message_forbidden"
+            case decision_alreadySuperseded = "decision.already_superseded"
             case ticket_keyInvalid = "ticket.key_invalid"
             case standup_manageForbidden = "standup.manage_forbidden"
             case standup_channelInvalid = "standup.channel_invalid"
@@ -1952,6 +1989,52 @@ extension Components {
                 case updatedAt
             }
         }
+        /// - Remark: Generated from `#/components/schemas/StandupParticipant`.
+        public struct StandupParticipant: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupParticipant/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StandupParticipant/name`.
+            public var name: Swift.String
+            /// Creates a new `StandupParticipant`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - name:
+            public init(
+                id: Swift.String,
+                name: Swift.String
+            ) {
+                self.id = id
+                self.name = name
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case name
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StandupParticipation`.
+        public struct StandupParticipation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StandupParticipation/answered`.
+            public var answered: [Components.Schemas.StandupParticipant]
+            /// - Remark: Generated from `#/components/schemas/StandupParticipation/pending`.
+            public var pending: [Components.Schemas.StandupParticipant]
+            /// Creates a new `StandupParticipation`.
+            ///
+            /// - Parameters:
+            ///   - answered:
+            ///   - pending:
+            public init(
+                answered: [Components.Schemas.StandupParticipant],
+                pending: [Components.Schemas.StandupParticipant]
+            ) {
+                self.answered = answered
+                self.pending = pending
+            }
+            public enum CodingKeys: String, CodingKey {
+                case answered
+                case pending
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/StandupRun`.
         public struct StandupRun: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/StandupRun/answerCount`.
@@ -2068,6 +2151,26 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/StandupRunDetail/myAnswer`.
             public var myAnswer: Components.Schemas.StandupRunDetail.MyAnswerPayload?
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/participation`.
+            public struct ParticipationPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/StandupRunDetail/participation/value1`.
+                public var value1: Components.Schemas.StandupParticipation
+                /// Creates a new `ParticipationPayload`.
+                ///
+                /// - Parameters:
+                ///   - value1:
+                public init(value1: Components.Schemas.StandupParticipation) {
+                    self.value1 = value1
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    self.value1 = try .init(from: decoder)
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    try self.value1.encode(to: encoder)
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/StandupRunDetail/participation`.
+            public var participation: Components.Schemas.StandupRunDetail.ParticipationPayload?
             /// - Remark: Generated from `#/components/schemas/StandupRunDetail/QuestionsPayload`.
             public struct QuestionsPayloadPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/StandupRunDetail/QuestionsPayload/id`.
@@ -2107,6 +2210,7 @@ extension Components {
             ///   - id:
             ///   - localDate: Local date of the standup day, `YYYY-MM-DD`.
             ///   - myAnswer:
+            ///   - participation:
             ///   - questions:
             ///   - threadRootId:
             public init(
@@ -2117,6 +2221,7 @@ extension Components {
                 id: Swift.String,
                 localDate: Swift.String,
                 myAnswer: Components.Schemas.StandupRunDetail.MyAnswerPayload? = nil,
+                participation: Components.Schemas.StandupRunDetail.ParticipationPayload? = nil,
                 questions: Components.Schemas.StandupRunDetail.QuestionsPayload,
                 threadRootId: Swift.String? = nil
             ) {
@@ -2127,6 +2232,7 @@ extension Components {
                 self.id = id
                 self.localDate = localDate
                 self.myAnswer = myAnswer
+                self.participation = participation
                 self.questions = questions
                 self.threadRootId = threadRootId
             }
@@ -2138,6 +2244,7 @@ extension Components {
                 case id
                 case localDate
                 case myAnswer
+                case participation
                 case questions
                 case threadRootId
             }

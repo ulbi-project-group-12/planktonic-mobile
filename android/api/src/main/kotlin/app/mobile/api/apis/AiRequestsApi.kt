@@ -9,8 +9,8 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.AiRequest
-import app.mobile.api.models.AiRequestCreate401Response
 import app.mobile.api.models.AiRequestCreate429Response
 import app.mobile.api.models.AiRequestCreateRequest
 
@@ -38,7 +38,7 @@ interface AiRequestsApi {
      * 
      * Responses:
      *  - 201: Request queued, or the one already stored for this clientRequestId
-     *  - 400: Invalid kind, scope or question
+     *  - 400: Invalid kind, scope or question, or a scope this kind does not take
      *  - 401: Authentication required
      *  - 403: The assistant is not available to this session, or the caller sees the project but may not read its content
      *  - 404: Scope not found, or not visible to the caller
