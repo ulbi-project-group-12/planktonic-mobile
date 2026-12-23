@@ -72,6 +72,8 @@ public final class MessageChanges {
         case refused
         /// The editor says why.
         case failed
+        /// A newer copy than the reviewed one has come: nothing was sent, the conflict shows it.
+        case outdated
         /// The editor, or the sign-in, had ended before the answer.
         case superseded
     }
@@ -193,15 +195,18 @@ public final class MessageChanges {
         edit?.picks = picks
     }
 
-    /// Saves the text over the version the editor opened on; with [overLatest], over the newer copy
-    /// the user has just reviewed. The editor stays open until the server has it.
+    /// Saves the text over the version the editor opened on; with [reviewed], over that version of
+    /// the newer copy. Both come from the screen as it was at the press: [token] names its editor, and
+    /// a copy that came after it was never seen, so it is shown first. The editor stays open until the
+    /// server has the text.
     @discardableResult
-    public func save(overLatest: Bool = false) async -> SaveOutcome {
-        guard !retired, let feed, feed.canSend, var current = edit, !current.saving,
+    public func save(token: Int, over reviewed: Int? = nil) async -> SaveOutcome {
+        guard !retired, let feed, feed.canSend, var current = edit, current.token == token, !current.saving,
             pending[current.messageID] == nil
         else { return .refused }
-        if overLatest {
+        if let reviewed {
             guard let latest = current.latest else { return .refused }
+            guard latest.version == reviewed else { return .outdated }
             current.original = latest.body
             current.baseVersion = latest.version
         } else if current.problem == .conflict {
@@ -237,16 +242,17 @@ public final class MessageChanges {
 
     private func saveRefused(_ error: any Error, _ sent: MessageEdit, body: String) async -> SaveOutcome {
         let status = error.apiError?.status
-        var gone: FeedMessage?
+        var stored: FeedMessage?
         if status == 404 {
-            gone = try? await feed?.storedCopy(id: sent.messageID, seq: sent.seq)
+            stored = try? await feed?.storedCopy(id: sent.messageID, seq: sent.seq)
             guard !retired else { return .superseded }
         }
         pending[sent.messageID] = nil
         // Deleted: this ends the editor.
-        if let gone { feed?.replace(gone) }
-        // The answer got lost, but the edit itself has come live.
+        if let stored { apply(stored) }
+        // The answer got lost, but the edit itself has come, live or with a page.
         if let copy = confirmed(sent.messageID), copy.version > sent.baseVersion, copy.deletedAt == nil, copy.body == body {
+            apply(copy)
             return finishSave(sent.token, body: body, version: copy.version)
         }
         guard edit?.token == sent.token else { return .superseded }
@@ -294,11 +300,12 @@ public final class MessageChanges {
         let copy = try? await feed?.storedCopy(id: current.messageID, seq: current.seq)
         guard !retired else { return .superseded }
         // The feed keeps the newer copy, and tells `noteConfirmed`.
-        if let copy { feed?.replace(copy) }
+        if let copy { apply(copy) }
         guard edit?.token == token else { return .superseded }
         edit?.readingLatest = false
         if let copy { noteConfirmed(copy) }
         if let sentBody, let latest = edit?.latest, latest.body == sentBody {
+            apply(latest)
             return finishSave(token, body: sentBody, version: latest.version)
         }
         // Read first: reading `edit` inside its own assignment is an exclusivity violation.
@@ -349,18 +356,16 @@ public final class MessageChanges {
             guard !retired else { return false }
             let status = error.apiError?.status
             // Already gone, or no longer the user's to see: the stored copy says which.
-            if status == 404, let copy = try? await feed.storedCopy(id: known.id, seq: seq), !retired {
-                if copy.deletedAt != nil {
-                    pending[known.id] = nil
-                    apply(copy)
-                    return true
-                }
-                feed.replace(copy)
-            }
+            var stored: FeedMessage?
+            if status == 404 { stored = try? await feed.storedCopy(id: known.id, seq: seq) }
             guard !retired else { return false }
             pending[known.id] = nil
-            // The answer got lost, but the deletion has come live.
-            if confirmed(known.id)?.deletedAt != nil { return true }
+            if let stored { apply(stored) }
+            // Deleted by then, whoever told the feed: a page tells only the feed.
+            if let gone = [confirmed(known.id), stored].compactMap({ $0 }).first(where: { $0.deletedAt != nil }) {
+                apply(gone)
+                return true
+            }
             if status == 403 {
                 notice = .deleteForbidden
                 if !own {
@@ -375,8 +380,8 @@ public final class MessageChanges {
         }
     }
 
-    /// The answer goes where the live event goes: that one may not come, or come later, and is then
-    /// the same version again.
+    /// A copy the server gave goes where the live event goes: that one may not come, or come later,
+    /// and is then the same version again. An older copy than the known one changes nothing.
     private func apply(_ message: FeedMessage) {
         feed?.replace(message)
         if message.deletedAt != nil {

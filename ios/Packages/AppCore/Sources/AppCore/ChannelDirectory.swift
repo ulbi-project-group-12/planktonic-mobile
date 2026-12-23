@@ -489,9 +489,11 @@ public final class ChannelDirectory {
 
     /// Saves the open edit of [feed], unless its composer is closed: the text then waits, as the
     /// draft does.
-    public func saveEdit(of feed: MessageFeed, overLatest: Bool = false) async -> MessageChanges.SaveOutcome {
+    public func saveEdit(
+        of feed: MessageFeed, token: Int, over reviewed: Int? = nil
+    ) async -> MessageChanges.SaveOutcome {
         guard composerBlock(for: feed) == nil else { return .refused }
-        return await feed.changes.save(overLatest: overLatest)
+        return await feed.changes.save(token: token, over: reviewed)
     }
 
     /// Every unread badge of the workspace together, for the app icon badge.

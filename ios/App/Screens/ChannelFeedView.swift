@@ -230,9 +230,11 @@ private struct FeedContent: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Composer(feed: feed, directory: directory, focused: $composing) { sentID in
-                withAnimation { anchor = sentID }
-            }
+            Composer(
+                feed: feed, directory: directory, focused: $composing,
+                onSent: { sentID in withAnimation { anchor = sentID } },
+                // A save goes on when the reader leaves; its result is not for the next screen.
+                announce: { text in if onScreen { announce(text) } })
         }
         .task {
             // The screen can be gone before its task starts.
@@ -1244,6 +1246,8 @@ private struct Composer: View {
     let focused: FocusState<Bool>.Binding
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
+    /// The result of an action, spoken while this channel is still on screen.
+    let announce: (String) -> Void
     /// The device could not store the message: the text stays, and the user decides.
     @State private var notStored = false
 
@@ -1275,7 +1279,7 @@ private struct Composer: View {
             if let edit {
                 EditBar(
                     edit: edit, blocked: block != nil, fits: MessageFeed.fits(body),
-                    onCancel: { feed.changes.cancelEdit() }, onOverwrite: { save(overLatest: true) },
+                    onCancel: { feed.changes.cancelEdit() }, onOverwrite: { save(token: edit.token, over: $0) },
                     onRetryLatest: { Task { await feed.changes.retryLatest() } })
             }
             if !suggestions.isEmpty {
@@ -1323,7 +1327,7 @@ private struct Composer: View {
                     .background(.fill.tertiary, in: .rect(cornerRadius: 18))
                     .accessibilityLabel(edit == nil ? "Message" : "Edit message")
                 Button {
-                    if edit == nil { send(evenIfNotStored: false) } else { save(overLatest: false) }
+                    if let edit { save(token: edit.token) } else { send(evenIfNotStored: false) }
                 } label: {
                     Image(systemName: edit == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.title)
                 }
@@ -1386,14 +1390,13 @@ private struct Composer: View {
         focused.wrappedValue = true
     }
 
-    private func save(overLatest: Bool) {
+    private func save(token: Int, over reviewed: Int? = nil) {
         Task {
-            let outcome = await directory.saveEdit(of: feed, overLatest: overLatest)
-            #if os(iOS)
-            if outcome == .saved {
-                UIAccessibility.post(notification: .announcement, argument: String(localized: "Changes saved."))
+            switch await directory.saveEdit(of: feed, token: token, over: reviewed) {
+            case .saved: announce(String(localized: "Changes saved."))
+            case .outdated: announce(String(localized: EditBar.text(of: .conflict)))
+            case .unchanged, .refused, .failed, .superseded: break
             }
-            #endif
         }
     }
 
@@ -1416,7 +1419,8 @@ private struct EditBar: View {
     /// The text is neither empty nor too long.
     let fits: Bool
     let onCancel: () -> Void
-    let onOverwrite: () -> Void
+    /// With the version shown when the button was drawn.
+    let onOverwrite: (Int) -> Void
     let onRetryLatest: () -> Void
 
     var body: some View {
@@ -1456,7 +1460,7 @@ private struct EditBar: View {
                     .lineLimit(6)
             }
             .accessibilityElement(children: .combine)
-            Button("Save my text over it", action: onOverwrite)
+            Button("Save my text over it") { onOverwrite(latest.version) }
                 .font(.caption)
                 .buttonStyle(.bordered)
                 .disabled(blocked || !fits || edit.readingLatest)

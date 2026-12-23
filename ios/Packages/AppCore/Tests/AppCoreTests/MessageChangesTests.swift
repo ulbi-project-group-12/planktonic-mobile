@@ -51,6 +51,9 @@ private actor Server {
     var channelAnswer: (Int, String) = refusal(404, "channel.not_found")
     var workspaceAnswer: (Int, String) = refusal(404, "workspace.not_found")
     private(set) var changes: [String] = []
+    /// The messages of the pins.
+    var pins: [String] = []
+    func setPins(_ messages: [String]) { pins = messages }
 
     func set(_ seq: Int, _ row: String) { rows[seq] = row }
     func answerChange(_ answer: @escaping Answer) { change = answer }
@@ -74,7 +77,12 @@ private actor Server {
             return (200, page(rows.sorted { $0.key < $1.key }.map(\.value)))
         }
         if path.hasPrefix(messagesPath) { return (200, page([])) }
-        if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
+        if path.hasSuffix("/pins") {
+            let list = pins.map {
+                #"{"channelId":"\#(channel)","messageId":"\#(id(1))","pinnedById":"\#(ada)","pinnedAt":"2026-12-10T10:10:00.000Z","message":\#($0)}"#
+            }
+            return (200, #"{"pins":[\#(list.joined(separator: ","))]}"#)
+        }
         if path == "/api/workspaces/team/channels/\(channel)" { return channelAnswer }
         if path == "/api/workspaces/team" { return workspaceAnswer }
         if path.hasSuffix("/members") {
@@ -105,6 +113,24 @@ private func openFeed(
     return (feed, transport)
 }
 
+private struct Save: Decodable, Equatable {
+    var body: String
+    var version: Int
+}
+
+/// The edits that went out, decoded: the recorded text without its spaces would hide a lost one.
+private func saves(_ transport: ScriptedTransport) async -> [Save] {
+    await transport.sent.filter { $0.path.hasPrefix(messagesPath + "/") }
+        .compactMap { try? JSONDecoder().decode(Save.self, from: Data($0.raw.utf8)) }
+}
+
+extension MessageChanges {
+    /// A press on Save, or on "Save my text over it", as the screen shows it now.
+    fileprivate func save(overLatest: Bool = false) async -> SaveOutcome {
+        await save(token: edit?.token ?? 0, over: overLatest ? edit?.latest?.version ?? 0 : nil)
+    }
+}
+
 extension MessageFeed {
     fileprivate func type(_ text: String) { setComposerText(text, editing: changes.edit?.token) }
     fileprivate func row(_ seq: Int) -> FeedMessage? { timeline.first { $0.seq == Int64(seq) } }
@@ -122,7 +148,7 @@ struct MessageChangesTests {
             return (200, wire(1, "new", version: 2))
         }
         var told: [FeedMessage] = []
-        let (feed, _) = await openFeed(server) { told.append($0) }
+        let (feed, transport) = await openFeed(server) { told.append($0) }
 
         feed.changes.beginEdit(id(1))
         #expect(feed.composerText == "old")
@@ -135,7 +161,7 @@ struct MessageChangesTests {
         // The confirmed copy is not touched.
         #expect(feed.messages.first?.body == "old")
         #expect(feed.changes.edit?.saving == true)
-        #expect(await server.changes == [#"{"body":"new","version":1}"#])
+        #expect(await saves(transport) == [Save(body: "new", version: 1)])
 
         await release.raise()
         #expect(await saving.value == .saved)
@@ -173,21 +199,21 @@ struct MessageChangesTests {
     @Test func theSaveCarriesTheVersionTheEditorOpenedOn() async {
         let server = Server()
         await server.answerChange { refusal(409, "message.version_conflict") }
-        let (feed, _) = await openFeed(server)
+        let (feed, transport) = await openFeed(server)
         feed.changes.beginEdit(id(1))
         await server.set(1, wire(1, "elsewhere", version: 2))
         feed.replace(live(1, "elsewhere", version: 2))
         feed.type("mine")
 
         #expect(await feed.changes.save() == .failed)
-        #expect(await server.changes == [#"{"body":"mine","version":1}"#])
+        #expect(await saves(transport) == [Save(body: "mine", version: 1)])
         #expect(feed.row(1)?.body == "elsewhere")
     }
 
     @Test func aConflictShowsTheNewerCopyAndOnlyOverwriteMovesTheVersion() async {
         let server = Server()
         await server.answerChange { refusal(409, "message.version_conflict") }
-        let (feed, _) = await openFeed(server)
+        let (feed, transport) = await openFeed(server)
         feed.changes.beginEdit(id(1))
         feed.type("mine")
         await server.set(1, wire(1, "elsewhere", version: 3))
@@ -202,7 +228,7 @@ struct MessageChangesTests {
 
         await server.answerChange { (200, wire(1, "mine", version: 4)) }
         #expect(await feed.changes.save(overLatest: true) == .saved)
-        #expect(await server.changes.last == #"{"body":"mine","version":3}"#)
+        #expect(await saves(transport).last == Save(body: "mine", version: 3))
         #expect(await server.changes.count == 2)
         #expect(feed.row(1)?.body == "mine")
         #expect(feed.changes.edit == nil)
@@ -324,7 +350,7 @@ struct MessageChangesTests {
     @Test func theDraftAndItsPicksOutliveAnEdit() async {
         let server = Server()
         await server.answerChange { (200, wire(1, "new", version: 2)) }
-        let (feed, _) = await openFeed(server)
+        let (feed, transport) = await openFeed(server)
         feed.setComposerText("ask @Grace", editing: nil)
         feed.recordMentionPick(label: "Grace", userId: grace)
 
@@ -340,7 +366,7 @@ struct MessageChangesTests {
             #expect(feed.composerText == "ask @Grace")
             #expect(feed.prepareDraftForSend() == "ask <@\(grace)>")
         }
-        #expect(await server.changes == [#"{"body":"new","version":1}"#])
+        #expect(await saves(transport) == [Save(body: "new", version: 1)])
     }
 
     @Test func textTypedDuringTheSaveStaysInTheEditor() async {
@@ -350,7 +376,7 @@ struct MessageChangesTests {
             await release.untilRaised()
             return (200, wire(1, "new", version: 2))
         }
-        let (feed, _) = await openFeed(server)
+        let (feed, transport) = await openFeed(server)
         feed.changes.beginEdit(id(1))
         feed.type("new")
         let saving = Task { await feed.changes.save() }
@@ -364,7 +390,7 @@ struct MessageChangesTests {
 
         await server.answerChange { (200, wire(1, "new and more", version: 3)) }
         #expect(await feed.changes.save() == .saved)
-        #expect(await server.changes.last == #"{"body":"newandmore","version":2}"#)
+        #expect(await saves(transport).last == Save(body: "new and more", version: 2))
     }
 
     @Test func theSameEmptyOrTooLongTextIsNotSent() async {
@@ -385,12 +411,12 @@ struct MessageChangesTests {
         let server = Server()
         await server.set(1, wire(1, "hi <@\(grace)>"))
         await server.answerChange { (200, wire(1, "x", version: 2)) }
-        let (feed, _) = await openFeed(server)
+        let (feed, transport) = await openFeed(server)
         feed.changes.beginEdit(id(1))
         #expect(feed.composerText == "hi @Grace")
         feed.type("bye @Grace")
         _ = await feed.changes.save()
-        #expect(await server.changes == [#"{"body":"bye<@\#(grace)>","version":1}"#])
+        #expect(await saves(transport) == [Save(body: "bye <@\(grace)>", version: 1)])
     }
 
     @Test func aDeletionEndsTheEditAndRestoresTheDraft() async {
@@ -480,6 +506,133 @@ struct MessageChangesTests {
         #expect(feed.row(2)?.body == "hers")
         await feed.changes.moderationRead?.value
         #expect(!feed.changes.actions(for: feed.messages[1], blocked: false).delete)
+    }
+
+    /// Between the press and the request another edit came: it was not on screen.
+    @Test func overwritingARevisionThatIsNoLongerTheNewestAsksAgain() async {
+        let server = Server()
+        await server.answerChange { refusal(409, "message.version_conflict") }
+        let (feed, transport) = await openFeed(server)
+        feed.changes.beginEdit(id(1))
+        feed.type("mine")
+        await server.set(1, wire(1, "second", version: 2))
+        _ = await feed.changes.save()
+        let token = feed.changes.edit?.token ?? 0
+        feed.replace(live(1, "third", version: 3))
+
+        #expect(await feed.changes.save(token: token, over: 2) == .outdated)
+        #expect(await saves(transport).count == 1)
+        #expect(feed.changes.edit?.problem == .conflict)
+        #expect(feed.changes.edit?.latest?.body == "third")
+        #expect(feed.composerText == "mine")
+
+        // A press meant for an editor that is gone does not save the next one.
+        feed.changes.cancelEdit()
+        feed.changes.beginEdit(id(1))
+        feed.type("another")
+        #expect(await feed.changes.save(token: token) == .refused)
+        #expect(await saves(transport).count == 1)
+    }
+
+    /// The change's own answer was lost or refused, and a read shows how the message is now. The
+    /// pins and the Saved list hold copies of their own.
+    @Test(arguments: ["conflict read", "conflict, edited elsewhere", "page before a failure", "not found, edited", "not found, alive"])
+    func anEditProvenByAReadReachesThePinsAndTheSavedList(_ way: String) async {
+        let (server, started, release) = (Server(), Flag(), Flag())
+        await server.setPins([wire(1)])
+        var told: [FeedMessage] = []
+        let (feed, _) = await openFeed(server) { told.append($0) }
+        await feed.pins.load()
+        let status = way.hasPrefix("conflict") ? 409 : way == "page before a failure" ? 503 : 404
+        await server.answerChange {
+            await started.raise()
+            await release.untilRaised()
+            return refusal(status, "message.refused")
+        }
+        feed.changes.beginEdit(id(1))
+        feed.type("mine")
+        let saving = Task { await feed.changes.save() }
+        await started.untilRaised()
+        let body = ["not found, alive", "conflict, edited elsewhere"].contains(way) ? "elsewhere" : "mine"
+        await server.set(1, wire(1, body, version: 2))
+        if way == "page before a failure" { await feed.loadLatest() }
+        #expect(told.isEmpty)
+        await release.raise()
+
+        #expect(await saving.value == (body == "mine" ? .saved : .failed))
+        #expect(told.last?.body == body)
+        #expect(told.last?.version == 2)
+        #expect(feed.pins.pins?.first?.message.body == body)
+    }
+
+    /// The read of the conflict fails, but a page brings the user's own text meanwhile.
+    @Test func anEditProvenByAPageDuringAFailedReadReachesThePinsAndTheSavedList() async {
+        let (server, reading, release) = (Server(), Flag(), Flag())
+        await server.setPins([wire(1)])
+        var told: [FeedMessage] = []
+        let (feed, _) = await openFeed(server) { told.append($0) }
+        await feed.pins.load()
+        await server.answerChange { refusal(409, "message.version_conflict") }
+        await server.answerRead {
+            await reading.raise()
+            await release.untilRaised()
+            return refusal(503, "server.internal")
+        }
+        feed.changes.beginEdit(id(1))
+        feed.type("mine")
+        let saving = Task { await feed.changes.save() }
+        await reading.untilRaised()
+        await server.set(1, wire(1, "mine", version: 2))
+        await feed.loadLatest()
+        await release.raise()
+
+        #expect(await saving.value == .saved)
+        #expect(told.map(\.version) == [2])
+        #expect(feed.pins.pins?.first?.message.body == "mine")
+    }
+
+    @Test(arguments: [503, 404])
+    func aDeletionProvenByAPageReachesThePinsAndTheSavedList(status: Int) async {
+        let (server, started, release) = (Server(), Flag(), Flag())
+        await server.setPins([wire(1)])
+        var told: [FeedMessage] = []
+        let (feed, _) = await openFeed(server) { told.append($0) }
+        await feed.pins.load()
+        await server.answerChange {
+            await started.raise()
+            await release.untilRaised()
+            return refusal(status, "message.refused")
+        }
+        // The read after a 404 fails too: only the page knows.
+        await server.answerRead { refusal(503, "server.internal") }
+        let deleting = Task { await feed.changes.delete(feed.messages[0]) }
+        await started.untilRaised()
+        await server.set(1, wire(1, version: 2, deleted: true))
+        await server.setPins([])
+        await feed.loadLatest()
+        #expect(told.isEmpty)
+        #expect(feed.pins.count == 1)
+        await release.raise()
+
+        #expect(await deleting.value)
+        #expect(told.last?.deletedAt != nil)
+        #expect(feed.pins.count == 0)
+        #expect(feed.changes.notice == nil)
+    }
+
+    @Test func aDeletionNotFoundWithALivingCopyShowsThatCopyEverywhere() async {
+        let server = Server()
+        await server.setPins([wire(1)])
+        var told: [FeedMessage] = []
+        let (feed, _) = await openFeed(server) { told.append($0) }
+        await feed.pins.load()
+        await server.answerChange { refusal(404, "message.not_found") }
+        await server.set(1, wire(1, "elsewhere", version: 2))
+
+        #expect(await !feed.changes.delete(feed.messages[0]))
+        #expect(feed.row(1)?.body == "elsewhere")
+        #expect(told.map(\.body) == ["elsewhere"])
+        #expect(feed.pins.pins?.first?.message.body == "elsewhere")
     }
 
     // MARK: the end of the sign-in
@@ -602,14 +755,15 @@ struct MessageChangesDirectoryTests {
         let (archived, server) = (Flag(), Server())
         let (directory, feed) = await open(archived: archived, server: server)
         feed.changes.beginEdit(id(1))
-        feed.setComposerText("new", editing: feed.changes.edit?.token)
+        let token = feed.changes.edit?.token ?? 0
+        feed.setComposerText("new", editing: token)
         // The draft does not go out under the editor either.
         feed.draft = "half a thought"
         #expect(directory.sendDraft(of: feed) == .refused)
 
         await archived.raise()
         await directory.load(workspace: "team")
-        #expect(await directory.saveEdit(of: feed) == .refused)
+        #expect(await directory.saveEdit(of: feed, token: token) == .refused)
         #expect(await server.changes.isEmpty)
         #expect(feed.composerText == "new")
     }
@@ -617,9 +771,10 @@ struct MessageChangesDirectoryTests {
     @Test func aRemovedChannelEndsTheEdit() async {
         let (directory, feed) = await open(archived: Flag(), server: Server())
         feed.changes.beginEdit(id(1))
+        let token = feed.changes.edit?.token ?? 0
         directory.forget(channels: [channel])
         #expect(feed.changes.edit == nil)
-        #expect(await directory.saveEdit(of: feed) == .refused)
+        #expect(await directory.saveEdit(of: feed, token: token) == .refused)
         // The feed of the next access, or the next sign-in, starts clean.
         #expect(directory.feed(for: channel, authorID: ada)?.changes.edit == nil)
     }

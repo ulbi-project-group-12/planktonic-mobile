@@ -12,6 +12,8 @@ actor ScriptedTransport: ClientTransport {
         let path: String
         let authorization: String?
         let body: String
+        /// The body as it went out, for a test whose text has spaces.
+        let raw: String
     }
 
     typealias Handler = @Sendable (_ path: String, _ authorization: String?, _ body: String) async -> (Int, String)
@@ -38,8 +40,9 @@ actor ScriptedTransport: ClientTransport {
         let path = request.path ?? ""
         let authorization = request.headerFields[.authorization]
         // The client pretty-prints JSON (the runtime's default): compare bodies without whitespace.
+        let raw = text
         text = text.filter { !$0.isWhitespace }
-        sent.append(Sent(path: path, authorization: authorization, body: text))
+        sent.append(Sent(path: path, authorization: authorization, body: text, raw: raw))
         let (status, answer) = await handler(path, authorization, text)
         var response = HTTPResponse(status: .init(code: status))
         response.headerFields[.contentType] = "application/json"
