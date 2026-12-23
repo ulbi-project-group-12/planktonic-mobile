@@ -13,6 +13,7 @@ import app.mobile.chats.Participant
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.push.PendingPushOpen
+import app.mobile.ui.chats.ChannelInfoState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.chats.ChannelInfoViewModel
 import app.mobile.ui.chats.ChatsViewModel
@@ -76,7 +77,7 @@ class GroupConversationsTest {
         messages, conversations, workspaces, tokens.signIns,
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
-    private val membership = GroupMembership(SessionApi(channelsApi), workspaces, sync, tokens.signIns)
+    private val membership = GroupMembership(SessionApi(channelsApi), sync, tokens.signIns)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -408,13 +409,68 @@ class GroupConversationsTest {
     }
 
     @Test
-    fun aWorkspaceSwitchWhileLeavingChangesNothing() = runTest {
+    fun aWorkspaceSwitchWhileLeavingStillRemovesTheGroup() = runTest {
         inTheGroup()
         channelsApi.leave = { currentWorkspace.set("other") }
 
-        assertEquals(LeaveResult.ABANDONED, membership.leave("team", groupId))
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
 
-        assertKept()
+        assertGone()
+    }
+
+    private fun infoScreen() = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
+
+    private fun groupAnswers() {
+        channelsApi.byId = {
+            ChannelGetById200Response(null, false, "", it, "", null, "GROUP", groupParticipants = listOf(peer("Ada")))
+        }
+    }
+
+    @Test
+    fun leaveGoesToTheGroupsWorkspaceAfterASwitchAlsoWhenTheScreenReadsAgain() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+
+        currentWorkspace.set("other")
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.closed)
+
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertEquals(listOf("team" to group.channelId), channelsApi.leftChannels)
+    }
+
+    @Test
+    fun aGroupThatIsNotListedClosesTheScreenAndIsNeverLeft() = runTest {
+        workspaces.refresh()
+        val viewModel = infoScreen()
+
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.closed)
+        assertTrue(channelsApi.leftChannels.isEmpty())
+    }
+
+    @Test
+    fun aSignOutForgetsWhatTheScreenHeld() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+
+        tokens.save(null)
+        advanceUntilIdle()
+
+        assertEquals(ChannelInfoState(), viewModel.state.value)
     }
 
     @Test
@@ -435,7 +491,7 @@ class GroupConversationsTest {
         }
         val release = CompletableDeferred<Unit>()
         channelsApi.leave = { release.await() }
-        val viewModel = ChannelInfoViewModel(workspaces, membership, tokens.signIns)
+        val viewModel = infoScreen()
         viewModel.load(groupId)
         advanceUntilIdle()
         assertEquals(listOf(Participant(id("Ada"), "Ada", true), Participant(id("Alan"), "Alan", false)), viewModel.state.value.participants)
@@ -460,7 +516,7 @@ class GroupConversationsTest {
         inTheGroup()
         channelsApi.byId = { throw IOException("offline") }
         channelsApi.leave = { throw httpError(403) }
-        val viewModel = ChannelInfoViewModel(workspaces, membership, tokens.signIns)
+        val viewModel = infoScreen()
         viewModel.load(groupId)
         advanceUntilIdle()
         assertTrue(viewModel.state.value.loadFailed)

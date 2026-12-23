@@ -3,6 +3,7 @@ package app.mobile.ui.chats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.SignIns
+import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
 import app.mobile.chats.Participant
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -22,6 +24,10 @@ import kotlinx.coroutines.launch
 /** "About channel" of a group conversation (UL-625); [participants] is null until they are read. */
 data class ChannelInfoState(
     val channelId: String = "",
+    /** The group's own workspace: where it was listed when first read. Every request goes there. */
+    val slug: String? = null,
+    /** The group is not listed here, or another workspace is shown: the screen goes. */
+    val closed: Boolean = false,
     val participants: List<Participant>? = null,
     val loadFailed: Boolean = false,
     val leaving: Boolean = false,
@@ -34,6 +40,7 @@ data class ChannelInfoState(
 class ChannelInfoViewModel @Inject constructor(
     private val workspaces: WorkspaceRepository,
     private val membership: GroupMembership,
+    private val conversations: ConversationRepository,
     signIns: SignIns,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChannelInfoState())
@@ -52,15 +59,24 @@ class ChannelInfoViewModel @Inject constructor(
         }
     }
 
-    /** Reads who is in [channelId], again when the screen or the group changes. */
+    /** Reads who is in [channelId], again when the screen or the group's name in the list changes. */
     fun load(channelId: String) {
         loadJob?.cancel()
         mutableState.update {
-            if (it.channelId == channelId) it.copy(loadFailed = false) else ChannelInfoState(channelId)
+            if (it.channelId == channelId) it.copy(loadFailed = false, closed = false) else ChannelInfoState(channelId)
         }
         loadJob = viewModelScope.launch {
             try {
-                val slug = workspaces.current.first()?.slug ?: return@launch
+                val shown = workspaces.current.filterNotNull().first().slug
+                val slug = mutableState.value.slug ?: shown
+                val listed = shown == slug && conversations.observe(slug).first().any { it.id == channelId }
+                if (!listed) {
+                    // While the user leaves, the row going is the leave's own doing.
+                    val state = mutableState.value
+                    if (shown != slug || !(state.leaving || state.left)) mutableState.update { it.copy(closed = true) }
+                    return@launch
+                }
+                mutableState.update { it.copy(slug = slug) }
                 val participants = membership.participants(slug, channelId)
                 mutableState.update { it.copy(participants = participants) }
             } catch (cancelled: CancellationException) {
@@ -73,11 +89,12 @@ class ChannelInfoViewModel @Inject constructor(
 
     fun leave() {
         val channelId = mutableState.value.channelId
-        if (channelId.isEmpty() || mutableState.value.leaving) return
+        // Never the workspace of this moment: a 404 from another one would pass for "already left".
+        val slug = mutableState.value.slug ?: return
+        if (mutableState.value.leaving) return
         mutableState.update { it.copy(leaving = true, leaveFailed = false) }
         leaveJob = viewModelScope.launch {
-            val slug = workspaces.current.first()?.slug
-            val result = slug?.let { membership.leave(it, channelId) } ?: LeaveResult.ABANDONED
+            val result = membership.leave(slug, channelId)
             mutableState.update {
                 // Another group is on screen meanwhile: its state is its own.
                 if (it.channelId != channelId) {

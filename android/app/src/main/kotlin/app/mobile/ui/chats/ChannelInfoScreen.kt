@@ -41,13 +41,21 @@ import app.mobile.R
 
 /**
  * [ChannelInfoScreen] of [channelId] wired to its [ChannelInfoViewModel]. [title] is the group's name
- * in the list: it changes when somebody leaves, and the people are then read again.
+ * in the list, null when it is not listed: on each change the people are read again, or the screen
+ * closes through [onBack].
  */
 @Composable
-fun ChannelInfoRoute(channelId: String, title: String?, onBack: () -> Unit, onLeft: () -> Unit) {
-    val viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId")
+fun ChannelInfoRoute(
+    channelId: String,
+    title: String?,
+    onBack: () -> Unit,
+    onLeft: () -> Unit,
+    viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId"),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(viewModel, channelId, title) { if (title != null) viewModel.load(channelId) }
+    LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
+    // Not the state of an earlier visit: load() has taken that flag back already.
+    LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
     LaunchedEffect(state.left) {
         if (state.left) {
             viewModel.consumeLeft()

@@ -8,9 +8,7 @@ import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
-import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -68,14 +66,13 @@ enum class LeaveResult {
     LEFT,
     FAILED,
 
-    /** The sign-in or the workspace that asked is gone: nothing changes here. */
+    /** The sign-in that asked is over: nothing changes here. */
     ABANDONED,
 }
 
 /** Who is in a group conversation, and leaving it (UL-625). */
 class GroupMembership @Inject constructor(
     private val channelsApi: SessionApi<ChannelsApi>,
-    private val workspaces: WorkspaceRepository,
     private val sync: RealtimeSync,
     private val signIns: SignIns,
 ) {
@@ -87,7 +84,8 @@ class GroupMembership @Inject constructor(
 
     /**
      * One POST. The route is not idempotent: a 404 means the user is out already, and without a clear
-     * answer the server's list says whether it worked.
+     * answer the server's list says whether it worked. [slug] must be the group's own workspace. The
+     * group goes from the device whichever workspace is shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val left = try {
@@ -102,7 +100,6 @@ class GroupMembership @Inject constructor(
         } catch (_: Exception) {
             goneFromList(slug, channelId)
         }
-        if (workspaces.current.first()?.slug != slug) return@boundOr LeaveResult.ABANDONED
         if (!left) return@boundOr LeaveResult.FAILED
         removeFromDevice(channelId)
         LeaveResult.LEFT

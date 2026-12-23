@@ -17,8 +17,11 @@ import org.junit.Test
 
 /** A group's POST reaches the server once (UL-625), also over a kept-alive connection that is gone. */
 class SingleShotClientTest {
-    /** Answers every request but the first POST, whose connection it closes once it has read it. */
-    private class Server : AutoCloseable {
+    /**
+     * Answers 200, except to the first POST: [firstPost], or with none it closes the connection once it
+     * has read the request.
+     */
+    private class Server(private val firstPost: String? = null) : AutoCloseable {
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val requests = CopyOnWriteArrayList<String>()
         val url = "http://127.0.0.1:${socket.localPort}/"
@@ -37,8 +40,10 @@ class SingleShotClientTest {
                             while (true) {
                                 val method = read(input) ?: break
                                 requests += method
-                                if (method == "POST" && requests.count { seen -> seen == "POST" } == 1) break
-                                it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                                val first = method == "POST" && requests.count { seen -> seen == "POST" } == 1
+                                if (first && firstPost == null) break
+                                val status = if (first) firstPost else "200 OK"
+                                it.getOutputStream().write("HTTP/1.1 $status\r\nContent-Length: 0\r\n\r\n".toByteArray())
                             }
                         }
                     }
@@ -80,5 +85,15 @@ class SingleShotClientTest {
         }
 
         assertEquals(listOf("GET", "POST"), server.requests.toList())
+    }
+
+    @Test
+    fun aPostIsNotSentAgainAfterA503ThatAsksForItAtOnce() = Server("503 Service Unavailable\r\nRetry-After: 0").use { server ->
+        val client = singleShotClient(OkHttpClient())
+
+        val code = client.newCall(Request.Builder().url(server.url).post("{}".toRequestBody()).build()).execute().use { it.code }
+
+        assertEquals(503, code)
+        assertEquals(listOf("POST"), server.requests.toList())
     }
 }

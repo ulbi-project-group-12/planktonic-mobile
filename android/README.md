@@ -154,8 +154,10 @@ Versions without a path in their filter leave its links to the browser.
   (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
   (`POST …/channels/:id/leave`, asked for confirmation). A 404 means the user is out already; after a
   timeout the group list decides, and the POST is not repeated. What leaves the device is what
-  `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). A sign-out or a
-  workspace switch while a request is out changes nothing.
+  `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
+  workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
+  A workspace switch closes "About channel" and a request for a new conversation; after a sign-out a
+  late answer changes nothing.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

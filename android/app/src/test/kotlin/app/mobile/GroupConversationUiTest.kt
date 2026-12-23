@@ -1,8 +1,10 @@
 package app.mobile
 
 import android.app.Application
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -16,19 +18,40 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
+import app.mobile.api.apis.ChannelsApi
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.GroupMembership
 import app.mobile.chats.Member
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
 import app.mobile.data.local.ConversationKind
+import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.chats.ChannelInfoKey
+import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChannelInfoScreen
 import app.mobile.ui.chats.ChannelInfoState
+import app.mobile.ui.chats.ChannelInfoViewModel
 import app.mobile.ui.chats.ChannelKey
 import app.mobile.ui.chats.ChannelListKey
 import app.mobile.ui.chats.ChannelPane
 import app.mobile.ui.chats.ChannelRow
+import app.mobile.ui.chats.ChannelSection
+import app.mobile.ui.chats.ChatsListDetail
+import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.NewMessageContent
 import app.mobile.ui.chats.NewMessageState
+import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.chats.closeChannel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -98,8 +121,47 @@ class GroupConversationUiTest {
     }
 
     @Test
+    fun aSecondTapDuringTheTransitionDoesNotStackAboutChannelTwice() {
+        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"))
+        val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow("c", "Ada, Alan", kind = ConversationKind.GROUP)))))
+        compose.setContent {
+            ChatsListDetail(backStack, chats, currentWindowAdaptiveInfo(), info = { _, _, _, _ -> })
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+
+        val button = compose.onNodeWithContentDescription("About channel")
+        button.performSemanticsAction(SemanticsActions.OnClick)
+        button.performSemanticsAction(SemanticsActions.OnClick)
+
+        assertEquals(1, backStack.count { it is ChannelInfoKey })
+    }
+
+    /** As after a process death: "About channel" is restored and its group is in no list. */
+    @Test
+    fun aboutChannelOfAGroupThatIsNotListedCloses() {
+        val tokens = signedInStore()
+        val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+        val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+        runBlocking { workspaces.refresh() }
+        val users = FakeCurrentUserDao()
+        val channelsApi = SessionApi<ChannelsApi>(FakeChannelsApi())
+        val conversations = ConversationRepository(FakeConversationDao(), channelsApi, SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, sync, tokens.signIns), conversations, tokens.signIns)
+        var closed = 0
+
+        compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, onLeft = {}, viewModel = viewModel) }
+
+        compose.waitUntil { closed > 0 }
+        job.cancel()
+    }
+
+    @Test
     fun closingTheConversationClosesItsAboutScreenToo() {
-        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"), app.mobile.ui.chats.ChannelInfoKey("c"))
+        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"), ChannelInfoKey("c"))
 
         backStack.closeChannel()
 

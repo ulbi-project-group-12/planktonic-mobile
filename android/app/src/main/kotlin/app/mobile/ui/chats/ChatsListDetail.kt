@@ -156,8 +156,12 @@ fun ChatsListDetail(
                 info?.invoke(
                     key.id,
                     chats.rows.firstOrNull { it.id == key.id }?.name,
-                    { backStack.removeLastOrNull() },
-                    backStack::closeChannel,
+                    // Only this screen and its conversation: another one may be open by now.
+                    { backStack.remove(key) },
+                    {
+                        backStack.remove(key)
+                        backStack.remove(ChannelKey(key.id))
+                    },
                 )
             }
         },
