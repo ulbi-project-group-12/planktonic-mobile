@@ -1493,6 +1493,57 @@ struct FeedCompletenessTests {
         #expect(seqs(feed).suffix(50) == Array(152...201))
     }
 
+    /// The first message was on its way before the jump. Only the second was written after it, and
+    /// it is not stored.
+    @Test func anEarlierMessageDoesNotActForALaterOne() async throws {
+        let feed = await open(200)
+        let first = try #require(feed.enqueue("first"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(first) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        let jump = await startJump(feed, to: 75)
+        _ = try #require(feed.enqueue("second"))
+        await server.fail("/messages", times: 1)
+        await create.release.raise()
+        await sending.value
+        #expect(feed.outbox.map(\.body) == ["second"])
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 75 && seqs(feed) == Array(50...99))
+    }
+
+    /// The socket comes back during the opening jump, and that jump fails: the channel does not stay
+    /// empty, and the target is not lost.
+    @Test(arguments: [false, true]) func aFailedOpeningJumpIsRepeatedAfterAReconnect(during: Bool) async {
+        await server.post(200)
+        await server.read(through: 200)
+        await directory.load(workspace: "team")
+        let feed = directory.feed(for: channel, authorID: ada)!
+        let store = RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in try await Task.sleep(for: .milliseconds(20)) },
+                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+        let held = await server.hold("aroundSeq=75", failing: true)
+        let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 75) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        if during {
+            await store.start()
+            #expect(await eventually { await store.state == .syncing })
+            await quiet()
+            #expect(store.state == .syncing && !feed.loadedOnce)
+        }
+        await held.release.raise()
+        await opening.value
+        if !during { await store.start() }
+        #expect(await eventually { await store.state == .connected })
+        #expect(feed.loadedOnce && feed.loadFailure == nil)
+        #expect(feed.jumpSeq == 75 && seqs(feed) == Array(50...99))
+        await store.stop()
+    }
+
     /// The jump's request hangs through a reconnect. What came meanwhile waits for it, but not long.
     @Test func aJumpThatHangsFailsAtItsDeadline() async {
         // 200 stays unread, so no count tells about the reader's own 201.
@@ -1566,6 +1617,8 @@ struct FeedCompletenessTests {
         let feed = await open(200)
         let jump = await startJump(feed, to: 201)
         await arrive(server.post())
+        await server.edit(201)
+        if signOut { await server.edit(200) }
         let forward = await server.hold("afterSeq=200")
         await jump.release.raise()
         #expect(await eventually { await forward.reached.raised == 1 })
@@ -1573,6 +1626,82 @@ struct FeedCompletenessTests {
         await forward.release.raise()
         #expect(await jump.outcome.value == .superseded)
         #expect(feed.jumpSeq == (signOut ? nil : 30))
+        // The late answer adds nothing to a feed that has ended.
+        #expect(seqs(feed) == (signOut ? Array(176...200) : Array(5...54)))
+        #expect(!feed.newerFailed)
+    }
+
+    /// The sign-out comes after the window and before the look for what follows it.
+    @Test(arguments: [false, true]) func aFeedThatEndedAsksForNothingFurther(fails: Bool) async {
+        let feed = await openWindow()
+        let held = await server.hold("afterSeq=99", failing: fails)
+        let paging = Task { await feed.loadNewer() }
+        #expect(await eventually { await held.reached.raised == 1 })
+        directory.reset()
+        await held.release.raise()
+        await paging.value
+        #expect(seqs(feed) == Array(50...99) && !feed.newerFailed)
+        let asked = await server.asked.count
+        await feed.loadNewer()
+        #expect(await server.asked.count == asked)
+    }
+
+    /// 201 is known to exist, and the request for it gets no answer or a refusal: the end is not
+    /// reached, and the reader is offered the same target again.
+    @Test(arguments: [false, true]) func aTargetThatCouldNotBeFetchedIsAFailure(hangs: Bool) async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 201)
+        await arrive(server.post())
+        let forward = await server.hold("afterSeq=200", failing: !hangs)
+        await pass(seconds: 5)
+        await jump.release.raise()
+        #expect(await eventually { await forward.reached.raised == 1 })
+        if hangs {
+            // One deadline for the whole jump.
+            await pass(seconds: 9)
+            #expect(feed.loadFailure == nil)
+            await pass(seconds: 1)
+            #expect(await eventually { await feed.loadFailure == .offline })
+        }
+        await forward.release.raise()
+        #expect(await jump.outcome.value == .failed)
+        #expect(feed.loadFailure == (hangs ? .offline : .unavailable))
+        #expect(feed.hasNewer && feed.messages.last?.seq == 200)
+        #expect(await feed.jump(to: 201) == .opened)
+        #expect(feed.jumpSeq == 201 && feed.loadFailure == nil)
+    }
+
+    /// More than the target was posted: the reader is brought to it and stays there.
+    @Test func aTargetFoundAboveTheEndIsNotFollowedPast() async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 201)
+        await arrive(server.post(30))
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 201 && feed.messages.last?.seq == 230)
+        #expect(!feed.followsEnd)
+    }
+
+    /// Sent before the jump, stored while it looks past the first page.
+    @Test func aMessageSentBeforeAJumpDoesNotCancelItsLook() async throws {
+        let feed = await open(200)
+        // The second one waits for the first, so it reaches the server only during the look.
+        let key = try #require(feed.enqueue("first"))
+        _ = try #require(feed.enqueue("second"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        let jump = await startJump(feed, to: 203)
+        await arrive(server.post())
+        let forward = await server.hold("afterSeq=201")
+        await jump.release.raise()
+        #expect(await eventually { await forward.reached.raised == 1 })
+        await create.release.raise()
+        await sending.value
+        await forward.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.jumpSeq == 203)
+        #expect(seqs(feed) == Array(177...203) && !feed.hasNewer)
     }
 
     @Test func aJumpInAnEmptyChannelStaysAtItsEnd() async {
