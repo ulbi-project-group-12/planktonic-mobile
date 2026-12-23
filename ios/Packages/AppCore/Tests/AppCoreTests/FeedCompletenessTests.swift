@@ -1544,6 +1544,31 @@ struct FeedCompletenessTests {
         await store.stop()
     }
 
+    /// The message took over the opening jump, and the newest page fails: the reconnect opens the end
+    /// with the message, not the place the reader has given up.
+    @Test func aReconnectDoesNotGoBackToAPlaceGivenUp() async throws {
+        await server.post(200)
+        await server.read(through: 200)
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: channel, authorID: ada))
+        let held = await server.hold("aroundSeq=75")
+        let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 75) }
+        #expect(await eventually { await held.reached.raised == 1 })
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages")
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await server.fail("/messages", times: 1)
+        await create.release.raise()
+        await sending.value
+        await held.release.raise()
+        await opening.value
+        #expect(!feed.loadedOnce && feed.loadFailure != nil)
+        await store.connect()
+        #expect(feed.loadedOnce && feed.jumpSeq == nil && !feed.hasNewer)
+        #expect(feed.messages.last?.clientMsgId == key)
+    }
+
     /// The jump's request hangs through a reconnect. What came meanwhile waits for it, but not long.
     @Test func aJumpThatHangsFailsAtItsDeadline() async {
         // 200 stays unread, so no count tells about the reader's own 201.
@@ -1671,6 +1696,22 @@ struct FeedCompletenessTests {
         #expect(feed.jumpSeq == 201 && feed.loadFailure == nil)
     }
 
+    /// What came during the look is in the feed: a later window does not count it as new.
+    @Test func anArrivalDuringTheLookIsNotCountedInTheNextWindow() async {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 201)
+        await arrive(server.post())
+        let forward = await server.hold("afterSeq=200")
+        await jump.release.raise()
+        #expect(await eventually { await forward.reached.raised == 1 })
+        await arrive(server.post())
+        await forward.release.raise()
+        #expect(await jump.outcome.value == .opened)
+        #expect(feed.messages.last?.seq == 202 && !feed.hasNewer)
+        #expect(await feed.jump(to: 30) == .opened)
+        #expect(feed.newBelowCount == 0)
+    }
+
     /// More than the target was posted: the reader is brought to it and stays there.
     @Test func aTargetFoundAboveTheEndIsNotFollowedPast() async {
         let feed = await open(200)
@@ -1796,7 +1837,7 @@ struct FeedCompletenessTests {
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
     /// more list answer and some time bring the feed and the count to the server's real state, and
     /// no mark ever covers a foreign message that was never shown.
-    @Test(arguments: 0..<15) func anyOrderEndsAtTheServersState(seed: UInt64) async {
+    @Test(arguments: Array(0..<15) + [95, 132]) func anyOrderEndsAtTheServersState(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
         let feed = await open(60, read: 55)
         var shown: Set<Int> = []
@@ -1838,6 +1879,8 @@ struct FeedCompletenessTests {
         }
         await server.heal()
         await server.list(true)
+        // The outbox may still have a message to send again; it must not come after `newest`.
+        #expect(await pass(upTo: 1300) { signedIn.outbox?.busyChannels.isEmpty ?? true })
         await server.post()
         await directory.load(workspace: "team")
         if feed.hasNewer { _ = await feed.jumpToLatest() }

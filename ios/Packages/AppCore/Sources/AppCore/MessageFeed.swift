@@ -499,6 +499,7 @@ public final class MessageFeed {
         let failure = await loadForward(toEnd: true, by: deadline)
         guard started == historyGeneration, !retired else { return .superseded }
         windowLoad = nil
+        missedArrivalSeq = nil
         let end = messages.last?.seq ?? 0
         if end >= seq {
             followsEnd = end == seq
@@ -1559,7 +1560,11 @@ public final class MessageFeed {
         merge([message])
         // Written after the jump began: the reader stays here with the message.
         let takesOver = windowLoadInProgress && writtenSince
-        if takesOver { beginNavigation() }
+        if takesOver {
+            beginNavigation()
+            // A retry of the opening must not lead back there.
+            openTarget = nil
+        }
         // Others wrote in between: fetch the newest page so no hole is left above the message. The
         // same when this message took over the jump that was to open the feed.
         if !joins || (takesOver && !loadedOnce) {
