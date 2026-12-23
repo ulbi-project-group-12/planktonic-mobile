@@ -588,6 +588,20 @@ class MessageEditingTest {
     }
 
     @Test
+    fun aLateOlderEventDoesNotCloseAConflict() = runTest {
+        val model = editing()
+        loseTheAnswer()
+        saveNow(model)
+        val own = api.server[0]
+        live(changeElsewhere("tablet"))
+        val conflict = model.edit
+        assertEquals(LatestText(3, "tablet"), conflict.latest)
+
+        live(own)
+        assertEquals(conflict, model.edit)
+    }
+
+    @Test
     fun aSaveHeardBeforeIsNotTheNextOne() = runTest {
         val model = editing("first")
         val answer = holdAnswer()

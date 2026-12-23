@@ -1968,11 +1968,12 @@ class FeedViewModel @Inject constructor(
             } else {
                 setEdit(edit.copy(problem = EditProblem.GONE, retryAt = null, latest = null))
             }
-            copy.version <= edit.version -> Unit
+            // Also a late event of a text that the one on screen has replaced.
+            copy.version <= maxOf(edit.version, edit.latest?.version ?: 0) -> Unit
             // Save was pressed and the server has that very text: nothing is left to do.
             edit.problem != null && copy.body == edit.text -> closeSaved(edit)
             // A refusal keeps its reason and its wait: the next Save meets the newer text.
-            edit.problem?.unsure == true && copy.version > (edit.latest?.version ?: 0) -> {
+            edit.problem?.unsure == true -> {
                 val latest = LatestText(copy.version, copy.body, sentEarlier = copy.body in edit.sent)
                 // None of them can be stored any more: they named an older version.
                 setEdit(edit.copy(problem = EditProblem.CONFLICT, retryAt = null, latest = latest, sent = emptyList()))
