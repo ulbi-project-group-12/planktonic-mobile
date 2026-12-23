@@ -243,6 +243,9 @@ public final class MessageFeed {
     private var endPause = MessageFeed.firstEndPause
     private var endAskedAt: ContinuousClock.Instant?
     private var openTarget: Int64?
+    /// The navigation that opened the visit and has a page, but not its target yet: still looking for
+    /// it, or that failed. Any newer navigation ends it.
+    private var openingLook: Int?
     private let readPause: Duration
     private let clock: any PauseClock
     private let eventClock: @MainActor () -> Int
@@ -427,7 +430,7 @@ public final class MessageFeed {
         firstUnreadSeq = unreadState.flatMap { $0.unreadCount > 0 ? $0.lastReadSeq + 1 : nil }
         if let target {
             openTarget = target
-            _ = await jumpTo(seq: target)
+            _ = await jump(to: target, opening: true)
             return
         }
         openTarget = nil
@@ -444,7 +447,7 @@ public final class MessageFeed {
                 unread: state, liveMessages: seqAuthorships, currentUserID: authorID)
         {
             openTarget = firstUnread
-            _ = await jumpTo(seq: firstUnread)
+            _ = await jump(to: firstUnread, opening: true)
         }
     }
 
@@ -452,7 +455,7 @@ public final class MessageFeed {
     @discardableResult
     public func retryOpen() async -> Bool {
         if let openTarget {
-            return await jumpTo(seq: openTarget)
+            return await jump(to: openTarget, opening: true) == .opened
         } else {
             return await loadLatest()
         }
@@ -477,6 +480,10 @@ public final class MessageFeed {
     /// `jumpTo(seq:)` that tells a superseded jump apart from a failed one (UL-603 pins). Past the
     /// channel's end it opens the end; an end that could not be confirmed is a failure.
     public func jump(to seq: Int64) async -> JumpOutcome {
+        await jump(to: seq, opening: false)
+    }
+
+    private func jump(to seq: Int64, opening: Bool) async -> JumpOutcome {
         guard seq > 0 else { return .failed }
         let deadline = clock.now + Self.jumpDeadline
         let outcome = await loadAround(seq, by: deadline)
@@ -496,6 +503,7 @@ public final class MessageFeed {
         // the newest row there is.
         let started = historyGeneration
         windowLoad = started
+        if opening { openingLook = started }
         let failure = await loadForward(toEnd: true, by: deadline)
         guard started == historyGeneration, !retired else { return .superseded }
         windowLoad = nil
@@ -511,6 +519,7 @@ public final class MessageFeed {
         } else {
             settleAtEnd()
         }
+        openingLook = nil
         return .opened
     }
 
@@ -592,6 +601,8 @@ public final class MessageFeed {
                 // a reader who has not scrolled down to them. The view clears or transfers the count.
                 hasNewer = page.hasMore || arrival > end || catchUpsAtRequest != catchUps
                 newerFailed = false
+                // The reader goes on from here by themself.
+                if !windowLoadInProgress { openingLook = nil }
                 highestArrivalSeq = max(arrival, end)
                 if !hasNewer || (page.hasMore && !toEnd) { return nil }
             } catch {
@@ -972,7 +983,10 @@ public final class MessageFeed {
     /// will ask for it again.
     public func endVisit() {
         visits = max(0, visits - 1)
-        if visits == 0 { cancelVerification() }
+        if visits == 0 {
+            cancelVerification()
+            openingLook = nil
+        }
         readTracker?.retryFailed()
         checkEnd()
     }
@@ -1332,6 +1346,20 @@ public final class MessageFeed {
         }
         merge([message])
         highestArrivalSeq = max(highestArrivalSeq ?? 0, seq)
+        // The answer to the send may be lost: then this is all that tells about it.
+        takeOverJump(with: message)
+        return true
+    }
+
+    /// The reader wrote [message] after the jump under way began, and stays here with it.
+    @discardableResult
+    private func takeOverJump(with message: FeedMessage) -> Bool {
+        guard windowLoadInProgress, writtenDuringWindowLoad.contains(message.clientMsgId.lowercased()) else {
+            return false
+        }
+        beginNavigation()
+        // A retry of the opening must not lead back there.
+        openTarget = nil
         return true
     }
 
@@ -1414,7 +1442,11 @@ public final class MessageFeed {
         }
         // A history window does not follow the live end; leaving it fetches the newest page. Its own
         // rows are read again beside the catch-up (`noteReconnected`).
-        if hasNewer { return true }
+        if hasNewer {
+            guard openingLook == historyGeneration else { return true }
+            // The visit has not reached the place it was opened for: the caller keeps its retry.
+            return windowLoadInProgress ? false : await retryOpen()
+        }
         // The reader is on the way to another place: this load must not take that over. The window
         // makes up for what was missed; if it fails, the look past the end does (`behind`). Nothing
         // looks there before the first page, so then the caller keeps its retry.
@@ -1538,8 +1570,7 @@ public final class MessageFeed {
             return
         }
         // Written before the reader set out for another place: that is the newer wish.
-        let writtenSince = writtenDuringWindowLoad.contains(message.clientMsgId.lowercased())
-        let leaving = windowLoadInProgress && !writtenSince
+        let leaving = windowLoadInProgress && !writtenDuringWindowLoad.contains(message.clientMsgId.lowercased())
         if hasNewer, leaving {
             followUp = Task { await receive(message) }
             return
@@ -1558,13 +1589,7 @@ public final class MessageFeed {
         }
         let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
         merge([message])
-        // Written after the jump began: the reader stays here with the message.
-        let takesOver = windowLoadInProgress && writtenSince
-        if takesOver {
-            beginNavigation()
-            // A retry of the opening must not lead back there.
-            openTarget = nil
-        }
+        let takesOver = takeOverJump(with: message)
         // Others wrote in between: fetch the newest page so no hole is left above the message. The
         // same when this message took over the jump that was to open the feed.
         if !joins || (takesOver && !loadedOnce) {

@@ -1569,6 +1569,100 @@ struct FeedCompletenessTests {
         #expect(feed.messages.last?.clientMsgId == key)
     }
 
+    /// A socket whose catch-up is tried again after 20 ms.
+    private func quickStore() -> RealtimeStore {
+        RealtimeStore(
+            apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory,
+            connector: FakeConnector([acceptingSocket()]),
+            timing: .init(
+                sleep: { _ in try await Task.sleep(for: .milliseconds(20)) },
+                deadline: { _ in try await Task.sleep(for: .seconds(3600)) }, random: { 0.5 }),
+            currentUserID: { ada }, token: { "a1" }, refreshToken: {})
+    }
+
+    /// Opens the channel at 201, posted just after its page was read; the request for it fails once
+    /// it is released.
+    private func openAtAMissingTarget() async throws -> (feed: MessageFeed, opening: Task<Void, Never>, release: Flag) {
+        await server.post(200)
+        await server.read(through: 200)
+        await directory.load(workspace: "team")
+        let feed = try #require(directory.feed(for: channel, authorID: ada))
+        let window = await server.hold("aroundSeq=201")
+        let opening = Task { await feed.beginVisit(unread: directory.unread(for: channel), target: 201) }
+        #expect(await eventually { await window.reached.raised == 1 })
+        await arrive(server.post())
+        let look = await server.hold("afterSeq=200", failing: true)
+        await window.release.raise()
+        #expect(await eventually { await look.reached.raised == 1 })
+        #expect(feed.loadedOnce && feed.hasNewer)
+        return (feed, opening, look.release)
+    }
+
+    /// The opening jump has a page but not its target yet: the connection is not complete before
+    /// that, and a failure is made up for.
+    @Test(arguments: [false, true]) func anOpeningWithoutItsTargetIsRepeated(during: Bool) async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        let store = quickStore()
+        if during {
+            await store.start()
+            #expect(await eventually { await store.state == .syncing })
+            await quiet()
+            #expect(store.state == .syncing)
+        }
+        await release.raise()
+        await opening.value
+        if !during {
+            #expect(feed.loadFailure == .unavailable)
+            await store.start()
+        }
+        #expect(await eventually { await store.state == .connected })
+        #expect(feed.jumpSeq == 201 && feed.loadFailure == nil)
+        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer)
+        await store.stop()
+    }
+
+    enum MovedOn: CaseIterable { case failedPin, paged, left }
+
+    /// The reader is somewhere else by then, or gone: a reconnect does not take them back.
+    @Test(arguments: MovedOn.allCases) func aReconnectLeavesAReaderWhoMovedOn(_ kind: MovedOn) async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        await release.raise()
+        await opening.value
+        switch kind {
+        case .failedPin:
+            #expect(await feed.retryOpen())
+            #expect(await feed.jump(to: 75) == .opened)
+            await server.fail("aroundSeq", times: 1)
+            #expect(await feed.jump(to: 120) == .failed)
+        case .paged:
+            await server.post(100)
+            await feed.loadNewer()
+            #expect(feed.hasNewer)
+        case .left: feed.endVisit()
+        }
+        let (token, rows) = (feed.jumpToken, seqs(feed))
+        await store.connect()
+        #expect(store.state == .connected)
+        #expect(feed.jumpToken == token && seqs(feed) == rows)
+    }
+
+    /// The message is stored and its event comes, but the answer to the send is lost.
+    @Test func aMessageConfirmedByItsEventWinsOverAJumpToo() async throws {
+        let feed = await open(200)
+        let jump = await startJump(feed, to: 75)
+        let key = try #require(feed.enqueue("mine"))
+        let create = await server.hold("/messages", failing: true)
+        let sending = Task { await feed.deliver(key) }
+        #expect(await eventually { await create.reached.raised == 1 })
+        await arrive(201)
+        #expect(feed.outbox.isEmpty)
+        await create.release.raise()
+        await sending.value
+        await jump.release.raise()
+        #expect(await jump.outcome.value == .superseded)
+        #expect(feed.messages.last?.clientMsgId == key && !feed.hasNewer && feed.followsEnd)
+    }
+
     /// The jump's request hangs through a reconnect. What came meanwhile waits for it, but not long.
     @Test func aJumpThatHangsFailsAtItsDeadline() async {
         // 200 stays unread, so no count tells about the reader's own 201.
