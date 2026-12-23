@@ -727,6 +727,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/members/{userId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/delete(Workspace_removeMember)`.
     func workspaceRemoveMember(_ input: Operations.WorkspaceRemoveMember.Input) async throws -> Operations.WorkspaceRemoveMember.Output
+    /// Transfer the workspace to a member; the former owner becomes an admin
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/members/{userId}/ownership`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)`.
+    func workspaceTransferOwnership(_ input: Operations.WorkspaceTransferOwnership.Input) async throws -> Operations.WorkspaceTransferOwnership.Output
     /// Change a workspace member role
     ///
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/members/{userId}/role`.
@@ -2626,6 +2631,19 @@ extension APIProtocol {
         headers: Operations.WorkspaceRemoveMember.Input.Headers = .init()
     ) async throws -> Operations.WorkspaceRemoveMember.Output {
         try await workspaceRemoveMember(Operations.WorkspaceRemoveMember.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Transfer the workspace to a member; the former owner becomes an admin
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/members/{userId}/ownership`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/ownership/post(Workspace_transferOwnership)`.
+    public func workspaceTransferOwnership(
+        path: Operations.WorkspaceTransferOwnership.Input.Path,
+        headers: Operations.WorkspaceTransferOwnership.Input.Headers = .init()
+    ) async throws -> Operations.WorkspaceTransferOwnership.Output {
+        try await workspaceTransferOwnership(Operations.WorkspaceTransferOwnership.Input(
             path: path,
             headers: headers
         ))

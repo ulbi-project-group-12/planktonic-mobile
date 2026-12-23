@@ -17,6 +17,7 @@ import app.mobile.api.models.AuthMe200Response
 import app.mobile.api.models.AuthRegisterRequest
 import app.mobile.api.models.AuthRequestEmailLinkRequest
 import app.mobile.api.models.AuthTwoFactorLoginRequest
+import app.mobile.api.models.AuthTwoFactorRecoveryRequestRequest
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf
 import app.mobile.api.models.AuthVerifyEmailLinkRequestAnyOf1
 import app.mobile.api.models.TokenPair
@@ -27,6 +28,7 @@ import app.mobile.profile.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -42,6 +44,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -108,6 +112,17 @@ sealed interface AuthResult {
 
     /** The sign-in ticket is used up or expired: back to the password, never a retry with it. */
     data object TwoFactorExpired : AuthResult
+
+    /** This account cannot switch its second factor off by email (UL-723): a platform admin, an unconfirmed address. */
+    data object RecoveryUnavailable : AuthResult
+
+    /** The server sends no recovery letters now. */
+    data object RecoveryMailUnavailable : AuthResult
+
+    data object RecoveryFailed : AuthResult
+
+    /** No answer that says whether the letter was sent. */
+    data object RecoveryUnconfirmed : AuthResult
 
     data class RateLimited(val retryAfterSeconds: Int?) : AuthResult
 
@@ -249,6 +264,39 @@ class AuthRepository @Inject constructor(
     }
 
     /**
+     * Asks to switch two-factor authentication off when the device and the recovery codes are lost
+     * (UL-723). The server emails a letter that can cancel it, and [onSent] gets the time it happens
+     * unless cancelled, or null when that time cannot be read. The [ticket] stays good for a code.
+     */
+    suspend fun requestTwoFactorRecovery(ticket: String, onSent: (Instant?) -> Unit): AuthResult = call {
+        try {
+            withTimeoutOrNull(RECOVERY_TIMEOUT_MS) {
+                val executeAt = try {
+                    twoFactorApi.authTwoFactorRecoveryRequest(AuthTwoFactorRecoveryRequestRequest(ticket)).executeAt.toInstant()
+                } catch (_: DateTimeParseException) {
+                    null
+                }
+                onSent(executeAt)
+                AuthResult.Success
+            } ?: AuthResult.RecoveryUnconfirmed
+        } catch (error: HttpException) {
+            // By status: this public route has one meaning for each, and 503 comes with a general code.
+            when (error.code()) {
+                401 -> AuthResult.TwoFactorExpired
+                409 -> AuthResult.RecoveryUnavailable
+                429 -> throw error
+                503 -> AuthResult.RecoveryMailUnavailable
+                in 500..599 -> AuthResult.RecoveryUnconfirmed
+                else -> AuthResult.RecoveryFailed
+            }
+        } catch (_: IOException) {
+            AuthResult.RecoveryUnconfirmed
+        } catch (_: SerializationException) {
+            AuthResult.RecoveryUnconfirmed
+        }
+    }
+
+    /**
      * Emails a sign-in link and code (UL-513). The server answers the same for any well-formed
      * address, registered or not, so success says only that the request was accepted.
      */
@@ -362,6 +410,9 @@ class AuthRepository @Inject constructor(
 
     /** [signIn] as it changes; a token refresh keeps it. */
     val signIns: Flow<Int?> = signInWork.changes
+
+    /** Grows when a password reset has ended the sign-ins that waited for their second factor. */
+    val unfinishedEnded: StateFlow<Int> = signInWork.unfinishedEnded
 
     /**
      * Saves the given profile fields (UL-713); null leaves one as the server has it. An unknown
@@ -535,6 +586,9 @@ class AuthRepository @Inject constructor(
 
     companion object {
         private const val LOGOUT_TIMEOUT_MS = 10_000L
+
+        /** In all: the server sends the letter before it answers, for up to 10 seconds. */
+        private const val RECOVERY_TIMEOUT_MS = 20_000L
 
         /** The longest window of the api's limits; a longer wait is a mistake. */
         private const val MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60.0

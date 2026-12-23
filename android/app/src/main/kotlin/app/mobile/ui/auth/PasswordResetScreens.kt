@@ -161,7 +161,7 @@ private fun NewPasswordForm(viewModel: PasswordResetViewModel, form: FormState, 
  * one, so TalkBack starts at the new content; a rotation moves nothing.
  */
 @Composable
-private fun ResetTitle(@StringRes title: Int, number: Int = 0) {
+internal fun ResetTitle(@StringRes title: Int, number: Int = 0) {
     val requester = remember { FocusRequester() }
     val shown = "$number-$title"
     var focused by rememberSaveable { mutableStateOf("") }
@@ -178,7 +178,7 @@ private fun ResetTitle(@StringRes title: Int, number: Int = 0) {
 }
 
 @Composable
-private fun Note(text: String) {
+internal fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
