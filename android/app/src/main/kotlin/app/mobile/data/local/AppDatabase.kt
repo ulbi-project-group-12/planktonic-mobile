@@ -13,9 +13,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
-        ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class,
+        ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,6 +48,21 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE messages ADD COLUMN attachmentsJson TEXT")
                 db.execSQL("DELETE FROM messages WHERE status = 'SENT'")
                 db.execSQL("DELETE FROM channel_history")
+            }
+        }
+
+        /** Version 8 puts unsent messages aside when the server ends a session (UL-876). Nothing stored changes. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN writtenAfterSeq INTEGER")
+                db.execSQL("ALTER TABLE messages ADD COLUMN keptAt INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `kept_messages` (`authorId` TEXT NOT NULL, `clientMsgId` TEXT NOT NULL, " +
+                        "`channelId` TEXT NOT NULL, `id` TEXT, `seq` INTEGER, `body` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`editedAt` INTEGER, `deleted` INTEGER NOT NULL, `deletedByModerator` INTEGER NOT NULL, `version` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, " +
+                        "PRIMARY KEY(`authorId`, `clientMsgId`))",
+                )
             }
         }
     }

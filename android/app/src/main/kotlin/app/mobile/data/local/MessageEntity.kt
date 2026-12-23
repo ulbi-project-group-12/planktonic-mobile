@@ -1,10 +1,14 @@
 package app.mobile.data.local
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.RoomWarnings
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
@@ -46,7 +50,22 @@ data class MessageEntity(
     val status: MessageStatus,
     /** Serialized [MessageAttachment] metadata; never a signed link. */
     val attachmentsJson: String? = null,
+    /** Of an unsent message: the newest seq stored here when it was written. The server can have it only past that. */
+    val writtenAfterSeq: Long? = null,
+    /**
+     * Of an unsent message: when the server ended the session it was written in, epoch milliseconds. Null
+     * again once the server is known not to have it (`settleKept` in MessageRepository).
+     */
+    val keptAt: Long? = null,
 )
+
+/**
+ * An unsent message whose session the server ended (UL-876). It waits here for its author, apart from
+ * `messages`: no feed, send queue, sign-out or removed channel of another account reaches it.
+ */
+@Entity(tableName = "kept_messages", primaryKeys = ["authorId", "clientMsgId"])
+@SuppressWarnings(RoomWarnings.INDEX_FROM_EMBEDDED_ENTITY_IS_DROPPED, RoomWarnings.PRIMARY_KEY_FROM_EMBEDDED_IS_DROPPED)
+data class KeptMessageEntity(@Embedded val message: MessageEntity)
 
 /** Whether older messages exist on the server before the oldest one stored. */
 @Entity(tableName = "channel_history")
@@ -174,5 +193,73 @@ abstract class MessageDao {
         clearMessages()
         clearHistory()
         clearAllMembers()
+    }
+
+    @Query("SELECT * FROM messages WHERE status != 'SENT'")
+    abstract suspend fun unsent(): List<MessageEntity>
+
+    @Query("DELETE FROM messages WHERE status != 'SENT'")
+    abstract suspend fun deleteUnsent()
+
+    @Query("DELETE FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT'")
+    abstract suspend fun deleteUnsent(authorId: String, clientMsgId: String)
+
+    /** Unsent messages of an ended session that the server may have after all. */
+    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status != 'SENT' AND keptAt IS NOT NULL")
+    abstract suspend fun unsettled(channelId: String): List<MessageEntity>
+
+    /** The server does not have it up to [seq], and with [keptAt] null not at all. */
+    @Query(
+        "UPDATE messages SET writtenAfterSeq = :seq, keptAt = :keptAt" +
+            " WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT' AND keptAt IS NOT NULL",
+    )
+    abstract suspend fun noteSettled(authorId: String, clientMsgId: String, seq: Long?, keptAt: Long?)
+
+    @Upsert
+    abstract suspend fun upsertKept(messages: List<KeptMessageEntity>)
+
+    @Query("SELECT * FROM kept_messages WHERE authorId = :authorId")
+    abstract suspend fun kept(authorId: String): List<KeptMessageEntity>
+
+    /** How many there were: 1 or 0. */
+    @Query("DELETE FROM kept_messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
+    abstract suspend fun deleteKept(authorId: String, clientMsgId: String): Int
+
+    @Query("DELETE FROM kept_messages WHERE authorId = :authorId")
+    abstract suspend fun deleteKeptOf(authorId: String)
+
+    @Query("DELETE FROM kept_messages WHERE keptAt <= :time")
+    abstract suspend fun deleteKeptUntil(time: Long)
+
+    /** A copy that is there already stays: it may be the server's. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertMissing(messages: List<MessageEntity>)
+
+    /**
+     * The server ended the session: the unsent messages are put aside as not sent, everything else goes,
+     * in one step. Their authors are returned: only the account that was signed in has unsent ones.
+     */
+    @Transaction
+    open suspend fun keepUnsent(now: Long): Set<String> {
+        val unsent = unsent()
+        upsertKept(unsent.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+        clear()
+        return unsent.mapTo(mutableSetOf()) { it.authorId }
+    }
+
+    /** The author is signed in again. Returns what came back. */
+    @Transaction
+    open suspend fun restoreKept(authorId: String): List<MessageEntity> {
+        val kept = kept(authorId).map { it.message }
+        insertMissing(kept)
+        deleteKeptOf(authorId)
+        return kept
+    }
+
+    /** The person signs out: nothing they did not send stays, wherever it is. */
+    @Transaction
+    open suspend fun deleteUnsentOf(authorId: String?) {
+        deleteUnsent()
+        if (authorId != null) deleteKeptOf(authorId)
     }
 }

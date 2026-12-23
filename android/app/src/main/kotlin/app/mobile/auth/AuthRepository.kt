@@ -50,12 +50,22 @@ import javax.inject.Singleton
 import kotlin.math.ceil
 
 /**
- * Something cached per account (bound into a set with Hilt). Run on sign-out and before a new
- * session starts, so a session that ended on its own (a rejected refresh) never shows its data to
- * the next account.
+ * Something cached per account (bound into a set with Hilt). Every call holds the sign-in lock. A session
+ * that ended on its own (a rejected refresh) is cleaned by [AccountCleanup], and once more before a new
+ * session starts, so its data is never shown to the next account.
  */
 fun interface SignOutHook {
+    /** The person signed out: everything of the account goes. */
     suspend fun onSignOut()
+
+    /** The session ended without that: what the person would lose for good may wait for them, unseen (UL-876). */
+    suspend fun onSessionEnded() = onSignOut()
+
+    /** "Sign out" was pressed, and the server is still to be told. [userId] is null when nobody knows it. */
+    suspend fun onSignOutAsked(userId: String?) {}
+
+    /** The profile of the current sign-in is known. Also at every start, and perhaps more than once. */
+    suspend fun onSignedIn(userId: String) {}
 }
 
 /** The signed-in user as the screens see it. */
@@ -282,7 +292,7 @@ class AuthRepository @Inject constructor(
         signInWork.change {
             // The profile first, as in [signOut]: a message being written must not find it after the hooks.
             users.clear()
-            signOutHooks.forEach { it.onSignOut() }
+            signOutHooks.forEach { it.onSessionEnded() }
             store.save(tokens)
         }
         refreshProfile()
@@ -481,6 +491,7 @@ class AuthRepository @Inject constructor(
     suspend fun signOut(): Boolean = withContext(NonCancellable) {
         val ending = store.session.value
         if (ending != null) {
+            signOutAsked(ending)
             try {
                 withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
                     signInWork.bound(ending.signIn) { logoutApi { authLogout(AuthLogoutRequest(ending.tokens.refreshToken)) } }
@@ -502,6 +513,21 @@ class AuthRepository @Inject constructor(
             signOutHooks.forEach { it.onSignOut() }
             signedOut = ending?.signIn
             true
+        }
+    }
+
+    /**
+     * Before the request: its 401, or the end of the process, looks like a session the server ended, and
+     * then the unsent messages would be kept.
+     */
+    private suspend fun signOutAsked(ending: StoredSession) = signInWork.change {
+        if (store.session.value?.signIn != ending.signIn) return@change
+        try {
+            val userId = users.observe().first()?.id ?: tokenUserId(ending.tokens.accessToken)
+            signOutHooks.forEach { it.onSignOutAsked(userId) }
+        } catch (error: Exception) {
+            // The hooks of the sign-out itself delete the same.
+            if (BuildConfig.DEBUG) Log.w("AuthRepository", "sign-out: ${error::class.simpleName}")
         }
     }
 

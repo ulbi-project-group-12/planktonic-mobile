@@ -39,6 +39,8 @@ class PushService : FirebaseMessagingService() {
         // The account may have changed while the database answered.
         if (tokens.session.value?.signIn != session.signIn) return
         MessageNotifications.show(this, notification.title, notification.body, message.data, unread)
+        // Or right after that check: its notifications may have been removed before this one was shown.
+        if (tokens.session.value?.signIn != session.signIn) MessageNotifications.clear(this)
     }
 
     private companion object {

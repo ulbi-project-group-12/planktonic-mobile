@@ -21,6 +21,7 @@ import app.mobile.chats.SendScheduler
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.data.local.ChannelHistoryEntity
+import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
@@ -76,6 +77,9 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     var omitHasMoreAfter = false
     var createFailure: ((MessagesCreateRequest) -> Throwable?)? = null
     var lostResponse = false
+
+    /** Holds the answer of a create the server has stored. */
+    var beforeAnswer: (suspend () -> Unit)? = null
     val createRequests = mutableListOf<MessagesCreateRequest>()
     /** (afterSeq, beforeSeq, aroundSeq) of every list request. */
     val listArgs = mutableListOf<Triple<String?, String?, String?>>()
@@ -127,6 +131,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
                 body = messagesCreateRequest.body.orEmpty(),
                 clientMsgId = messagesCreateRequest.clientMsgId,
             ).also { server += it }
+        beforeAnswer?.invoke()
         if (lostResponse) {
             lostResponse = false
             throw java.io.IOException("connection reset after the server stored it")
@@ -363,6 +368,55 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun clearAllMembers() {
         members.value = emptyList()
+    }
+
+    val kept = MutableStateFlow<List<MessageEntity>>(emptyList())
+
+    private fun MessageEntity.isKey(authorId: String, clientMsgId: String) = this.authorId == authorId && this.clientMsgId == clientMsgId
+
+    override suspend fun unsent() = messages.value.filter { it.status != MessageStatus.SENT }
+
+    override suspend fun deleteUnsent() {
+        messages.value = messages.value.filter { it.status == MessageStatus.SENT }
+    }
+
+    override suspend fun deleteUnsent(authorId: String, clientMsgId: String) {
+        messages.value = messages.value.filterNot { it.isKey(authorId, clientMsgId) && it.status != MessageStatus.SENT }
+    }
+
+    override suspend fun unsettled(channelId: String) =
+        messages.value.filter { it.channelId == channelId && it.status != MessageStatus.SENT && it.keptAt != null }
+
+    override suspend fun noteSettled(authorId: String, clientMsgId: String, seq: Long?, keptAt: Long?) {
+        messages.value = messages.value.map {
+            val same = it.isKey(authorId, clientMsgId) && it.status != MessageStatus.SENT && it.keptAt != null
+            if (same) it.copy(writtenAfterSeq = seq, keptAt = keptAt) else it
+        }
+    }
+
+    override suspend fun upsertKept(messages: List<KeptMessageEntity>) {
+        val new = messages.map { it.message }
+        kept.value = kept.value.filterNot { old -> new.any { it.isKey(old.authorId, old.clientMsgId) } } + new
+    }
+
+    override suspend fun kept(authorId: String) = kept.value.filter { it.authorId == authorId }.map(::KeptMessageEntity)
+
+    override suspend fun deleteKept(authorId: String, clientMsgId: String): Int {
+        val before = kept.value
+        kept.value = before.filterNot { it.isKey(authorId, clientMsgId) }
+        return before.size - kept.value.size
+    }
+
+    override suspend fun deleteKeptOf(authorId: String) {
+        kept.value = kept.value.filterNot { it.authorId == authorId }
+    }
+
+    override suspend fun deleteKeptUntil(time: Long) {
+        kept.value = kept.value.filterNot { (it.keptAt ?: Long.MAX_VALUE) <= time }
+    }
+
+    override suspend fun insertMissing(messages: List<MessageEntity>) {
+        this.messages.value += messages.filter { new -> this.messages.value.none { it.isKey(new.authorId, new.clientMsgId) } }
     }
 }
 

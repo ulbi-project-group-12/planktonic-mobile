@@ -213,6 +213,20 @@ Versions without a path in their filter leave its links to the browser.
   duplicate. Bodies render like the web's `<Markdown softBreaks>` (`ui/markdown`, parsed with
   JetBrains markdown): GFM, newlines as breaks, raw HTML dropped, links only for
   http/https/mailto, images never loaded but kept as links, nesting cut at 20 levels.
+- **A session the server ended** (UL-876; a long absence, ended from another device, a new password):
+  `auth/AccountCleanup.kt` tells every `SignOutHook` at once, and again at each start while signed out, for a
+  process that died in between. Messages, names, the profile and the shown notifications go. Only the
+  person's own unsent messages stay: one transaction moves them from `messages` to `kept_messages`, as not
+  sent, with their `clientMsgId`, files and author. No feed, queue, removed channel or sign-out of somebody
+  else reads that table, so another person neither sees nor deletes them. Once the profile says that the
+  author is signed in again they go back to the feeds with Retry and Delete; nothing sends them by itself.
+  They are deleted 30 days after the app heard of the end, at the next start or sign-in: nothing runs for
+  that while the app is closed. A sign-out by the person deletes the unsent messages before its request, so
+  that neither the 401 of that request nor the end of the process turns it into a session the server ended.
+  If the server has a kept message after all (its answer was lost), the pages after the place it was written
+  at show it, and it leaves the unsent ones. Its files live on the server for 7 days without a message; after
+  that Retry is refused and the message can only be deleted. An open edit, the draft, files still in the
+  composer and unsent read marks end with the session.
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask
@@ -221,7 +235,7 @@ Versions without a path in their filter leave its links to the browser.
   through the cache-only FileProvider or the share sheet. Coil and the download client use bare
   OkHttp instances for storage, so the session token never reaches that host. Sign-out clears the
   links, downloaded files and image caches, and so does a session that ends on its own (a rejected
-  refresh), at once (`files/AttachmentSessionCleanup.kt`); the other caches wait for the next sign-in.
+  refresh), at once, as everything else of the account ("A session the server ended").
   Old downloads go when the app starts and after each download (`files/AttachmentCleanup.kt`): files
   not opened for 7 days, then the longest unused ones above 200 MB in total, and after a day what an
   ended sign-in or an unfinished download left. A file downloaded or opened in the last 24 hours always

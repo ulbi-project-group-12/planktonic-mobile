@@ -14,6 +14,7 @@ import app.mobile.auth.SignedIn
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.CurrentUserDao
+import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageDao
@@ -298,8 +299,23 @@ class MessageRepository @Inject constructor(
     private val runMutex = Mutex()
     private val channelRemovals = ConcurrentHashMap<String, Int>()
 
+    /** Ended sessions, whoever ended them. */
     @Volatile
     private var signOuts = 0
+
+    /** How often the person asked to sign out: nothing written before that is stored after it. */
+    @Volatile
+    private var signOutsAsked = 0
+
+    /** Under [runMutex]: the sign-in that is being signed out, until its data is gone. */
+    private var signingOut: Int? = null
+
+    /** The user of a sign-in, for a message sent while the session ends: the profile goes first. */
+    @Volatile
+    private var signedInAs: Pair<Int, String>? = null
+
+    /** Under [runMutex]: whose messages were kept when the last session ended. */
+    private val lastKept = mutableSetOf<String>()
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
     fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
@@ -507,6 +523,13 @@ class MessageRepository @Inject constructor(
                 run.job = scope.launch(start = CoroutineStart.LAZY) {
                     do {
                         try {
+                            settleKept(channelId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // As below.
+                        }
+                        try {
                             repairStoredPendingAttachments(channelId)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -565,6 +588,45 @@ class MessageRepository @Inject constructor(
                 // beside the new run, with a gap between them that nothing fills.
                 if (removals == removals(channelId)) store(rows.filter { storedCopy(it)?.seq != null })
             }
+        }
+    }
+
+    /**
+     * Messages of a session the server ended may have reached the server, with the answer lost: then they
+     * are not unsent. The newest page shows that only for a recent one, so the pages after the place each was
+     * written at are read, up to the time that session ended. One that is found leaves the unsent ones, and
+     * the feed has the server's copy in its place. Nothing is sent.
+     */
+    private suspend fun SignedIn.settleKept(channelId: String) {
+        val removals = removals(channelId)
+        val open = dao.unsettled(channelId).filter { it.writtenAfterSeq != null }.toMutableList()
+        val endedAt = open.mapNotNull { it.keptAt }.maxOrNull() ?: return
+        var from = open.mapNotNull { it.writtenAfterSeq }.minOrNull() ?: return
+        repeat(SETTLE_PAGES) {
+            val page = messagesApi {
+                messagesList(UUID.fromString(channelId), afterSeq = from.toString(), limit = SETTLE_PAGE_LIMIT.toString())
+            }
+            val rows = page.messages.map(::entityFromWire)
+            val last = rows.lastOrNull()
+            from = maxOf(from, last?.seq ?: from)
+            // The server's clock may differ from the phone's.
+            val over = last == null || !page.hasMore || last.createdAt > endedAt + CLOCK_MARGIN_MS
+            write {
+                runMutex.withLock {
+                    if (removals != removals(channelId)) return@write
+                    val found = rows.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
+                    for (message in open) {
+                        if (message.authorId to message.clientMsgId in found) {
+                            dao.deleteUnsent(message.authorId, message.clientMsgId)
+                        } else {
+                            val searched = maxOf(from, message.writtenAfterSeq ?: from)
+                            dao.noteSettled(message.authorId, message.clientMsgId, searched, if (over) null else message.keptAt)
+                        }
+                    }
+                    open.removeAll { it.authorId to it.clientMsgId in found }
+                }
+            }
+            if (over || open.isEmpty()) return
         }
     }
 
@@ -845,7 +907,11 @@ class MessageRepository @Inject constructor(
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
         // Before the author: a sign-out clears the profile first, then counts.
         val signedOut = signOuts
-        val author = currentUserDao.observe().first()?.id ?: return SendResult.SignedOut
+        val asked = signOutsAsked
+        val signIn = signIns.current
+        val author = currentUserDao.observe().first()?.id
+            ?: signedInAs?.takeIf { it.first == signIn }?.second
+            ?: return SendResult.SignedOut
         val now = clock.now()
         val message = MessageEntity(
             authorId = author,
@@ -863,13 +929,22 @@ class MessageRepository @Inject constructor(
             attachmentsJson = encodeAttachments(attachments),
         )
         return runMutex.withLock {
-            // Stored now, it would go out as the next user.
-            if (signedOut != signOuts) return SendResult.SignedOut
-            if (asOf != removals(channelId)) return SendResult.ChannelRemoved
+            if (asked != signOutsAsked || (signingOut != null && (signIn == null || signIn == signingOut))) return SendResult.SignedOut
+            val ended = signOuts - signedOut
+            if (asOf + ended != removals(channelId)) return SendResult.ChannelRemoved
+            if (ended > 0) {
+                // Stored as usual, it would go out as the next user. The server ended the session after Send
+                // was pressed: the message waits for its author with the others.
+                withContext(NonCancellable) {
+                    dao.upsertKept(listOf(KeptMessageEntity(message.copy(status = MessageStatus.FAILED, keptAt = now))))
+                    lastKept += author
+                }
+                return SendResult.Queued
+            }
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
-                dao.upsert(listOf(message))
+                dao.upsert(listOf(message.copy(writtenAfterSeq = dao.maxSeq(channelId))))
                 try {
                     scheduler.schedule(channelId)
                 } catch (_: Exception) {
@@ -923,17 +998,24 @@ class MessageRepository @Inject constructor(
     }
 
     /** Deletes one of the user's sent messages, optimistically; a refusal brings it back. */
-    suspend fun delete(authorId: String, clientMsgId: String): ChangeResult = signIns.boundOr(ChangeResult.SignInEnded) {
-        val stored = runMutex.withLock {
-            val found = dao.find(authorId, clientMsgId) ?: return@boundOr ChangeResult.Done
-            if (found.id == null) {
-                // Never reached the server (a failed send): it only has to leave the device.
-                dao.delete(authorId, clientMsgId)
-                return@boundOr ChangeResult.Done
-            }
-            found
+    suspend fun delete(authorId: String, clientMsgId: String): ChangeResult {
+        // Never reached the server (a failed send): it only has to leave the device. In no sign-in, since the
+        // session may end right after the tap, and the message would be back with the next one (UL-876).
+        if (deleteUnsent(authorId, clientMsgId)) return ChangeResult.Done
+        return signIns.boundOr(ChangeResult.SignInEnded) {
+            val stored = dao.find(authorId, clientMsgId) ?: return@boundOr ChangeResult.Done
+            stored(deleteWindow(stored))
         }
-        stored(deleteWindow(stored))
+    }
+
+    /** From the feed, and from what waits for its author; false when there is no unsent one. */
+    private suspend fun deleteUnsent(authorId: String, clientMsgId: String): Boolean = runMutex.withLock {
+        withContext(NonCancellable) {
+            val kept = dao.deleteKept(authorId, clientMsgId) > 0
+            val unsent = dao.find(authorId, clientMsgId)?.let { it.status != MessageStatus.SENT } == true
+            if (unsent) dao.deleteUnsent(authorId, clientMsgId)
+            kept || unsent
+        }
     }
 
     /** Room takes the server's copy that came with [result]. */
@@ -974,6 +1056,8 @@ class MessageRepository @Inject constructor(
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
         for (message in dao.pending(channelId)) {
+            var delivered = false
+            var stored = false
             try {
                 val askedAt = verified.now
                 val saved = messagesApi {
@@ -984,15 +1068,21 @@ class MessageRepository @Inject constructor(
                             attachmentIds = message.attachments().map { UUID.fromString(it.fileId) },
                             body = message.body,
                         ),
-                    )
+                    ).also { delivered = true }
                 }
                 write { storeAnswer(entityFromWire(saved), askedAt = askedAt) }
+                stored = true
             } catch (error: HttpException) {
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
                     write { refuseFiles(message) }
                 } else {
                     write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
+                }
+            } finally {
+                // The server has it, though the session ended meanwhile: it is not unsent any more.
+                if (delivered && !stored && signIns.current != signIn) {
+                    withContext(NonCancellable) { deleteUnsent(message.authorId, message.clientMsgId) }
                 }
             }
         }
@@ -1344,14 +1434,63 @@ class MessageRepository @Inject constructor(
         row.id?.let { dao.findById(it) } ?: dao.find(row.authorId, row.clientMsgId)
 
     /** Unsent messages go with the account: they were written as the user who signed out. */
-    override suspend fun onSignOut() {
+    override suspend fun onSignOut() = endSession {
+        signOutsAsked += 1
+        dao.clear()
+        // The server may have ended the session in the moment of the press.
+        lastKept.forEach { dao.deleteKeptOf(it) }
+        lastKept.clear()
+        signingOut = null
+    }
+
+    /**
+     * The server ended the session: the user's own unsent messages wait, unseen and unsent, until the user
+     * signs in again, for [KEPT_FOR_MS] at most (UL-876). Another account's stay where they are.
+     */
+    override suspend fun onSessionEnded() = endSession {
+        val now = clock.now()
+        val authors = dao.keepUnsent(now)
+        dao.deleteKeptUntil(now - KEPT_FOR_MS)
+        lastKept.clear()
+        lastKept += authors
+    }
+
+    /** From here on nothing is stored for this sign-in, and what it did not send is gone, also for the next start. */
+    override suspend fun onSignOutAsked(userId: String?) {
+        scheduler.cancelAll()
+        runMutex.withLock {
+            withContext(NonCancellable) {
+                signOutsAsked += 1
+                signingOut = signIns.current
+                lastKept.clear()
+                dao.deleteUnsentOf(userId)
+            }
+        }
+    }
+
+    /** What waited for this user is in the feeds again, as not sent. The server's copy of one, if it is here, stays. */
+    override suspend fun onSignedIn(userId: String) {
+        val restored = runMutex.withLock {
+            withContext(NonCancellable) {
+                dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
+                dao.restoreKept(userId)
+            }
+        }
+        signIns.boundOr(Unit) {
+            signedInAs = signIn to userId
+            // A feed that was opened first has had its look already.
+            restored.map { it.channelId }.distinct().filter { dao.history(it) != null }.forEach { schedulePendingAttachmentsRepair(it) }
+        }
+    }
+
+    private suspend fun endSession(stored: suspend () -> Unit) {
         scheduler.cancelAll()
         synchronized(repairLock) { repairRuns.values.toList().also { repairRuns.clear() } }.forEach { it.job.cancel() }
         runMutex.withLock {
             withContext(NonCancellable) {
                 signOuts += 1
                 verified.clear()
-                dao.clear()
+                stored()
                 newestLive.clear()
                 failedCatchUps.clear()
                 unopened.clear()
@@ -1386,6 +1525,14 @@ class MessageRepository @Inject constructor(
         private val REFUSALS = setOf(403, 404)
 
         private val PERMANENT_FAILURES = setOf(400, 403, 404, 409, 413, 422)
+
+        /** How long unsent messages wait for their author after the server ended the session. */
+        internal const val KEPT_FOR_MS = 30 * 24 * 60 * 60_000L
+
+        /** Pages one look for kept messages reads at most; the next one goes on from there. */
+        internal const val SETTLE_PAGES = 5
+        private const val SETTLE_PAGE_LIMIT = 100
+        private const val CLOCK_MARGIN_MS = 24 * 60 * 60_000L
 
         private const val ATTACHMENT_PENDING = "PENDING"
         private const val SETTLED_FILES_LIMIT = 500

@@ -1,0 +1,625 @@
+package app.mobile
+
+import android.app.Application
+import android.app.NotificationManager
+import androidx.lifecycle.viewModelScope
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import app.mobile.auth.AccountCleanup
+import app.mobile.auth.AuthRepository
+import app.mobile.auth.EncryptedTokenStore
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
+import app.mobile.auth.SignOutHook
+import app.mobile.auth.TokenRefresher
+import app.mobile.auth.Tokens
+import app.mobile.auth.tokenUserId
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.SendResult
+import app.mobile.data.Clock
+import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.CurrentUserDao
+import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.attachments
+import app.mobile.push.MessageNotifications
+import app.mobile.push.ShownNotifications
+import app.mobile.ui.feed.FeedViewModel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * A session that ends without a sign-out (UL-876): the own unsent messages wait for their author, the rest
+ * of the account goes at once. Over the real Room, sign-out and refresh; [Phone.start] is a new process. The
+ * races step by step are in [SignInBindingTest].
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class SessionEndTest {
+    private val context = ApplicationProvider.getApplicationContext<Application>()
+    private val channel = CHANNEL.toString()
+    private val bob = idOf("user:Bob")
+
+    private inner class Phone(private val test: TestScope) {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries()
+            .setQueryCoroutineContext(StandardTestDispatcher(test.testScheduler)).build()
+        private val secrets = MemorySecretFile()
+        val server = FakeMessagesApi(pageSize = 50).apply { seed(5) }
+        val scheduler = FakeSendScheduler()
+        var now = 1_800_000_000_000L
+        var user: UUID = ME
+        var profileFailure: Exception? = null
+        val logout = FakeLogoutApi()
+
+        lateinit var store: EncryptedTokenStore
+        lateinit var signIns: SignIns
+        lateinit var messages: MessageRepository
+        lateinit var auth: AuthRepository
+        lateinit var workspaces: WorkspaceRepository
+        lateinit var conversations: ConversationRepository
+        private lateinit var process: CoroutineScope
+
+        init {
+            start()
+        }
+
+        /** Nothing of the last process is left but what it stored. */
+        fun start(cleanUp: Boolean = true) {
+            if (::process.isInitialized) process.cancel()
+            process = CoroutineScope(SupervisorJob() + StandardTestDispatcher(test.testScheduler))
+            store = EncryptedTokenStore(FakeCipher(), secrets)
+            signIns = SignIns(store)
+            val users = db.currentUserDao()
+            workspaces = WorkspaceRepository(
+                db.workspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(FakeWorkspaceApi()), SessionApi(FakeInviteApi()), signIns,
+            )
+            conversations = ConversationRepository(
+                db.conversationDao(), SessionApi(FakeChannelsApi()), SessionApi(FakeWorkspaceApi()), users, SessionApi(FakeReadStateApi()), signIns,
+            )
+            val slowUsers = object : CurrentUserDao by users {
+                override fun observe() = users.observe().onEach { afterProfile?.await() }
+            }
+            messages = MessageRepository(db.messageDao(), SessionApi(server), SessionApi(FakeWorkspaceApi()), slowUsers, scheduler, Clock { now }, signIns)
+            val broken = object : SignOutHook {
+                override suspend fun onSignOut() = Unit
+                override suspend fun onSessionEnded() = if (signIns.current == null && brokenHook) throw IOException("disk") else Unit
+            }
+            val hooks = linkedSetOf(broken, messages, conversations, workspaces, ShownNotifications(context))
+            auth = AuthRepository(
+                store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(),
+                SessionApi(FakeMeApi { profileFailure?.let { throw it } ?: me().copy(id = user) }), FakeEmailVerificationApi(),
+                SessionApi(FakeEmailVerificationApi()), SessionApi(logout), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
+                SessionApi(FakeUsersApi()), FakeAppLanguage(), hooks, signIns,
+            )
+            if (cleanUp) AccountCleanup(signIns, users, hooks, process).start()
+            test.runCurrent()
+        }
+
+        var brokenHook = false
+
+        /** Holds a message being written that has read its author. */
+        var afterProfile: CompletableDeferred<Unit>? = null
+
+        fun kill() = process.cancel()
+
+        /** What runs beside the test comes to its end. */
+        fun settle() = test.advanceUntilIdle()
+
+        suspend fun signIn(who: UUID = ME, accessToken: String = "a") {
+            user = who
+            auth.beginSession(Tokens(accessToken, "r"))
+            settle()
+        }
+
+        /** As a rejected refresh ends it. */
+        suspend fun serverEndsTheSession() {
+            TokenRefresher(store, FakeRefreshApi { throw httpError(401) }).refresh(checkNotNull(store.session.value))
+            assertNull(store.session.value)
+            settle()
+        }
+
+        suspend fun feed(): List<MessageEntity> = messages.observe(channel).first()
+        suspend fun unsent() = feed().filter { it.status != MessageStatus.SENT }.map { it.body to it.status }
+        suspend fun waiting(who: UUID = ME) = db.messageDao().kept(who.toString()).map { it.message.body }
+
+        fun rows(table: String): Int = db.query("SELECT COUNT(*) FROM $table", null).use { it.moveToFirst(); it.getInt(0) }
+    }
+
+    private fun onPhone(test: suspend Phone.() -> Unit) = runTest {
+        val phone = Phone(this)
+        try {
+            phone.test()
+        } finally {
+            phone.kill()
+            phone.db.close()
+        }
+    }
+
+    private fun failed(vararg bodies: String) = bodies.map { it to MessageStatus.FAILED }
+
+    @Test
+    fun theSameUserFindsTheUnsentMessagesAsNotSent() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        val file = MessageAttachment(UUID.randomUUID().toString(), "text/plain", "a.txt", 3, "READY")
+        messages.send(channel, "hello <@$bob>", listOf(file))
+        now += 1
+        messages.send(channel, "again")
+        val before = feed().filter { it.status != MessageStatus.SENT }
+        scheduler.scheduled.clear()
+
+        serverEndsTheSession()
+        assertEquals("not in a feed while signed out", emptyList<MessageEntity>(), feed())
+        messages.resumeSending()
+
+        signIn()
+        messages.refreshLatest(channel)
+
+        assertEquals(failed("hello <@$bob>", "again"), unsent())
+        val after = feed().filter { it.status != MessageStatus.SENT }
+        assertEquals(before.map { it.clientMsgId to it.channelId }, after.map { it.clientMsgId to it.channelId })
+        assertEquals(listOf(file), after.first().attachments())
+        assertEquals("nothing is sent by itself", emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed)
+        assertEquals(0, rows("kept_messages"))
+
+        messages.retry("$ME", after.first().clientMsgId)
+        messages.delete("$ME", after.last().clientMsgId)
+        messages.drain(channel)
+        assertEquals(listOf(UUID.fromString(after.first().clientMsgId)), server.createRequests.map { it.clientMsgId })
+        assertEquals(listOf(UUID.fromString(file.fileId)), server.createRequests.single().attachmentIds)
+        assertEquals(emptyList<Any>(), unsent())
+    }
+
+    /** The feed is open and loaded before the profile says whose messages wait. */
+    @Test
+    fun theOpenFeedOffersRetryAndDelete() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val phone = Phone(this)
+        try {
+            phone.run {
+                signIn()
+                messages.send(channel, "one")
+                now += 1
+                messages.send(channel, "two")
+                serverEndsTheSession()
+                profileFailure = IOException("offline")
+                signIn()
+                val feed = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, store, Clock { now })
+                feed.open(channel)
+                backgroundScope.launch { feed.items.collect {} }
+                settle()
+                assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), feed.items.value?.map { it.body })
+
+                profileFailure = null
+                auth.refreshProfile()
+                settle()
+
+                val kept = feed.items.value.orEmpty().drop(5)
+                assertEquals(listOf("one", "two"), kept.map { it.body })
+                assertTrue(kept.all { it.status == MessageStatus.FAILED && it.own && it.canRetry && it.canDelete })
+                feed.retry(kept[0])
+                feed.delete(kept[1])
+                settle()
+                messages.drain(channel)
+                settle()
+                assertEquals(listOf("m5", "one"), feed.items.value?.map { it.body }?.takeLast(2))
+                assertEquals(MessageStatus.SENT, feed.items.value?.last()?.status)
+                feed.viewModelScope.cancel()
+            }
+        } finally {
+            phone.kill()
+            phone.db.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun everythingElseOfTheAccountGoesAtOnce() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        messages.refreshMembers("team")
+        messages.send(channel, "mine")
+        MessageNotifications.createChannel(context)
+        MessageNotifications.show(context, "Ada", "a secret", emptyMap())
+        val shown = context.getSystemService(NotificationManager::class.java)
+        assertEquals(1, shown.activeNotifications.size)
+        brokenHook = true
+
+        serverEndsTheSession()
+
+        assertEquals(listOf("mine"), waiting())
+        for (table in listOf("messages", "channel_history", "members", "conversations", "workspaces", "current_user")) assertEquals(table, 0, rows(table))
+        assertEquals(0, shown.activeNotifications.size)
+    }
+
+    @Test
+    fun aProcessThatEndedBeforeTheCleanUpIsMadeUpForAtTheNextStart() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        messages.send(channel, "mine")
+        start(cleanUp = false)
+        serverEndsTheSession()
+        assertEquals(6, rows("messages"))
+        assertEquals(1, rows("current_user"))
+
+        start()
+        assertEquals(listOf("mine"), waiting())
+        assertEquals(0, rows("messages") + rows("current_user"))
+
+        start()
+        signIn()
+        assertEquals(failed("mine"), unsent())
+    }
+
+    @Test
+    fun aProcessThatEndsAroundTheNextSignInLosesNothing() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        serverEndsTheSession()
+        // Signed in, but the profile, and with it the owner's id, has not come.
+        profileFailure = IOException("offline")
+        signIn()
+        assertEquals(listOf("mine"), waiting())
+        assertEquals(emptyList<Any>(), feed())
+
+        start()
+        assertEquals(listOf("mine"), waiting())
+        profileFailure = null
+        auth.refreshProfile()
+        settle()
+        assertEquals(failed("mine"), unsent())
+
+        // Restored, and ended again.
+        serverEndsTheSession()
+        assertEquals(listOf("mine"), waiting())
+        signIn()
+        assertEquals(failed("mine"), unsent())
+    }
+
+    @Test
+    fun anotherUserNeitherSeesNorDeletesThem() = onPhone {
+        signIn()
+        messages.send(channel, "of the first")
+        serverEndsTheSession()
+
+        signIn(bob)
+        messages.refreshLatest(channel)
+        messages.send(channel, "of Bob")
+        assertEquals(listOf("of Bob" to MessageStatus.PENDING), unsent())
+        messages.drain(channel)
+        assertEquals(listOf("of Bob"), server.createRequests.map { it.body })
+        messages.removeChannels(listOf(channel))
+        assertTrue(auth.signOut())
+        assertEquals(listOf("of the first"), waiting())
+
+        // Theirs wait beside the first one's.
+        signIn(bob)
+        messages.send(channel, "later")
+        serverEndsTheSession()
+        assertEquals(listOf("later"), waiting(bob))
+
+        signIn()
+        assertEquals(failed("of the first"), unsent())
+        assertEquals(listOf("later"), waiting(bob))
+    }
+
+    @Test
+    fun aSignOutLeavesNothing() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        assertTrue(auth.signOut())
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+        signIn()
+        assertEquals(emptyList<Any>(), unsent())
+    }
+
+    @Test
+    fun aSignOutWhoseRequestEndsTheSessionLeavesNothing() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        logout.answer = {
+            serverEndsTheSession()
+            throw httpError(401)
+        }
+        assertTrue(auth.signOut())
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    @Test
+    fun aSignOutRightAfterTheEndLeavesNothing() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        serverEndsTheSession()
+        assertEquals(listOf("mine"), waiting())
+        // The button was still on the screen.
+        auth.signOut()
+        assertEquals(emptyList<String>(), waiting())
+    }
+
+    @Test
+    fun aMessageWrittenBeforeASignOutIsNotStoredAfterIt() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            signIn()
+            val held = CompletableDeferred<Unit>()
+            afterProfile = held
+            val send = async { messages.send(channel, "late") }
+            runCurrent()
+            afterProfile = null
+            assertTrue(auth.signOut())
+            held.complete(Unit)
+            assertEquals(SendResult.SignedOut, send.await())
+            assertEquals(0, rows("messages") + rows("kept_messages"))
+            kill()
+            db.close()
+        }
+    }
+
+    @Test
+    fun aSignOutCutByTheEndOfTheProcessLeavesNothing() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            signIn()
+            messages.send(channel, "mine")
+            logout.answer = { awaitCancellation() }
+            val out = launch { auth.signOut() }
+            runCurrent()
+            assertEquals("written after the press", SendResult.SignedOut, messages.send(channel, "late"))
+
+            // The server has taken it, and the next process hears that the session is over.
+            start()
+            serverEndsTheSession()
+            assertEquals(0, rows("messages") + rows("kept_messages"))
+            out.join()
+            kill()
+            db.close()
+        }
+    }
+
+    @Test
+    fun aSignOutBeforeTheProfileHasComeDeletesWhatWaitedForThisUser() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$ME","sid":"x"}""".toByteArray())
+        signIn(accessToken = "h.$claims.s")
+        assertEquals(listOf("mine"), waiting())
+
+        assertTrue(auth.signOut())
+
+        assertEquals(emptyList<String>(), waiting())
+        for (unreadable in listOf("", "a", "a.b", "a.%.c", "a.e30.c", "a.W10.c")) assertNull(unreadable, tokenUserId(unreadable))
+    }
+
+    @Test
+    fun theyAreDeletedThirtyDaysAfterTheEnd() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        serverEndsTheSession()
+        val end = now
+
+        now = end + MessageRepository.KEPT_FOR_MS - 1
+        start()
+        assertEquals("the last moment", listOf("old"), waiting())
+        now += 1
+        signIn(bob)
+        assertEquals("whoever is signed in", emptyList<String>(), waiting())
+        auth.signOut()
+
+        signIn()
+        messages.send(channel, "with somebody else signed in all the time")
+        serverEndsTheSession()
+        signIn(bob)
+        now += MessageRepository.KEPT_FOR_MS
+        start()
+        assertEquals("at a start while signed in", emptyList<String>(), waiting())
+        auth.signOut()
+
+        signIn()
+        messages.send(channel, "older")
+        serverEndsTheSession()
+        now += MessageRepository.KEPT_FOR_MS
+        signIn()
+        assertEquals("too late for its author too", emptyList<Any>(), unsent())
+    }
+
+    @Test
+    fun aMessageDeletedBeforeTheEndDoesNotComeBack() = onPhone {
+        signIn()
+        messages.send(channel, "deleted")
+        messages.send(channel, "deleted late")
+        val (first, second) = feed()
+        messages.delete(first.authorId, first.clientMsgId)
+        serverEndsTheSession()
+        // Tapped before the end, and only now its turn.
+        messages.delete(second.authorId, second.clientMsgId)
+
+        signIn()
+
+        assertEquals(emptyList<Any>(), feed())
+    }
+
+    /** The server stored it and the answer was lost; [later] messages came until the author was back. */
+    private fun delivered(later: Int, check: suspend Phone.() -> Unit) = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        server.lostResponse = true
+        messages.drain(channel)
+        assertEquals(6, server.server.size)
+        serverEndsTheSession()
+        server.server += (7L until 7L + later).map { serverMessage(it) }
+        signIn()
+        check()
+    }
+
+    @Test
+    fun aMessageTheServerHasIsNotShownAsUnsent() = delivered(later = 3) {
+        messages.refreshLatest(channel)
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals(1, feed().count { it.body == "delivered" })
+    }
+
+    @Test
+    fun neitherIsOneFarAboveTheNewestPage() = delivered(later = 400) {
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals("the run has no gap", (357L..406L).toList(), feed().map { it.seq })
+        assertEquals("nothing was sent again", 1, server.createRequests.size)
+    }
+
+    @Test
+    fun theOwnerMayRetryItFirstAndItIsStoredOnce() = delivered(later = 0) {
+        val row = feed().single { it.status == MessageStatus.FAILED }
+        messages.retry(row.authorId, row.clientMsgId)
+        messages.drain(channel)
+        assertEquals(6, server.server.size)
+        assertEquals(emptyList<Any>(), unsent())
+    }
+
+    @Test
+    fun aMessageTheServerDoesNotHaveStaysAndIsLookedForOnce() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "never sent")
+        serverEndsTheSession()
+        // More than one look reads, and all of it before the end of that session.
+        now += 365L * 24 * 60 * 60_000
+        server.server += (6L..800L).map { serverMessage(it).copy(createdAt = serverMessage(6).createdAt) }
+        db.openHelper.writableDatabase.execSQL("UPDATE kept_messages SET keptAt = $now")
+        signIn()
+
+        fun looks() = server.listArgs.mapNotNull { it.first }
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals(listOf("5", "105", "205", "305", "405"), looks())
+        assertEquals(failed("never sent"), unsent())
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals("goes on where it stopped", listOf("505", "605", "705"), looks().drop(5))
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals("known now", 8, looks().size)
+        assertEquals(failed("never sent"), unsent())
+        assertNull(feed().single { it.status == MessageStatus.FAILED }.keptAt)
+    }
+
+    @Test
+    fun aFeedOpenedBeforeTheMessagesAreBackLooksForThemToo() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        server.lostResponse = true
+        messages.drain(channel)
+        serverEndsTheSession()
+        server.server += (7L..200L).map { serverMessage(it) }
+        val profile = profileFailure
+        profileFailure = IOException("offline")
+        signIn()
+        messages.refreshLatest(channel)
+        settle()
+        profileFailure = profile
+
+        auth.refreshProfile()
+        settle()
+
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals(0, rows("kept_messages"))
+    }
+
+    @Test
+    fun aServersCopyThatIsAlreadyHereStays() = onPhone {
+        signIn()
+        messages.send(channel, "delivered")
+        server.lostResponse = true
+        messages.drain(channel)
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        messages.refreshLatest(channel)
+        profileFailure = null
+
+        auth.refreshProfile()
+        settle()
+
+        assertNotNull(feed().single { it.body == "delivered" }.seq)
+        assertEquals(0, rows("kept_messages"))
+    }
+
+    @Test
+    fun anAnswerThatComesAfterTheEndSettlesItsMessage() = runTest {
+        val phone = Phone(this)
+        phone.run {
+            signIn()
+            messages.send(channel, "delivered")
+            val answer = CompletableDeferred<Unit>()
+            // The request is out while the session ends; its answer says that the message is stored.
+            val slow = async {
+                server.createFailure = null
+                messages.drain(channel)
+            }
+            server.beforeAnswer = { answer.await() }
+            runCurrent()
+            assertEquals(6, server.server.size)
+            serverEndsTheSession()
+            assertEquals(listOf("delivered"), waiting())
+            answer.complete(Unit)
+            slow.await()
+            assertEquals(emptyList<String>(), waiting())
+            kill()
+            db.close()
+        }
+    }
+
+    @Test
+    fun twoEndsAtOnceAreOne() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        val session = checkNotNull(store.session.value)
+        val refresher = TokenRefresher(store, FakeRefreshApi { throw httpError(401) })
+        refresher.refresh(session)
+        refresher.refresh(session)
+        signIns.change { messages.onSessionEnded() }
+        signIns.change { messages.onSessionEnded() }
+        assertEquals(listOf("mine"), waiting())
+        signIn()
+        assertEquals(failed("mine"), unsent())
+    }
+}
