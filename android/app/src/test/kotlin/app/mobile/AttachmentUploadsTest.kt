@@ -14,8 +14,10 @@ import app.mobile.files.StorageRefusedException
 import app.mobile.files.UploadFailureReason
 import app.mobile.files.UploadFiles
 import app.mobile.files.UploadItem
+import app.mobile.files.UploadRefusedException
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
+import app.mobile.files.heifToJpeg
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -539,6 +541,55 @@ class AttachmentUploadsTest {
         uploads.cleanUp()
 
         assertEquals("the photo the camera is taking, and the upload", setOf(waiting, current), stored().toSet())
+    }
+
+    @Test
+    fun aLeftoverIsGoneBeforeAnotherCanAttachIt() = test { _ ->
+        val files = UploadFiles(context, StandardTestDispatcher(testScheduler))
+        val folders = List(2) { File(directory, "old$it").apply { mkdirs() } }
+        folders.forEach { File(it, "content").writeText("x") }
+
+        files.deleteLeftovers { folder, takeAway ->
+            if (folder == folders[0]) {
+                takeAway()
+                assertFalse("while the caller holds its lock", folder.exists())
+            }
+        }
+
+        assertEquals(listOf(File(folders[1], "content")), stored())
+    }
+
+    @Test
+    fun aFullDeviceIsNotCalledAWrongType() {
+        val png = File(context.cacheDir, "photo").apply {
+            outputStream().use { Bitmap.createBitmap(20, 10, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        val nowhere = File(context.cacheDir, "missing/converted")
+        val refused = runCatching { heifToJpeg(png, nowhere) }.exceptionOrNull() as UploadRefusedException
+        assertEquals(UploadFailureReason.NO_SPACE, refused.failure.reason)
+
+        val broken = File(context.cacheDir, "broken").apply { writeText("not a photo") }
+        assertFalse("cannot be decoded", heifToJpeg(broken, File(context.cacheDir, "converted")))
+    }
+
+    @Test
+    fun aConversionWithoutRoomLeavesNothingAndCanBeRetried() {
+        var room = false
+        test(toJpeg = { _, target ->
+            target.writeText("jpeg")
+            if (!room) throw UploadRefusedException(UploadFailureReason.NO_SPACE)
+            true
+        }) { uploads ->
+            uploads.attach(channel, listOf(UploadSource.Picked(picker.serve("IMG_1.heic", "image/heic", byteArrayOf(1)))))
+            runCurrent()
+            assertEquals(UploadFailureReason.NO_SPACE, uploads.only().reason())
+            assertEquals("takes no room itself", emptyList<File>(), stored())
+
+            room = true
+            uploads.retry(channel, uploads.only().id)
+            runCurrent()
+            assertTrue(uploads.only().state is UploadState.Ready)
+        }
     }
 
     @Test

@@ -229,8 +229,8 @@ class RealtimeSync @Inject constructor(
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
-                uploads?.removeChannels(ids)
                 counting {
+                    uploads?.removeChannels(ids)
                     messages.removeChannels(ids)
                     conversations.removeChannels(ids)
                     pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }

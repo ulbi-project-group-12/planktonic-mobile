@@ -89,7 +89,15 @@ class UploadFiles(
         val converted = converting.withPermit {
             withContext(io) {
                 folder.mkdirs()
-                toJpeg(copy, jpeg).also { copy.delete() }
+                try {
+                    toJpeg(copy, jpeg)
+                } catch (refused: UploadRefusedException) {
+                    jpeg.delete()
+                    throw refused
+                } finally {
+                    // A retry copies the file anew.
+                    copy.delete()
+                }
             }
         }
         if (!converted) throw UploadRefusedException(UploadFailureReason.TYPE)
@@ -155,13 +163,6 @@ class UploadFiles(
         }
     }
 
-    /** Tells a full device from a file that cannot be read. */
-    private inline fun <T> writing(write: () -> T): T = try {
-        write()
-    } catch (_: IOException) {
-        throw UploadRefusedException(UploadFailureReason.NO_SPACE)
-    }
-
     suspend fun delete(folder: File) {
         withContext(io) { folder.deleteRecursively() }
     }
@@ -171,16 +172,21 @@ class UploadFiles(
     }
 
     /**
-     * Deletes what an ended process left, but for the folders [inUse] and a photo just taken: the system may
-     * stop the app while the camera is open, and the photo then comes to the next process.
+     * Deletes what an ended process left, but for a photo just taken: the system may stop the app while the
+     * camera is open, and the photo then comes to the next process. [unlessInUse] is asked about each folder
+     * and calls `takeAway` when nobody uses it: the folder is gone from its place when that returns.
      */
-    suspend fun deleteLeftovers(inUse: (File) -> Boolean) {
+    suspend fun deleteLeftovers(unlessInUse: (folder: File, takeAway: () -> Unit) -> Unit) {
         withContext(io) {
             val now = System.currentTimeMillis()
             directory.listFiles().orEmpty()
                 .filterNot { it.name.startsWith(CAPTURE_PREFIX) && now - it.lastModified() in 0 until CAPTURE_WAIT_MS }
-                .filterNot(inUse)
-                .forEach { it.deleteRecursively() }
+                .forEach { folder ->
+                    // Only the quick rename is under the caller's lock. One that ends half way is left for the next start.
+                    val away = File(directory, "old-" + UUID.randomUUID())
+                    unlessInUse(folder) { folder.renameTo(away) }
+                    away.deleteRecursively()
+                }
         }
     }
 
@@ -190,6 +196,13 @@ class UploadFiles(
         const val CAPTURE_PREFIX = "capture-"
         const val CAPTURE_WAIT_MS = 60 * 60 * 1_000L
     }
+}
+
+/** Tells a full device from a file that cannot be read. */
+private inline fun <T> writing(write: () -> T): T = try {
+    write()
+} catch (_: IOException) {
+    throw UploadRefusedException(UploadFailureReason.NO_SPACE)
 }
 
 private const val JPEG_QUALITY = 90
@@ -205,21 +218,24 @@ internal fun sampleSizeOf(width: Int, height: Int): Int {
 }
 
 /** The system's decoder applies the photo's rotation. It reads HEIC from Android 9 on; false when it cannot. */
-private fun heifToJpeg(source: File, target: File): Boolean {
+internal fun heifToJpeg(source: File, target: File): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
-    return try {
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+    val bitmap = try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
             decoder.setTargetSampleSize(sampleSizeOf(info.size.width, info.size.height))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        try {
-            target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
-        } finally {
-            bitmap.recycle()
-        }
     } catch (_: IOException) {
-        false
+        return false
     } catch (_: OutOfMemoryError) {
-        false
+        return false
     }
+    try {
+        // compress() reports a failed write as false.
+        val written = writing { target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) } }
+        if (!written) throw UploadRefusedException(UploadFailureReason.NO_SPACE)
+    } finally {
+        bitmap.recycle()
+    }
+    return true
 }

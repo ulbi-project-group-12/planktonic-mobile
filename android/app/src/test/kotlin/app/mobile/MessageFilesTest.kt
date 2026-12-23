@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
 import app.mobile.chats.ATTACHMENT_INVALID
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DrainResult
@@ -38,6 +39,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonPrimitive
@@ -277,11 +279,12 @@ class MessageFilesTest {
         val composer = composer(dao)
         composer.viewModel.attach(listOf(picked("1.txt")))
         advanceUntilIdle()
-        dao.afterUpsert = { throw IllegalStateException("disk full") }
+        dao.upsertFailure = IllegalStateException("disk full")
 
         assertTrue(composer.viewModel.send("look"))
         advanceUntilIdle()
 
+        assertTrue("nothing is queued as well", dao.messages.value.isEmpty())
         assertEquals("look", composer.viewModel.unsentText.value)
         val kept = composer.viewModel.uploads.value.single()
         assertTrue(kept.state is UploadState.Ready && !kept.sending)
@@ -290,6 +293,11 @@ class MessageFilesTest {
         composer.viewModel.send("")
         advanceUntilIdle()
         assertNull("no empty line for the composer", composer.viewModel.unsentText.value)
+
+        dao.upsertFailure = null
+        assertTrue(composer.viewModel.send(""))
+        advanceUntilIdle()
+        assertEquals("queued once", listOf("1.txt"), dao.messages.value.single().attachments().map { it.name })
     }
 
     @Test
@@ -340,10 +348,22 @@ class MessageFilesTest {
         )
         val sync = RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
 
-        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
-        advanceUntilIdle()
+        val removed = buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) }
 
-        assertTrue(composer.viewModel.uploads.value.isEmpty())
+        // The account changes at the same time: the event waits for that, and is not the next user's.
+        tokens.signIns.change {
+            val event = backgroundScope.launch { runCatching { sync.onEvent("channel:removed", removed) } }
+            runCurrent()
+            assertTrue(event.isActive)
+            assertEquals("nothing is removed before the sign-in is certain", 1, composer.viewModel.uploads.value.size)
+            tokens.save(Tokens("next", "next"))
+        }
+        advanceUntilIdle()
+        assertEquals(1, composer.uploads.of(channel).size)
+
+        sync.onEvent("channel:removed", removed)
+        advanceUntilIdle()
+        assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
     @Test

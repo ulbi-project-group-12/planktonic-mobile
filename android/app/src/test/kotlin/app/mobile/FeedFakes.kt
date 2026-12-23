@@ -246,6 +246,9 @@ class FakeMessageDao : MessageDao() {
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
         messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
 
+    /** A write that fails: nothing of it is stored. */
+    var upsertFailure: Exception? = null
+
     /** Test hook after rows were written. */
     var afterUpsert: suspend () -> Unit = {}
 
@@ -281,6 +284,7 @@ class FakeMessageDao : MessageDao() {
     var afterHistory: suspend () -> Unit = {}
 
     override suspend fun upsert(messages: List<MessageEntity>) {
+        upsertFailure?.let { throw it }
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()
         messages.forEach { byKey[it.authorId to it.clientMsgId] = it }
         this.messages.value = byKey.values.toList()

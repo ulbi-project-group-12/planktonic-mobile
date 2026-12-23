@@ -187,7 +187,10 @@ class AttachmentUploads @Inject constructor(
     }
 
     /** Deletes what an ended process left. */
-    suspend fun cleanUp() = files.deleteLeftovers { folder -> synchronized(lock) { entries.values.any { it.folder == folder } } }
+    suspend fun cleanUp() = files.deleteLeftovers { folder, takeAway ->
+        // Together: a photo attached in between would lose its file.
+        synchronized(lock) { if (entries.values.none { it.folder == folder }) takeAway() }
+    }
 
     override suspend fun onSignOut() {
         val ended = synchronized(lock) {
