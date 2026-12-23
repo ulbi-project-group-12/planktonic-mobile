@@ -157,6 +157,8 @@ public final class SessionStore {
     private let outboxStorage: (any OutboxStorage)?
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
+    /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
+    private let uploadsRoot: URL
     private let clock: any PauseClock
     /// Bumped by sign-in, sign-out and session end: a profile save that answers into another
     /// session is discarded instead of replacing that session's user.
@@ -168,16 +170,20 @@ public final class SessionStore {
 
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
-        attachmentsRoot: URL = AttachmentStore.defaultCacheRoot, clock: any PauseClock = SystemPauseClock()
+        attachmentsRoot: URL = AttachmentStore.defaultCacheRoot, uploadsRoot: URL = UploadFiles.defaultRoot,
+        clock: any PauseClock = SystemPauseClock()
     ) {
         sessionClient = client
         self.tokens = tokens
         self.outboxStorage = outboxStorage
         self.attachmentsRoot = attachmentsRoot
+        self.uploadsRoot = uploadsRoot
         self.clock = clock
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
         // A sign-out that could not remove its downloads, or ended with the app, is made good here.
         if tokens.tokens == nil { AttachmentStore.removeFiles(at: attachmentsRoot) }
+        // No list of attached files outlives the app, so whatever an earlier run left is of no use.
+        AttachmentStore.removeFiles(at: uploadsRoot)
     }
 
     public var user: CurrentUser? {
@@ -516,6 +522,7 @@ public final class SessionStore {
         attachments?.retire()
         attachments = nil
         AttachmentStore.removeFiles(at: attachmentsRoot)
+        AttachmentStore.removeFiles(at: uploadsRoot)
     }
 
     /// The one automatic profile write: backfills a missing locale with the app's language. Unlike

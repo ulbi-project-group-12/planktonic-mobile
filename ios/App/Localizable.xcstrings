@@ -3617,6 +3617,386 @@
           }
         }
       }
+    },
+    "Attach a file": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикрепить файл"
+          }
+        }
+      }
+    },
+    "Photos and videos": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фото и видео"
+          }
+        }
+      }
+    },
+    "Take a photo": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сделать фото"
+          }
+        }
+      }
+    },
+    "The app has no access to the camera.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У приложения нет доступа к камере."
+          }
+        }
+      }
+    },
+    "Allow the camera in Settings to take photos.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы делать фото, разрешите доступ к камере в настройках."
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть настройки"
+          }
+        }
+      }
+    },
+    "Attached files": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикреплённые файлы"
+          }
+        }
+      }
+    },
+    "File": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл"
+          }
+        }
+      }
+    },
+    "Preparing…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подготовка…"
+          }
+        }
+      }
+    },
+    "Uploading %lld%%": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка %lld%%"
+          }
+        }
+      }
+    },
+    "Uploaded": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружен"
+          }
+        }
+      }
+    },
+    "Retry uploading %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить загрузку %@"
+          }
+        }
+      }
+    },
+    "Remove %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать %@"
+          }
+        }
+      }
+    },
+    "Shows the file": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает файл"
+          }
+        }
+      }
+    },
+    "Send waits. Not uploaded (%lld of %lld): %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправка ждёт. Не загружено (%1$lld из %2$lld): %3$@"
+          }
+        }
+      }
+    },
+    "The message can be sent once the files are uploaded": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение можно отправить, когда файлы загрузятся"
+          }
+        }
+      }
+    },
+    "To send, retry or remove the files that did not upload: %lld": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы отправить, повторите загрузку или уберите файлы, которые не загрузились: %lld"
+          }
+        }
+      }
+    },
+    "A message holds up to %lld files. Not added: %lld.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В сообщении может быть не больше %1$lld файлов. Не добавлено: %2$lld."
+          }
+        }
+      }
+    },
+    "A message holds up to %lld files.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В сообщении может быть не больше %lld файлов."
+          }
+        }
+      }
+    },
+    "The file is larger than 25 MB.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл больше 25 МБ."
+          }
+        }
+      }
+    },
+    "Files of this type cannot be uploaded.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы такого типа загружать нельзя."
+          }
+        }
+      }
+    },
+    "The file content does not match its type.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Содержимое файла не совпадает с его типом."
+          }
+        }
+      }
+    },
+    "The file is empty.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл пустой."
+          }
+        }
+      }
+    },
+    "The file could not be read. Remove it and pick it again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось прочитать файл. Уберите его и выберите снова."
+          }
+        }
+      }
+    },
+    "Couldn't get the file. Check the network and retry.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось получить файл. Проверьте сеть и повторите."
+          }
+        }
+      }
+    },
+    "Not enough space on the device. Free some space and retry.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На устройстве не хватает места. Освободите место и повторите."
+          }
+        }
+      }
+    },
+    "You cannot upload files here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы не можете загружать файлы сюда."
+          }
+        }
+      }
+    },
+    "The upload link has expired. Retry to get a new one.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка для загрузки истекла. Повторите, чтобы получить новую."
+          }
+        }
+      }
+    },
+    "No connection. Check the network and retry.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет соединения. Проверьте сеть и повторите."
+          }
+        }
+      }
+    },
+    "Retry in %lld s: too many uploads.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повтор через %lld с: слишком много загрузок."
+          }
+        }
+      }
+    },
+    "Retry in %lld min: too many uploads.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повтор через %lld мин: слишком много загрузок."
+          }
+        }
+      }
+    },
+    "Too many uploads. You can retry now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слишком много загрузок. Теперь можно повторить."
+          }
+        }
+      }
+    },
+    "The file has not finished uploading. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл ещё не загрузился. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "The uploaded file does not match the one you picked. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загруженный файл не совпадает с выбранным. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "The file was rejected.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл отклонён."
+          }
+        }
+      }
+    },
+    "The file is still being checked. Try again in a moment.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл ещё проверяется. Попробуйте ещё раз через минуту."
+          }
+        }
+      }
+    },
+    "The upload failed. Retry.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить файл. Повторите."
+          }
+        }
+      }
+    },
+    "The files of this message can no longer be sent. Delete it and attach them again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы этого сообщения уже нельзя отправить. Удалите его и прикрепите их заново."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

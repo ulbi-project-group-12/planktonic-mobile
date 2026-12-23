@@ -364,7 +364,7 @@ struct StoredOutboxTests {
         try put("\(newer).json", Data(
             String(decoding: data, as: UTF8.self)
                 .replacingOccurrences(of: good.deletingPathExtension().lastPathComponent, with: newer)
-                .replacingOccurrences(of: #""version":1"#, with: #""version":2"#).utf8))
+                .replacingOccurrences(of: #""version":1"#, with: #""version":3"#).utf8))
         #expect(device.files.map(\.body) == ["good"])
 
         await device.restart()

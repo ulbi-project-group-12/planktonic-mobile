@@ -15,6 +15,9 @@
 		<string>en</string>
 		<string>ru</string>
 	</array>
+	<!-- Only while the user takes a photo for a message; the Russian text is in InfoPlist.xcstrings. -->
+	<key>NSCameraUsageDescription</key>
+	<string>To take photos and send them in messages.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Plain http only to localhost and .local hosts: the dev api. Everything else is https. -->
