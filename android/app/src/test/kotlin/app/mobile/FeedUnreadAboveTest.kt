@@ -67,7 +67,7 @@ class FeedUnreadAboveTest {
             listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount))
         }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(Dispatchers.Main))
+        return FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(Dispatchers.Main))
             .also { it.open(channel) }
     }
 
@@ -511,7 +511,7 @@ class FeedUnreadAboveTest {
             ),
         )
         api.listFailureFor = { after, before, around -> IOException("timeout").takeIf { after == null && before == null && around == null } }
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(Dispatchers.Main))
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(Dispatchers.Main))
         viewModel.open(channel)
         collectItems(viewModel)
         advanceUntilIdle()

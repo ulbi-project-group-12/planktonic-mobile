@@ -67,7 +67,7 @@ class FeedViewModelTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private suspend fun opened(realtime: FakeRealtime = FakeRealtime()): FeedViewModel {
+    private suspend fun opened(realtime: FakeRealtime = FakeRealtime(onState = messages::noteConnection)): FeedViewModel {
         workspaces.refresh()
         return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
     }
@@ -96,7 +96,7 @@ class FeedViewModelTest {
             clock = Clock { 1_000_000L },
             applicationScope = this,
         )
-        val realtime = FakeRealtime()
+        val realtime = FakeRealtime(onState = messages::noteConnection)
         workspaces.refresh()
         val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }, fileLinks = links)
         viewModel.open(channel)
@@ -174,7 +174,7 @@ class FeedViewModelTest {
         )
         val index = api.server.indexOfFirst { it.seq == "50" }
         api.server[index] = api.server[index].copy(attachments = listOf(pending))
-        val realtime = FakeRealtime()
+        val realtime = FakeRealtime(onState = messages::noteConnection)
         val viewModel = opened(realtime)
         backgroundScope.launch { viewModel.items.collect {} }
         advanceUntilIdle()
@@ -199,7 +199,7 @@ class FeedViewModelTest {
         assertEquals(480, settled.height)
     }
 
-    private val realtime = FakeRealtime()
+    private val realtime = FakeRealtime(onState = messages::noteConnection)
 
     private fun reconnect() {
         realtime.state.value = app.mobile.realtime.ConnectionState.RECONNECTING
@@ -1271,7 +1271,7 @@ class FeedViewModelTest {
         }
         workspaces.refresh()
         val messages = MessageRepository(FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), slow, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1L })
         viewModel.open(channel)
         advanceUntilIdle()
         assertTrue(viewModel.send("the first user's"))

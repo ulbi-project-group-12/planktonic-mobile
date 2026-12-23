@@ -64,6 +64,14 @@ class FakeRealtimeAuth(var current: String? = "token-1", var next: String? = "to
 class RecordingHandler : RealtimeHandler {
     var connects = 0
     val events = mutableListOf<String>()
+    val states = mutableListOf<ConnectionState>()
+
+    var onEachState: () -> Unit = {}
+
+    override fun onState(state: ConnectionState) {
+        onEachState()
+        states += state
+    }
 
     override suspend fun onConnected() {
         connects++
@@ -103,6 +111,26 @@ class RealtimeClientTest {
         runCurrent()
         assertEquals(1, handler.connects)
         assertEquals(ConnectionState.CONNECTED, client.state.value)
+    }
+
+    /** A flow's collector may sleep through a drop; what depends on every one of them must not. */
+    @Test
+    fun theHandlerHearsOfEveryStateBeforeItShows() = runTest {
+        val shown = mutableListOf<ConnectionState>()
+        handler.onEachState = { shown += client.state.value }
+        val job = started()
+        sockets.single().accept()
+        runCurrent()
+        sockets.single().frames.close()
+        runCurrent()
+        job.cancel()
+        runCurrent()
+
+        val states = listOf(
+            ConnectionState.CONNECTING, ConnectionState.SYNCING, ConnectionState.CONNECTED, ConnectionState.RECONNECTING, ConnectionState.OFFLINE,
+        )
+        assertEquals(states, handler.states)
+        assertEquals("each is still the one before", listOf(ConnectionState.OFFLINE) + states.dropLast(1), shown)
     }
 
     @Test

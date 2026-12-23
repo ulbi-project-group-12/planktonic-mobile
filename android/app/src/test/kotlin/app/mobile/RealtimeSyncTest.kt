@@ -10,6 +10,7 @@ import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.attachments
+import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -1007,5 +1008,40 @@ class RealtimeSyncTest {
         workspaces.switchTo("team")
         advanceTimeBy(600_000)
         assertEquals(2, reads())
+    }
+
+    /** Whatever feed is open, or none: the check of a row ends with the connection it was made on (UL-833). */
+    @Test
+    fun aDropMakesEveryStoredRowDoubtful() = runSyncTest { sync ->
+        sync.onState(ConnectionState.CONNECTED)
+        loaded(2)
+        assertEquals(null, messages.unverifiedAt(channel, listOf(1, 2)))
+
+        sync.onState(ConnectionState.RECONNECTING)
+        assertEquals("nothing can be checked", null, messages.unverifiedAt(channel, listOf(1, 2)))
+        // The catch-up reads on, but only what was missed after the run.
+        sync.onState(ConnectionState.SYNCING)
+        sync.onConnected()
+        sync.onState(ConnectionState.CONNECTED)
+
+        assertEquals(1L, messages.unverifiedAt(channel, listOf(1, 2)))
+    }
+
+    /** The counts come first: when they fail, the feed does not hear of the event at all. */
+    @Test
+    fun anEventLostBeforeTheFeedMakesItsChannelDoubtful() = runSyncTest { sync ->
+        sync.onState(ConnectionState.CONNECTED)
+        api.seed(3)
+        for (event in listOf("message:new", "message:deleted")) {
+            messages.refreshLatest(channel)
+            assertEquals(null, messages.unverifiedAt(channel, listOf(1, 2, 3)))
+            conversationDao.beforeChannelRows = { throw IOException("disk") }
+            val message = if (event == "message:new") serverMessage(4) else api.server.last().copy(body = "", version = 2, deletedAt = OffsetDateTime.now())
+
+            assertTrue(event, runCatching { sync.onEvent(event, json(message)) }.isFailure)
+
+            conversationDao.beforeChannelRows = {}
+            assertEquals(event, 1L, messages.unverifiedAt(channel, listOf(1, 2, 3)))
+        }
     }
 }
