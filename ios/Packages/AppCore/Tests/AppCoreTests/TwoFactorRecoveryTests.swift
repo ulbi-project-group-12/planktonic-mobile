@@ -1,4 +1,6 @@
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
 import Testing
 
 @testable import AppCore
@@ -18,6 +20,13 @@ private func limited(_ seconds: Int) -> String {
 private func until(_ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation) async {
     for _ in 0..<2_000 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
     #expect(condition(), sourceLocation: location)
+}
+
+private struct BrokenTransport: ClientTransport {
+    let code: URLError.Code
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) { throw URLError(code) }
 }
 
 /// Recovering access from the code step (UL-722), over a scripted server.
@@ -112,7 +121,13 @@ struct TwoFactorRecoveryTests {
         (409, #"{"statusCode":409,"code":"auth.two_factor_recovery_unavailable","message":"x"}"#, AuthFailure.recoveryUnavailable),
         (503, #"{"statusCode":503,"code":"service.unavailable","message":"x"}"#, .recoveryMailUnavailable),
         (400, #"{"statusCode":400,"code":"validation.failed","issues":[{"path":"ticket","code":"validation.invalid_format"}]}"#, .recoveryFailed),
-        (500, "{}", .recoveryFailed),
+        (404, "{}", .recoveryFailed),
+        (500, "{}", .recoveryUnconfirmed),
+        (502, "<html>", .recoveryUnconfirmed),
+        (504, "", .recoveryUnconfirmed),
+        // Not the api's answer.
+        (200, "<html>", .recoveryUnconfirmed),
+        (200, "{}", .recoveryUnconfirmed),
     ])
     func recoveryUnavailableAndMailOffAreToldApart(_ status: Int, _ body: String, _ expected: AuthFailure) async throws {
         let app = App { _, _, _ in (status, body) }
@@ -190,7 +205,7 @@ struct TwoFactorRecoveryTests {
     }
 
     @Test func aClosedFailureIsNotThereWhenOpenedAgain() async throws {
-        let app = App { _, _, _ in (500, "{}") }
+        let app = App { _, _, _ in (400, "{}") }
         let recovery = try app.recovery()
         _ = await recovery.send()
         #expect(recovery.failure == .recoveryFailed)
@@ -212,7 +227,7 @@ struct TwoFactorRecoveryTests {
     }
 
     /// A stalled request does not hold the user, and its answer leaves the code entry alone.
-    @Test(arguments: [(200, accepted), (401, expired), (500, "{}")])
+    @Test(arguments: [(200, accepted), (401, expired), (409, "{}"), (500, "{}")])
     func theCodeEntryIsBackWhileARequestIsOut(_ status: Int, _ body: String) async throws {
         let (asked, answered) = (Flag(), Flag())
         let app = App { _, _, _ in
@@ -230,8 +245,64 @@ struct TwoFactorRecoveryTests {
         #expect(!recovery.isOpen)
         #expect(app.store.twoFactorTicket == "t1")
         recovery.open()
-        #expect(recovery.failure == nil)
+        // A letter that may be out matters before another request; a plain refusal does not.
+        #expect(recovery.failure == (status == 500 ? .recoveryUnconfirmed : nil))
         #expect(recovery.request == (status == 200 ? .sent(executeAt: executeAt) : .notSent))
+    }
+
+    @Test func openedAgainItShowsTheRequestStillOut() async throws {
+        let (asked, answered) = (Flag(), Flag())
+        let app = App { _, _, _ in
+            await asked.raise()
+            await answered.untilRaised()
+            return (200, accepted)
+        }
+        let recovery = try app.recovery()
+        let send = Task { await recovery.send() }
+        await asked.untilRaised()
+        recovery.close()
+        recovery.open()
+        #expect(recovery.busy)
+        await answered.raise()
+        _ = await send.value
+        #expect(!recovery.busy)
+        #expect(recovery.request == .sent(executeAt: executeAt))
+        // The app target has no tests: the sign of it is read from the screen's source.
+        let ios = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let screen = try String(
+            contentsOf: ios.appending(path: "App/Screens/TwoFactorRecoveryView.swift"), encoding: .utf8)
+        #expect(screen.contains("if recovery.busy {\n                    ProgressView("))
+    }
+
+    /// 20 seconds in all, whatever the transport still waits for.
+    @Test func aRequestWithoutAnAnswerEnds() async throws {
+        let asked = Flag()
+        let app = App { _, _, _ in
+            await asked.raise()
+            try? await Task.sleep(for: .seconds(30))
+            return (200, accepted)
+        }
+        let recovery = try app.recovery()
+        let send = Task { await recovery.send() }
+        await asked.untilRaised()
+        await until { app.clock.waiting == 1 }
+        app.clock.advance(by: .seconds(19))
+        #expect(recovery.busy)
+        app.clock.advance(by: .seconds(1))
+        await until { !recovery.busy }
+        #expect(await !send.value)
+        #expect(recovery.failure == .recoveryUnconfirmed)
+        #expect(recovery.request == .notSent)
+    }
+
+    @Test(arguments: [
+        (URLError.Code.timedOut, AuthFailure.recoveryUnconfirmed), (.networkConnectionLost, .recoveryUnconfirmed),
+        (.notConnectedToInternet, .offline), (.cannotConnectToHost, .offline),
+    ])
+    func aLostAnswerIsNotTakenForARequestThatNeverLeft(_ code: URLError.Code, _ expected: AuthFailure) async {
+        let tokens = InMemoryTokenStore()
+        let store = SessionStore(client: client(BrokenTransport(code: code), tokens), tokens: tokens, clock: ManualClock())
+        #expect(await store.requestTwoFactorRecovery(ticket: "t1") == .failure(expected))
     }
 
     @Test func codeEntryStillWorksAfterARecoveryRequest() async throws {

@@ -108,6 +108,11 @@ struct ServerDateTranscoder: DateTranscoder {
         if let date = try? Self.fractional.parse(string) { return date }
         if let date = try? Self.whole.parse(string) { return date }
         throw DecodingError.dataCorrupted(
-            .init(codingPath: [], debugDescription: "Expected an ISO 8601 date, got \(string)"))
+            .init(
+                codingPath: [], debugDescription: "Expected an ISO 8601 date, got \(string)",
+                underlyingError: UnreadableDate()))
     }
+
+    /// Tells an answer with an unreadable date from one that is no such answer at all.
+    struct UnreadableDate: Error {}
 }

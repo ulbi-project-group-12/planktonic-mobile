@@ -29,6 +29,11 @@ struct TwoFactorRecoveryView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(recovery.busy || recovery.isWaiting)
+                // Also when it is opened again while the first request is still out.
+                if recovery.busy {
+                    ProgressView("Requesting the letter…")
+                        .font(.callout)
+                }
             case .sent(let executeAt?):
                 ResetNote(
                     "If the request is not cancelled, two-factor authentication will be disabled at \(executeAt.formatted(date: .abbreviated, time: .shortened)). Check your email: the letter can cancel the request.")

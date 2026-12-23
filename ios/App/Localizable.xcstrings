@@ -1742,6 +1742,16 @@
         }
       }
     },
+    "Requesting the letter…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запрашиваем письмо…"
+          }
+        }
+      }
+    },
     "Recovery email sent": {
       "localizations": {
         "ru": {
@@ -1802,12 +1812,22 @@
         }
       }
     },
-    "Recovery by email isn’t available on this server right now.": {
+    "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Восстановление по почте сейчас недоступно на этом сервере."
+            "value": "Восстановление по почте сейчас недоступно на этом сервере. Если письмо придёт, оно действует."
+          }
+        }
+      }
+    },
+    "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось получить ответ сервера. Возможно, письмо уже отправлено: проверьте почту, прежде чем пробовать снова."
           }
         }
       }

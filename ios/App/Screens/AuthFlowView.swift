@@ -533,7 +533,9 @@ struct FailureText: View {
         case .recoveryUnavailable:
             return "Account recovery is not available for this account. Contact support."
         case .recoveryMailUnavailable:
-            return "Recovery by email isn’t available on this server right now."
+            return "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid."
+        case .recoveryUnconfirmed:
+            return "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again."
         case .recoveryFailed:
             return "Couldn’t request recovery. Try again a little later."
         case .emailLinkInvalid:

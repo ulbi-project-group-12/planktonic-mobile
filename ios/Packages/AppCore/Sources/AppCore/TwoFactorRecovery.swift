@@ -79,7 +79,8 @@ public final class TwoFactorRecovery {
         case .failure(let other):
             failure = other
         }
-        if !isOpen, !isWaiting { failure = nil }
+        // Only what matters before another request waits for the recovery to be opened again.
+        if !isOpen, !isWaiting, failure != .recoveryUnconfirmed { failure = nil }
         return false
     }
 

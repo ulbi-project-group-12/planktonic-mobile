@@ -68,7 +68,10 @@ public enum AuthFailure: Error, Equatable, Sendable {
     case recoveryUnavailable
     /// The server sends no recovery letters now (503).
     case recoveryMailUnavailable
-    /// The recovery letter was not asked for, for any other reason.
+    /// No clear answer to the request for the recovery letter: the server sends it before it answers, so
+    /// it may be out.
+    case recoveryUnconfirmed
+    /// The server refused to send the recovery letter, for any other reason.
     case recoveryFailed
     case rateLimited(retryAfterSeconds: Int?)
     case emailTaken
@@ -150,6 +153,11 @@ public final class SessionStore {
     /// The new-password screen a reset link opened (UL-812), signed in or not; it stays over a
     /// sign-out, until `closePasswordReset`.
     public private(set) var passwordReset: PasswordReset?
+    /// The confirmation link or token pasted in the profile. In memory only, since it is a secret, and here
+    /// because a reset link replaces the screen for a while; it goes with the sign-in.
+    public var confirmationLink = ""
+    /// Counts the finished password resets: each ends the unfinished sign-ins of its account.
+    private var finishedResets = 0
     /// Counts the reset links opened, the same one again included.
     private var resetLinksOpened = 0
     /// The ticket of a sign-in that waits for its second factor, in memory only. Here and not in the
@@ -252,16 +260,35 @@ public final class SessionStore {
 
     /// Asks for the recovery letter of a sign-in that waits for its second factor (UL-722). The value is
     /// when two-factor authentication goes off, nil when the server's time cannot be read. The ticket
-    /// is not spent.
+    /// is not spent. After 20 seconds in all there is no answer any more: the transport's own limit starts
+    /// again with every byte.
     func requestTwoFactorRecovery(ticket: String) async -> Result<Date?, AuthFailure> {
+        let (client, clock) = (client, clock)
+        let deadline = clock.now + Self.recoveryTimeout
+        return await withTaskGroup(of: Result<Date?, AuthFailure>.self) { group in
+            group.addTask { await Self.recoveryAnswer(client, ticket: ticket) }
+            group.addTask {
+                await clock.pause(until: deadline)
+                return .failure(.recoveryUnconfirmed)
+            }
+            let first = await group.next() ?? .failure(.recoveryUnconfirmed)
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static let recoveryTimeout: Duration = .seconds(20)
+
+    private nonisolated static func recoveryAnswer(_ client: Client, ticket: String) async -> Result<Date?, AuthFailure> {
         do {
             let answer = try await client.authTwoFactorRecoveryRequest(body: .json(.init(ticket: ticket)))
                 .ok.body.json
             return .success(answer.executeAt)
         } catch {
-            // The server said yes, so the letter is out, whatever its time looks like.
+            // The server said yes and only its time is unreadable: the letter is out.
             if let error = error as? ClientError, error.response?.status.code == 200,
-                error.underlyingError is DecodingError
+                case .dataCorrupted(let context)? = error.underlyingError as? DecodingError,
+                context.underlyingError is ServerDateTranscoder.UnreadableDate
             {
                 return .success(nil)
             }
@@ -269,13 +296,10 @@ public final class SessionStore {
             switch error.apiError?.status {
             case 401?: return .failure(.twoFactorExpired)
             case 409?: return .failure(.recoveryUnavailable)
+            case 429?: return .failure(AuthFailure(error))
             case 503?: return .failure(.recoveryMailUnavailable)
-            default: break
-            }
-            switch AuthFailure(error) {
-            case .offline: return .failure(.offline)
-            case .rateLimited(let seconds): return .failure(.rateLimited(retryAfterSeconds: seconds))
-            default: return .failure(.recoveryFailed)
+            case let status? where status < 500: return .failure(.recoveryFailed)
+            default: return .failure(error.neverLeft ? .offline : .recoveryUnconfirmed)
             }
         }
     }
@@ -304,6 +328,7 @@ public final class SessionStore {
     /// Finishes a GitHub sign-in with the address the authentication session came back to.
     public func completeGitHubSignIn(_ authorization: GitHubAuthorization, callback: URL) async -> AuthFailure? {
         let asked = sessionGeneration
+        let resets = finishedResets
         switch GitHubRedirect(callback, redirectURI: authorization.redirectURI) {
         case .error(let error, _)?:
             return error == "access_denied" ? .githubDeclined : .githubUpstream
@@ -316,7 +341,7 @@ public final class SessionStore {
                     askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken)
                 return nil
             } catch {
-                return Self.githubFailure(error)
+                return unlessReset(since: resets, Self.githubFailure(error))
             }
         default:
             // Not this flow's redirect, or another flow's state: never sent to the api.
@@ -415,7 +440,8 @@ public final class SessionStore {
             _ = try await self.client.authConfirmPasswordReset(
                 body: .json(.init(confirmPassword: confirmation, password: password, token: token))
             ).ok
-            // The server has ended the account's unfinished sign-ins.
+            // The server has ended the account's unfinished sign-ins. Whose the link was is not known.
+            self.finishedResets += 1
             self.twoFactorRecovery = nil
         }
     }
@@ -486,10 +512,12 @@ public final class SessionStore {
 
     /// Confirms the address with the token from the letter, or the whole link pasted from it.
     public func confirmEmail(_ tokenOrLink: String) async -> AuthFailure? {
-        await perform {
+        let session = sessionGeneration
+        return await perform {
             _ = try await self.client.authConfirmEmailVerification(
                 body: .json(.init(token: Self.verificationToken(tokenOrLink)))
             ).ok
+            if self.sessionGeneration == session { self.confirmationLink = "" }
             if self.tokens.tokens != nil { await self.refreshProfile() }
         }
     }
@@ -622,6 +650,7 @@ public final class SessionStore {
         // The session ended while the logout was out, and maybe a new one started: that one stays.
         guard sessionGeneration == session else { return }
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
@@ -671,6 +700,7 @@ public final class SessionStore {
         // A pair in the store belongs to a sign-in newer than the one that ended.
         guard tokens.tokens == nil else { return }
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
@@ -695,6 +725,7 @@ public final class SessionStore {
             return
         }
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
@@ -711,12 +742,19 @@ public final class SessionStore {
     }
 
     private func perform(_ action: @MainActor () async throws -> Void) async -> AuthFailure? {
+        let resets = finishedResets
         do {
             try await action()
             return nil
         } catch {
-            return AuthFailure(error)
+            return unlessReset(since: resets, AuthFailure(error))
         }
+    }
+
+    /// A password reset that finished while a first factor was being checked has ended its ticket too.
+    private func unlessReset(since resets: Int, _ failure: AuthFailure) -> AuthFailure {
+        if case .twoFactorRequired = failure, finishedResets != resets { return .twoFactorExpired }
+        return failure
     }
 
     private static func trimmed(_ email: String) -> String {
