@@ -159,6 +159,7 @@
     <string name="feed_editing">Изменение сообщения</string>
     <string name="feed_edit_save">Сохранить</string>
     <string name="feed_edit_conflict">Сообщение изменено в другом месте. Проверьте текст и попробуйте ещё раз.</string>
+    <string name="feed_edit_conflict_earlier">В сообщении уже есть ваш более ранний текст. Проверьте его и попробуйте ещё раз.</string>
     <string name="feed_edit_saving">Сохраняем…</string>
     <string name="feed_edit_latest">Последняя сохранённая версия</string>
     <string name="feed_edit_overwrite">Сохранить мой текст поверх</string>

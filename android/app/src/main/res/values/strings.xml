@@ -153,6 +153,7 @@
     <string name="feed_editing">Editing message</string>
     <string name="feed_edit_save">Save</string>
     <string name="feed_edit_conflict">The message was edited elsewhere. Review it and try again.</string>
+    <string name="feed_edit_conflict_earlier">The message already contains your earlier text. Review it and try again.</string>
     <string name="feed_edit_saving">Saving…</string>
     <string name="feed_edit_latest">Latest saved version</string>
     <string name="feed_edit_overwrite">Save my text over it</string>

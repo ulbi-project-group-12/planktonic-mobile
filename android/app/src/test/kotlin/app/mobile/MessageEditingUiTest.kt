@@ -165,6 +165,29 @@ class MessageEditingUiTest {
     }
 
     @Test
+    fun aTextSentEarlierIsNotCalledSomeoneElses() {
+        show(opened.copy(text = "my text", problem = EditProblem.CONFLICT, latest = LatestText(2, "first", sentEarlier = true)))
+        compose.onNodeWithContentDescription("The message already contains your earlier text. Review it and try again.").assertIsDisplayed()
+        ui = ui.copy(editing = ui.editing?.copy(latest = LatestText(3, "other")))
+        compose.onNodeWithContentDescription("The message was edited elsewhere. Review it and try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun anUnchangedMessageWithoutTextCanBeSaved() {
+        show(opened.copy(original = "", text = ""))
+        save().assertIsEnabled().performClick()
+        assertEquals(listOf<Pair<String, Int?>>("" to null), saves)
+        ui = ui.copy(editing = opened.copy(token = 2, original = "", text = "", sent = listOf("my text")))
+        save().assertIsNotEnabled()
+        ui = ui.copy(editing = opened.copy(token = 3, text = ""))
+        save().assertIsNotEnabled()
+        ui = ui.copy(editing = opened.copy(token = 4, original = "", text = "", problem = EditProblem.CONFLICT, latest = LatestText(2, "")))
+        compose.onNodeWithText("Save my text over it").assertIsEnabled()
+        ui = ui.copy(editing = opened.copy(token = 5, original = "", text = "", problem = EditProblem.CONFLICT, latest = LatestText(2, "other")))
+        compose.onNodeWithText("Save my text over it").assertIsNotEnabled()
+    }
+
+    @Test
     fun aRateLimitNamesTheWait() {
         show(opened.copy(problem = EditProblem.RATE_LIMITED, retryAt = System.currentTimeMillis() + 600_000))
         compose.onNodeWithContentDescription("Too many attempts. Try again in 10 min.").assertIsDisplayed()

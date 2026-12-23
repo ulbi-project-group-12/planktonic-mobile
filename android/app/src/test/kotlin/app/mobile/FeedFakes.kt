@@ -228,7 +228,13 @@ class FakeMessageDao : MessageDao() {
     private fun ordered(channelId: String) = messages.value.filter { it.channelId == channelId }
         .sortedWith(compareBy<MessageEntity> { it.seq == null }.thenBy { it.seq ?: 0 }.thenBy { it.createdAt })
 
-    override fun observe(channelId: String): Flow<List<MessageEntity>> = messages.map { ordered(channelId) }
+    override fun observe(channelId: String): Flow<List<MessageEntity>> = messages.map {
+        observeFailure?.let { failure -> throw failure }
+        ordered(channelId)
+    }
+
+    /** A query that fails for whoever starts to observe, or at the next change. */
+    var observeFailure: Exception? = null
 
     override suspend fun minSeq(channelId: String): Long? = ordered(channelId).mapNotNull { it.seq }.minOrNull()
 

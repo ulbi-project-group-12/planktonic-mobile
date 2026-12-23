@@ -43,15 +43,19 @@ enum class EditProblem {
     UNAVAILABLE,
 
     /** The app ended before the answer came. */
-    INTERRUPTED,
+    INTERRUPTED;
+
+    /** The server may have the text all the same; a conflict may be with that very save. */
+    val unsure: Boolean get() = this == CONFLICT || this == OFFLINE || this == UNAVAILABLE || this == INTERRUPTED
 }
 
 /** [clientMsgId] is chosen before the message is stored, so that it is never stored twice. */
 @Serializable
 data class NewMessage(val clientMsgId: String, val text: String)
 
+/** [sentEarlier]: it equals an earlier save without an answer, though another device may have written the same. */
 @Serializable
-data class LatestText(val version: Int, val body: String)
+data class LatestText(val version: Int, val body: String, val sentEarlier: Boolean = false)
 
 /** The open edit of one message (UL-872). It lives beside the composer's draft and never touches it. */
 @Serializable
@@ -97,6 +101,9 @@ data class MessageEdit(
             createdAt = 0, editedAt = null, deleted = false, deletedByModerator = false, version = version, status = MessageStatus.SENT,
         )
 
+    /** Nothing to save. The old text typed back is a change when an earlier save may have reached the server. */
+    fun isUnchanged(text: String): Boolean = sent.isEmpty() && text == original
+
     /** The newer text of a conflict could not be read: it can be asked for again. */
     val latestFailed: Boolean get() = problem == EditProblem.CONFLICT && latest == null && !readingLatest
 
@@ -105,9 +112,9 @@ data class MessageEdit(
         !saving && problem != EditProblem.GONE && (problem == EditProblem.CONFLICT) == (reviewed != null)
 }
 
-/** [edit] in the saved state of the process [process], whose sign-in was [signIn]. */
+/** [edit] in the saved state, made in the sign-in with the id [signIn]. */
 @Serializable
-internal data class SavedEdit(val process: String, val signIn: Int, val edit: MessageEdit)
+internal data class SavedEdit(val signIn: String, val edit: MessageEdit)
 
 /** Over the field while a message is edited: the way out, and what went wrong. [text] is what the field has. */
 @Composable
@@ -133,7 +140,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
             }
             TextButton(onClick = actions.onCancelEdit, enabled = !edit.saving && !edit.sendingNew) { Text(stringResource(R.string.action_cancel)) }
         }
-        edit.problem?.let { ProblemText(it, edit.retryAt) }
+        edit.problem?.let { ProblemText(it, edit.retryAt, edit.latest?.sentEarlier == true) }
         edit.latest?.let { latest ->
             Text(
                 stringResource(R.string.feed_edit_latest),
@@ -146,7 +153,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
             )
-            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = fits) {
+            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = fits || text == latest.body) {
                 Text(stringResource(R.string.feed_edit_overwrite))
             }
         }
@@ -168,13 +175,13 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
 }
 
 @Composable
-private fun ProblemText(problem: EditProblem, retryAt: Long?) {
+private fun ProblemText(problem: EditProblem, retryAt: Long?, sentEarlier: Boolean) {
     val seconds = rememberSecondsUntil(retryAt, System::currentTimeMillis)
     // Said once and when the wait is over, not again with every second.
     val first = remember(retryAt) { seconds }
-    val spoken = problemText(problem, retryAt, if (seconds == 0) 0 else first)
+    val spoken = problemText(problem, retryAt, if (seconds == 0) 0 else first, sentEarlier)
     Text(
-        problemText(problem, retryAt, seconds),
+        problemText(problem, retryAt, seconds, sentEarlier),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.clearAndSetSemantics {
@@ -185,8 +192,8 @@ private fun ProblemText(problem: EditProblem, retryAt: Long?) {
 }
 
 @Composable
-private fun problemText(problem: EditProblem, retryAt: Long?, seconds: Int): String = when (problem) {
-    EditProblem.CONFLICT -> stringResource(R.string.feed_edit_conflict)
+private fun problemText(problem: EditProblem, retryAt: Long?, seconds: Int, sentEarlier: Boolean): String = when (problem) {
+    EditProblem.CONFLICT -> stringResource(if (sentEarlier) R.string.feed_edit_conflict_earlier else R.string.feed_edit_conflict)
     EditProblem.UNAUTHORIZED -> stringResource(R.string.feed_edit_unauthorized)
     EditProblem.FORBIDDEN -> stringResource(R.string.feed_change_forbidden)
     EditProblem.GONE -> stringResource(R.string.feed_change_gone)

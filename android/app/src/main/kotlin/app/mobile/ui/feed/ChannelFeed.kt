@@ -1044,7 +1044,11 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
             editJustEnded = false
         }
     }
-    val canSend = FeedViewModel.canSend(text, uploads) && if (editing != null) editing.canSave() else !editJustEnded
+    val canSend = if (editing != null) {
+        editing.canSave() && (editing.isUnchanged(text) || FeedViewModel.canSend(text))
+    } else {
+        FeedViewModel.canSend(text, uploads) && !editJustEnded
+    }
     val sendWaits = sendWaitsText(uploads)
     Column(Modifier.fillMaxWidth()) {
         if (editing != null) MessageEditBar(editing, edited, actions)

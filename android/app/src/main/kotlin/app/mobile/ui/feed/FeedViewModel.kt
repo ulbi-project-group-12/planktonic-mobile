@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.mobile.auth.StoredSession
 import app.mobile.auth.TokenStore
 import app.mobile.chats.ChangeResult
 import app.mobile.chats.ChannelReadTracker
@@ -58,6 +57,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -335,6 +335,9 @@ class FeedViewModel @Inject constructor(
     /** Cancelled edits of which a save got no answer, by message: the server may have that text. */
     private val unanswered = mutableMapOf<String, MessageEdit>()
 
+    /** The text of the save that is out was heard as the server's, whatever came after it. */
+    private var heardSaved = false
+
     /** The user's edits and deletions: what becomes of them is for nobody after a sign-out. */
     private val changes = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
 
@@ -507,6 +510,8 @@ class FeedViewModel @Inject constructor(
                 fun MessageEntity.isEdited() = authorId == edited.authorId && clientMsgId == edited.clientMsgId
                 combine(messages.observeConfirmed(edited.channelId), windowState, messages.ownChanges) { rows, presented, own ->
                     listOfNotNull(rows.firstOrNull { it.isEdited() }, presented?.window?.messages?.firstOrNull { it.isEdited() }).map(own::confirmed)
+                }.catch {
+                    // Room failed: the events of the message still tell.
                 }
             }.distinctUntilChanged().collect { copies -> copies.forEach(::noteEditedCopy) }
         }
@@ -1855,17 +1860,18 @@ class FeedViewModel @Inject constructor(
      */
     fun saveEdit(text: String, reviewed: Int? = null): Boolean {
         var edit = editState.value ?: return false
-        if (!edit.canSave(reviewed) || !canSend(text)) return false
+        if (!edit.canSave(reviewed)) return false
         if (reviewed != null) {
             // Another copy than the one on screen at the press was never seen.
             val latest = edit.latest?.takeIf { it.version == reviewed } ?: return false
             edit = edit.copy(original = latest.body, version = latest.version)
         }
-        // The old text typed back is a change when an earlier save may have reached the server.
-        if (edit.sent.isEmpty() && text == edit.original) {
+        // Before the check of the text: a message with files only has none.
+        if (edit.isUnchanged(text)) {
             setEdit(null)
             return true
         }
+        if (!canSend(text)) return false
         save(edit.copy(text = text), text)
         return true
     }
@@ -1874,6 +1880,7 @@ class FeedViewModel @Inject constructor(
     private fun save(edit: MessageEdit, body: String) {
         val asked = edit.copy(saving = true, sent = (edit.sent - body + body).takeLast(SENT_KEPT), problem = null, retryAt = null, latest = null)
         setEdit(asked)
+        heardSaved = false
         changes.launch {
             var result: ChangeResult
             var copy = asked.message
@@ -1917,13 +1924,13 @@ class FeedViewModel @Inject constructor(
             ChangeResult.Offline -> EditProblem.OFFLINE
             ChangeResult.Unavailable -> EditProblem.UNAVAILABLE
         }
-        // After these the server may have the text all the same; a conflict may be with that very save.
-        val unsure = problem == EditProblem.OFFLINE || problem == EditProblem.UNAVAILABLE || problem == EditProblem.CONFLICT
+        // The server had the text, and what came after it is in the feed, as after an answer that arrived.
+        if (heardSaved && edit.text == body && problem != EditProblem.GONE) return closeSaved(edit)
         setEdit(
             edit.copy(
                 saving = false,
                 problem = problem,
-                sent = if (unsure) asked.sent else sentBefore,
+                sent = if (problem.unsure) asked.sent else sentBefore,
                 retryAt = (result as? ChangeResult.RateLimited)?.retryAfterMs?.let { clock.now() + it },
             ),
         )
@@ -1933,34 +1940,43 @@ class FeedViewModel @Inject constructor(
 
     /** The server has [body] as [version]; what was typed since is a further edit of it. */
     private fun editSaved(edit: MessageEdit, body: String, version: Int) {
+        if (edit.text == body) return closeSaved(edit)
         unanswered -= edit.key
-        if (edit.text == body) return setEdit(null)
         setEdit(edit.copy(original = body, version = version, saving = false, sent = emptyList(), problem = null, retryAt = null, latest = null))
     }
 
-    /** The edited message as the server has it, from an event, a page or an answer. A save that is out settles first. */
+    private fun closeSaved(edit: MessageEdit) {
+        unanswered -= edit.key
+        setEdit(null)
+    }
+
+    /**
+     * The edited message as the server has it, from an event, a page or an answer. A save that is out settles first.
+     * Nothing is ever sent from here: a text equal to an earlier save may still be from another device.
+     */
     private fun noteEditedCopy(copy: MessageEntity) {
         val edit = editState.value ?: return
-        if (edit.saving || edit.problem == EditProblem.GONE || copy.authorId != edit.authorId || copy.clientMsgId != edit.clientMsgId) return
+        if (edit.problem == EditProblem.GONE || copy.authorId != edit.authorId || copy.clientMsgId != edit.clientMsgId) return
+        if (edit.saving) {
+            if (!copy.deleted && copy.version > edit.version && copy.body == edit.sent.last()) heardSaved = true
+            return
+        }
         when {
-            copy.deleted -> if (edit.sent.isEmpty() && edit.text == edit.original) {
+            copy.deleted -> if (edit.problem == null && edit.isUnchanged(edit.text)) {
                 setEdit(null)
                 noticeState.value = FeedNotice.GONE
             } else {
                 setEdit(edit.copy(problem = EditProblem.GONE, retryAt = null, latest = null))
             }
             copy.version <= edit.version -> Unit
-            // The answer was lost, not the save.
-            copy.body in edit.sent && (copy.body == edit.sent.last() || copy.body == edit.text) -> editSaved(edit, copy.body, copy.version)
-            // An earlier save of the user's own, so no conflict: the last one goes out over it. Only as the
-            // very next version: a later one has a text between that the user has not seen.
-            copy.body in edit.sent && copy.version == edit.version + 1 -> {
-                val last = edit.sent.last()
-                val based = edit.copy(original = copy.body, version = copy.version, sent = emptyList(), latest = null)
-                if (edit.problem == EditProblem.CONFLICT) save(based, last) else setEdit(based)
+            // Save was pressed and the server has that very text: nothing is left to do.
+            edit.problem != null && copy.body == edit.text -> closeSaved(edit)
+            // A refusal keeps its reason and its wait: the next Save meets the newer text.
+            edit.problem?.unsure == true && copy.version > (edit.latest?.version ?: 0) -> {
+                val latest = LatestText(copy.version, copy.body, sentEarlier = copy.body in edit.sent)
+                // None of them can be stored any more: they named an older version.
+                setEdit(edit.copy(problem = EditProblem.CONFLICT, retryAt = null, latest = latest, sent = emptyList()))
             }
-            edit.problem == EditProblem.CONFLICT && copy.version > (edit.latest?.version ?: 0) ->
-                setEdit(edit.copy(latest = LatestText(copy.version, copy.body), sent = emptyList()))
         }
     }
 
@@ -2021,11 +2037,11 @@ class FeedViewModel @Inject constructor(
     /** The one place that changes the edit: its saved copy, for a process that ends, goes along. */
     private fun setEdit(edit: MessageEdit?) {
         editState.value = edit
-        val signIn = tokens.session.value?.signIn
+        val signIn = tokens.session.value?.signInId
         if (edit == null || signIn == null) {
             savedState.remove<String>(SAVED_EDIT)
         } else {
-            savedState[SAVED_EDIT] = Json.encodeToString(SavedEdit.serializer(), SavedEdit(PROCESS, signIn, edit))
+            savedState[SAVED_EDIT] = Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit))
         }
     }
 
@@ -2042,13 +2058,19 @@ class FeedViewModel @Inject constructor(
                 null
             }
         }
-        val signIn = tokens.session.value?.signIn
-        val sameSignIn = saved != null && signIn == if (saved.process == PROCESS) saved.signIn else StoredSession.FROM_DISK
-        if (saved == null || !sameSignIn || !saved.edit.authorId.equals(userId, ignoreCase = true)) return setEdit(null)
+        val signIn = tokens.session.value?.signInId
+        if (saved == null || saved.signIn != signIn || !saved.edit.authorId.equals(userId, ignoreCase = true)) return setEdit(null)
         // The process may have ended after the send queue had stored the new message.
-        val stored = saved.edit.newMessage?.let { messages.isStored(saved.edit.authorId, it.clientMsgId) } == true
+        val stored = try {
+            saved.edit.newMessage?.let { messages.isStored(saved.edit.authorId, it.clientMsgId) } == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Not known: sent again it is still stored once.
+            false
+        }
         // Reading that took a while: the edit or the sign-in may be another one by now.
-        if (editState.value != null || tokens.session.value?.signIn != signIn) return
+        if (editState.value != null || tokens.session.value?.signInId != signIn) return
         editTokens = maxOf(editTokens, saved.edit.token)
         val edit = (if (stored) saved.edit.afterNewMessage() else saved.edit.copy(sendingNew = false))?.copy(readingLatest = false)
             ?: return setEdit(null)
@@ -2124,11 +2146,8 @@ class FeedViewModel @Inject constructor(
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
 
-        /** Unanswered saves an edit remembers; one forgotten only shows as a conflict. */
+        /** Unanswered saves an edit remembers; one forgotten is only worded as a text from elsewhere. */
         internal const val SENT_KEPT = 10
-
-        /** Tells the sign-in numbers of this process from those of an earlier one. */
-        private val PROCESS = UUID.randomUUID().toString()
 
         /** Pages that one re-read asks for at most: a long run must not be read whole on every reconnect. */
         internal const val REREAD_PAGES = 10

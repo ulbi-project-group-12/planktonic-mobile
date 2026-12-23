@@ -53,10 +53,10 @@ class MessageEditingTest {
     private val now = 1_765_000_000_000L
 
     /** Signed in before the process started, as after its death. */
-    private val tokens: TokenStore = MemorySecretFile().let { file ->
-        EncryptedTokenStore(FakeCipher(), file).save(Tokens("access", "refresh"))
-        EncryptedTokenStore(FakeCipher(), file)
-    }
+    private val tokenFile = MemorySecretFile().also { EncryptedTokenStore(FakeCipher(), it).save(Tokens("access", "refresh")) }
+    private val tokens: TokenStore = nextProcess()
+
+    private fun nextProcess() = EncryptedTokenStore(FakeCipher(), tokenFile)
     private val signIns = SignIns(tokens)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
@@ -79,7 +79,7 @@ class MessageEditingTest {
     @After
     fun resetMainDispatcher() = Dispatchers.resetMain()
 
-    private fun TestScope.opened(saved: SavedStateHandle = savedState): FeedViewModel {
+    private fun TestScope.opened(saved: SavedStateHandle = savedState, tokens: TokenStore = this@MessageEditingTest.tokens): FeedViewModel {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val model = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { now }, savedState = saved)
         model.open("$CHANNEL")
@@ -321,6 +321,8 @@ class MessageEditingTest {
         model.cancelEdit()
         model.startEdit(model.row(1))
         saveNow(model, "mine")
+        assertEquals(LatestText(2, "my text", sentEarlier = true), model.edit.latest)
+        saveNow(model, "mine", reviewed = 2)
         assertNull(model.editing.value)
         assertEquals("mine", api.server[0].body)
     }
@@ -485,55 +487,146 @@ class MessageEditingTest {
     }
 
     @Test
-    fun anotherTextAfterALostAnswerIsNoConflictWithOnesOwnSave() = runTest {
+    fun anotherTextAfterALostAnswerWaitsForAPress() = runTest {
         val model = editing("first")
         loseTheAnswer()
         saveNow(model)
-        // Two more that never arrived: the first may still be the one the server has.
+        // One more that never arrived: the first may still be the one the server has.
         api.changeFailure = { IOException("offline") }
         saveNow(model, "second")
         api.changeFailure = null
         saveNow(model, "third")
+        // The same text may as well be from another device.
+        assertEquals(EditProblem.CONFLICT, model.edit.problem)
+        assertEquals(LatestText(2, "first", sentEarlier = true), model.edit.latest)
+        assertEquals("nothing goes out without a press", 3, api.updates.size)
+        assertEquals("first", api.server[0].body)
+
+        saveNow(model, "third", reviewed = 2)
         assertNull(model.editing.value)
         assertEquals("third" to 3, api.server[0].body to api.server[0].version)
     }
 
     @Test
-    fun anEarlierSaveThatShowsUpKeepsTheReasonOfTheLastOne() = runTest {
-        val model = editing("first")
-        loseTheAnswer()
-        saveNow(model)
-        api.changeFailure = { IOException("offline") }
-        saveNow(model, "second")
-        live(api.server[0])
-        assertEquals(EditProblem.OFFLINE, model.edit.problem)
-        assertEquals("second", model.edit.text)
-        assertEquals(2, model.edit.version)
-        assertEquals("nothing goes out without a press", 2, api.updates.size)
-    }
-
-    @Test
-    fun onesOwnTextAfterAnUnseenOneIsAConflict() = runTest {
-        for (live in listOf(false, true)) {
-            val model = editing("first $live")
+    fun aNewerTextAfterALostAnswerIsShownAtOnce() = runTest {
+        for (text in listOf("from the web", "first")) {
+            val model = editing("first")
             api.changeFailure = { IOException("offline") }
             saveNow(model)
+            model.setEditText("second")
             val opened = model.edit.version
-            changeElsewhere("tablet")
-            val latest = changeElsewhere("first $live")
-            if (live) {
-                saveNow(model, "second")
-                live(latest)
-                assertEquals("not moved past the unseen text", opened, model.edit.version)
-            }
-            api.changeFailure = null
-            saveNow(model, "second")
+            live(changeElsewhere(text))
             assertEquals(EditProblem.CONFLICT, model.edit.problem)
-            assertEquals(LatestText(latest.version, latest.body), model.edit.latest)
-            assertEquals("first $live", api.server[0].body)
+            assertEquals(LatestText(opened + 1, text, sentEarlier = text == "first"), model.edit.latest)
+            assertEquals("second", model.edit.text)
+            assertEquals("not moved without a press", opened, model.edit.version)
+            assertEquals(text, api.server[0].body)
             model.cancelEdit()
             model.viewModelScope.cancel()
         }
+    }
+
+    @Test
+    fun anEarlierSaveThatShowsUpKeepsTheRefusalOfTheLastOne() = runTest {
+        val model = editing("first")
+        loseTheAnswer()
+        saveNow(model)
+        api.changeFailure = { rateLimited("30") }
+        saveNow(model, "second")
+        live(api.server[0])
+        assertEquals(EditProblem.RATE_LIMITED, model.edit.problem)
+        assertEquals(now + 30_000, model.edit.retryAt)
+        assertEquals("second", model.edit.text)
+
+        api.changeFailure = null
+        saveNow(model)
+        assertEquals(LatestText(2, "first", sentEarlier = true), model.edit.latest)
+        assertEquals("first", api.server[0].body)
+    }
+
+    @Test
+    fun aSaveThatWasHeardIsDoneWhateverCameAfterIt() = runTest {
+        for (typed in listOf(null, "and more")) {
+            val model = editing("first")
+            val answer = holdAnswer(IOException("timeout"))
+            saveNow(model)
+            typed?.let(model::setEditText)
+            live(changeElsewhere("first"))
+            val later = changeElsewhere("from the web")
+            live(later)
+            assertTrue(model.edit.saving)
+            answer.complete(Unit)
+            advanceUntilIdle()
+            if (typed == null) {
+                assertNull(model.editing.value)
+            } else {
+                assertEquals(typed, model.edit.text)
+                assertEquals(LatestText(later.version, "from the web"), model.edit.latest)
+            }
+            assertEquals("from the web", model.row(1).body)
+            model.cancelEdit()
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun aTextFromElsewhereDuringASaveThatFailsIsAConflict() = runTest {
+        val model = editing()
+        val answer = holdAnswer(IOException("offline"))
+        saveNow(model)
+        live(changeElsewhere("from the web"))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("my text", model.edit.text)
+        assertEquals(LatestText(2, "from the web"), model.edit.latest)
+
+        // The old text typed back is still wanted once Save was pressed.
+        model.setEditText("mine")
+        live(deleted(), LiveMessageKind.DELETED)
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertEquals("mine", model.edit.text)
+    }
+
+    @Test
+    fun aSaveHeardBeforeIsNotTheNextOne() = runTest {
+        val model = editing("first")
+        val answer = holdAnswer()
+        saveNow(model)
+        model.setEditText("second")
+        live(api.server[0].copy(body = "first", version = 2))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        api.changeFailure = { IOException("offline") }
+        saveNow(model)
+        assertEquals(EditProblem.OFFLINE, model.edit.problem)
+        assertEquals("second", model.edit.text)
+    }
+
+    @Test
+    fun anUnchangedMessageWithoutTextCanBeClosedButNotSavedEmpty() = runTest {
+        api.server[0] = api.server[0].copy(body = "")
+        val model = editing("")
+        saveNow(model)
+        assertNull(model.editing.value)
+
+        model.startEdit(model.row(2))
+        assertFalse(model.saveEdit(" "))
+        assertNotNull(model.editing.value)
+        assertTrue(api.updates.isEmpty())
+    }
+
+    @Test
+    fun aStoreThatFailsDoesNotStopTheEdit() = runTest {
+        val model = opened()
+        dao.observeFailure = IOException("disk")
+        model.startEdit(model.row(1))
+        model.setEditText("my text")
+        advanceUntilIdle()
+        dao.observeFailure = null
+        loseTheAnswer()
+        saveNow(model)
+        live(api.server[0])
+        assertNull(model.editing.value)
     }
 
     @Test
@@ -605,7 +698,7 @@ class MessageEditingTest {
         dao.afterFind = { insert.await() }
         model.sendEditAsNew("my text")
         advanceUntilIdle()
-        val saved = savedBy("an earlier one")
+        val saved = savedNow()
         // It never got to the insert.
         model.viewModelScope.cancel()
         dao.upsertFailure = IOException("ended")
@@ -613,7 +706,7 @@ class MessageEditingTest {
         advanceUntilIdle()
         dao.upsertFailure = null
 
-        val restored = opened(saved)
+        val restored = opened(saved, nextProcess())
         assertEquals("my text", restored.edit.text)
         assertEquals(EditProblem.GONE, restored.edit.problem)
         assertFalse(restored.edit.sendingNew)
@@ -630,14 +723,36 @@ class MessageEditingTest {
         dao.afterFind = { insert.await() }
         model.sendEditAsNew("my text")
         advanceUntilIdle()
-        val saved = savedBy("an earlier one")
+        val saved = savedNow()
         insert.complete(Unit)
         advanceUntilIdle()
         model.viewModelScope.cancel()
         assertEquals(1, newOnes().size)
 
-        assertNull(opened(saved).editing.value)
+        assertNull(opened(saved, nextProcess()).editing.value)
         assertNull(saved.get<String>(FeedViewModel.SAVED_EDIT))
+    }
+
+    @Test
+    fun aStoreThatFailsAtTheStartKeepsTheEdit() = runTest {
+        val model = gone()
+        dao.upsertFailure = IOException("disk")
+        model.sendEditAsNew("my text")
+        advanceUntilIdle()
+        val saved = savedNow()
+        model.viewModelScope.cancel()
+        dao.upsertFailure = null
+        val key = model.edit.newMessage?.clientMsgId
+        dao.afterFind = { throw IOException("disk") }
+
+        val restored = opened(saved, nextProcess())
+        assertEquals("my text", restored.edit.text)
+        assertEquals(EditProblem.GONE, restored.edit.problem)
+        assertFalse(restored.edit.sendingNew)
+        dao.afterFind = {}
+        assertTrue(restored.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        assertEquals(listOf(key), newOnes().map { it.clientMsgId })
     }
 
     @Test
@@ -660,55 +775,58 @@ class MessageEditingTest {
         assertEquals("my text", api.server[0].body)
     }
 
-    private fun savedBy(process: String? = null): SavedStateHandle {
-        val saved = savedState.get<String>(FeedViewModel.SAVED_EDIT) ?: error("nothing is saved")
-        val text = if (process == null) saved else saved.replace(Regex("\"process\":\"[^\"]*\""), "\"process\":\"$process\"")
-        return SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to text))
-    }
+    /** What the system keeps of the edit now. */
+    private fun savedNow() =
+        SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to (savedState.get<String>(FeedViewModel.SAVED_EDIT) ?: error("nothing is saved"))))
 
     @Test
     fun theEndOfTheProcessDuringTheSaveKeepsTheText() = runTest {
-        for (process in listOf(null, "an earlier one")) {
-            val model = editing("text $process")
+        for (process in listOf(tokens, nextProcess())) {
+            val text = "text ${process === tokens}"
+            val model = editing(text)
             val never = CompletableDeferred<Unit>()
             api.changeFailure = { never.await(); null }
             saveNow(model)
-            model.setEditText("text $process and more")
-            val saved = savedBy(process)
+            model.setEditText("$text and more")
+            val saved = savedNow()
             model.viewModelScope.cancel()
             advanceUntilIdle()
 
-            val restored = opened(saved)
-            assertEquals("text $process and more", restored.edit.text)
+            val restored = opened(saved, process)
+            assertEquals("$text and more", restored.edit.text)
             assertEquals(EditProblem.INTERRUPTED, restored.edit.problem)
             assertFalse(restored.edit.saving)
-            // It had arrived: only what was typed since is left to save.
-            live(changeElsewhere("text $process"))
-            assertNull(restored.edit.problem)
-            assertEquals("text $process", restored.edit.original)
+            // It had arrived.
+            val stored = changeElsewhere(text)
+            live(stored)
+            assertEquals(LatestText(stored.version, text, sentEarlier = true), restored.edit.latest)
+            assertEquals("$text and more", restored.edit.text)
             restored.cancelEdit()
             restored.viewModelScope.cancel()
+            savedState.remove<String>(FeedViewModel.SAVED_EDIT)
         }
     }
 
     @Test
     fun aSavedEditIsNotForAnotherSignInOrAuthor() = runTest {
         val model = editing()
-        val sameProcess = savedBy()
-        val earlierProcess = savedBy("an earlier one")
+        val saved = savedNow()
+        val unopened = savedNow()
+        val unopenedLater = savedNow()
         model.viewModelScope.cancel()
 
         users.user.value = CurrentUserEntity("00000000-0000-4000-8000-00000000000a", "ada@example.com", "Ada", true, null, "UTC")
-        val other = SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to earlierProcess.get<String>(FeedViewModel.SAVED_EDIT)))
+        val other = SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to saved.get<String>(FeedViewModel.SAVED_EDIT)))
         opened(other).also { assertNull("another author", it.editing.value) }.viewModelScope.cancel()
         assertNull(other.get<String>(FeedViewModel.SAVED_EDIT))
 
         users.user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC")
         tokens.save(null)
         tokens.save(Tokens("again", "again"))
-        for (saved in listOf(sameProcess, earlierProcess)) {
-            opened(saved).also { assertNull("another sign-in", it.editing.value) }.viewModelScope.cancel()
-            assertNull(saved.get<String>(FeedViewModel.SAVED_EDIT))
+        // Also when the channel is not opened before the process ends once more.
+        for ((left, process) in listOf(unopened to tokens, unopenedLater to nextProcess())) {
+            opened(left, process).also { assertNull("another sign-in", it.editing.value) }.viewModelScope.cancel()
+            assertNull(left.get<String>(FeedViewModel.SAVED_EDIT))
         }
     }
 
