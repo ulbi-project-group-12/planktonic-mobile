@@ -161,7 +161,8 @@ Versions without a path in their filter leave its links to the browser.
   on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);
   the reader's own and deleted messages never block. What was seen past a gap is remembered for the
   visit and sent when the stretch reaches it, so a jump marks nothing it skipped. Marks go out at most
-  twice a second; a failed one waits for the next message, the return to the app or a reconnect. Each
+  twice a second. After a failed one nothing is sent for 2 seconds, doubled by each failure up to 30, then the
+  furthest position read goes out; the return to the app or a reconnect sends it at once (UL-838). Each
   carries its channel and sign-in, and its answer is stored only for that sign-in.
 - **Unread above** (UL-789): when unread messages were skipped above the screen a bar shows how many,
   with "Go to first unread" and "Mark all read". The second one never passes the newest position proven

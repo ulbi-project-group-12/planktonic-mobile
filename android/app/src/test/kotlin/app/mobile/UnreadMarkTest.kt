@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -59,6 +60,19 @@ class UnreadMarkTest {
     }
 
     private fun marks() = readStateApi.marks.map { it.second }
+
+    /**
+     * [runTest] for a server that fails marks: it answers again at the end, whatever the outcome. A
+     * mark repeated for ever would keep [runTest] from finishing.
+     */
+    private fun runFailingTest(body: suspend TestScope.() -> Unit) = runTest {
+        val works = readStateApi.answer
+        try {
+            body()
+        } finally {
+            readStateApi.answer = works
+        }
+    }
 
     @Test
     fun oneUnbrokenSecondOfTheNewestVisibleMessageMarksIt() = runTest {
@@ -273,9 +287,9 @@ class UnreadMarkTest {
     }
 
     @Test
-    fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = runTest {
+    fun aQuickScrollUpAfterAFailedMarkSendsNoBurst() = runFailingTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        readStateApi.answer = { _, _ -> throw IOException("offline") }
+        readStateApi.answer = { _, _ -> throw httpError(403) }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
@@ -303,23 +317,26 @@ class UnreadMarkTest {
     }
 
     @Test
-    fun lowerRowsMayMarkTheFrontierBeforeTheRememberedTop() = runTest {
+    fun lowerRowsMayMarkTheFrontierBeforeTheRememberedTop() = runFailingTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         readStateApi.answer = { _, _ -> throw IOException("offline") }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
         // Ascending completion is the opposite order: 11 is a valid contiguous frontier already.
-        // It fails once; when the stretch reaches 20, that newer frontier is one new request, not a loop.
+        // It fails; the stretch reaches 20 during the pause, and that newer frontier is one new request.
         viewModel.noteVisibleSeqs((11L..20L).toList())
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf("11"), marks())
 
-        advanceTimeBy(500)
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+        advanceTimeBy(1)
         runCurrent()
         assertEquals(listOf("11", "20"), marks())
-        advanceTimeBy(5_000)
+        advanceTimeBy(3_999)
         runCurrent()
         assertEquals(listOf("11", "20"), marks())
     }
@@ -341,28 +358,117 @@ class UnreadMarkTest {
         assertEquals(12L, conversations.observeUnread(channel).first()?.lastReadSeq)
     }
 
-    @Test
-    fun aFailedMarkIsNotRetriedUntilTheReconnectTrigger() = runTest {
+    /** 11 is on screen and its mark has just failed as [answer] says. */
+    private suspend fun TestScope.failedMark(error: () -> Exception): FeedViewModel {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        readStateApi.answer = { _, _ -> throw IOException("offline") }
+        readStateApi.answer = { _, _ -> throw error() }
         val viewModel = opened()
         viewModel.setReadingActive(true)
         advanceUntilIdle()
         viewModel.noteVisibleSeqs(setOf(11L))
-        runCurrent()
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf("11"), marks())
+        return viewModel
+    }
 
-        advanceTimeBy(5_000)
-        runCurrent()
-        assertEquals(listOf("11"), marks())
-
+    private fun TestScope.reconnect() {
         realtime.state.value = ConnectionState.RECONNECTING
         runCurrent()
         realtime.state.value = ConnectionState.CONNECTED
         runCurrent()
-        assertEquals(listOf("11", "11"), marks())
+    }
+
+    @Test
+    fun aMarkThatMayPassLaterIsRepeatedAfterThePauseAndAtOnceOnAReconnect() = runFailingTest {
+        failedMark { IOException("offline") }
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(1, marks().size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, marks().size)
+
+        advanceTimeBy(1_000)
+        reconnect()
+        assertEquals(3, marks().size)
+        // From two seconds again, not from eight.
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(4, marks().size)
+    }
+
+    @Test
+    fun onlyAnAnswerThatMayChangeIsAskedForAgain() = runFailingTest {
+        failedMark { httpError(503) }
+        for (code in listOf(500, 401, 408, 429)) {
+            readStateApi.answer = { _, _ -> throw httpError(code) }
+            readStateApi.marks.clear()
+            // Past the half second between two marks.
+            advanceTimeBy(501)
+            reconnect()
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals("$code", 2, marks().size)
+        }
+        for (code in listOf(400, 403, 404, 409, 422)) {
+            readStateApi.answer = { _, _ -> throw httpError(code) }
+            readStateApi.marks.clear()
+            // Past the half second between two marks.
+            advanceTimeBy(501)
+            reconnect()
+            advanceTimeBy(60_000)
+            runCurrent()
+            assertEquals("$code", 1, marks().size)
+        }
+    }
+
+    @Test
+    fun comingBackToTheAppSendsAtOnceAndStartsFromTwoSeconds() = runFailingTest {
+        val viewModel = failedMark { IOException("offline") }
+        advanceTimeBy(6_500)
+        assertEquals(3, marks().size)
+        viewModel.setReadingActive(false)
+        viewModel.setReadingActive(true)
+        runCurrent()
+        assertEquals(4, marks().size)
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(4, marks().size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(5, marks().size)
+    }
+
+    @Test
+    fun aClosedDialogDoesNotEndThePause() = runFailingTest {
+        val viewModel = failedMark { IOException("offline") }
+        viewModel.setFeedCovered(true)
+        viewModel.setFeedCovered(false)
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(1, marks().size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, marks().size)
+    }
+
+    @Test
+    fun signOutSendsNothingLater() = runFailingTest {
+        failedMark { IOException("offline") }
+        tokens.save(null)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(1, marks().size)
+    }
+
+    @Test
+    fun anAccountChangeDuringThePauseSendsNothingLater() = runFailingTest {
+        failedMark { IOException("offline") }
+        tokens.save(Tokens("other-access", "other-refresh"))
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(1, marks().size)
     }
 
     @Test
