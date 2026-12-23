@@ -60,6 +60,9 @@ private actor Server {
     func answerRead(_ answer: @escaping Answer) { reads.append(answer) }
     func answerNewest(_ answer: Answer?) { newest = answer }
     func answerChannel(_ answer: (Int, String)) { channelAnswer = answer }
+    /// Held answers to the next reads of the channel, before `channelAnswer`.
+    var channelReads: [Answer] = []
+    func answerChannelRead(_ answer: @escaping Answer) { channelReads.append(answer) }
     func answerWorkspace(_ answer: (Int, String)) { workspaceAnswer = answer }
 
     func answer(_ path: String, _ body: String) async -> (Int, String) {
@@ -83,7 +86,9 @@ private actor Server {
             }
             return (200, #"{"pins":[\#(list.joined(separator: ","))]}"#)
         }
-        if path == "/api/workspaces/team/channels/\(channel)" { return channelAnswer }
+        if path == "/api/workspaces/team/channels/\(channel)" {
+            return channelReads.isEmpty ? channelAnswer : await channelReads.removeFirst()()
+        }
         if path == "/api/workspaces/team" { return workspaceAnswer }
         if path.hasSuffix("/members") {
             return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[{"userId":"\#(grace)","name":"Grace","role":"MEMBER","canRemove":false}]}"#)
@@ -414,6 +419,7 @@ struct MessageChangesTests {
         let (feed, transport) = await openFeed(server)
         feed.changes.beginEdit(id(1))
         #expect(feed.composerText == "hi @Grace")
+        #expect(feed.editorText(of: "hi <@\(grace)>") == "hi @Grace")
         feed.type("bye @Grace")
         _ = await feed.changes.save()
         #expect(await saves(transport) == [Save(body: "bye <@\(grace)>", version: 1)])
@@ -534,6 +540,71 @@ struct MessageChangesTests {
         #expect(await saves(transport).count == 1)
     }
 
+    /// The server stored "B", but its answer was lost: the old text typed back has to go out.
+    @Test(arguments: [false, true])
+    func theOldTextTypedBackAfterALostAnswerIsSent(reopened: Bool) async {
+        let server = Server()
+        let (feed, transport) = await openFeed(server)
+        feed.changes.beginEdit(id(1))
+        feed.type("B")
+        await server.answerChange { refusal(503, "server.internal") }
+        await server.set(1, wire(1, "B", version: 2))
+        #expect(await feed.changes.save() == .failed)
+        if reopened {
+            feed.changes.cancelEdit()
+            feed.changes.beginEdit(id(1))
+        }
+
+        feed.type("old")
+        await server.answerChange { refusal(409, "message.version_conflict") }
+        #expect(await feed.changes.save() == .failed)
+        #expect(feed.changes.edit?.latest?.body == "B")
+
+        await server.answerChange { (200, wire(1, "old", version: 3)) }
+        #expect(await feed.changes.save(overLatest: true) == .saved)
+        #expect(await saves(transport) == [
+            Save(body: "B", version: 1), Save(body: "old", version: 1), Save(body: "old", version: 2),
+        ])
+        #expect(feed.row(1)?.body == "old")
+
+        // Settled by the newer version: the same text is no request again.
+        feed.changes.beginEdit(id(1))
+        #expect(await feed.changes.save() == .unchanged)
+    }
+
+    /// A refusal is an answer: nothing was stored.
+    @Test func theOldTextTypedBackAfterARefusalIsNotSent() async {
+        let server = Server()
+        await server.answerChange { refusal(403, "message.edit_forbidden") }
+        let (feed, transport) = await openFeed(server)
+        feed.changes.beginEdit(id(1))
+        feed.type("B")
+        _ = await feed.changes.save()
+        feed.type("old")
+        #expect(await feed.changes.save() == .unchanged)
+        #expect(await saves(transport).count == 1)
+    }
+
+    @Test func anEditThatCameLiveIsSavedThoughItsAnswerWasLost() async {
+        let (server, started, release) = (Server(), Flag(), Flag())
+        await server.answerChange {
+            await started.raise()
+            await release.untilRaised()
+            return refusal(503, "server.internal")
+        }
+        let (feed, _) = await openFeed(server)
+        feed.changes.beginEdit(id(1))
+        feed.type("mine")
+        let saving = Task { await feed.changes.save() }
+        await started.untilRaised()
+        feed.replace(live(1, "mine", version: 2))
+        await release.raise()
+
+        #expect(await saving.value == .saved)
+        #expect(feed.changes.edit == nil)
+        #expect(feed.row(1)?.body == "mine")
+    }
+
     /// The change's own answer was lost or refused, and a read shows how the message is now. The
     /// pins and the Saved list hold copies of their own.
     @Test(arguments: ["conflict read", "conflict, edited elsewhere", "page before a failure", "not found, edited", "not found, alive"])
@@ -633,6 +704,33 @@ struct MessageChangesTests {
         #expect(feed.row(1)?.body == "elsewhere")
         #expect(told.map(\.body) == ["elsewhere"])
         #expect(feed.pins.pins?.first?.message.body == "elsewhere")
+    }
+
+    /// The right was read before the refusal: that answer must not bring the item back.
+    @Test func anAnswerAboutTheRightFromBeforeTheRefusalDoesNotCount() async {
+        let (server, first, firstRelease) = (Server(), Flag(), Flag())
+        let (second, secondRelease) = (Flag(), Flag())
+        await server.answerChange { refusal(403, "message.delete_forbidden") }
+        await server.answerChannelRead {
+            await first.raise()
+            await firstRelease.untilRaised()
+            return channelBody(manage: true)
+        }
+        await server.answerChannelRead {
+            await second.raise()
+            await secondRelease.untilRaised()
+            return channelBody(manage: false)
+        }
+        let (feed, _) = await openFeed(server)
+        feed.changes.refreshModeration()
+        await first.untilRaised()
+        #expect(await !feed.changes.delete(feed.messages[1]))
+        await firstRelease.raise()
+        await second.untilRaised()
+        #expect(!feed.changes.canModerate)
+        await secondRelease.raise()
+        await feed.changes.moderationRead?.value
+        #expect(!feed.changes.canModerate)
     }
 
     // MARK: the end of the sign-in

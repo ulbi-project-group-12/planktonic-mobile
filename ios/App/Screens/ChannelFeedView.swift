@@ -1278,7 +1278,8 @@ private struct Composer: View {
         VStack(alignment: .leading, spacing: 6) {
             if let edit {
                 EditBar(
-                    edit: edit, blocked: block != nil, fits: MessageFeed.fits(body),
+                    edit: edit, latestText: edit.latest.map { feed.editorText(of: $0.body) },
+                    blocked: block != nil, fits: MessageFeed.fits(body),
                     onCancel: { feed.changes.cancelEdit() }, onOverwrite: { save(token: edit.token, over: $0) },
                     onRetryLatest: { Task { await feed.changes.retryLatest() } })
             }
@@ -1415,6 +1416,8 @@ private struct Composer: View {
 /// Above the field while a message is edited: what is edited, the way out, and what went wrong.
 private struct EditBar: View {
     let edit: MessageEdit
+    /// The newer copy of a conflict, mentions as names.
+    let latestText: String?
     let blocked: Bool
     /// The text is neither empty nor too long.
     let fits: Bool
@@ -1455,7 +1458,7 @@ private struct EditBar: View {
                 Text("Latest saved version")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(verbatim: latest.body)
+                Text(verbatim: latestText ?? latest.body)
                     .font(.callout)
                     .lineLimit(6)
             }

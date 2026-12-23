@@ -92,6 +92,10 @@ public final class MessageChanges {
     /// Changes without an answer, by message id.
     private(set) var pending: [String: OwnChange] = [:]
 
+    /// Saves whose result never came, by message id, with the version they were made on: the server
+    /// may hold their text. A newer version settles it.
+    @ObservationIgnored private var unsettled: [String: Int] = [:]
+
     @ObservationIgnored weak var feed: MessageFeed?
     private let client: Client
     private let workspaceSlug: String
@@ -125,6 +129,7 @@ public final class MessageChanges {
         notice = nil
         canModerate = false
         pending = [:]
+        unsettled = [:]
         moderationRead?.cancel()
     }
 
@@ -214,7 +219,9 @@ public final class MessageChanges {
         }
         let body = current.body
         guard MessageFeed.fits(body) else { return .refused }
-        if body == current.original.trimmingCharacters(in: .whitespacesAndNewlines) {
+        // The old text typed back is a change when an earlier save may have been stored.
+        let settled = unsettled[current.messageID].map { $0 < current.baseVersion } ?? true
+        if settled, body == current.original.trimmingCharacters(in: .whitespacesAndNewlines) {
             edit = nil
             return .unchanged
         }
@@ -242,6 +249,8 @@ public final class MessageChanges {
 
     private func saveRefused(_ error: any Error, _ sent: MessageEdit, body: String) async -> SaveOutcome {
         let status = error.apiError?.status
+        // No answer, one that cannot be read, or a server error: the edit may be stored all the same.
+        if status.map({ $0 >= 500 }) ?? true { unsettled[sent.messageID] = sent.baseVersion }
         var stored: FeedMessage?
         if status == 404 {
             stored = try? await feed?.storedCopy(id: sent.messageID, seq: sent.seq)

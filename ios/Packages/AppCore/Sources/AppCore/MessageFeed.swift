@@ -304,6 +304,11 @@ public final class MessageFeed {
         return withMentionLabels(roster + others.map { MentionCandidate(userId: $0.key, name: $0.value) })
     }
 
+    /// A stored body as the editor shows it, mentions as names.
+    public func editorText(of body: String) -> String {
+        decodeMentions(body, candidates: knownPeople).text
+    }
+
     /// What the composer's field shows: the open edit, else the channel's draft.
     public var composerText: String { changes.edit?.text ?? draft }
 
