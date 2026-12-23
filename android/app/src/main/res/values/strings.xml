@@ -328,6 +328,7 @@
     <string name="upload_take_photo">Take a photo</string>
     <string name="upload_choose_files">Files</string>
     <string name="upload_no_app">No app on this device can do this.</string>
+    <string name="upload_no_space">There is not enough space on the device for a photo.</string>
     <string name="upload_attached_files">Attached files</string>
     <string name="upload_unnamed">File</string>
     <string name="upload_preparing">Preparing…</string>
@@ -346,6 +347,7 @@
     <string name="upload_error_type_mismatch">The file content does not match its type.</string>
     <string name="upload_error_empty">The file is empty.</string>
     <string name="upload_error_unreadable">The file could not be read. Remove it and pick it again.</string>
+    <string name="upload_error_no_space">Not enough space on the device. Free some space and retry.</string>
     <string name="upload_error_forbidden">You cannot upload files here.</string>
     <string name="upload_error_expired">The upload link has expired. Retry to get a new one.</string>
     <string name="upload_error_network">No connection. Check the network and retry.</string>

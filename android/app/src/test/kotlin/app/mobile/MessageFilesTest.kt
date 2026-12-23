@@ -164,6 +164,48 @@ class MessageFilesTest {
     }
 
     @Test
+    fun theServersCopyDoesNotTakeOverARefusalOfThisDevice() = runTest {
+        val messages = repository(FakeMessageDao())
+        messages.send(channel, "look", files)
+        api.createFailure = { httpError(400, """{"code":"message.attachment_invalid"}""") }
+        messages.drain(channel)
+        // It had been stored all the same, by a request whose answer was lost.
+        val sent = api.createRequests.single()
+        api.server += serverMessage(
+            1, ME, "look", sent.clientMsgId,
+            fileIds.map {
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = it, height = null, mime = "image/png", name = "a.png", propertySize = 10, status = "PENDING", width = null,
+                )
+            },
+        )
+
+        messages.refreshLatest(channel)
+
+        val row = messages.observe(channel).first().single()
+        assertEquals(MessageStatus.SENT, row.status)
+        assertEquals("still being prepared there", listOf("PENDING", "PENDING"), row.attachments().map { it.status })
+    }
+
+    @Test
+    fun aStoredMessageIsQueuedEvenWhenItsWorkerCannotBeAskedFor() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        scheduler.onSchedule = { throw IllegalStateException("no WorkManager") }
+
+        assertTrue(composer.viewModel.send("look"))
+        advanceUntilIdle()
+
+        assertEquals(MessageStatus.PENDING, dao.messages.value.single().status)
+        assertNull("not to be sent twice", composer.viewModel.unsentText.value)
+        assertTrue(composer.viewModel.uploads.value.isEmpty())
+        composer.messages.resumeSending()
+        assertEquals(listOf(channel), scheduler.resumed)
+    }
+
+    @Test
     fun anotherRefusalLeavesTheFilesForAnotherTry() = runTest {
         val messages = repository(FakeMessageDao())
         messages.send(channel, "look", files)

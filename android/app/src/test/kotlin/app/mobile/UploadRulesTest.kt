@@ -5,6 +5,7 @@ import app.mobile.di.apiJson
 import app.mobile.files.UploadApiException
 import app.mobile.files.UploadFailureReason
 import app.mobile.files.UploadRules
+import app.mobile.files.sampleSizeOf
 import app.mobile.files.secondsUntil
 import app.mobile.files.uploadFailureOf
 import kotlinx.serialization.json.jsonObject
@@ -91,7 +92,7 @@ class UploadRulesTest {
         assertEquals("unknown code", UploadFailureReason.FAILED, reason(418, "file.something_new"))
         assertEquals(UploadFailureReason.NETWORK, uploadFailureOf(IOException(), 0).reason)
         assertEquals(
-            setOf("RATE_LIMITED", "EXPIRED", "NETWORK", "FAILED"),
+            setOf("NO_SPACE", "RATE_LIMITED", "EXPIRED", "NETWORK", "FAILED"),
             UploadFailureReason.entries.filter { it.retry }.map { it.name }.toSet(),
         )
     }
@@ -111,6 +112,14 @@ class UploadRulesTest {
         assertEquals(1_000L + 7_000, limited("{}", header = "7"))
         assertEquals(1_000L + 1_000, limited("not json"))
         assertEquals("a day at most", 1_000L + 86_400_000, limited("""{"retryAfterMs":1e300}"""))
+    }
+
+    @Test
+    fun aVeryLargePhotoIsDecodedSmaller() {
+        assertEquals(1, sampleSizeOf(4_000, 3_000))
+        assertEquals(1, sampleSizeOf(10_000, 5_000))
+        assertEquals("100 MP", 2, sampleSizeOf(12_000, 9_000))
+        assertEquals("no overflow", 7, sampleSizeOf(50_000, 45_000))
     }
 
     @Test

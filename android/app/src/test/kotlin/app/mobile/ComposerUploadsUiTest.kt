@@ -59,8 +59,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.time.Duration
 
 /** The composer's files, and the rows of messages that wait with theirs (UL-615). */
 @RunWith(RobolectricTestRunner::class)
@@ -174,6 +176,25 @@ class ComposerUploadsUiTest {
     }
 
     @Test
+    fun aDoubleTapOnRemoveTakesOneFile() {
+        show(FeedUi(emptyList(), uploads = listOf(ready(1), ready(2), ready(3))))
+        val place = compose.onNodeWithContentDescription("Remove file1.txt").fetchSemanticsNode().boundsInRoot.center
+        fun tap() {
+            compose.onRoot().performTouchInput { down(place); up() }
+            compose.waitForIdle()
+        }
+        tap()
+        ui = ui.copy(uploads = ui.uploads.drop(1))
+        compose.waitForIdle()
+        tap()
+        assertEquals("the next one slid under the finger", listOf("u1"), removed)
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(400))
+        tap()
+        assertEquals("a tap meant for it", listOf("u1", "u2"), removed)
+    }
+
+    @Test
     fun talkBackGetsRetryAndRemoveOnTheChip() {
         show(FeedUi(emptyList(), uploads = listOf(failed(1, UploadFailure(UploadFailureReason.NETWORK)))))
         val chip = SemanticsMatcher("has the chip's actions") { node ->
@@ -221,6 +242,8 @@ class ComposerUploadsUiTest {
     private val picked = mutableListOf<List<Uri>>()
     private val photos = mutableListOf<Pair<String, Boolean>>()
 
+    private var room = true
+
     private fun attachButton(attached: Int): StateRestorationTester {
         // FileProvider remembers its folders for the process, and every Robolectric test has its own.
         ReflectionHelpers.getStaticField<MutableMap<*, *>>(FileProvider::class.java, "sCache").clear()
@@ -234,7 +257,7 @@ class ComposerUploadsUiTest {
                             attached,
                             UploadActions(
                                 attach = { picked += it },
-                                newPhoto = { File(context.cacheDir, "uploads/capture-1/photo.jpg") },
+                                newPhoto = { File(context.cacheDir, "uploads/capture-1/photo.jpg").takeIf { room } },
                                 attachPhoto = { path, taken -> photos += path to taken },
                             ),
                         )
@@ -266,6 +289,15 @@ class ComposerUploadsUiTest {
         choose("Take a photo")
         compose.onNodeWithText("No app on this device can do this.").assertIsDisplayed()
         assertEquals("the empty file is let go", listOf(true, false), photos.map { it.second })
+    }
+
+    @Test
+    fun aDeviceWithoutRoomForAPhotoSaysSo() {
+        room = false
+        attachButton(0)
+        choose("Take a photo")
+        compose.onNodeWithText("There is not enough space on the device for a photo.").assertIsDisplayed()
+        assertTrue(apps.launched.isEmpty())
     }
 
     @Test

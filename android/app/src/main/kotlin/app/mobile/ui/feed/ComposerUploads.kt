@@ -75,6 +75,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
+private const val REMOVE_PAUSE_MS = 400L
+
 /** What the composer asks for its files (UL-615). */
 data class UploadActions(
     val attach: (List<Uri>) -> Unit = {},
@@ -93,7 +95,7 @@ data class UploadActions(
 internal fun AttachButton(attached: Int, actions: UploadActions) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    var noApp by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<Int?>(null) }
     // Saved: the system may stop the app while the camera is open, and the photo comes to the next process.
     var photoPath by rememberSaveable { mutableStateOf<String?>(null) }
     val free = MESSAGE_ATTACHMENTS_MAX - attached
@@ -111,12 +113,16 @@ internal fun AttachButton(attached: Int, actions: UploadActions) {
         try {
             launch()
         } catch (_: ActivityNotFoundException) {
-            noApp = true
+            problem = R.string.upload_no_app
         }
     }
 
     fun openCamera() {
-        val file = actions.newPhoto() ?: return
+        val file = actions.newPhoto()
+        if (file == null) {
+            problem = R.string.upload_no_space
+            return
+        }
         photoPath = file.path
         try {
             takePhoto.launch(FileProvider.getUriForFile(context, context.packageName + ".attachments", file))
@@ -152,11 +158,11 @@ internal fun AttachButton(attached: Int, actions: UploadActions) {
             )
         }
     }
-    if (noApp) {
+    problem?.let { text ->
         AlertDialog(
-            onDismissRequest = { noApp = false },
-            text = { Text(stringResource(R.string.upload_no_app)) },
-            confirmButton = { TextButton(onClick = { noApp = false }) { Text(stringResource(R.string.action_close)) } },
+            onDismissRequest = { problem = null },
+            text = { Text(stringResource(text)) },
+            confirmButton = { TextButton(onClick = { problem = null }) { Text(stringResource(R.string.action_close)) } },
         )
     }
 }
@@ -189,6 +195,15 @@ internal fun UploadStrip(uploads: List<UploadItem>, skipped: SkippedUploads?, ac
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val label = stringResource(R.string.upload_attached_files)
+    // After a removal the next chip slides under the finger: a double tap must not take it along.
+    val lastRemoval = remember { mutableStateOf<Long?>(null) }
+    val remove = { id: String ->
+        val now = SystemClock.uptimeMillis()
+        if (lastRemoval.value.let { it == null || now - it >= REMOVE_PAUSE_MS }) {
+            lastRemoval.value = now
+            actions.remove(id)
+        }
+    }
     SendWaitsLine(uploads) { index -> scope.launch { list.animateScrollToItem(index) } }
     LazyRow(
         state = list,
@@ -196,12 +211,12 @@ internal fun UploadStrip(uploads: List<UploadItem>, skipped: SkippedUploads?, ac
         contentPadding = PaddingValues(horizontal = 16.dp),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
     ) {
-        items(uploads, key = { it.id }) { UploadChip(it, actions) }
+        items(uploads, key = { it.id }) { UploadChip(it, actions, onRemove = remove) }
     }
 }
 
 @Composable
-private fun UploadChip(item: UploadItem, actions: UploadActions) {
+private fun UploadChip(item: UploadItem, actions: UploadActions, onRemove: (String) -> Unit) {
     val failure = (item.state as? UploadState.Failed)?.failure
     val seconds = rememberSecondsUntil(failure?.retryAt)
     val canRetry = failure != null && failure.reason.retry && seconds == 0
@@ -267,7 +282,7 @@ private fun UploadChip(item: UploadItem, actions: UploadActions) {
                 }
             }
         }
-        IconButton(onClick = { actions.remove(item.id) }, enabled = !item.sending) {
+        IconButton(onClick = { onRemove(item.id) }, enabled = !item.sending) {
             Icon(painterResource(R.drawable.ic_close), contentDescription = removeLabel)
         }
     }
@@ -373,6 +388,7 @@ private fun failureText(failure: UploadFailure, seconds: Int): String = when (fa
         stringResource(if (failure.code == "file.type_mismatch") R.string.upload_error_type_mismatch else R.string.upload_error_type)
     UploadFailureReason.EMPTY -> stringResource(R.string.upload_error_empty)
     UploadFailureReason.UNREADABLE -> stringResource(R.string.upload_error_unreadable)
+    UploadFailureReason.NO_SPACE -> stringResource(R.string.upload_error_no_space)
     UploadFailureReason.FORBIDDEN -> stringResource(R.string.upload_error_forbidden)
     UploadFailureReason.EXPIRED -> stringResource(R.string.upload_error_expired)
     UploadFailureReason.NETWORK -> stringResource(R.string.upload_error_network)

@@ -334,6 +334,7 @@
     <string name="upload_take_photo">Сделать фото</string>
     <string name="upload_choose_files">Файлы</string>
     <string name="upload_no_app">На устройстве нет приложения для этого.</string>
+    <string name="upload_no_space">На устройстве не хватает места для фото.</string>
     <string name="upload_attached_files">Прикреплённые файлы</string>
     <string name="upload_unnamed">Файл</string>
     <string name="upload_preparing">Подготовка…</string>
@@ -352,6 +353,7 @@
     <string name="upload_error_type_mismatch">Содержимое файла не совпадает с его типом.</string>
     <string name="upload_error_empty">Файл пустой.</string>
     <string name="upload_error_unreadable">Не удалось прочитать файл. Уберите его и выберите снова.</string>
+    <string name="upload_error_no_space">На устройстве не хватает места. Освободите место и повторите.</string>
     <string name="upload_error_forbidden">Вы не можете загружать файлы сюда.</string>
     <string name="upload_error_expired">Ссылка для загрузки истекла. Повторите, чтобы получить новую.</string>
     <string name="upload_error_network">Нет соединения. Проверьте сеть и повторите.</string>

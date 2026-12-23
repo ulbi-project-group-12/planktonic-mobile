@@ -94,13 +94,16 @@ object UploadRules {
 
 /**
  * Why a file was not uploaded; [retry] is whether trying again can help (the web's `UPLOAD_FAILURES` in
- * upload-errors.ts). [EMPTY] and [UNREADABLE] are this app's own: nothing was sent then.
+ * upload-errors.ts). [EMPTY], [UNREADABLE] and [NO_SPACE] are this app's own: nothing was sent then.
  */
 enum class UploadFailureReason(val retry: Boolean) {
     TOO_LARGE(false),
     TYPE(false),
     EMPTY(false),
     UNREADABLE(false),
+
+    /** The copy could not be written: the device is full. */
+    NO_SPACE(true),
 
     /** The channel does not take files from this user (403, 404). */
     FORBIDDEN(false),

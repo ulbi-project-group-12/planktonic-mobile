@@ -46,7 +46,7 @@ class UploadFiles(
 ) {
     private val directory = File(context.cacheDir, DIRECTORY)
 
-    /** A decoded photo takes up to 200 MB. */
+    /** A decoded photo takes up to 200 MB, see [sampleSizeOf]. */
     private val converting = Semaphore(1)
 
     fun newFolder(): File = File(directory, UUID.randomUUID().toString())
@@ -107,6 +107,8 @@ class UploadFiles(
         is UploadSource.Picked -> {
             // Another app's answer: a path of our own must not make us send a private file.
             if (source.uri.scheme != "content") throw IOException("not a content address")
+            // With or without a user id before it.
+            if (source.uri.authority?.substringAfterLast('@') == context.packageName + ".attachments") throw IOException("our own file")
             val name = context.contentResolver.query(source.uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { rows ->
                 val column = rows.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (column >= 0 && rows.moveToFirst()) rows.getString(column) else null
@@ -129,6 +131,8 @@ class UploadFiles(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (refused: UploadRefusedException) {
+            // Its part of the copy is of no use, and there may be no room left.
+            withContext(io) { target.delete() }
             throw refused
         } catch (_: Exception) {
             throw UploadRefusedException(UploadFailureReason.UNREADABLE)
@@ -137,7 +141,7 @@ class UploadFiles(
     }
 
     private fun copyUpToLimit(input: InputStream, target: File) {
-        target.outputStream().use { output ->
+        writing { target.outputStream() }.use { output ->
             val buffer = ByteArray(64 * 1024)
             var total = 0L
             while (true) {
@@ -146,9 +150,16 @@ class UploadFiles(
                 if (read < 0) return
                 total += read
                 if (total > FILE_MAX_SIZE_BYTES) throw UploadRefusedException(UploadFailureReason.TOO_LARGE)
-                output.write(buffer, 0, read)
+                writing { output.write(buffer, 0, read) }
             }
         }
+    }
+
+    /** Tells a full device from a file that cannot be read. */
+    private inline fun <T> writing(write: () -> T): T = try {
+        write()
+    } catch (_: IOException) {
+        throw UploadRefusedException(UploadFailureReason.NO_SPACE)
     }
 
     suspend fun delete(folder: File) {
@@ -183,11 +194,22 @@ class UploadFiles(
 
 private const val JPEG_QUALITY = 90
 
+/** 200 MB of memory at 4 bytes each. */
+private const val DECODED_PIXELS_MAX = 50_000_000L
+
+/** By how much to shrink each side of a photo so that it can be decoded: 1 up to 50 megapixels. */
+internal fun sampleSizeOf(width: Int, height: Int): Int {
+    var sample = 1
+    while (width.toLong() * height / (sample * sample) > DECODED_PIXELS_MAX) sample += 1
+    return sample
+}
+
 /** The system's decoder applies the photo's rotation. It reads HEIC from Android 9 on; false when it cannot. */
 private fun heifToJpeg(source: File, target: File): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
     return try {
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, _, _ ->
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+            decoder.setTargetSampleSize(sampleSizeOf(info.size.width, info.size.height))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
         try {

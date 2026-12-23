@@ -17,11 +17,14 @@ import app.mobile.files.UploadItem
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -37,11 +40,14 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 /** From a picked file to one the server has (UL-615), in virtual time and with the real files on the device. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -64,14 +70,14 @@ class AttachmentUploadsTest {
         picker = PickedFilesProvider.create()
     }
 
-    private fun test(toJpeg: ((File, File) -> Boolean)? = null, block: suspend TestScope.(AttachmentUploads) -> Unit) = runTest {
+    private fun test(toJpeg: ((File, File) -> Boolean)? = null, io: CoroutineDispatcher? = null, block: suspend TestScope.(AttachmentUploads) -> Unit) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val clock = object : Clock {
             override fun now() = testScheduler.currentTime
             override fun elapsedRealtime() = testScheduler.currentTime
         }
-        val files = if (toJpeg == null) UploadFiles(context, dispatcher) else UploadFiles(context, dispatcher, toJpeg)
+        val files = if (toJpeg == null) UploadFiles(context, io ?: dispatcher) else UploadFiles(context, io ?: dispatcher, toJpeg)
         block(AttachmentUploads(SessionApi(api), tokens.signIns, files, storage, clock, scope))
         scope.cancel()
         runCurrent()
@@ -261,6 +267,81 @@ class AttachmentUploadsTest {
         uploads.of(channel).forEach { uploads.retry(channel, it.id) }
         runCurrent()
         assertTrue("none can be tried again", uploads.of(channel).all { it.state is UploadState.Failed })
+    }
+
+    @Test
+    fun theCopyStopsAtTheLimit() = test { uploads ->
+        var read = 0L
+        val endless = object : InputStream() {
+            override fun read() = error("in blocks only")
+
+            override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                // An end after all, so that the test fails rather than fills the disk.
+                if (read > 2 * FILE_MAX_SIZE_BYTES) return -1
+                return length.also { read += it }
+            }
+        }
+        val uri = picker.serve("endless.txt", "text/plain", 1L)
+        shadowOf(context.contentResolver).registerInputStream(uri, endless)
+        uploads.attach(channel, listOf(UploadSource.Picked(uri)))
+        runCurrent()
+
+        assertEquals(UploadFailureReason.TOO_LARGE, uploads.only().reason())
+        assertTrue("read $read", read in FILE_MAX_SIZE_BYTES + 1..FILE_MAX_SIZE_BYTES + 64 * 1024)
+        assertEquals("the part of it is gone", emptyList<File>(), stored())
+    }
+
+    @Test
+    fun aCopyThatCannotBeWrittenIsNotCalledUnreadable() = test { uploads ->
+        // A file where the folder should be: nothing can be written there.
+        directory.deleteRecursively()
+        directory.writeText("x")
+        uploads.attach(channel, listOf(text()))
+        runCurrent()
+        assertEquals(UploadFailureReason.NO_SPACE, uploads.only().reason())
+
+        directory.delete()
+        uploads.retry(channel, uploads.only().id)
+        runCurrent()
+        assertTrue("there is room again", uploads.only().state is UploadState.Ready)
+    }
+
+    @Test
+    fun theAppsOwnFilesCannotBePicked() = test { uploads ->
+        val own = context.packageName + ".attachments"
+        val shadow = shadowOf(context.contentResolver)
+        for (address in listOf("content://$own/a.txt", "content://0@$own/a.txt").map(Uri::parse)) {
+            ShadowContentResolver.registerProviderInternal(address.authority, picker)
+            picker.serve("a.txt", "text/plain", "private".toByteArray())
+            shadow.registerInputStream(address, "private".byteInputStream())
+            uploads.attach(channel, listOf(UploadSource.Picked(address)))
+            runCurrent()
+            assertEquals(address.toString(), UploadFailureReason.UNREADABLE, uploads.of(channel).last().let { it.state as? UploadState.Failed }?.failure?.reason)
+        }
+        assertTrue(api.uploadRequests.isEmpty())
+    }
+
+    @Test
+    fun aCopyFinishedAfterTheSignOutIsDeleted() {
+        lateinit var current: AttachmentUploads
+        test(
+            // The conversion cannot be interrupted: it writes its file after the clean-up.
+            toJpeg = { _, target ->
+                runBlocking { current.onSignOut() }
+                assertEquals(emptyList<File>(), stored())
+                checkNotNull(target.parentFile).mkdirs()
+                target.writeText("late")
+                true
+            },
+            io = Dispatchers.Unconfined,
+        ) { uploads ->
+            current = uploads
+            uploads.attach(channel, listOf(UploadSource.Picked(picker.serve("IMG_1.heic", "image/heic", byteArrayOf(1)))))
+            runCurrent()
+
+            assertEquals(emptyList<File>(), stored())
+            assertTrue(api.uploadRequests.isEmpty())
+        }
     }
 
     @Test

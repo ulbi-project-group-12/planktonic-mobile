@@ -757,7 +757,11 @@ class MessageRepository @Inject constructor(
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 dao.upsert(listOf(message))
-                scheduler.schedule(channelId)
+                try {
+                    scheduler.schedule(channelId)
+                } catch (_: Exception) {
+                    // Stored is queued: given back to the composer as well, it could go out twice. [resumeSending] sends it.
+                }
             }
             SendResult.Queued
         }
