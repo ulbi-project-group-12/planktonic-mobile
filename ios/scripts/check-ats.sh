@@ -21,9 +21,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp App/Info-Dev.plist "$work/dev.plist"
 plutil -remove NSAppTransportSecurity "$work/dev.plist"
-plutil -convert json -o "$work/dev.json" "$work/dev.plist"
-plutil -convert json -o "$work/base.json" App/Info.plist
-cmp -s "$work/dev.json" "$work/base.json" ||
+# XML, not JSON: plutil sorts the keys of XML, while the order of its JSON follows no rule.
+cp App/Info.plist "$work/base.plist"
+plutil -convert xml1 "$work/dev.plist"
+plutil -convert xml1 "$work/base.plist"
+cmp -s "$work/dev.plist" "$work/base.plist" ||
   fail "App/Info-Dev.plist differs from App/Info.plist by more than NSAppTransportSecurity"
 
 if [ "$#" -ge 2 ]; then

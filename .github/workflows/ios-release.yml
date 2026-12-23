@@ -1,0 +1,125 @@
+# iOS release to TestFlight (UL-509, docs/ios-release.md). Runs for a pushed tag ios-vX.Y.Z on a
+# commit that is on main. Archives the Release (prod) app and uploads it to App Store Connect with
+# an App Store Connect API key and automatic signing (ios/scripts/archive.sh). The version comes from
+# the tag, the build number from the run number plus an offset, so every upload is higher than the
+# last.
+#
+# The gate is not the verify job (a tagged commit brings its own copy of this file) but two
+# settings: the ios-release-tags ruleset (only an org admin creates ios-v* tags) and the
+# `testflight` environment's deployment policy (only ios-v* tags may use its secrets).
+#
+# Secrets (environment `testflight`, which the lead can protect with required reviewers):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY
+# Variables: APPLE_TEAM_ID, APP_DOMAIN. Missing values fail the run, never skip.
+name: ios-release
+
+on:
+  push:
+    tags: ['ios-v*']
+
+permissions: {}
+
+# One run at a time across tags: automatic signing changes the team's certificates and profiles.
+# A newer pending run replaces a pending older one.
+concurrency:
+  group: ios-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: verify tag and source
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # x.y.z only: the app sends the version as X-App-Version, which the api parses as x.y.z.
+          if ! [[ "$TAG" =~ ^ios-v((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}))$ ]]; then
+            echo "::error::The tag must be ios-vX.Y.Z, e.g. ios-v0.2.0"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tagged commit is not on main"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+  testflight:
+    needs: verify
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: testflight
+    permissions:
+      contents: read
+    env:
+      # The same XcodeGen release and checksum as ios.yml.
+      XCODEGEN_VERSION: 2.48.0
+      XCODEGEN_SHA256: 620c9f0dc10849f94728ab5df52d225ebab8187439dd6fee1925e59e80dff892
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: check secrets
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: |
+          failed=0
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY; do
+            [[ -n "${!name}" ]] && continue
+            echo "::error::Missing secret $name in the testflight environment (docs/ios-release.md)"
+            failed=1
+          done
+          for name in APPLE_TEAM_ID APP_DOMAIN; do
+            [[ -n "${!name}" ]] && continue
+            echo "::error::Missing variable $name in the testflight environment (docs/ios-release.md)"
+            failed=1
+          done
+          exit "$failed"
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - run: xcodebuild -version
+      # No SwiftPM cache in or out of a run that holds the key.
+      - name: write the API key
+        shell: bash
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+      # The offset leaves room for builds uploaded by hand. Raise it if this file is ever renamed:
+      # run numbers then start at 1 again.
+      - name: archive and upload to TestFlight
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        run: ios/scripts/archive.sh "$VERSION" "$((GITHUB_RUN_NUMBER + 100))"
+      - name: remove the API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"

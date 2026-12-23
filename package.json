@@ -8,7 +8,7 @@
   "scripts": {
     "gen:mobile": "node scripts/gen-mobile.mjs",
     "check:mobile": "node scripts/gen-mobile.mjs --check",
-    "test": "node --test --test-reporter=tap scripts/gen-mobile.test.mjs scripts/sync-api.test.mjs ios/scripts/product-xcconfig.test.mjs",
+    "test": "node --test --test-reporter=tap scripts/gen-mobile.test.mjs scripts/sync-api.test.mjs ios/scripts/product-xcconfig.test.mjs ios/scripts/archive.test.mjs",
     "ios:build": "make -C ios build",
     "ios:run": "make -C ios run",
     "android:build": "make -C android build",

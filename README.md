@@ -84,7 +84,8 @@ Tags, one prefix per platform, each guarded by a tag ruleset in `.github/ruleset
 
 - `android-vX.Y.Z` on `main`: uploads to Google Play's internal testing track
   (`.github/workflows/android-release.yml`, [docs/android-release.md](docs/android-release.md)).
-- `ios-vX.Y.Z`: reserved for the TestFlight workflow (UL-509), not written yet.
+- `ios-vX.Y.Z` on `main`: uploads to TestFlight (`.github/workflows/ios-release.yml`,
+  [docs/ios-release.md](docs/ios-release.md)).
 
 ## Repository settings (lead)
 
@@ -92,4 +93,5 @@ Tags, one prefix per platform, each guarded by a tag ruleset in `.github/ruleset
   or sync-api cannot open its pull requests.
 - The tag rulesets `.github/rulesets/android-release-tags.json` and `ios-release-tags.json` (only an
   org admin creates `android-v*` / `ios-v*` tags), and the `play` environment with the Play
-  secrets (docs/android-release.md), before the first release from this repo.
+  secrets (docs/android-release.md), and the `testflight` environment with the App Store Connect
+  key (docs/ios-release.md), before the first release from this repo.
