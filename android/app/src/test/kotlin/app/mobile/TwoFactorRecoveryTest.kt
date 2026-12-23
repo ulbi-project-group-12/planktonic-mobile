@@ -226,7 +226,9 @@ class TwoFactorRecoveryTest {
         store.save(Tokens("a1", "r1"))
         LoopbackApi().use { server ->
             val configuration = AppConfiguration.Ready(AppEnvironment.DEV, server.url)
+            val waits = Collections.synchronizedSet(mutableSetOf<Int>())
             val base = AppModule.baseClient(checkNotNull(AppVersion.parse("1.2.3")), { FakeMobileConfigRepository() }, CoroutineScope(Dispatchers.Unconfined))
+                .newBuilder().addNetworkInterceptor { waits += it.readTimeoutMillis(); it.proceed(it.request()) }.build()
             val repository = repository(AppModule.twoFactorApi(AppModule.publicRetrofit(configuration, base)))
             var sent: List<Instant?> = emptyList()
             suspend fun ask(status: Int, body: String): AuthResult {
@@ -253,6 +255,7 @@ class TwoFactorRecoveryTest {
             assertEquals(setOf("/api/auth/login/two-factor/recovery"), server.received.map { it.path }.toSet())
             assertEquals("""{"ticket":"t1"}""", server.received.first().body)
             assertEquals(setOf(null), server.received.map { it.authorization }.toSet())
+            assertEquals("the server sends the letter before it answers", setOf(20_000), waits)
             assertEquals("no refresh and no sign-out", Tokens("a1", "r1"), store.tokens.value)
         }
     }

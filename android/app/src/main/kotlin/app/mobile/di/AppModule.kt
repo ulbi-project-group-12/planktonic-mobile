@@ -34,6 +34,7 @@ import app.mobile.auth.SignInCalls
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
+import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
 import app.mobile.config.AppConfiguration
@@ -176,7 +177,8 @@ object AppModule {
     /** Public routes: signing in and what is asked before it. They never carry a token. */
     @Provides
     @Singleton
-    fun publicRetrofit(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): Retrofit = retrofit(configuration, client)
+    fun publicRetrofit(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): Retrofit =
+        retrofit(configuration, publicClient(client))
 
     /** Every route that needs a session, each call bound to its sign-in (UL-783). */
     @Provides

@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -532,7 +533,8 @@ private fun ThemeRow(appearance: Appearance, label: String, selected: Appearance
 /** The address is not confirmed yet: paste the link (or its token) from the letter, or ask again. */
 @Composable
 private fun ConfirmEmailCard(email: String, form: FormState, onConfirm: (String) -> Unit, onResend: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
+    // Not saved, like the passwords: the link holds a secret.
+    var link by retain { mutableStateOf("") }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.verify_title), style = MaterialTheme.typography.titleMedium)

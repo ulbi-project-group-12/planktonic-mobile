@@ -109,6 +109,9 @@ fun SessionRoot(
     }
     val current = session ?: return
     val opened = reset
+    // The reset ended every half-finished sign-in of its account and a recovery asked for in one.
+    val resetDone = opened?.step is ResetStep.Done
+    LaunchedEffect(resetDone) { if (resetDone) viewModel.cancelTwoFactor() }
     when {
         opened != null -> PasswordResetScreen(opened, resetViewModel, signedIn = current is Session.SignedIn)
         current is Session.SignedIn -> screens.SaveableStateProvider(SIGNED_IN_SCREENS) { signedIn(current.user, viewModel::signOut) }

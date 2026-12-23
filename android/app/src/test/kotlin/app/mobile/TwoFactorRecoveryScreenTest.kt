@@ -20,10 +20,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import app.mobile.api.apis.PasswordResetApi
+import app.mobile.api.models.AuthConfirmPasswordResetRequest
+import app.mobile.api.models.AuthRequestPasswordReset202Response
+import app.mobile.api.models.AuthRequestPasswordResetRequest
+import app.mobile.api.models.PasswordResetConfirmResponse
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.AuthResult
 import app.mobile.auth.PasswordResetRepository
 import app.mobile.auth.SessionApi
+import app.mobile.auth.User
 import app.mobile.ui.auth.EmailLinkScreen
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.PasswordResetViewModel
@@ -32,6 +37,7 @@ import app.mobile.ui.auth.RecoveryState
 import app.mobile.ui.auth.SessionRoot
 import app.mobile.ui.auth.TwoFactorScreen
 import app.mobile.ui.auth.recoveryTime
+import app.mobile.ui.profile.ProfileMainScreen
 import app.mobile.ui.theme.AppTheme
 import java.time.Instant
 import java.time.ZoneId
@@ -140,6 +146,53 @@ class TwoFactorRecoveryScreenTest {
     }
 
     @Test
+    fun aFinishedPasswordResetEndsTheOldSecondStep() {
+        val store = MemoryTokenStore()
+        val appLinks = appLinksFor()
+        val repository = AuthRepository(
+            store, FakeCurrentUserDao(), FakeLoginApi { throw twoFactorRequired() }, FakeRegisterApi(), SessionApi(FakeMeApi { me() }),
+            FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(),
+            FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+        )
+        val viewModel = authViewModel(repository, store, appLinks)
+        val resetApi = object : PasswordResetApi {
+            override suspend fun authConfirmPasswordReset(authConfirmPasswordResetRequest: AuthConfirmPasswordResetRequest) =
+                PasswordResetConfirmResponse("password_reset")
+
+            override suspend fun authRequestPasswordReset(authRequestPasswordResetRequest: AuthRequestPasswordResetRequest) =
+                AuthRequestPasswordReset202Response(30)
+        }
+        val reset = PasswordResetViewModel(appLinks, PasswordResetRepository(resetApi, SessionApi(FakeMeApi { me() }), store.signIns))
+        compose.setContent { AppTheme { SessionRoot(viewModel, reset) { _, _ -> } } }
+        viewModel.signIn("ada@example.com", "pw")
+        viewModel.openRecovery()
+        viewModel.requestRecovery()
+        compose.onNodeWithText("Recovery email sent").assertExists()
+
+        // Only a finished reset ends it: a link that was opened and left does not.
+        fun openLink() {
+            compose.runOnIdle { assertTrue(appLinks.offer("https://app.example.com/reset-password#$LINK_TOKEN")) }
+            compose.onNodeWithText("Choose a new password").assertExists()
+        }
+        openLink()
+        compose.runOnIdle { reset.close() }
+        compose.onNodeWithText("Recovery email sent").assertExists()
+
+        openLink()
+        compose.runOnIdle {
+            reset.password = "correct horse battery"
+            reset.confirmation = "correct horse battery"
+            reset.submit()
+        }
+        compose.onNodeWithText("Password changed").assertExists()
+        compose.onNodeWithText("Sign in").performScrollTo().performClick()
+
+        compose.onNodeWithText("Recovery email sent").assertDoesNotExist()
+        compose.onNodeWithText("Forgot password?").assertExists()
+        assertFalse(viewModel.twoFactorPending.value)
+    }
+
+    @Test
     fun aRequestOnItsWayHoldsBothButtons() {
         recovery = RecoveryState(open = true, form = FormState(busy = true))
         show()
@@ -225,5 +278,28 @@ class TwoFactorRecoveryScreenTest {
         assertEquals(listOf("135790"), submitted)
         assertTrue("the address field is saved", "" in saved())
         assertFalse("135790" in saved())
+    }
+
+    @Test
+    fun aPastedConfirmationLinkIsNotInSavedState() {
+        val store = MemoryTokenStore()
+        val repository = AuthRepository(
+            store, FakeCurrentUserDao(), FakeLoginApi { throw twoFactorRequired() }, FakeRegisterApi(), SessionApi(FakeMeApi { me() }),
+            FakeEmailVerificationApi(), SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), FakeTwoFactorApi(), FakeEmailLinkApi(),
+            FakeEmailLinkSignInApi(), SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+        )
+        val user = User("ada", "ada@example.com", "Ada", emailVerified = false, locale = "en", timeZone = "UTC")
+        compose.setContent {
+            CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                AppTheme {
+                    ProfileMainScreen(user, "en", authViewModel(repository, store), onSignOut = {}, onEdit = {}, onSettings = {}, onLinkedAccounts = {})
+                }
+            }
+        }
+        val pasted = "https://app.example.com/verify-email?token=secret"
+        compose.onNodeWithText("Link or code from the letter").performScrollTo().performTextInput(pasted)
+        compose.onNodeWithText(pasted).assertExists()
+        assertTrue("the passkey card's state is saved", false in saved())
+        assertFalse(pasted in saved())
     }
 }
