@@ -30,6 +30,8 @@ class PasswordResetRepository @Inject constructor(
      */
     suspend fun confirm(token: String, password: String, confirmation: String): AuthResult = AuthRepository.call {
         api.authConfirmPasswordReset(AuthConfirmPasswordResetRequest(confirmPassword = confirmation, password = password, token = token))
+        // Here, not on the reset's screen: a newer link may have taken that by now.
+        signIns.endUnfinished()
         AuthResult.Success
     }
 

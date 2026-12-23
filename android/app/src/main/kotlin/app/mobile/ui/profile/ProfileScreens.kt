@@ -162,7 +162,14 @@ internal fun ProfileMainScreen(
                 }
                 if (user != null && !user.emailVerified) {
                     val form by authViewModel.form.collectAsStateWithLifecycle()
-                    ConfirmEmailCard(user.email, form, authViewModel::confirmEmail, authViewModel::resendConfirmation)
+                    ConfirmEmailCard(
+                        user.email,
+                        form,
+                        link = authViewModel.confirmationLink,
+                        onLink = { authViewModel.confirmationLink = it },
+                        onConfirm = authViewModel::confirmEmail,
+                        onResend = authViewModel::resendConfirmation,
+                    )
                 }
                 val addPasskeyForm by authViewModel.addPasskeyForm.collectAsStateWithLifecycle()
                 PasskeyPromptHost(authViewModel, creating = true)
@@ -531,15 +538,21 @@ private fun ThemeRow(appearance: Appearance, label: String, selected: Appearance
 
 /** The address is not confirmed yet: paste the link (or its token) from the letter, or ask again. */
 @Composable
-private fun ConfirmEmailCard(email: String, form: FormState, onConfirm: (String) -> Unit, onResend: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
+private fun ConfirmEmailCard(
+    email: String,
+    form: FormState,
+    link: String,
+    onLink: (String) -> Unit,
+    onConfirm: (String) -> Unit,
+    onResend: () -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.verify_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.verify_body, email), style = MaterialTheme.typography.bodyMedium)
             OutlinedTextField(
                 value = link,
-                onValueChange = { link = it },
+                onValueChange = onLink,
                 label = { Text(stringResource(R.string.verify_field)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
