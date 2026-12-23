@@ -5,6 +5,9 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     /// A record of another version is neither shown nor deleted: the app that wrote it can read it
     /// again after a downgrade is undone. A sign-out deletes it with the rest.
     static let currentVersion = 1
+    /// With files (UL-614). An app of before leaves such a record alone instead of sending the text
+    /// without them.
+    static let versionWithFiles = 2
 
     private(set) var version = Self.currentVersion
     let clientMsgId: String
@@ -33,6 +36,39 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     var serverUntil: Date? = nil
     /// With a time above: when this was written, as in `SendLimit`. Nil from before UL-824.
     var savedAt: Date? = nil
+    /// Uploaded already, in the order picked; nil without any. Only through `withFiles`.
+    private(set) var attachments: [StoredAttachment]? = nil
+    /// The server will never take the message with these files (`message.attachment_invalid`).
+    private(set) var filesRefused: Bool? = nil
+
+    /// The record of a message with [files]; unchanged without any.
+    func withFiles(_ files: [FeedAttachment], refused: Bool) -> StoredMessage {
+        guard !files.isEmpty else { return self }
+        var record = self
+        record.version = Self.versionWithFiles
+        record.attachments = files.map(StoredAttachment.init)
+        record.filesRefused = refused ? true : nil
+        return record
+    }
+
+    var files: [FeedAttachment] { (attachments ?? []).map(\.file) }
+}
+
+/// A file of an unsent message: its id for the request, the rest for the row.
+public struct StoredAttachment: Codable, Equatable, Sendable {
+    let fileId: String
+    let name: String
+    let mime: String
+    let size: Int
+    let status: String
+
+    init(_ file: FeedAttachment) {
+        (fileId, name, mime, size, status) = (file.fileId, file.name, file.mime, file.size, file.status.rawValue)
+    }
+
+    var file: FeedAttachment {
+        FeedAttachment(fileId: fileId, name: name, mime: mime, size: size, status: .init(rawValue: status))
+    }
 }
 
 /// The server's send limit is per user: after a 429 no channel of the sign-in sends before
@@ -102,7 +138,7 @@ public struct OutboxFiles: OutboxStorage {
         return files.filter { $0.pathExtension == "json" }.compactMap { file in
             guard let data = try? Data(contentsOf: file),
                 let message = try? JSONDecoder().decode(StoredMessage.self, from: data),
-                message.version == StoredMessage.currentVersion,
+                [StoredMessage.currentVersion, StoredMessage.versionWithFiles].contains(message.version),
                 // Under another name it could never be deleted.
                 message.clientMsgId == file.deletingPathExtension().lastPathComponent
             else { return nil }

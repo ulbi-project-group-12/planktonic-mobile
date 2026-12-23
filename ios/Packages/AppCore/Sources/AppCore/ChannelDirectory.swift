@@ -136,6 +136,8 @@ public final class ChannelDirectory {
     /// Asked for again within this time, the pause doubles.
     private static let settleBackoffWindow: Duration = .seconds(120)
     private let clock: any PauseClock
+    /// For the files attached in the composers (UL-614).
+    private let uploads: UploadSupport
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
     /// keeps reading its history and must not offer actions that change it.
     private var archivedChannels: Set<String> = []
@@ -145,10 +147,12 @@ public final class ChannelDirectory {
     @ObservationIgnored private var scope = 0
 
     public init(
-        client: SessionClient, outbox: (@MainActor () -> Outbox?)? = nil, clock: any PauseClock = SystemPauseClock()
+        client: SessionClient, outbox: (@MainActor () -> Outbox?)? = nil, uploads: UploadSupport = UploadSupport(),
+        clock: any PauseClock = SystemPauseClock()
     ) {
         sessionClient = client
         self.outbox = outbox
+        self.uploads = uploads
         self.clock = clock
     }
 
@@ -389,7 +393,7 @@ public final class ChannelDirectory {
             conversationNames: conversationNames[id], conversationMembers: conversationMembers[id],
             conversationIsGroup: conversations.first { $0.id.lowercased() == id }?.isGroup ?? false,
             unread: ledgers[id]?.state, provenEnd: ledgers[id]?.provenEnd ?? 0,
-            saved: savedStore(for: id), outbox: unsent, clock: clock,
+            saved: savedStore(for: id), outbox: unsent, uploads: uploads, clock: clock,
             eventClock: { [weak self] in self?.eventClock ?? 0 },
             onRead: { [weak self] state, requestedAt in
                 self?.applyRead(
@@ -480,8 +484,8 @@ public final class ChannelDirectory {
         return isArchived(feed.channelID) ? .archived : nil
     }
 
-    /// Sends the draft of [feed], unless its composer is closed. The draft itself stays: the caller
-    /// clears it once the message is queued.
+    /// Sends the draft of [feed] with its attached files, unless its composer is closed. The draft
+    /// itself stays: the caller clears it once the message is queued.
     public func sendDraft(of feed: MessageFeed, evenIfNotStored: Bool = false) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
         return feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored)

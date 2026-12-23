@@ -231,7 +231,7 @@ private struct FeedContent: View {
         }
         .safeAreaInset(edge: .bottom) {
             Composer(
-                feed: feed, directory: directory, focused: $composing,
+                feed: feed, directory: directory, navigation: navigation, focused: $composing,
                 onSent: { sentID in withAnimation { anchor = sentID } },
                 // A save goes on when the reader leaves; its result is not for the next screen.
                 announce: { text in if onScreen { announce(text) } })
@@ -1119,17 +1119,30 @@ private struct MessageRow: View {
             } else {
                 MarkdownBody(markdown: message.markdown, names: names, currentUserID: currentUserID)
                     .opacity(message.delivery == .sent ? 1 : 0.6)
-                if !message.attachments.isEmpty {
+                if message.isUnsent {
+                    if !message.attachments.isEmpty {
+                        UnsentFiles(files: message.attachments)
+                            .opacity(0.6)
+                            .padding(.top, 2)
+                    }
+                } else if !message.attachments.isEmpty {
                     MessageAttachments(
                         attachments: message.attachments, store: attachments, window: window, menuContent: menuContent,
                         onOpenImage: openImage, onDownload: download)
                         .padding(.top, 2)
                 }
             }
+            if message.filesRefused {
+                Text("The files of this message can no longer be sent. Delete it and attach them again.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
             if message.delivery == .failed {
                 HStack {
-                    Button("Retry", systemImage: "arrow.clockwise", action: onRetry)
-                        .disabled(!canRetry)
+                    if !message.filesRefused {
+                        Button("Retry", systemImage: "arrow.clockwise", action: onRetry)
+                            .disabled(!canRetry)
+                    }
                     Button("Delete", systemImage: "trash", role: .destructive, action: onDiscard)
                 }
                 .font(.caption)
@@ -1138,7 +1151,8 @@ private struct MessageRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Attachment buttons must stay separately activatable; a combined element would swallow them.
-        .accessibilityElement(children: message.attachments.isEmpty ? .combine : .contain)
+        // The files of an unsent message are text only.
+        .accessibilityElement(children: message.attachments.isEmpty || message.isUnsent ? .combine : .contain)
     }
 }
 
@@ -1243,6 +1257,7 @@ private struct BlockView: View {
 private struct Composer: View {
     let feed: MessageFeed
     let directory: ChannelDirectory
+    let navigation: AppNavigation
     let focused: FocusState<Bool>.Binding
     /// The outbox id of the message just sent, to scroll to it.
     let onSent: (String) -> Void
@@ -1275,6 +1290,9 @@ private struct Composer: View {
     var body: some View {
         // The body the server would get, including mention tokens; the server limit counts this.
         let body = feed.composerBody
+        // An edit cannot add files: they wait, out of sight, until it ends.
+        let sendWaits = edit == nil ? UploadTexts.sendWaits(feed.uploads) : nil
+        let hasFiles = edit == nil && !feed.uploads.items.isEmpty
         VStack(alignment: .leading, spacing: 6) {
             if let edit {
                 EditBar(
@@ -1317,7 +1335,14 @@ private struct Composer: View {
             case nil:
                 EmptyView()
             }
+            if edit == nil, hasFiles || feed.uploads.skipped != nil {
+                UploadStrip(uploads: feed.uploads, announce: announce)
+            }
             HStack(alignment: .bottom, spacing: 8) {
+                if edit == nil {
+                    AttachButton(uploads: feed.uploads, navigation: navigation)
+                        .disabled(block != nil)
+                }
                 TextField("Message", text: text, axis: .vertical)
                     .lineLimit(1...6)
                     .focused(focused)
@@ -1333,9 +1358,11 @@ private struct Composer: View {
                     Image(systemName: edit == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill").font(.title)
                 }
                 .disabled(
-                    block != nil || !MessageFeed.fits(body) || edit?.saving == true || edit?.problem == .conflict)
+                    block != nil || !MessageFeed.fits(body, hasFiles: hasFiles) || sendWaits != nil
+                        || edit?.saving == true || edit?.problem == .conflict)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel(edit == nil ? "Send" : "Save")
+                .accessibilityValue(Text(verbatim: sendWaits ?? ""))
             }
         }
         .overlay(alignment: .topTrailing) {

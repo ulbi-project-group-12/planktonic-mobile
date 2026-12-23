@@ -26,6 +26,9 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     public let deletedAt: Date?
     public let deletedByModerator: Bool
     public var delivery: Delivery
+    /// In the outbox, failed: the server will never take it with its files (UL-614). It can only be
+    /// deleted.
+    public internal(set) var filesRefused = false
     /// The server's version (1 and up, +1 per edit and on deletion); 0 in the outbox. A merge
     /// keeps the higher one, so a page fetched before an edit cannot undo it.
     public let version: Int
@@ -64,6 +67,9 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.attachments = attachments
         self.markdown = markdown
     }
+
+    /// Not stored on the server yet. No link can be signed for its files, so the row only names them.
+    public var isUnsent: Bool { seq == nil }
 
     /// The row while the user's own edit has no answer (UL-507).
     func changing(body: String, markdown: MessageMarkdown) -> FeedMessage {
@@ -157,6 +163,8 @@ public final class MessageFeed {
     public let saved: ChannelSavedMessages
     /// The user's edits and deletions of stored messages, and the open editor (UL-507).
     public let changes: MessageChanges
+    /// The files attached in the composer (UL-614), kept like the draft.
+    public let uploads: AttachmentUploads
     /// The unsent messages of the sign-in, this channel's among them.
     let unsent: Outbox
     /// The load that a stored message of this device asked for.
@@ -238,7 +246,7 @@ public final class MessageFeed {
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
         conversationNames: [String: String]? = nil, conversationMembers: [MentionCandidate]? = nil,
         conversationIsGroup: Bool = false, unread: ChannelUnread? = nil, provenEnd: Int64? = nil,
-        saved: ChannelSavedMessages? = nil, outbox: Outbox? = nil,
+        saved: ChannelSavedMessages? = nil, outbox: Outbox? = nil, uploads: UploadSupport = UploadSupport(),
         readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
         eventClock: @escaping @MainActor () -> Int = { 0 },
@@ -252,6 +260,7 @@ public final class MessageFeed {
         pins = ChannelPins(client: client, channelID: channelID)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
+        self.uploads = AttachmentUploads(client: client, channelID: channelID, support: uploads, clock: clock)
         changes = MessageChanges(
             client: client, workspaceSlug: workspaceSlug, channelID: channelID, authorID: authorID,
             isConversation: conversationNames != nil, onChanged: onChanged)
@@ -924,6 +933,7 @@ public final class MessageFeed {
     func retire() {
         retired = true
         unsent.detach(self)
+        uploads.retire()
         changes.retire()
         draft = ""
         mentionPicks = []
@@ -1382,13 +1392,13 @@ public final class MessageFeed {
     public enum SendOutcome: Equatable, Sendable {
         /// Stored and on its way.
         case queued(id: String)
-        /// Nothing to send, too long, or no channel to send to.
+        /// Nothing to send, too long, a file that is not uploaded, or no channel to send to.
         case refused
         /// The device could not store it, so it is not sent either: the text has to stay where it is.
         case notStored
     }
 
-    /// Sends [text]: onto the device and into the outbox at once, then to the server. With
+    /// Sends [text] with the attached files: onto the device and into the outbox at once, then to the server. With
     /// [evenIfNotStored] a full disk does not stop it; it is then lost if the app ends first.
     @discardableResult
     public func send(_ text: String, evenIfNotStored: Bool = false) -> SendOutcome {
@@ -1397,13 +1407,17 @@ public final class MessageFeed {
         return outcome
     }
 
-    /// Puts [text] into the outbox as "sending". `send` then delivers it.
+    /// Puts [text] and the attached files into the outbox as "sending". `send` then delivers it. The
+    /// files leave the composer only once the message is there.
     func put(_ text: String, evenIfNotStored: Bool = false) -> SendOutcome {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, Self.fits(body) else { return .refused }
-        let outcome = unsent.add(body, to: channelID, evenIfNotStored: evenIfNotStored)
-        // Writing takes the reader to the end, where the message is.
-        if case .queued = outcome { followsEnd = true }
+        guard canSend, let files = uploads.ready, Self.fits(body, hasFiles: !files.isEmpty) else { return .refused }
+        let outcome = unsent.add(body, files: files, to: channelID, evenIfNotStored: evenIfNotStored)
+        if case .queued = outcome {
+            uploads.clear()
+            // Writing takes the reader to the end, where the message is.
+            followsEnd = true
+        }
         return outcome
     }
 
@@ -1428,9 +1442,10 @@ public final class MessageFeed {
     /// Longest body (MESSAGE_BODY_MAX_LENGTH), counted as the server counts: UTF-16 units.
     public static let maxLength = 4000
 
-    public static func fits(_ text: String) -> Bool {
+    /// A message with files needs no text.
+    public static func fits(_ text: String, hasFiles: Bool = false) -> Bool {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !body.isEmpty && body.utf16.count <= maxLength
+        return (hasFiles || !body.isEmpty) && body.utf16.count <= maxLength
     }
 
     /// The server stored a message of this outbox. [restored]: from before the app's start, so it must
