@@ -501,11 +501,12 @@ class AttachmentUploadsTest {
     }
 
     @Test
-    fun aHeicPhotoTheDeviceCannotReadIsRefused() = test(toJpeg = { _, _ -> false }) { uploads ->
+    fun aHeicPhotoTheDeviceCannotReadIsRefused() = test(toJpeg = { _, target -> target.writeText("half"); false }) { uploads ->
         uploads.attach(channel, listOf(UploadSource.Picked(picker.serve("IMG_1.heic", "image/heic", byteArrayOf(1)))))
         runCurrent()
 
         assertEquals(UploadFailureReason.TYPE, uploads.only().reason())
+        assertEquals(emptyList<File>(), stored())
         assertTrue(api.uploadRequests.isEmpty())
     }
 
@@ -567,6 +568,11 @@ class AttachmentUploadsTest {
         val nowhere = File(context.cacheDir, "missing/converted")
         val refused = runCatching { heifToJpeg(png, nowhere) }.exceptionOrNull() as UploadRefusedException
         assertEquals(UploadFailureReason.NO_SPACE, refused.failure.reason)
+
+        val noMemory = object : File(context.cacheDir, "converted") {
+            override fun getPath(): String = throw OutOfMemoryError()
+        }
+        assertFalse("no memory to write it", heifToJpeg(png, noMemory))
 
         val broken = File(context.cacheDir, "broken").apply { writeText("not a photo") }
         assertFalse("cannot be decoded", heifToJpeg(broken, File(context.cacheDir, "converted")))

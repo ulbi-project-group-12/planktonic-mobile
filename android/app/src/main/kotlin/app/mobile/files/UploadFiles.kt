@@ -90,7 +90,7 @@ class UploadFiles(
             withContext(io) {
                 folder.mkdirs()
                 try {
-                    toJpeg(copy, jpeg)
+                    toJpeg(copy, jpeg).also { if (!it) jpeg.delete() }
                 } catch (refused: UploadRefusedException) {
                     jpeg.delete()
                     throw refused
@@ -234,6 +234,8 @@ internal fun heifToJpeg(source: File, target: File): Boolean {
         // compress() reports a failed write as false.
         val written = writing { target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) } }
         if (!written) throw UploadRefusedException(UploadFailureReason.NO_SPACE)
+    } catch (_: OutOfMemoryError) {
+        return false
     } finally {
         bitmap.recycle()
     }
