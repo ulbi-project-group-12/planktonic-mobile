@@ -1246,7 +1246,7 @@ class FeedViewModelTest {
         assertTrue(viewModel.send("returned before"))
         advanceUntilIdle()
         assertEquals("returned before", viewModel.unsentText.value)
-        assertEquals("stored", viewModel.editing.value?.body)
+        assertEquals("stored", viewModel.editing.value?.text)
 
         // The refusal of this one comes only after the next user has signed in.
         assertTrue(viewModel.send("returned after"))
@@ -1350,7 +1350,7 @@ class FeedViewModelTest {
         advanceUntilIdle()
 
         viewModel.startEdit(viewModel.items.value.orEmpty().single())
-        assertEquals("mine", viewModel.editing.value?.body)
+        assertEquals("mine", viewModel.editing.value?.text)
         assertFalse(viewModel.saveEdit(" "))
         assertTrue(viewModel.saveEdit("mine, edited"))
         advanceUntilIdle()

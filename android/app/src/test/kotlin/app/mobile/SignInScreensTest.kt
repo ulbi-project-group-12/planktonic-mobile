@@ -108,7 +108,7 @@ class SignInScreensTest {
     }
 
     @Test
-    fun aRefusedEditOfTheLastUserIsNoNoticeForTheNext() = runTest {
+    fun aRefusedDeleteOfTheLastUserIsNoNoticeForTheNext() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
         for (late in listOf(false, true)) {
@@ -122,8 +122,7 @@ class SignInScreensTest {
                 answer.await()
                 httpError(403)
             }
-            viewModel.startEdit(viewModel.items.value.orEmpty().single())
-            assertTrue(viewModel.saveEdit("edited"))
+            viewModel.delete(viewModel.items.value.orEmpty().single())
             advanceUntilIdle()
             if (!late) answer.complete(Unit)
             advanceUntilIdle()

@@ -10,7 +10,8 @@ import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.FeedItem
-import app.mobile.ui.feed.FeedNotice
+import app.mobile.ui.feed.EditProblem
+import app.mobile.ui.feed.LatestText
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -606,8 +607,8 @@ class UnreadWindowReviewTest {
         messages.receiveLive(LiveMessageKind.UPDATED, serverMessage(95, author = ME, body = "live").copy(version = 2))
         runCurrent()
         assertEquals("live", row95(viewModel).body)
-        viewModel.startEdit(row95(viewModel))
-        viewModel.saveEdit("second")
+        val live = messages.entityFromWire(serverMessage(95, author = ME, body = "live").copy(version = 2))
+        backgroundScope.launch { messages.editWindow(live, "second") }
         runCurrent()
         assertEquals("second", row95(viewModel).body)
         answer.complete(Unit)
@@ -1007,12 +1008,10 @@ class UnreadWindowReviewTest {
         viewModel.saveEdit("edited twice")
         advanceUntilIdle()
         assertEquals("edited twice", row95(viewModel).body)
-        viewModel.delete(row95(viewModel))
-        advanceUntilIdle()
-        assertTrue(row95(viewModel).deleted)
         answer.complete(Unit)
         advanceUntilIdle()
-        assertTrue(row95(viewModel).deleted)
+        assertEquals("edited twice", row95(viewModel).body)
+        assertNull(viewModel.editing.value)
     }
 
     private suspend fun TestScope.windowWithOwn95(): FeedViewModel {
@@ -1054,14 +1053,14 @@ class UnreadWindowReviewTest {
         viewModel.saveEdit("edited")
         advanceUntilIdle()
         assertEquals("elsewhere", row95(viewModel).body)
-        assertEquals(FeedNotice.EDIT_CONFLICT, viewModel.notice.value)
+        assertEquals(EditProblem.CONFLICT, viewModel.editing.value?.problem)
+        assertEquals(LatestText(2, "elsewhere"), viewModel.editing.value?.latest)
 
-        viewModel.startEdit(row95(viewModel))
-        viewModel.saveEdit("edited")
+        assertTrue(viewModel.saveEdit("edited", reviewed = 2))
         advanceUntilIdle()
         assertEquals("edited", row95(viewModel).body)
         assertEquals("edited", api.server[94].body)
-        assertNull(viewModel.notice.value)
+        assertNull(viewModel.editing.value)
     }
 
     @Test
@@ -1074,7 +1073,14 @@ class UnreadWindowReviewTest {
         viewModel.saveEdit("edited")
         advanceUntilIdle()
         assertEquals("m95", row95(viewModel).body)
-        assertEquals(FeedNotice.UNAVAILABLE, viewModel.notice.value)
+        assertTrue(viewModel.editing.value?.latestFailed == true)
+
+        api.listFailure = null
+        viewModel.readLatestText()
+        advanceUntilIdle()
+        assertEquals("elsewhere", row95(viewModel).body)
+        assertEquals(LatestText(2, "elsewhere"), viewModel.editing.value?.latest)
+        assertEquals("edited", viewModel.editing.value?.text)
     }
 
     @Test
@@ -1311,16 +1317,18 @@ class UnreadWindowReviewTest {
         viewModel.saveEdit("first")
         runCurrent()
         for (delete in listOf(false, true)) {
+            if (!delete) {
+                first.complete(Unit)
+                advanceUntilIdle()
+            }
             api.changeFailure = { awaitCancellation() }
             if (delete) {
-                viewModel.delete(mine())
+                backgroundScope.launch { messages.delete(ME.toString(), mine().clientMsgId) }
             } else {
                 viewModel.startEdit(mine())
                 viewModel.saveEdit("second")
             }
             runCurrent()
-            first.complete(Unit)
-            advanceUntilIdle()
             assertEquals("edited on the server", 2, api.server.last().version)
             assertTrue(viewModel.windowActive.value)
             assertEquals(delete, mine().deleted)

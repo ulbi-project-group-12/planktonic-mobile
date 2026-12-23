@@ -47,6 +47,7 @@ import app.mobile.ui.feed.ChannelFeed
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
 import app.mobile.ui.feed.MessageActions
+import app.mobile.ui.feed.MessageEdit
 import app.mobile.ui.feed.SkippedUploads
 import app.mobile.ui.feed.UploadActions
 import app.mobile.ui.theme.AppTheme
@@ -328,7 +329,7 @@ class ComposerUploadsUiTest {
 
     @Test
     fun anEditHidesTheFilesUntilItEnds() {
-        show(FeedUi(emptyList(), uploads = listOf(upload(1, UploadState.Uploading(0))), editing = own(MessageStatus.SENT)))
+        show(FeedUi(emptyList(), uploads = listOf(upload(1, UploadState.Uploading(0))), editing = MessageEdit(1, "c1", "me", "m1", "s1", 1, "look", 1, "look")))
         compose.onNodeWithContentDescription("Attach a file").assertDoesNotExist()
         compose.onNodeWithContentDescription("Remove file1.txt").assertDoesNotExist()
         compose.onNodeWithContentDescription("Save").assertIsEnabled()
