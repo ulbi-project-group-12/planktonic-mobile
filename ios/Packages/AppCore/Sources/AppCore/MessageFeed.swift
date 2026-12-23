@@ -39,6 +39,17 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
         delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = []
     ) {
+        self.init(
+            id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
+            editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: delivery,
+            version: version, attachments: attachments, markdown: MessageMarkdown(deletedAt == nil ? body : ""))
+    }
+
+    private init(
+        id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
+        editedAt: Date?, deletedAt: Date?, deletedByModerator: Bool, delivery: Delivery, version: Int,
+        attachments: [FeedAttachment], markdown: MessageMarkdown
+    ) {
         self.id = id
         self.clientMsgId = clientMsgId
         self.seq = seq
@@ -51,7 +62,23 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.delivery = delivery
         self.version = version
         self.attachments = attachments
-        markdown = MessageMarkdown(deletedAt == nil ? body : "")
+        self.markdown = markdown
+    }
+
+    /// The row while the user's own edit has no answer (UL-507).
+    func changing(body: String, markdown: MessageMarkdown) -> FeedMessage {
+        FeedMessage(
+            id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
+            editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: .sending,
+            version: version, attachments: attachments, markdown: markdown)
+    }
+
+    /// The row while the user's own deletion has no answer.
+    func deleted(at date: Date, byModerator: Bool) -> FeedMessage {
+        FeedMessage(
+            id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: "", createdAt: createdAt,
+            editedAt: editedAt, deletedAt: date, deletedByModerator: byModerator, delivery: .sending,
+            version: version, attachments: attachments, markdown: MessageMarkdown(""))
     }
 
     /// The same message with another attachment list; delivery is this device's state, not part
@@ -128,6 +155,8 @@ public final class MessageFeed {
     public let pins: ChannelPins
     /// The user's own saved marks for this channel (UL-250).
     public let saved: ChannelSavedMessages
+    /// The user's edits and deletions of stored messages, and the open editor (UL-507).
+    public let changes: MessageChanges
     /// The unsent messages of the sign-in, this channel's among them.
     let unsent: Outbox
     /// The load that a stored message of this device asked for.
@@ -213,7 +242,8 @@ public final class MessageFeed {
         readPause: Duration = .seconds(1),
         clock: any PauseClock = SystemPauseClock(),
         eventClock: @escaping @MainActor () -> Int = { 0 },
-        onRead: @escaping @MainActor (ChannelUnread, _ requestedAt: Int) -> Void = { _, _ in }
+        onRead: @escaping @MainActor (ChannelUnread, _ requestedAt: Int) -> Void = { _, _ in },
+        onChanged: @escaping @MainActor (FeedMessage) -> Void = { _ in }
     ) {
         self.client = client
         self.workspaceSlug = workspaceSlug
@@ -222,6 +252,9 @@ public final class MessageFeed {
         pins = ChannelPins(client: client, channelID: channelID)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
+        changes = MessageChanges(
+            client: client, workspaceSlug: workspaceSlug, channelID: channelID, authorID: authorID,
+            isConversation: conversationNames != nil, onChanged: onChanged)
         isConversation = conversationNames != nil
         groupConversation = conversationIsGroup
         names = conversationNames ?? [:]
@@ -241,10 +274,14 @@ public final class MessageFeed {
         self.onRead = onRead
         readTracker = makeReadTracker()
         unsent.attach(self)
+        changes.feed = self
     }
 
-    /// Everything to show, oldest first: the stored messages, then the outbox.
-    public var timeline: [FeedMessage] { messages + outbox }
+    /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
+    /// then the outbox.
+    public var timeline: [FeedMessage] {
+        (changes.pending.isEmpty ? messages : messages.map(changes.shown)) + outbox
+    }
 
     /// False once the channel is gone, for now or for good.
     public var canSend: Bool { available && !retired }
@@ -256,7 +293,35 @@ public final class MessageFeed {
     /// out; duplicate names get their numbered labels in roster order.
     public var mentionCandidates: [MentionCandidate] {
         withMentionLabels(
-            roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: mentionPicks)
+            roster.filter { $0.userId.lowercased() != authorID.lowercased() }, keeping: composerPicks)
+    }
+
+    /// Everybody whose name is known, the reader and people who left among them, each with a label
+    /// of their own: whom a stored body may mention.
+    var knownPeople: [MentionCandidate] {
+        let listed = Set(roster.map { $0.userId.lowercased() })
+        let others = names.filter { !listed.contains($0.key.lowercased()) }.sorted { $0.key < $1.key }
+        return withMentionLabels(roster + others.map { MentionCandidate(userId: $0.key, name: $0.value) })
+    }
+
+    /// What the composer's field shows: the open edit, else the channel's draft.
+    public var composerText: String { changes.edit?.text ?? draft }
+
+    /// The field's new text. [editing] is the `token` of the edit the field was drawn for, nil for
+    /// the draft: what a field reports late never lands in the other one.
+    public func setComposerText(_ text: String, editing token: Int?) {
+        guard changes.edit?.token == token else { return }
+        if let token { changes.setText(text, token: token) } else { draft = text }
+    }
+
+    /// The body the server would get from the field now, mention tokens included.
+    public var composerBody: String {
+        changes.edit?.body ?? encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks))
+    }
+
+    private var composerPicks: [MentionPick] {
+        get { changes.edit?.picks ?? mentionPicks }
+        set { if changes.edit != nil { changes.setPicks(newValue) } else { mentionPicks = newValue } }
     }
 
     /// A reloaded conversation list changed who is in this DM or group: suggestions and names
@@ -268,21 +333,20 @@ public final class MessageFeed {
         names.merge(newNames) { _, new in new }
     }
 
-    /// Keeps only picks whose exact label is still present, after any edit of the draft.
+    /// Keeps only picks whose exact label is still present, after any change of the field.
     public func pruneMentionPicks() {
-        mentionPicks = keepPresentPicks(draft, picks: mentionPicks)
+        composerPicks = keepPresentPicks(composerText, picks: composerPicks)
     }
 
     /// Remembers a picked suggestion; picking the same label again replaces the earlier pick.
     public func recordMentionPick(label: String, userId: String) {
-        mentionPicks.removeAll { $0.label == label }
-        mentionPicks.append(MentionPick(label: label, userId: userId))
+        composerPicks = composerPicks.filter { $0.label != label } + [MentionPick(label: label, userId: userId)]
     }
 
     /// The body this draft sends now: pruned picks encoded as mention tokens. `send` stores this
     /// body in the outbox, so retrying a failure sends exactly it again.
     public func prepareDraftForSend() -> String {
-        pruneMentionPicks()
+        mentionPicks = keepPresentPicks(draft, picks: mentionPicks)
         return encodeMentions(draft, picks: mentionPicks)
     }
 
@@ -322,6 +386,7 @@ public final class MessageFeed {
         // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
         saved.refetch()
+        changes.refreshModeration()
         scheduleAttachmentSettling()
         // The caller's copy is from its last redraw; the feed itself hears every change, so at the
         // same pointer its own counts are the newer ones.
@@ -566,6 +631,12 @@ public final class MessageFeed {
     func noteServerCounts() {
         serverCounts += 1
         answeredQuestion = nil
+    }
+
+    /// The lists were read again: after a reconnect, or because something in the workspace changed,
+    /// the user's rights here maybe.
+    func noteListsLoaded() {
+        if visits > 0, canSend { changes.refreshModeration() }
     }
 
     // MARK: unread messages past the end
@@ -848,6 +919,7 @@ public final class MessageFeed {
     func retire() {
         retired = true
         unsent.detach(self)
+        changes.retire()
         draft = ""
         mentionPicks = []
         endCheck?.cancel()
@@ -1226,9 +1298,19 @@ public final class MessageFeed {
             if let kept = pendingChanges[message.id], kept.version >= message.version { return }
             if pendingChanges.count >= Self.pendingChangesLimit { pendingChanges.removeAll() }
             pendingChanges[message.id] = message
+            changes.noteConfirmed(message)
             return
         }
         merge([message])
+    }
+
+    /// One message as the server has it now; nil when the server does not show it. The caller decides
+    /// what to do with it: the feed may be showing another part of the history.
+    func storedCopy(id: String, seq: Int64) async throws -> FeedMessage? {
+        let page = try await client.messagesList(
+            path: .init(channelId: channelID), query: .init(afterSeq: String(seq - 1), limit: "1")
+        ).ok.body.json
+        return page.messages.compactMap(Self.message).first { $0.id == id }
     }
 
     /// After a reconnect: what was posted while the socket was down, by `afterSeq` from the last
@@ -1498,6 +1580,7 @@ public final class MessageFeed {
         }
         messages = byID.values.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
         noteProvenEnd(messages.last?.seq ?? 0)
+        if let edited = changes.edit?.messageID, let copy = byID[edited] { changes.noteConfirmed(copy) }
         // A wholesale jump can replace rows without SwiftUI delivering every disappearance (for
         // example while the app is inactive). Only rows still loaded may keep a dwell timer.
         let loadedSeqs = Set(messages.compactMap(\.seq))
