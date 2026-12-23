@@ -189,7 +189,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - There is no background URLSession: the link lives 300 seconds, and `complete` could not be asked while the app is suspended. An upload cut off in the background fails with Retry.
   - The list lives in memory like the draft: it outlives another channel and a layout switch, and uploads go on meanwhile. It ends with `channel:removed`, another workspace, the sign-in and the app; the copies go with it, and every start deletes what an ended run left.
   - Send waits while a file is uploading or has failed, and the line above the files names the failed ones. A message may have files only. The files leave the composer once the message is in the outbox.
-  - A stored message with files has record version 2, so an app of before UL-614 leaves it alone instead of sending the text without them. It is sent once the newer app is back; a sign-out in the older one deletes it.
+  - A stored message with files has record version 2, so an app of before UL-614 leaves it alone instead of sending the text without them. It is sent once the newer app is back; a sign-out in the older one deletes it. The older app cannot keep such a message in order with later ones or drop it with a removed channel, so after the first release never roll back to a build before this one.
   - An unsent row only names its files: the server signs a link only for a file in a message. On `message.attachment_invalid` (a file is deleted when no message has taken it for a week) the row says so and can only be deleted.
 - **Markdown.** `MessageMarkdown` renders a message with the web's chat rules (`apps/web/src/shared/ui/markdown`):
   - GitHub-flavoured Markdown.

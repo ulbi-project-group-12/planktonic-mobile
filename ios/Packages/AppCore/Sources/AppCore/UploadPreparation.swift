@@ -160,8 +160,20 @@ public enum UploadFiles {
     }
 
     /// Copies [source] into [folder] and converts what the server does not take. Throws an
-    /// `UploadFailure` when the file cannot be sent. [named] hears its name first.
+    /// `UploadFailure` when the file cannot be sent, and leaves nothing in [folder] then: a retry
+    /// starts anew, and what is left of a failed one would be in its way. [named] hears its name first.
     static func prepare(
+        _ source: UploadSource, in folder: URL, named: @MainActor @Sendable (String) -> Void
+    ) async throws -> PreparedUpload {
+        do {
+            return try await prepareAnew(source, in: folder, named: named)
+        } catch {
+            remove(folder)
+            throw error
+        }
+    }
+
+    private static func prepareAnew(
         _ source: UploadSource, in folder: URL, named: @MainActor @Sendable (String) -> Void
     ) async throws -> PreparedUpload {
         if let name = source.name { await named(UploadRules.uploadName(name)) }

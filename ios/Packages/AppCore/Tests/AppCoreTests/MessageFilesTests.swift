@@ -82,6 +82,27 @@ struct MessageFilesTests {
         #expect(await device.server.postedFiles.map { $0?.count } == [1])
     }
 
+    /// Two windows on one channel: the question was about other files.
+    @Test func sendAnywayHoldsOnlyForWhatWasAskedAbout() async {
+        let device = await Device.started()
+        let feed = await attached("1.txt", to: device)
+        feed.draft = "text"
+        device.app.storage.faults.withLock { $0.save = true }
+        let directory = device.app.directory
+        #expect(directory.sendDraft(of: feed) == .notStored)
+        let asked = feed.reviewedDraft
+        feed.uploads.remove(feed.uploads.items[0].id)
+        feed.uploads.attach([.bytes("2.txt")])
+        #expect(await until { feed.uploads.ready?.count == 1 })
+        #expect(directory.sendDraft(of: feed, evenIfNotStored: asked) == .notStored)
+        #expect(feed.uploads.ready?.count == 1)
+        let again = feed.reviewedDraft
+        feed.draft = "other text"
+        #expect(directory.sendDraft(of: feed, evenIfNotStored: again) == .notStored)
+        #expect(directory.sendDraft(of: feed, evenIfNotStored: feed.reviewedDraft).id != nil)
+        #expect(feed.uploads.items.isEmpty)
+    }
+
     // MARK: records
 
     /// What an app of before UL-614 reads: version 1 only.

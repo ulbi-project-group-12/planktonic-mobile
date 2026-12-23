@@ -364,6 +364,19 @@ public final class MessageFeed {
         return encodeMentions(draft, picks: mentionPicks)
     }
 
+    /// What Send would take now. "Send anyway" holds only for what was asked about: another window on
+    /// the channel may have changed the text or the files meanwhile.
+    public struct ReviewedDraft: Equatable, Sendable {
+        let body: String
+        let files: [UUID]
+    }
+
+    public var reviewedDraft: ReviewedDraft {
+        ReviewedDraft(
+            body: encodeMentions(draft, picks: keepPresentPicks(draft, picks: mentionPicks)),
+            files: uploads.items.map(\.id))
+    }
+
     /// Messages on the newest page.
     public static let livePageSize = 50
 

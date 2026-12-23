@@ -198,7 +198,7 @@ struct ChannelDirectoryTests {
         await directory.load(workspace: "team")
         #expect(directory.composerBlock(for: feed) == .archived)
         #expect(directory.sendDraft(of: feed) == .refused)
-        #expect(directory.sendDraft(of: feed, evenIfNotStored: true) == .refused)
+        #expect(directory.sendDraft(of: feed, evenIfNotStored: feed.reviewedDraft) == .refused)
         #expect(feed.timeline.isEmpty)
         #expect(feed.draft == "hello @Grace")
         #expect(feed.mentionPicks == picks)

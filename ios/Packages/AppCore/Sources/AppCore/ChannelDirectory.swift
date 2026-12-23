@@ -485,10 +485,13 @@ public final class ChannelDirectory {
     }
 
     /// Sends the draft of [feed] with its attached files, unless its composer is closed. The draft
-    /// itself stays: the caller clears it once the message is queued.
-    public func sendDraft(of feed: MessageFeed, evenIfNotStored: Bool = false) -> MessageFeed.SendOutcome {
+    /// itself stays: the caller clears it once the message is queued. [evenIfNotStored] is the draft the
+    /// user agreed to send although it cannot be saved; a changed one is not sent that way.
+    public func sendDraft(
+        of feed: MessageFeed, evenIfNotStored reviewed: MessageFeed.ReviewedDraft? = nil
+    ) -> MessageFeed.SendOutcome {
         guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
-        return feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored)
+        return feed.send(feed.prepareDraftForSend(), evenIfNotStored: reviewed == feed.reviewedDraft)
     }
 
     /// Saves the open edit of [feed], unless its composer is closed: the text then waits, as the

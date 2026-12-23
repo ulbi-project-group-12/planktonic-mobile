@@ -182,6 +182,43 @@ struct AttachmentUploadsTests {
         #expect(world.api.completed == [1, 1, 2].map(UploadAPI.id))
     }
 
+    /// The server settles such a file as rejected, so Retry learns that first and then uploads anew.
+    @Test func aFileOfAnotherSizeIsUploadedAnew() async {
+        let world = World()
+        world.api.onComplete { count, id in
+            guard id == UploadAPI.id(1) else { return nil }
+            return UploadAnswers.error(409, count == 1 ? "file.size_mismatch" : "file.rejected")
+        }
+        await world.attach(.bytes("a.txt"))
+        #expect(world.reasons == [.sizeMismatch])
+        await world.retry()
+        #expect(world.only.state.isReady)
+        #expect(world.api.completed == [1, 1, 2].map(UploadAPI.id))
+    }
+
+    /// The library's file is moved to the same place again, and the JPEG written there again.
+    @Test func aPhotoCanBeRetriedOnceThereIsRoomForItsJPEG() async throws {
+        let world = World()
+        let given = world.root.appending(path: "given/IMG_1.heic")
+        try FileManager.default.createDirectory(at: given.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try picture(.heic).write(to: given)
+        let loads = Mutex(0)
+        await world.attach(
+            UploadSource { [root = world.root] folder in
+                if loads.withLock({ $0 += 1; return $0 }) == 1 {
+                    // A folder in its place stands for a JPEG that cannot be written.
+                    try FileManager.default.createDirectory(
+                        at: folder.appending(path: "converted.jpg"), withIntermediateDirectories: true)
+                }
+                return try HandedOverFile(given, root: root).moved(into: folder)
+            })
+        #expect(world.reasons == [.noSpace])
+        #expect(storedFiles(world.root) == ["IMG_1.heic"])
+        await world.retry()
+        #expect(world.only.state.isReady)
+        #expect(world.only.name == "IMG_1.jpg")
+    }
+
     @Test func aRejectedAnswerIsAFailure() async {
         let world = World()
         world.api.onComplete { _, id in (200, UploadAnswers.file(id, status: "REJECTED")) }
