@@ -87,9 +87,10 @@ class FeedCatchUpTest {
         conversations.refresh("team")
     }
 
-    private fun TestScope.opened(): FeedViewModel {
+    private fun TestScope.opened(beforeOpen: () -> Unit = {}): FeedViewModel {
         val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1L })
         viewModels += viewModel
+        beforeOpen()
         viewModel.open(channel)
         viewModel.noteShown()
         backgroundScope.launch { viewModel.items.collect {} }
@@ -113,8 +114,8 @@ class FeedCatchUpTest {
         api.server += (api.server.size + 1L..last).map { serverMessage(it) }
     }
 
-    private suspend fun live(message: MessagesList200ResponseMessagesInner) = sync.onEvent(
-        "message:new",
+    private suspend fun live(message: MessagesList200ResponseMessagesInner, name: String = "message:new") = sync.onEvent(
+        name,
         buildJsonObject {
             put("message", Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), message))
         },
@@ -282,6 +283,24 @@ class FeedCatchUpTest {
         advanceTimeBy(60_000)
         assertEquals(4, most)
         assertTrue(messages.behind.value.isEmpty())
+    }
+
+    @Test
+    fun theErrorGoesForAChannelThatWasBehindBeforeItWasOpened() = runFeedTest {
+        api.seed(10)
+        messages.refreshLatest(channel)
+        drop()
+        lost(11)
+        api.listFailure = { IOException("timeout") }
+        connect()
+        // The view model looks at the failures before the screen opens the channel, whose first read fails too.
+        val viewModel = opened(beforeOpen = { runCurrent() })
+        assertTrue(viewModel.syncFailed.value)
+
+        api.listFailure = null
+        advanceTimeBy(300_000)
+        assertEquals((1L..11L).toList(), viewModel.seqs())
+        assertFalse(viewModel.syncFailed.value)
     }
 
     // 3
@@ -499,6 +518,41 @@ class FeedCatchUpTest {
 
         assertEquals((1L..100L).toList(), viewModel.seqs())
         assertTrue(viewModel.items.value.orEmpty().single { it.seq == 90L }.deleted)
+    }
+
+    /** A deletion more than a page away from the reader, once Room has a new run and before the screen has looked at it. */
+    private suspend fun TestScope.deletedInTheInstantOfTheReplacement(whileHidden: Boolean = false): FeedViewModel {
+        api.seed(200)
+        val viewModel = opened()
+        repeat(3) {
+            viewModel.loadOlder()
+            advanceTimeBy(1_000)
+        }
+        viewModel.noteVisibleSeqs((10L..15L).toSet())
+        advanceTimeBy(1_000)
+        if (whileHidden) viewModel.noteHidden()
+        lost(400)
+        messages.refreshLatest(channel)
+        api.server[179] = serverMessage(180, body = "").copy(version = 2, deletedAt = OffsetDateTime.parse("2026-12-03T10:00:00Z"))
+        live(api.server[179], "message:deleted")
+        advanceTimeBy(5_000)
+        return viewModel
+    }
+
+    @Test
+    fun aDeletionInTheInstantOfTheReplacementReachesTheKeptRows() = runFeedTest {
+        val viewModel = deletedInTheInstantOfTheReplacement()
+        assertEquals((1L..200L).toList(), viewModel.seqs())
+        assertTrue(viewModel.items.value.orEmpty().single { it.seq == 180L }.deleted)
+    }
+
+    @Test
+    fun aDeletionInTheInstantOfAReplacementOffTheScreenReachesTheKeptRowsLater() = runFeedTest {
+        val viewModel = deletedInTheInstantOfTheReplacement(whileHidden = true)
+        assertFalse(viewModel.items.value.orEmpty().single { it.seq == 180L }.deleted)
+        viewModel.noteShown()
+        advanceTimeBy(5_000)
+        assertTrue(viewModel.items.value.orEmpty().single { it.seq == 180L }.deleted)
     }
 
     @Test

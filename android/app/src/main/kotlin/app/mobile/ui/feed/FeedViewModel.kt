@@ -143,6 +143,8 @@ private data class PresentedWindow(
     val joined: Boolean = false,
     /** The same through every change of this window; another jump or visit makes a new one. */
     val identity: Any = Any(),
+    /** Its rows were Room's until a replacement: a change that reached Room in the instant before it was never seen here. */
+    val mayLag: Boolean = false,
 )
 
 /** Room's gapless run as the feed last took it, with [MessageRepository.removals] then. */
@@ -566,7 +568,7 @@ class FeedViewModel @Inject constructor(
             messages.caughtUp.collect { noteCaughtUp() }
         }
         viewModelScope.launch {
-            messages.failing.map { channel.value in it }.distinctUntilChanged().collect { failing ->
+            combine(channel, messages.failing) { id, failing -> id in failing }.distinctUntilChanged().collect { failing ->
                 // The read that failed was made up for by one that nobody here asked for.
                 if (!failing && syncErrorOf == null) noteSync(failed = false)
             }
@@ -666,7 +668,7 @@ class FeedViewModel @Inject constructor(
         val last = rows.last().seq ?: return
         val place = readersPlace?.takeIf { !navigationLoadingState.value && it.first >= first && it.last < last } ?: return
         // Whether there is more above is known only of the new run: the channel starts at 1.
-        val kept = PresentedWindow(HistoryWindow(place.first, rows, hasMoreBefore = first > 1, hasMoreAfter = true), removals, connectionChanges)
+        val kept = PresentedWindow(HistoryWindow(place.first, rows, hasMoreBefore = first > 1, hasMoreAfter = true), removals, connectionChanges, mayLag = true)
         windowState.value = kept
         // Before the connection is up it reads them again itself.
         if (connection.value == ConnectionState.CONNECTED) rereadWindowLater(id, kept)
@@ -1436,7 +1438,7 @@ class FeedViewModel @Inject constructor(
     private fun rereadWindowLater(id: String, shown: PresentedWindow) {
         val first = shown.window.firstSeq ?: return
         val last = shown.window.endSeq ?: return
-        if (offScreen) rereadOwed = true else reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
+        if (offScreen) rereadOwed = true else reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity, checkedToo = shown.mayLag) }
     }
 
     private fun reread(block: suspend (key: Any) -> Unit) {
@@ -1498,8 +1500,9 @@ class FeedViewModel @Inject constructor(
      * they are. A page that fails is asked for again after a growing pause. It goes on as long as the rows
      * are in Room or in the detached window [identity], wherever the reader jumps in the channel. Only rows
      * that are here already change, and one missing from an answer stays: a deletion comes as a deleted copy.
+     * Rows that something else has read meanwhile are passed over, unless [checkedToo].
      */
-    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null) {
+    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null, checkedToo: Boolean = false) {
         suspend fun held(): Boolean = isHeld(id, range, removals, identity)
 
         /** Null once nobody needs the rows any more. While [rows] keep failing, others need not wait for them. */
@@ -1526,8 +1529,8 @@ class FeedViewModel @Inject constructor(
         var pages = 1
         while (pages < REREAD_PAGES) {
             // The rows on screen may have been read meanwhile, see [checkVisible].
-            while (below < range.last && messages.unverifiedAt(id, listOf(below + 1)) == null) below += 1
-            while (above > range.first && messages.unverifiedAt(id, listOf(above - 1)) == null) above -= 1
+            while (!checkedToo && below < range.last && messages.unverifiedAt(id, listOf(below + 1)) == null) below += 1
+            while (!checkedToo && above > range.first && messages.unverifiedAt(id, listOf(above - 1)) == null) above -= 1
             if (below >= range.last && above <= range.first) break
             if (below < range.last) {
                 val page = read(SeqRange(below + 1, below + WINDOW_PAGE_LIMIT)) { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
