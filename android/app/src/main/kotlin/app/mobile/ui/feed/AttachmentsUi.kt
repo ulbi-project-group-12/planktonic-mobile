@@ -171,13 +171,17 @@ private fun feedImageSource(link: SignedAttachmentLink, box: AttachmentImageBox,
     }
 }
 
-/** Images as previews and everything else as download cards; the viewer pages this message's images. */
+/**
+ * Images as previews and everything else as download cards; the viewer pages this message's images. The
+ * files of an [unsent] message are only named: the server signs a link only for a file in a message.
+ */
 @Composable
 fun MessageAttachments(
     attachments: List<MessageAttachment>,
     linkStates: Map<String, AttachmentLinkState>,
     downloadStates: Map<String, AttachmentDownloadState>,
     actions: AttachmentActions,
+    unsent: Boolean = false,
     onOpenImage: (String) -> Unit = {},
     onLongPress: (() -> Unit)? = null,
 ) {
@@ -188,7 +192,9 @@ fun MessageAttachments(
         modifier = Modifier.padding(top = 4.dp).semantics { contentDescription = filesLabel },
     ) {
         attachments.forEach { attachment ->
-            if (attachment.isImagePreview) {
+            if (unsent) {
+                UnsentFileCard(attachment)
+            } else if (attachment.isImagePreview) {
                 ImagePreview(
                     attachment,
                     linkStates[attachment.fileId.lowercase()],
@@ -319,6 +325,31 @@ internal fun attachmentImageRequest(
         .diskCacheKey(key)
         .placeholderMemoryCacheKey(key)
         .build()
+}
+
+@Composable
+private fun UnsentFileCard(attachment: MessageAttachment) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.widthIn(max = 360.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Text(
+                AttachmentDownloader.sanitiseFileName(attachment.name),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                Formatter.formatShortFileSize(LocalContext.current, attachment.size.toLong()),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

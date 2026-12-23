@@ -227,6 +227,15 @@ Versions without a path in their filter leave its links to the browser.
   ended sign-in or an unfinished download left. A file downloaded or opened in the last 24 hours always
   stays, since another app may still be reading it, and so does one being downloaded. The viewer zooms
   around the touched point and keeps the image to its edges (`ui/feed/ImageZoom.kt`).
+  Sending (UL-615): the composer attaches up to 10 photos, videos and files through the system photo
+  picker, the camera app and the system file picker, so the app asks for no permission. Each is copied
+  to `cacheDir/uploads`, checked (25 MB, type; HEIC becomes JPEG) and uploaded the web's way
+  (`files/AttachmentUploads.kt`): `upload-url`, a PUT to the storage, `complete`. After a lost answer of
+  `complete` Retry asks only that again, and it waits as long as a rate limit says. The list is kept in
+  memory by channel: it outlives a rotation and another chat, and ends with the sign-in, the channel or
+  the process. Send waits for every file, then the message goes through the send queue with
+  `attachmentIds` from its Room row. When the server no longer takes the files
+  (`message.attachment_invalid`), the row can only be deleted. An unsent row asks for no signed link.
 - **Realtime** (UL-518): `realtime/RealtimeClient.kt` is a small Socket.IO 4 client over OkHttp's
   WebSocket (`/socket.io/?EIO=4&transport=websocket`, handshake `auth.token` = the access token).
   It is up while the app is in the foreground, has a network and a session

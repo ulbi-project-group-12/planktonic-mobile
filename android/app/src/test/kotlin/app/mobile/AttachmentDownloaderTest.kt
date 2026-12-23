@@ -15,10 +15,13 @@ import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentImageCacheSignOut
 import app.mobile.files.AttachmentLinkState
 import app.mobile.files.AttachmentSessionCleanup
+import app.mobile.files.AttachmentUploads
 import app.mobile.files.DOWNLOAD_IN_USE_MS
 import app.mobile.files.DOWNLOAD_MAX_AGE_MS
 import app.mobile.files.FileLinkRepository
 import app.mobile.files.StoredDownload
+import app.mobile.files.UploadFiles
+import app.mobile.files.UploadSource
 import app.mobile.data.Clock
 import coil3.ColorImage
 import coil3.ImageLoader
@@ -113,6 +116,9 @@ class AttachmentDownloaderTest {
         }
         return AttachmentDownloader(SessionApi(api), store.signIns, context, scope)
     }
+
+    private fun uploads(store: MemoryTokenStore, scope: CoroutineScope) =
+        AttachmentUploads(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, UploadFiles(context), { _, _, _, _ -> }, Clock { 0L }, scope)
 
     private suspend fun waitFor(what: String, condition: () -> Boolean) {
         val end = System.currentTimeMillis() + 5_000
@@ -289,7 +295,7 @@ class AttachmentDownloaderTest {
             val recent = stored("$signIn/${UUID.randomUUID()}/recent.pdf", DOWNLOAD_IN_USE_MS + 60_000)
             val links = FileLinkRepository(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, Clock { 0L }, scope)
 
-            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), scope).start()
+            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), uploads(store, scope), scope).start()
 
             waitFor("the clean-up") { !old.parentFile!!.exists() && !unfinished.exists() && !ended.parentFile!!.parentFile!!.exists() }
             assertEquals(setOf(shared, recent), storedFiles().toSet())
@@ -488,7 +494,9 @@ class AttachmentDownloaderTest {
             val links = FileLinkRepository(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, Clock { 0L }, scope)
             val images = SingletonImageLoader.get(context).memoryCache!!
             val image = MemoryCache.Key("1:file:thumb")
-            AttachmentSessionCleanup(store.signIns, links, downloader, AttachmentImageCacheSignOut(context), scope).start()
+            val uploads = uploads(store, scope)
+            AttachmentSessionCleanup(store.signIns, links, downloader, AttachmentImageCacheSignOut(context), uploads, scope).start()
+            uploads.attach("channel", listOf(UploadSource.Picked(android.net.Uri.parse("content://nowhere/report.pdf"))))
             val id = UUID.randomUUID()
             downloader.download(id.toString(), "report.pdf", "application/pdf")
             val file = downloader.ready(id)
@@ -500,6 +508,7 @@ class AttachmentDownloaderTest {
             store.rotate(store.current.tokens.refreshToken, null)
 
             waitFor("the clean-up") { !file.exists() && images[image] == null && links.states.value.isEmpty() }
+            waitFor("the composer's files") { uploads.items.value.isEmpty() }
             assertTrue(downloader.states.value.isEmpty())
             assertEquals(emptyList<File>(), storedFiles())
         } finally {
@@ -533,7 +542,7 @@ class AttachmentDownloaderTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val links = FileLinkRepository(SessionApi(FakeFilesApi(now = { 0L })), store.signIns, Clock { 0L }, scope)
-            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), scope).start()
+            AttachmentSessionCleanup(store.signIns, links, downloader(store, scope), AttachmentImageCacheSignOut(context), uploads(store, scope), scope).start()
             val images = SingletonImageLoader.get(context).memoryCache!!
             val image = MemoryCache.Key("2:file:thumb")
 

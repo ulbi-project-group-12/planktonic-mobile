@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="attachments" path="attachments/" />
+    <!-- Where the camera app writes a photo to attach (UL-615). -->
+    <cache-path name="uploads" path="uploads/" />
 </paths>

@@ -1,5 +1,6 @@
 package app.mobile.ui.feed
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.TokenStore
@@ -18,6 +19,7 @@ import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
+import app.mobile.chats.hasInvalidFiles
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -30,7 +32,11 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentLinkState
+import app.mobile.files.AttachmentUploads
 import app.mobile.files.FileLinkRepository
+import app.mobile.files.UploadItem
+import app.mobile.files.UploadSource
+import app.mobile.files.UploadState
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.realtime.RealtimeSync
@@ -63,6 +69,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 
@@ -82,12 +89,17 @@ data class FeedItem(
     /** Written by the signed-in user. */
     val own: Boolean = false,
     val attachments: List<MessageAttachment> = emptyList(),
+    /** The server will never take this message with its files: it can only be deleted (UL-615). */
+    val filesInvalid: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
 
     /** The menu's edit (UL-519): the user's own message, on the server, not deleted. */
     val canEdit: Boolean get() = own && status == MessageStatus.SENT && !deleted
+
+    /** A tap sends a message again that did not go out. */
+    val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
 
     /** Delete also takes back a message that never went out. */
     val canDelete: Boolean get() = own && !deleted && status != MessageStatus.PENDING
@@ -102,6 +114,9 @@ data class UnreadAboveUi(
     val failed: Boolean = false,
     val marking: Boolean = false,
 )
+
+/** [count] picked files did not fit into the message; [token] tells two equal answers apart. */
+data class SkippedUploads(val token: Int, val count: Int)
 
 /** How "Mark all read" ended, once per press; [token] tells two equal ones apart. */
 data class MarkAllOutcome(
@@ -165,6 +180,7 @@ class FeedViewModel @Inject constructor(
     @ApplicationScope private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob()),
     private val fileLinks: FileLinkRepository? = null,
     private val attachmentDownloader: AttachmentDownloader? = null,
+    private val attachmentUploads: AttachmentUploads? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -192,6 +208,18 @@ class FeedViewModel @Inject constructor(
     val restorationId: String = UUID.randomUUID().toString()
 
     private val channel = MutableStateFlow<String?>(null)
+
+    /** The files attached in this channel's composer; they outlive this view model. */
+    val uploads: StateFlow<List<UploadItem>> =
+        combine(channel, attachmentUploads?.items ?: MutableStateFlow(emptyMap())) { id, all -> id?.let { all[it.lowercase()] }.orEmpty() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val skippedUploadsState = MutableStateFlow<SkippedUploads?>(null)
+
+    /** Set when picked files were left out, until the list is changed again. */
+    val skippedUploads: StateFlow<SkippedUploads?> = skippedUploadsState.asStateFlow()
+    private var skippedToken = 0
+
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
@@ -511,6 +539,7 @@ class FeedViewModel @Inject constructor(
                     noteSync(failed = false)
                     // Typed by the user who left: not for the next one.
                     unsentTextState.value = null
+                    skippedUploadsState.value = null
                     editingState.value = null
                 }
                 if (signIn != null) watchedSignIn = signIn
@@ -1672,23 +1701,65 @@ class FeedViewModel @Inject constructor(
     /** False when [text] cannot be sent (blank or too long), so the composer keeps it. */
     fun send(text: String): Boolean {
         val id = channel.value ?: return false
-        if (!canSend(text)) return false
+        if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
+        // Before the files are taken: a removal from here on stops the message.
+        val removals = messages.removals(id)
+        val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
         writing {
-            val queued = try {
-                messages.send(id, text) == SendResult.Queued
+            var queued = false
+            try {
+                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, removals) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                false
+                // Not stored: the text and the files go back.
+            } finally {
+                if (queued) attachmentUploads?.sent(id, files) else attachmentUploads?.giveBack(id, files)
             }
+            if (queued) skippedUploadsState.value = null
             // Only back to the user who typed it: the refusal may come after a sign-out or the next sign-in.
-            if (!queued && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
+            if (!queued && text.isNotBlank() && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
             // A jump or another channel opened meanwhile keeps the feed.
             if (queued && isCurrent(id, navigation)) returnToEnd()
         }
         return true
+    }
+
+    /** What a system picker answered; what is past the limit of a message is left out and said so. */
+    fun attach(picked: List<Uri>) {
+        val id = channel.value ?: return
+        if (picked.isNotEmpty()) noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
+    }
+
+    /** Where the camera is to write a photo; null when there is no place for it. */
+    fun newPhoto(): File? = attachmentUploads?.newPhoto()
+
+    /** The camera is done with the file of [newPhoto]. */
+    fun attachPhoto(path: String, taken: Boolean) {
+        val id = channel.value ?: return
+        noteSkipped(attachmentUploads?.attachPhoto(id, path, taken) ?: 0)
+    }
+
+    /** "Attach" was pressed while the message is full. */
+    fun noteUploadsFull() {
+        skippedToken += 1
+        skippedUploadsState.value = SkippedUploads(skippedToken, 0)
+    }
+
+    private fun noteSkipped(count: Int) {
+        skippedToken += 1
+        skippedUploadsState.value = if (count > 0) SkippedUploads(skippedToken, count) else null
+    }
+
+    fun retryUpload(uploadId: String) {
+        attachmentUploads?.retry(channel.value ?: return, uploadId)
+    }
+
+    fun removeUpload(uploadId: String) {
+        attachmentUploads?.remove(channel.value ?: return, uploadId)
+        skippedUploadsState.value = null
     }
 
     /** The composer has taken [unsentText] back. */
@@ -1710,6 +1781,7 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
+        if (!item.canRetry) return
         writing {
             try {
                 messages.retry(item.authorId, item.clientMsgId)
@@ -1829,7 +1901,10 @@ class FeedViewModel @Inject constructor(
         /** The rows on screen stay this long before their page is asked for: a fling asks for nothing on its way. */
         internal const val VISIBLE_CHECK_PAUSE_MS = 300L
 
-        fun canSend(text: String) = text.isNotBlank() && text.length <= MESSAGE_BODY_MAX_LENGTH
+        /** With files the text may be empty, but Send waits until every one of them is uploaded. */
+        fun canSend(text: String, uploads: List<UploadItem> = emptyList()) =
+            (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
+                uploads.all { it.state is UploadState.Ready && !it.sending }
 
         private fun MessageEntity.toItem(authors: Map<String, String>, me: String?) = FeedItem(
             authorId = authorId,
@@ -1844,6 +1919,7 @@ class FeedViewModel @Inject constructor(
             seq = seq,
             own = me != null && authorId == me,
             attachments = attachments(),
+            filesInvalid = hasInvalidFiles(),
         )
     }
 }

@@ -6,6 +6,9 @@ import app.mobile.api.models.FilesSign200ResponseFilesInnerOneOf
 import app.mobile.api.models.FilesSign200ResponseFilesInner
 import app.mobile.api.models.FilesSign200Response
 import app.mobile.api.models.FilesCreateUploadUrlRequest
+import app.mobile.api.models.FilesCreateUploadUrl201Response
+import app.mobile.api.models.FilesCreateUploadUrl201ResponseFile
+import app.mobile.api.models.FilesCreateUploadUrl201ResponseUploadHeaders
 import app.mobile.api.models.FileDownloadDisposition
 import app.mobile.api.apis.FilesApi
 import app.mobile.api.models.MessagesCreateRequest
@@ -243,6 +246,9 @@ class FakeMessageDao : MessageDao() {
     override suspend fun find(authorId: String, clientMsgId: String): MessageEntity? =
         messages.value.firstOrNull { it.authorId == authorId && it.clientMsgId == clientMsgId }.also { afterFind() }
 
+    /** A write that fails: nothing of it is stored. */
+    var upsertFailure: Exception? = null
+
     /** Test hook after rows were written. */
     var afterUpsert: suspend () -> Unit = {}
 
@@ -278,6 +284,7 @@ class FakeMessageDao : MessageDao() {
     var afterHistory: suspend () -> Unit = {}
 
     override suspend fun upsert(messages: List<MessageEntity>) {
+        upsertFailure?.let { throw it }
         val byKey = this.messages.value.associateBy { it.authorId to it.clientMsgId }.toMutableMap()
         messages.forEach { byKey[it.authorId to it.clientMsgId] = it }
         this.messages.value = byKey.values.toList()
@@ -392,9 +399,49 @@ class FakeFilesApi(
         )
     }
 
-    override suspend fun filesComplete(fileId: UUID) = unused()
+    /** The upload half (UL-615): every request is kept, the answers are steered. */
+    val uploadRequests = mutableListOf<FilesCreateUploadUrlRequest>()
+    val completed = mutableListOf<UUID>()
+    var createAnswer: suspend (FilesCreateUploadUrlRequest) -> FilesCreateUploadUrl201Response = { issued(it) }
+    var completeAnswer: suspend (UUID) -> FilesCreateUploadUrl201ResponseFile = { uploadedFile(it) }
 
-    override suspend fun filesCreateUploadUrl(filesCreateUploadUrlRequest: FilesCreateUploadUrlRequest) = unused()
+    fun uploadedFile(id: UUID, status: String = "READY"): FilesCreateUploadUrl201ResponseFile {
+        val request = uploadRequests[id.leastSignificantBits.toInt() - 1]
+        return FilesCreateUploadUrl201ResponseFile(
+            channelId = request.channelId,
+            createdAt = EPOCH,
+            id = id,
+            mime = request.mime,
+            name = request.name,
+            propertySize = request.propertySize,
+            status = status,
+            taskId = null,
+            uploaderId = ME,
+        )
+    }
+
+    /** The n-th request gets the n-th file and link. */
+    fun issued(request: FilesCreateUploadUrlRequest): FilesCreateUploadUrl201Response {
+        val n = uploadRequests.indexOfLast { it === request } + 1L
+        return FilesCreateUploadUrl201Response(
+            expiresAt = EPOCH,
+            file = uploadedFile(fileId(n), "PENDING"),
+            uploadHeaders = FilesCreateUploadUrl201ResponseUploadHeaders(contentType = request.mime),
+            uploadUrl = java.net.URI("https://objects.example/put/$n"),
+        )
+    }
+
+    fun fileId(n: Long) = UUID(0x4000, n)
+
+    override suspend fun filesComplete(fileId: UUID): FilesCreateUploadUrl201ResponseFile {
+        completed += fileId
+        return completeAnswer(fileId)
+    }
+
+    override suspend fun filesCreateUploadUrl(filesCreateUploadUrlRequest: FilesCreateUploadUrlRequest): FilesCreateUploadUrl201Response {
+        uploadRequests += filesCreateUploadUrlRequest
+        return createAnswer(filesCreateUploadUrlRequest)
+    }
 
     override suspend fun filesDownload(fileId: UUID, `as`: FileDownloadDisposition?) = unused()
 }

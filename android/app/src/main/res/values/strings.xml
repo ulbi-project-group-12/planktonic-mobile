@@ -321,4 +321,43 @@
     <string name="linked_accounts_error_no_browser">There is no browser to open GitHub with. Turn one on and try again.</string>
     <string name="linked_accounts_error_offline">Check your internet connection and try again.</string>
     <string name="linked_accounts_error_general">The request failed. Try again a little later.</string>
+
+    <!-- Files attached in the composer (UL-615); the texts are the web's. -->
+    <string name="upload_attach">Attach a file</string>
+    <string name="upload_from_gallery">Photos and videos</string>
+    <string name="upload_take_photo">Take a photo</string>
+    <string name="upload_choose_files">Files</string>
+    <string name="upload_no_app">No app on this device can do this.</string>
+    <string name="upload_no_space">There is not enough space on the device for a photo.</string>
+    <string name="upload_attached_files">Attached files</string>
+    <string name="upload_unnamed">File</string>
+    <string name="upload_preparing">Preparing…</string>
+    <string name="upload_progress">Uploading %1$d%%</string>
+    <string name="upload_done">Uploaded</string>
+    <string name="upload_retry">Retry uploading %1$s</string>
+    <string name="upload_remove">Remove %1$s</string>
+    <string name="upload_show_failed">Show the file</string>
+    <string name="upload_files_failed">Send waits. Not uploaded (%1$d of %2$d): %3$s</string>
+    <string name="upload_send_waits">The message can be sent once the files are uploaded</string>
+    <string name="upload_send_waits_failed">To send, retry or remove the files that did not upload: %1$d</string>
+    <string name="upload_too_many">A message holds up to %1$d files. Not added: %2$d.</string>
+    <string name="upload_full">A message holds up to %1$d files.</string>
+    <string name="upload_error_too_large">The file is larger than 25 MB.</string>
+    <string name="upload_error_type">Files of this type cannot be uploaded.</string>
+    <string name="upload_error_type_mismatch">The file content does not match its type.</string>
+    <string name="upload_error_empty">The file is empty.</string>
+    <string name="upload_error_unreadable">The file could not be read. Remove it and pick it again.</string>
+    <string name="upload_error_no_space">Not enough space on the device. Free some space and retry.</string>
+    <string name="upload_error_forbidden">You cannot upload files here.</string>
+    <string name="upload_error_expired">The upload link has expired. Retry to get a new one.</string>
+    <string name="upload_error_network">No connection. Check the network and retry.</string>
+    <string name="upload_error_rate_seconds">Retry in %1$d s: too many uploads.</string>
+    <string name="upload_error_rate_minutes">Retry in %1$d min: too many uploads.</string>
+    <string name="upload_error_rate_over">Too many uploads. You can retry now.</string>
+    <string name="upload_error_not_uploaded">The file has not finished uploading. Try again.</string>
+    <string name="upload_error_size_mismatch">The uploaded file does not match the one you picked. Try again.</string>
+    <string name="upload_error_rejected">The file was rejected.</string>
+    <string name="upload_error_completing">The file is still being checked. Try again in a moment.</string>
+    <string name="upload_error_failed">The upload failed. Retry.</string>
+    <string name="feed_failed_files">The files of this message can no longer be sent. Delete it and attach them again.</string>
 </resources>

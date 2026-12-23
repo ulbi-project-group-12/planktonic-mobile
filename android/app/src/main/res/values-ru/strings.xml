@@ -327,4 +327,43 @@
     <string name="linked_accounts_error_no_browser">Нет браузера, чтобы открыть GitHub. Включите его и попробуйте снова.</string>
     <string name="linked_accounts_error_offline">Проверьте подключение к сети и попробуйте ещё раз.</string>
     <string name="linked_accounts_error_general">Запрос не выполнен. Попробуйте ещё раз чуть позже.</string>
+
+    <!-- Files attached in the composer (UL-615); the texts are the web's. -->
+    <string name="upload_attach">Прикрепить файл</string>
+    <string name="upload_from_gallery">Фото и видео</string>
+    <string name="upload_take_photo">Сделать фото</string>
+    <string name="upload_choose_files">Файлы</string>
+    <string name="upload_no_app">На устройстве нет приложения для этого.</string>
+    <string name="upload_no_space">На устройстве не хватает места для фото.</string>
+    <string name="upload_attached_files">Прикреплённые файлы</string>
+    <string name="upload_unnamed">Файл</string>
+    <string name="upload_preparing">Подготовка…</string>
+    <string name="upload_progress">Загрузка %1$d%%</string>
+    <string name="upload_done">Загружен</string>
+    <string name="upload_retry">Повторить загрузку %1$s</string>
+    <string name="upload_remove">Убрать %1$s</string>
+    <string name="upload_show_failed">Показать файл</string>
+    <string name="upload_files_failed">Отправка ждёт. Не загружено (%1$d из %2$d): %3$s</string>
+    <string name="upload_send_waits">Сообщение можно отправить, когда файлы загрузятся</string>
+    <string name="upload_send_waits_failed">Чтобы отправить, повторите загрузку или уберите файлы, которые не загрузились: %1$d</string>
+    <string name="upload_too_many">В сообщении может быть не больше %1$d файлов. Не добавлено: %2$d.</string>
+    <string name="upload_full">В сообщении может быть не больше %1$d файлов.</string>
+    <string name="upload_error_too_large">Файл больше 25 МБ.</string>
+    <string name="upload_error_type">Файлы такого типа загружать нельзя.</string>
+    <string name="upload_error_type_mismatch">Содержимое файла не совпадает с его типом.</string>
+    <string name="upload_error_empty">Файл пустой.</string>
+    <string name="upload_error_unreadable">Не удалось прочитать файл. Уберите его и выберите снова.</string>
+    <string name="upload_error_no_space">На устройстве не хватает места. Освободите место и повторите.</string>
+    <string name="upload_error_forbidden">Вы не можете загружать файлы сюда.</string>
+    <string name="upload_error_expired">Ссылка для загрузки истекла. Повторите, чтобы получить новую.</string>
+    <string name="upload_error_network">Нет соединения. Проверьте сеть и повторите.</string>
+    <string name="upload_error_rate_seconds">Повтор через %1$d с: слишком много загрузок.</string>
+    <string name="upload_error_rate_minutes">Повтор через %1$d мин: слишком много загрузок.</string>
+    <string name="upload_error_rate_over">Слишком много загрузок. Теперь можно повторить.</string>
+    <string name="upload_error_not_uploaded">Файл ещё не загрузился. Попробуйте ещё раз.</string>
+    <string name="upload_error_size_mismatch">Загруженный файл не совпадает с выбранным. Попробуйте ещё раз.</string>
+    <string name="upload_error_rejected">Файл отклонён.</string>
+    <string name="upload_error_completing">Файл ещё проверяется. Попробуйте ещё раз через минуту.</string>
+    <string name="upload_error_failed">Не удалось загрузить файл. Повторите.</string>
+    <string name="feed_failed_files">Файлы этого сообщения уже нельзя отправить. Удалите его и прикрепите их заново.</string>
 </resources>
