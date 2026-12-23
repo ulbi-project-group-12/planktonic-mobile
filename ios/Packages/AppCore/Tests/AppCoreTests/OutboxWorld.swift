@@ -185,6 +185,8 @@ actor OutboxServer {
     /// Message pages asked for with `afterSeq`, and whether they fail.
     private(set) var searches = 0
     private var searchFails = false
+    /// No page of this channel arrives.
+    private var unreachable: String?
     private var logoutHeld = false
     /// The access token the next sign-in gives instead of `a1` or `b1`.
     private var accessToken: String?
@@ -213,6 +215,7 @@ actor OutboxServer {
     func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
     func failProfile(_ fails: Bool) { profileFails = fails }
     func failSearch(_ fails: Bool) { searchFails = fails }
+    func cutOff(_ channel: String) { unreachable = channel }
     /// Until `release`.
     func holdLogout() { logoutHeld = true }
     func give(accessToken: String) { self.accessToken = accessToken }
@@ -288,6 +291,7 @@ actor OutboxServer {
         case "channels" where parts.last == "messages":
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
+            if unreachable == channel { throw URLError(.notConnectedToInternet) }
             if closed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1

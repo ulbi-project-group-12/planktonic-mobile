@@ -172,7 +172,8 @@ extension OutboxStorage {
                 accountID?.caseInsensitiveCompare($0.value).isSame ?? false
             }
             // Without a key (from before UL-822) it could be anybody's.
-            let over = Set(earlier.keys).union([signIn]).filter { !$0.isEmpty && isOver($0) }
+            let theirs = Set(earlier.keys).union(own.compactMap(\.signIn)).union([signIn])
+            let over = theirs.filter { !$0.isEmpty && isOver($0) }
             var marks = stored
             marks.signIn = signIn
             marks.clientMsgIds.formUnion(ids)

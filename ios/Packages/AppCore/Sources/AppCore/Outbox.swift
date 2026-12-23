@@ -131,7 +131,8 @@ public final class Outbox {
                 // is of this sign-in; if that is not stored, the next start does it again.
                 entry.message.delivery = .failed
                 let endedAt = record.endedAt ?? .now
-                entry.keptSince = endedAt
+                // Another end of the session does not start its days over.
+                entry.keptSince = min(record.keptSince ?? endedAt, endedAt)
                 entry.searchUntil = entry.afterSeq.map { _ in endedAt.addingTimeInterval(Self.searchMargin) }
                 try? save(entry)
                 entries.append(entry)
@@ -157,6 +158,11 @@ public final class Outbox {
                     entry.retryAt = date(clock.now + left)
                     try? save(entry)
                 }
+            }
+            if let keptSince = entry.keptSince, keptSince > .now {
+                // The clock has been set back since.
+                entry.keptSince = .now
+                try? save(entry)
             }
             entries.append(entry)
         }
@@ -526,7 +532,7 @@ public final class Outbox {
     /// Messages of a session the server ended may be stored there with the answer lost: then they are not
     /// unsent (UL-875). The newest page shows only a recent one, so the messages since each was written
     /// are read, up to the end of that session. Sends nothing. Called with every profile answer, so what
-    /// failed or is not finished goes on then. Then `dropLost`.
+    /// failed or is not finished goes on then. Then `dropLost`, whatever the search came to.
     func findStored() {
         guard !retired, search == nil, entries.contains(where: { Self.sought($0) || Self.overdue($0) })
         else { return }
@@ -537,7 +543,7 @@ public final class Outbox {
             }
             var answered = true
             for channelID in channels where answered { answered = await findStored(in: channelID) }
-            if answered { await dropLost() }
+            if !retired { await dropLost() }
             search = nil
         }
     }
@@ -554,7 +560,9 @@ public final class Outbox {
             do {
                 _ = try await client.messagesList(path: .init(channelId: channelID), query: .init(limit: "1")).ok
             } catch {
-                guard !retired, let status = error.apiError?.status else { return }
+                guard !retired else { return }
+                // Without an answer the next profile answer asks again; the other channels do not wait.
+                guard let status = error.apiError?.status else { continue }
                 if status == 403 || status == 404 { remove { $0.channelID == channelID && Self.overdue($0) } }
             }
             guard !retired else { return }

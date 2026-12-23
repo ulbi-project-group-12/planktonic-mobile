@@ -505,6 +505,51 @@ struct SessionEndTests {
         #expect(shown(on: device).map(\.clientMsgId) == [id])
     }
 
+    /// No answer about one channel, in the search or after it, does not hold up the check of the others.
+    @Test(arguments: [World.general, World.random], [false, true])
+    func aChannelWithoutAnAnswerDoesNotKeepTheOthers(cutOff: String, searching: Bool) async throws {
+        let device = await Device.started()
+        let lost = cutOff == World.general ? World.random : World.general
+        _ = try #require(device.app.feed(lost).enqueue("lost"))
+        let kept = try #require(device.app.feed(cutOff).enqueue("kept"))
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        #expect(await until { device.files.allSatisfy { $0.searchUntil == nil } })
+        for var record in device.files {
+            record.keptSince = Date.now.addingTimeInterval(-31 * 24 * 60 * 60)
+            if searching, record.clientMsgId == kept { record.searchUntil = .now }
+            try device.app.storage.save(record)
+        }
+        await device.server.close(lost)
+        await device.server.cutOff(cutOff)
+        await device.restart()
+        #expect(await until { device.files.map(\.clientMsgId) == [kept] })
+    }
+
+    /// The thirty days of a message that is back with its author go on over another end of the session, and
+    /// a clock set back does not make them longer.
+    @Test func theDaysOfAKeptMessageDoNotStartOver() async throws {
+        let device = await Device.started()
+        _ = try #require(device.app.feed().enqueue("kept"))
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        let earlier = Date.now.addingTimeInterval(-20 * 24 * 60 * 60)
+        func keep(since date: Date) throws {
+            var record = try #require(device.files.first)
+            record.keptSince = date
+            try device.app.storage.save(record)
+        }
+        try keep(since: earlier)
+        await device.restart()
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        #expect(device.files.first?.keptSince == earlier)
+        try keep(since: .now.addingTimeInterval(5 * 24 * 60 * 60))
+        await device.restart()
+        let since = try #require(device.files.first?.keptSince)
+        #expect(since <= .now)
+    }
+
     /// The first message of a channel is looked for from its beginning, whatever the lists said of it.
     @Test func theFirstMessageOfAnEmptyChannelHasAPlace() async throws {
         let device = await Device.started()
@@ -878,6 +923,27 @@ struct SessionEndTests {
         storage.faults.withLock { $0.delete = false }
         #expect(storage.settle(signIn: "earlier").records.count == 2)
         #expect(storage.settle(signIn: nil).records.map(\.clientMsgId) == [keyless])
+    }
+
+    /// Whose an ended sign-in was could not be noted: a record of it that can be read says so at the sign-out,
+    /// for the one that cannot.
+    @Test func aReadableRecordNamesItsSignIn() async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        _ = try copy(old, on: device, signIn: "earlier")
+        let locked = try copy(old, on: device, signIn: "earlier", locked: true)
+        let storage = device.app.storage
+        storage.forget(signIn: "now", accountID: World.ada) { $0 != "now" }
+        #expect(try storage.loadRevoked()?.signedOut == ["earlier", "first"])
+        try unlock(locked, on: device)
+        #expect(storage.settle(signIn: nil).records.isEmpty)
+    }
+
+    /// The current sign-in has its person noted before it has any record.
+    @Test func theCurrentSignInIsNoted() async throws {
+        let storage = await Device.started().app.storage
+        storage.settle(signIn: "now", accountID: World.grace)
+        #expect(try storage.loadRevoked()?.signIns == ["now": World.grace])
     }
 
     private func token(of user: String) -> String {
