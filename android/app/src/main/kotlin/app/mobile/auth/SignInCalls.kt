@@ -11,6 +11,10 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,6 +54,14 @@ class SignIns @Inject constructor(private val store: TokenStore) {
 
     /** The device's sign-in as it changes; a token refresh keeps it. */
     val changes: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
+
+    private val unfinished = MutableStateFlow(0)
+
+    /** Grows when the server has dropped sign-ins that still waited for their second factor (UL-723). */
+    val unfinishedEnded: StateFlow<Int> = unfinished.asStateFlow()
+
+    /** A password reset went through. The app cannot tell whose it was: an unfinished sign-in here may be its account's. */
+    fun endUnfinished() = unfinished.update { it + 1 }
 
     /** The sign-in of the caller's work, else the one of this moment. */
     private suspend fun inherited(): Int? = currentCoroutineContext()[SignedIn]?.signIn ?: current

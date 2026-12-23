@@ -751,11 +751,13 @@ class RealtimeSyncTest {
 
     @Test
     fun aMessageAboveAHoleCatchesUpTheMissedOnes() = runSyncTest { sync ->
+        sync.onState(ConnectionState.CONNECTED)
         loaded(2)
         api.server += (3L..5L).map { serverMessage(it) }
 
         // 3 and 4 were lost on the way: 5 shows the hole.
         sync.onEvent("message:new", json(api.server.last()))
+        runCurrent()
 
         assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), bodies())
     }

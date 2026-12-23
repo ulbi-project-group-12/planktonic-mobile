@@ -80,8 +80,21 @@
     <string name="two_factor_use_app">Use the authenticator code</string>
     <string name="two_factor_action">Verify and sign in</string>
     <string name="two_factor_back">Back to password</string>
+    <string name="two_factor_recovery_link">No access to the app or recovery codes?</string>
+    <string name="two_factor_recovery_title">Recover account access</string>
+    <string name="two_factor_recovery_hint">We will email you a recovery request. If it is not cancelled, two-factor authentication will be disabled after a safety delay and every session of the account will end.</string>
+    <string name="two_factor_recovery_action">Send recovery email</string>
+    <string name="two_factor_recovery_sent_title">Recovery email sent</string>
+    <string name="two_factor_recovery_sent_body">If the request is not cancelled, two-factor authentication will be disabled at %1$s. Check your email: the letter can cancel the request.</string>
+    <string name="two_factor_recovery_sent_body_no_time">If the request is not cancelled, two-factor authentication will be disabled after a safety delay. Check your email: the letter can cancel the request.</string>
+    <string name="two_factor_recovery_back">Back to the code</string>
     <string name="error_two_factor_invalid">The authentication code is wrong or was already used.</string>
     <string name="error_two_factor_expired">This sign-in attempt expired. Enter your password again.</string>
+    <string name="error_two_factor_recovery_unavailable">Account recovery is not available for this account. Contact support.</string>
+    <string name="error_two_factor_recovery_mail_unavailable">Recovery by email isn’t available on this server right now.</string>
+    <string name="error_two_factor_recovery_failed">Couldn’t request recovery. Try again a little later.</string>
+    <string name="error_two_factor_recovery_unconfirmed">Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again.</string>
+    <string name="error_two_factor_recovery_later">Too many recovery requests. Try again later.</string>
     <string name="error_can_retry">You can try again now.</string>
 
     <string name="error_invalid_credentials">Wrong email or password.</string>

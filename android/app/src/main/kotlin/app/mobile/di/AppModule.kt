@@ -34,6 +34,7 @@ import app.mobile.auth.SignInCalls
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TokenRefresher
 import app.mobile.auth.TokenStore
+import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
 import app.mobile.auth.singleShotClient
@@ -71,6 +72,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlin.random.Random
 
 /** A scope that lives as long as the process, for writes that must outlive a screen. */
 @Qualifier
@@ -136,6 +138,10 @@ object AppModule {
     @Provides
     fun clock(): Clock = Clock(System::currentTimeMillis)
 
+    /** For pauses that differ from one device to the next. */
+    @Provides
+    fun random(): Random = Random.Default
+
     @Provides
     @Singleton
     @ApplicationScope
@@ -182,7 +188,8 @@ object AppModule {
     /** Public routes: signing in and what is asked before it. They never carry a token. */
     @Provides
     @Singleton
-    fun publicRetrofit(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): Retrofit = retrofit(configuration, client)
+    fun publicRetrofit(configuration: AppConfiguration, @RefreshClient client: OkHttpClient): Retrofit =
+        retrofit(configuration, publicClient(client))
 
     /** Every route that needs a session, each call bound to its sign-in (UL-783). */
     @Provides
