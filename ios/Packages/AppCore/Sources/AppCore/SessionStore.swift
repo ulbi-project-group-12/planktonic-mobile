@@ -610,6 +610,8 @@ public final class SessionStore {
         }
         // The session ended while the logout was out, and maybe a new one started: that one stays.
         guard sessionGeneration == session else { return }
+        // Once more while the session is still stored: without it, what is left would look kept.
+        forgetUnsent()
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil

@@ -383,12 +383,15 @@ final class Device {
         let session: SessionStore
         let directory: ChannelDirectory
         let realtime: RealtimeStore
+        private let api: SessionClient
+        var client: Client { api.current }
 
         fileprivate init(_ device: Device, stepsLeft: Int?) {
             life = Life(stepsLeft: stepsLeft)
             storage = DeviceStorage(device.directory, life: life)
             tokens = DeviceTokens(device.keychain, life: life)
-            let api: SessionClient = client(LifeTransport(server: device.server, life: life), tokens)
+            let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
+            self.api = api
             let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, uploadsRoot: device.uploadsRoot, clock: device.clock)
             self.session = session
             directory = ChannelDirectory(

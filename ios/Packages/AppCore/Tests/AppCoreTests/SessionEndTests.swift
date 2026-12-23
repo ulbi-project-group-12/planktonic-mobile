@@ -133,6 +133,57 @@ struct SessionEndTests {
         #expect(shown(on: device).isEmpty)
     }
 
+    /// The first sign-out is still out when another person has come and the server has ended that
+    /// session too: its end touches nothing of theirs.
+    @Test func aLateSignOutTouchesNothingOfTheNextPerson() async throws {
+        let device = await Device.started()
+        _ = try await unsent(on: device)
+        await device.server.holdLogout()
+        let leaving = Task { await device.app.session.signOut() }
+        #expect(await until { await device.server.isHolding })
+        await device.app.forceOut()
+        await signIn("grace", on: device)
+        let hers = try #require(device.app.feed().enqueue("hers"))
+        await device.app.forceOut()
+        await device.server.release()
+        await leaving.value
+        #expect(device.files.map(\.clientMsgId) == [hers])
+        await signIn("grace", on: device)
+        #expect(shown(on: device).map(\.clientMsgId) == [hers])
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        #expect(shown(on: device).isEmpty)
+    }
+
+    /// Neither the mark nor the deletion worked at the press, and the app ends at any step after the
+    /// disk is well again: once the session is gone, the messages are.
+    @Test func aSignOutWhosePressFailedKeepsNothing() async throws {
+        var ended = 0
+        for steps in 0..<30 {
+            let device = await Device.started()
+            _ = try await unsent(on: device)
+            device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+            await device.server.holdLogout()
+            let leaving = Task { await device.app.session.signOut() }
+            #expect(await until { await device.server.isHolding })
+            #expect(device.files.count == 2)
+            device.app.storage.faults.withLock { $0 = .init() }
+            device.app.life.end(after: steps)
+            await device.server.release()
+            await leaving.value
+            let over = device.app.life.over
+            if over { ended += 1 }
+            // Read by hand: a start would send what a session that still stands has left.
+            if device.keychain.item.withLock({ $0.pair }) == nil {
+                await device.restart()
+                await signIn("ada", on: device)
+                #expect(shown(on: device).isEmpty && device.files.isEmpty, "ended before step \(steps)")
+            }
+            if !over { break }
+        }
+        #expect(ended > 3 && ended < 30)
+    }
+
     /// The server ends the session while the sign-out's request is out.
     @Test func theServersEndDuringASignOutKeepsNothing() async throws {
         let device = await Device.started()
@@ -323,6 +374,22 @@ struct SessionEndTests {
         #expect(await device.server.bodies() == ["on its way"])
     }
 
+    /// The first person's composer is still there after the next sign-in: Send stores nothing as either.
+    @Test func anOldComposerWritesNothingAsTheNextPerson() async throws {
+        let device = await Device.started()
+        let old = device.app.feed()
+        old.draft = "hers alone"
+        await device.app.endSession(forced: true)
+        await device.app.signIn("grace")
+        #expect(device.app.directory.sendDraft(of: old) == .refused)
+        #expect(old.draft == "hers alone")
+        #expect(device.files.isEmpty)
+        device.app.signedOut()
+        await device.app.directory.load(workspace: "team")
+        #expect(shown(on: device).isEmpty && device.app.feed().timeline.isEmpty)
+        #expect(await device.server.posts.isEmpty)
+    }
+
     // MARK: stored after all
 
     /// The answer was lost and others wrote a lot since: no page on screen shows it.
@@ -384,6 +451,44 @@ struct SessionEndTests {
         #expect(shown(on: device).map(\.body) == ["no channel"])
     }
 
+    /// Nobody can see it there: it goes thirty days after the end, and only then.
+    @Test(arguments: [(29.0, true), (31.0, false)])
+    func aMessageOfALostChannelDoesNotStayForGood(days: Double, there: Bool) async throws {
+        let device = await Device.started()
+        _ = try #require(device.app.feed().enqueue("lost"))
+        _ = try #require(device.app.feed(World.random).enqueue("in sight"))
+        await device.app.forceOut()
+        await device.server.failSearch(true)
+        await signIn("ada", on: device)
+        await quiet()
+        for var record in device.files {
+            #expect(record.searchUntil != nil)
+            record.searchUntil = Date.now.addingTimeInterval((1 - days) * 24 * 60 * 60)
+            try device.app.storage.save(record)
+        }
+        await device.server.close(World.general)
+        await device.server.failSearch(false)
+        await device.restart()
+        #expect(await until { device.files.last?.searchUntil == nil })
+        #expect(device.files.map(\.body) == (there ? ["lost", "in sight"] : ["in sight"]))
+    }
+
+    /// The first message of a channel is looked for from its beginning, whatever the lists said of it.
+    @Test func theFirstMessageOfAnEmptyChannelHasAPlace() async throws {
+        let device = await Device.started()
+        #expect(device.app.feed().enqueue("listed") != nil)
+        #expect(device.files.map(\.afterSeq) == [0])
+        let outbox = try #require(device.app.session.outbox)
+        let feed = MessageFeed(
+            client: device.app.client, workspaceSlug: "team", channelID: World.random, authorID: World.ada,
+            outbox: outbox)
+        #expect(feed.enqueue("not loaded") != nil)
+        #expect(device.files.last?.afterSeq == nil)
+        await feed.loadLatest()
+        #expect(feed.enqueue("loaded, empty") != nil)
+        #expect(device.files.last?.afterSeq == 0)
+    }
+
     /// The user is faster than the search: the server has the message once.
     @Test func aRetryOfAStoredMessageDoublesNothing() async throws {
         let device = await Device.started()
@@ -435,6 +540,23 @@ struct SessionEndTests {
             #expect(device.files.count == (there ? 2 : 0))
             if next == "ada" { #expect(shown(on: device).count == (there ? 2 : 0)) }
         }
+    }
+
+    /// Nobody's profile is needed for that: another person is signed in, and the start is offline.
+    @Test func theyAreDeletedAtAStartWithoutAProfile() async throws {
+        let device = await Device.started()
+        _ = try await unsent(on: device)
+        await device.app.forceOut()
+        await signIn("grace", on: device)
+        _ = device.app.feed().enqueue("hers")
+        for var record in device.files where record.authorId == World.ada {
+            record.endedAt = Date.now.addingTimeInterval(-31 * 24 * 60 * 60)
+            try device.app.storage.save(record)
+        }
+        await device.server.failProfile(true)
+        await device.restart()
+        #expect(device.app.session.user == nil)
+        #expect(device.files.map(\.body) == ["hers"])
     }
 
     /// The phone's clock went back after the end: the thirty days count from now.

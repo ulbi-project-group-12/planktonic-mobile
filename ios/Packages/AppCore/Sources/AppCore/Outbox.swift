@@ -217,7 +217,9 @@ public final class Outbox {
     /// The last position the channel is known to have: a message written now is stored after it.
     private func knownSeq(in channelID: String) -> Int64? {
         guard let feed = feeds[channelID]?.feed else { return nil }
-        return [feed.messages.last?.seq, feed.lastReadSeq].compactMap { $0 }.max()
+        // Loaded and empty: before its first message.
+        let empty: Int64? = feed.loadedOnce && feed.messages.isEmpty && !feed.hasOlder ? 0 : nil
+        return [feed.messages.last?.seq, feed.lastReadSeq, empty].compactMap { $0 }.max()
     }
 
     private func save(_ entry: Entry) throws {
@@ -570,8 +572,14 @@ public final class Outbox {
                 if over { return true }
             } catch {
                 guard !retired else { return false }
-                // A channel the user has lost says nothing about the others.
-                return error.apiError.map { Self.refusals.contains($0.status) } ?? false
+                guard let status = error.apiError?.status, Self.refusals.contains(status) else { return false }
+                // A channel the user has lost says nothing about the others. Nobody can see what was
+                // written there, so it does not stay longer than unseen messages do.
+                if status == 403 || status == 404 {
+                    let limit = Date.now.addingTimeInterval(Self.searchMargin - Self.keptFor)
+                    remove { $0.channelID == channelID && $0.searchUntil.map { $0 <= limit } ?? false }
+                }
+                return true
             }
         }
         return true
