@@ -152,7 +152,15 @@
     <string name="feed_delete_body">It will be deleted for everyone in the conversation.</string>
     <string name="feed_editing">Editing message</string>
     <string name="feed_edit_save">Save</string>
-    <string name="feed_edit_conflict">Someone changed this message in the meantime. Its latest text is shown; try again.</string>
+    <string name="feed_edit_conflict">The message was edited elsewhere. Review it and try again.</string>
+    <string name="feed_edit_saving">Saving…</string>
+    <string name="feed_edit_latest">Latest saved version</string>
+    <string name="feed_edit_overwrite">Save my text over it</string>
+    <string name="feed_edit_latest_failed">Couldn’t load the latest saved version.</string>
+    <string name="feed_edit_send_as_new">Send as a new message</string>
+    <string name="feed_edit_refused">The server did not accept this text. Change it and save again.</string>
+    <string name="feed_edit_unauthorized">Your sign-in could not be confirmed. Try again.</string>
+    <string name="feed_edit_interrupted">Saving was interrupted. Save the text again.</string>
     <string name="feed_change_forbidden">You cannot change this message.</string>
     <string name="feed_change_gone">This message no longer exists.</string>
     <string name="connection_connecting">Connecting…</string>

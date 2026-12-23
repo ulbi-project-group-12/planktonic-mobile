@@ -362,14 +362,14 @@ internal fun sendWaitsText(uploads: List<UploadItem>): String? {
     }
 }
 
-/** Seconds until [at] on the monotonic clock, counting down; every ten of them while only minutes show. */
+/** Seconds until [at] on the clock [now], by default the monotonic one, counting down; every ten of them while only minutes show. */
 @Composable
-private fun rememberSecondsUntil(at: Long?): Int {
-    var left by remember(at) { mutableIntStateOf(secondsUntil(at, SystemClock.elapsedRealtime())) }
+internal fun rememberSecondsUntil(at: Long?, now: () -> Long = SystemClock::elapsedRealtime): Int {
+    var left by remember(at) { mutableIntStateOf(secondsUntil(at, now())) }
     LaunchedEffect(at) {
         while (left > 0) {
             delay(if (left > 60) minOf(10, left - 60) * 1_000L else 1_000L)
-            left = secondsUntil(at, SystemClock.elapsedRealtime())
+            left = secondsUntil(at, now())
         }
     }
     return left

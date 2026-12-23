@@ -15,4 +15,9 @@ data class Tokens(val accessToken: String, val refreshToken: String)
  * raises it, so a late answer can tell its own session from one that replaced it. The number only
  * orders the sign-ins of one process; it is not persisted.
  */
-data class StoredSession(val tokens: Tokens, val signIn: Int)
+data class StoredSession(val tokens: Tokens, val signIn: Int) {
+    companion object {
+        /** The [signIn] of the session that the process started with: nobody has signed in or out since. */
+        const val FROM_DISK = 0
+    }
+}

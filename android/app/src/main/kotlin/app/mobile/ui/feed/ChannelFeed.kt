@@ -93,6 +93,7 @@ import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -111,8 +112,8 @@ data class FeedUi(
     val refreshing: Boolean = false,
     val syncFailed: Boolean = false,
     val connection: ConnectionState = ConnectionState.CONNECTED,
-    /** The own message being edited in the composer (UL-519). */
-    val editing: FeedItem? = null,
+    /** The edit of an own message, open in the composer (UL-519, UL-872). */
+    val editing: MessageEdit? = null,
     val notice: FeedNotice? = null,
     val hasMoreAfter: Boolean = false,
     val loadingNewer: Boolean = false,
@@ -144,6 +145,11 @@ data class MessageActions(
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
     val onSaveEdit: (String) -> Boolean = { false },
+    val onEditText: (String) -> Unit = {},
+    /** Over the newer version that the conflict shows. */
+    val onSaveEditOver: (String, Int) -> Unit = { _, _ -> },
+    val onReadLatestText: () -> Unit = {},
+    val onSendEditAsNew: (String) -> Unit = {},
     val onCancelEdit: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
     val onUnsentTextTaken: () -> Unit = {},
@@ -219,7 +225,11 @@ fun ChannelFeedRoute(channelId: String) {
         actions = MessageActions(
             onEdit = viewModel::startEdit,
             onDelete = viewModel::delete,
-            onSaveEdit = viewModel::saveEdit,
+            onSaveEdit = { viewModel.saveEdit(it) },
+            onEditText = viewModel::setEditText,
+            onSaveEditOver = { text, version -> viewModel.saveEdit(text, version) },
+            onReadLatestText = viewModel::readLatestText,
+            onSendEditAsNew = { viewModel.sendEditAsNew(it) },
             onCancelEdit = viewModel::cancelEdit,
             onDismissNotice = viewModel::consumeNotice,
             onUnsentTextTaken = viewModel::consumeUnsentText,
@@ -738,6 +748,7 @@ private fun MessageList(
                         state.attachmentDownloads,
                         attachmentActions,
                         onOpenImage = { fileId -> onOpenImage(item, fileId) },
+                        editing = state.editing,
                     )
                 }
             }
@@ -902,9 +913,13 @@ private fun MessageView(
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
     onOpenImage: (String) -> Unit = {},
+    editing: MessageEdit? = null,
 ) {
     val failed = item.status == MessageStatus.FAILED
-    val hasMenu = item.canEdit || item.canDelete
+    // One edit at a time, and its message stays while its text is not saved.
+    val canEdit = item.canEdit && editing == null
+    val canDelete = item.canDelete && editing?.key != item.key
+    val hasMenu = canEdit || canDelete
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
@@ -924,8 +939,8 @@ private fun MessageView(
                 // The long press is not discoverable with TalkBack: the same actions, named.
                 .semantics {
                     customActions = buildList {
-                        if (item.canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
-                        if (item.canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
+                        if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
+                        if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
                     }
                 }
                 .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -985,13 +1000,13 @@ private fun MessageView(
                     onRetry(item)
                 })
             }
-            if (item.canEdit) {
+            if (canEdit) {
                 DropdownMenuItem(text = { Text(editLabel) }, onClick = {
                     menu = false
                     onEdit(item)
                 })
             }
-            if (item.canDelete) {
+            if (canDelete) {
                 DropdownMenuItem(text = { Text(deleteLabel, color = MaterialTheme.colorScheme.error) }, onClick = {
                     menu = false
                     onDelete(item)
@@ -1007,36 +1022,32 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
     val unsent = state.unsentText
     // An edit cannot add files: they wait, out of sight, until it ends.
     val uploads = if (editing == null) state.uploads else emptyList()
-    var text by rememberSaveable { mutableStateOf("") }
-    // Entering edit mode puts the message's text in the field; leaving it clears the field.
-    var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(editing?.key) {
-        if (editing?.key != editingKey) {
-            text = editing?.body.orEmpty()
-            editingKey = editing?.key
-        }
-    }
+    var draft by rememberSaveable { mutableStateOf("") }
+    // The edit has a text of its own, so the draft is still there after it. The view model keeps every
+    // change of it; the field reads this copy, which never lags behind the keyboard.
+    var edited by remember(editing?.token) { mutableStateOf(editing?.text.orEmpty()) }
+    val text = if (editing != null) edited else draft
     // Before what was typed since; an edit has the field to itself until it ends.
-    LaunchedEffect(unsent, editing?.key) {
+    LaunchedEffect(unsent, editing?.token) {
         if (unsent != null && editing == null) {
-            text = if (text.isBlank()) unsent else "$unsent\n$text"
+            draft = if (draft.isBlank()) unsent else "$unsent\n$draft"
             actions.onUnsentTextTaken()
         }
     }
-    val canSend = FeedViewModel.canSend(text, uploads)
+    // Send takes the place of Save: the second tap of a double one must not send the draft.
+    var editJustEnded by remember { mutableStateOf(false) }
+    LaunchedEffect(editing == null) {
+        if (editing != null) {
+            editJustEnded = true
+        } else if (editJustEnded) {
+            delay(SEND_AFTER_EDIT_MS)
+            editJustEnded = false
+        }
+    }
+    val canSend = FeedViewModel.canSend(text, uploads) && if (editing != null) editing.canSave() else !editJustEnded
     val sendWaits = sendWaitsText(uploads)
     Column(Modifier.fillMaxWidth()) {
-        if (editing != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(R.string.feed_editing),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = actions.onCancelEdit) { Text(stringResource(R.string.action_cancel)) }
-            }
-        }
+        if (editing != null) MessageEditBar(editing, edited, actions)
         if (editing == null) UploadStrip(uploads, state.skippedUploads, uploadActions)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1045,7 +1056,14 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
             if (editing == null) AttachButton(uploads.size, uploadActions)
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    if (editing != null) {
+                        edited = it
+                        actions.onEditText(it)
+                    } else {
+                        draft = it
+                    }
+                },
                 placeholder = { Text(stringResource(R.string.feed_composer_hint)) },
                 supportingText = if (text.length > MESSAGE_BODY_MAX_LENGTH - COUNTER_FROM) {
                     { Text("${text.length} / $MESSAGE_BODY_MAX_LENGTH") }
@@ -1059,8 +1077,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
             )
             IconButton(
                 onClick = {
-                    val done = if (editing != null) actions.onSaveEdit(text) else onSend(text)
-                    if (done) text = ""
+                    if (editing != null) actions.onSaveEdit(text) else if (onSend(text)) draft = ""
                 },
                 enabled = canSend,
                 modifier = if (sendWaits == null) Modifier else Modifier.semantics { stateDescription = sendWaits },
@@ -1075,12 +1092,14 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
 }
 
 private fun noticeText(notice: FeedNotice): Int = when (notice) {
-    FeedNotice.EDIT_CONFLICT -> R.string.feed_edit_conflict
     FeedNotice.FORBIDDEN -> R.string.feed_change_forbidden
     FeedNotice.GONE -> R.string.feed_change_gone
     FeedNotice.OFFLINE -> R.string.error_offline
     FeedNotice.UNAVAILABLE -> R.string.error_unavailable
 }
+
+/** Longer than the pause within a double tap. */
+private const val SEND_AFTER_EDIT_MS = 500L
 
 /** The counter shows in the last 200 characters before the limit. */
 private const val COUNTER_FROM = 200

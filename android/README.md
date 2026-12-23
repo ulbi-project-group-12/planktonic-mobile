@@ -252,6 +252,11 @@ Versions without a path in their filter leave its links to the browser.
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it
   was made on, so one made elsewhere meanwhile is a conflict and the newer text is read. A message
   that never went out is only removed from the device. Edited messages carry an "edited" mark.
+- **An edit keeps its text** (UL-872, `ui/feed/MessageEditing.kt`): the edit stays open until the server
+  has the text, beside the composer's draft, one at a time. A failure says why and Save tries again; a
+  conflict shows the newer text and saves over that version only; the text of a deleted message can be
+  sent as a new one. After a lost answer the same text again is no conflict. The edit lives in the
+  channel's view model and, for a process that ends, in the saved state, for the same sign-in only.
 - **Push notifications** (UL-520): FCM (`push/`), set up in `MobileApplication` from build
   properties instead of `google-services.json`, which is never committed:
   `firebaseApiKey`, `firebaseProjectId`, `firebaseSenderId` and one Android app id per package,

@@ -68,7 +68,7 @@ class EncryptedTokenStore(
     @Inject
     constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context))
 
-    private var signIn = 0
+    private var signIn = StoredSession.FROM_DISK
     private val sessionState = MutableStateFlow(load()?.let { StoredSession(it, signIn) })
     override val session: StateFlow<StoredSession?> = sessionState.asStateFlow()
     private val tokensState = MutableStateFlow(sessionState.value?.tokens)

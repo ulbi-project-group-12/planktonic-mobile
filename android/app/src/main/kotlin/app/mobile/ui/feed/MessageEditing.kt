@@ -1,0 +1,186 @@
+package app.mobile.ui.feed
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import app.mobile.R
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
+import kotlinx.serialization.Serializable
+
+/** Why the text of an edit is not saved. */
+enum class EditProblem {
+    /** Edited elsewhere since the edit was opened: [MessageEdit.latest] is that text, once it is known. */
+    CONFLICT,
+    UNAUTHORIZED,
+    FORBIDDEN,
+
+    /** The message was deleted, or cannot be read any more: the text can only become a new message. */
+    GONE,
+    REFUSED,
+    RATE_LIMITED,
+    OFFLINE,
+    UNAVAILABLE,
+
+    /** The app ended before the answer came. */
+    INTERRUPTED,
+}
+
+@Serializable
+data class LatestText(val version: Int, val body: String)
+
+/** The open edit of one message (UL-872). It lives beside the composer's draft and never touches it. */
+@Serializable
+data class MessageEdit(
+    /** Tells this edit from an earlier or a later one, of the same message too. */
+    val token: Int,
+    val channelId: String,
+    val authorId: String,
+    val clientMsgId: String,
+    val id: String,
+    val seq: Long?,
+    /**
+     * The stored text and version the user is changing. They move only when the user chose to save over a
+     * newer copy they have seen: a save over the live version would overwrite unseen text.
+     */
+    val original: String,
+    val version: Int,
+    /** What is in the field. */
+    val text: String,
+    val saving: Boolean = false,
+    /** The text of a save that is out, or that ended without a clear answer: the server may have it. */
+    val sent: String? = null,
+    val problem: EditProblem? = null,
+    /** When a rate limit ends, on the wall clock. */
+    val retryAt: Long? = null,
+    val latest: LatestText? = null,
+    val readingLatest: Boolean = false,
+) {
+    /** The same as [FeedItem.key]. */
+    val key: String get() = "$authorId:$clientMsgId"
+
+    /** The message as it was when the edit was opened. */
+    val message: MessageEntity
+        get() = MessageEntity(
+            authorId = authorId, clientMsgId = clientMsgId, channelId = channelId, id = id, seq = seq, body = original,
+            createdAt = 0, editedAt = null, deleted = false, deletedByModerator = false, version = version, status = MessageStatus.SENT,
+        )
+
+    /** The newer text of a conflict could not be read: it can be asked for again. */
+    val latestFailed: Boolean get() = problem == EditProblem.CONFLICT && latest == null && !readingLatest
+
+    /** One save at a time; in a conflict only over the version [reviewed]. */
+    fun canSave(reviewed: Int? = null): Boolean =
+        !saving && problem != EditProblem.GONE && (problem == EditProblem.CONFLICT) == (reviewed != null)
+}
+
+/** [edit] in the saved state of the process [process], whose sign-in was [signIn]. */
+@Serializable
+internal data class SavedEdit(val process: String, val signIn: Int, val edit: MessageEdit)
+
+/** Over the field while a message is edited: the way out, and what went wrong. [text] is what the field has. */
+@Composable
+internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageActions) {
+    val fits = FeedViewModel.canSend(text)
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.feed_editing),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (edit.saving || edit.readingLatest) {
+                val waitsFor = stringResource(if (edit.saving) R.string.feed_edit_saving else R.string.feed_edit_latest)
+                CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = waitsFor }, strokeWidth = 2.dp)
+            }
+            TextButton(onClick = actions.onCancelEdit, enabled = !edit.saving) { Text(stringResource(R.string.action_cancel)) }
+        }
+        edit.problem?.let { ProblemText(it, edit.retryAt) }
+        edit.latest?.let { latest ->
+            Text(
+                stringResource(R.string.feed_edit_latest),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // Scrolls, so that the field and Save stay on a small screen with the keyboard.
+            Text(
+                latest.body,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
+            )
+            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = fits) {
+                Text(stringResource(R.string.feed_edit_overwrite))
+            }
+        }
+        if (edit.latestFailed) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.feed_edit_latest_failed),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = actions.onReadLatestText) { Text(stringResource(R.string.action_retry)) }
+            }
+        }
+        if (edit.problem == EditProblem.GONE) {
+            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = fits) { Text(stringResource(R.string.feed_edit_send_as_new)) }
+        }
+    }
+}
+
+@Composable
+private fun ProblemText(problem: EditProblem, retryAt: Long?) {
+    val seconds = rememberSecondsUntil(retryAt, System::currentTimeMillis)
+    // Said once and when the wait is over, not again with every second.
+    val first = remember(retryAt) { seconds }
+    val spoken = problemText(problem, retryAt, if (seconds == 0) 0 else first)
+    Text(
+        problemText(problem, retryAt, seconds),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = spoken
+            liveRegion = LiveRegionMode.Polite
+        },
+    )
+}
+
+@Composable
+private fun problemText(problem: EditProblem, retryAt: Long?, seconds: Int): String = when (problem) {
+    EditProblem.CONFLICT -> stringResource(R.string.feed_edit_conflict)
+    EditProblem.UNAUTHORIZED -> stringResource(R.string.feed_edit_unauthorized)
+    EditProblem.FORBIDDEN -> stringResource(R.string.feed_change_forbidden)
+    EditProblem.GONE -> stringResource(R.string.feed_change_gone)
+    EditProblem.REFUSED -> stringResource(R.string.feed_edit_refused)
+    EditProblem.RATE_LIMITED -> when {
+        retryAt == null -> stringResource(R.string.error_rate_limited)
+        seconds <= 0 -> stringResource(R.string.error_can_retry)
+        seconds > 60 -> stringResource(R.string.error_rate_limited_minutes, (seconds + 59) / 60)
+        else -> stringResource(R.string.error_rate_limited_seconds, seconds)
+    }
+    EditProblem.OFFLINE -> stringResource(R.string.error_offline)
+    EditProblem.UNAVAILABLE -> stringResource(R.string.error_unavailable)
+    EditProblem.INTERRUPTED -> stringResource(R.string.feed_edit_interrupted)
+}

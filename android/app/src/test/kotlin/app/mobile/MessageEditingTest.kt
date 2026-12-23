@@ -1,0 +1,521 @@
+package app.mobile
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.EncryptedTokenStore
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignIns
+import app.mobile.auth.TokenStore
+import app.mobile.auth.Tokens
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.ui.feed.EditProblem
+import app.mobile.ui.feed.FeedNotice
+import app.mobile.ui.feed.FeedViewModel
+import app.mobile.ui.feed.LatestText
+import app.mobile.ui.feed.MessageEdit
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
+import java.io.IOException
+import java.time.OffsetDateTime
+
+/** The text of an edit stays until the server has it (UL-872). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MessageEditingTest {
+    private val now = 1_765_000_000_000L
+
+    /** Signed in before the process started, as after its death. */
+    private val tokens: TokenStore = MemorySecretFile().let { file ->
+        EncryptedTokenStore(FakeCipher(), file).save(Tokens("access", "refresh"))
+        EncryptedTokenStore(FakeCipher(), file)
+    }
+    private val signIns = SignIns(tokens)
+    private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+    private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
+    private val api = FakeMessagesApi(pageSize = 10).apply {
+        server += serverMessage(1, author = ME, body = "mine")
+        server += serverMessage(2, author = ME, body = "other")
+    }
+    private val messages = MessageRepository(
+        FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { now }, signIns,
+    )
+    private val workspaces = WorkspaceRepository(
+        FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), signIns,
+    )
+    private val conversations = ConversationRepository(
+        FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), signIns,
+    )
+    private val savedState = SavedStateHandle()
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    private fun TestScope.opened(saved: SavedStateHandle = savedState): FeedViewModel {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val model = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { now }, savedState = saved)
+        model.open("$CHANNEL")
+        backgroundScope.launch { model.items.collect {} }
+        advanceUntilIdle()
+        return model
+    }
+
+    private fun FeedViewModel.row(seq: Long) = items.value.orEmpty().single { it.seq == seq }
+
+    private val FeedViewModel.edit: MessageEdit get() = editing.value ?: error("no edit is open")
+
+    /** An edit of the first message with [text] typed, as the field reports it. */
+    private fun TestScope.editing(text: String = "my text", saved: SavedStateHandle = savedState) = opened(saved).also {
+        it.startEdit(it.row(1))
+        it.setEditText(text)
+    }
+
+    private fun TestScope.saveNow(model: FeedViewModel, text: String = model.edit.text, reviewed: Int? = null) {
+        assertTrue(model.saveEdit(text, reviewed))
+        advanceUntilIdle()
+    }
+
+    private fun holdAnswer(failure: Throwable? = null) = CompletableDeferred<Unit>().also { answer ->
+        api.changeFailure = {
+            answer.await()
+            failure
+        }
+    }
+
+    /** The server stores the next edit, but its answer never comes. */
+    private fun loseTheAnswer(failure: Throwable = IOException("timeout")) {
+        api.changeFailure = {
+            changeElsewhere(api.updates.last().body)
+            failure
+        }
+    }
+
+    private fun changeElsewhere(body: String): MessagesList200ResponseMessagesInner =
+        api.server[0].copy(body = body, version = api.server[0].version + 1).also { api.server[0] = it }
+
+    private suspend fun TestScope.live(message: MessagesList200ResponseMessagesInner, kind: LiveMessageKind = LiveMessageKind.UPDATED) {
+        messages.receiveLive(kind, message)
+        messages.applyLive(message)
+        advanceUntilIdle()
+    }
+
+    private fun deleted() = api.server[0].copy(body = "", deletedAt = OffsetDateTime.parse("2026-12-02T10:00:00Z"), version = api.server[0].version + 1)
+
+    private fun rateLimited(header: String?, body: String = "{}"): HttpException {
+        val raw = okhttp3.Response.Builder().request(Request.Builder().url("http://localhost/").build())
+            .protocol(Protocol.HTTP_1_1).code(429).message("Too Many Requests")
+        if (header != null) raw.header("Retry-After", header)
+        return HttpException(Response.error<Any>(body.toResponseBody("application/json".toMediaType()), raw.build()))
+    }
+
+    @Test
+    fun theEditStaysOpenUntilTheServerAnswersAndIsSavedOnce() = runTest {
+        val model = editing()
+        val answer = holdAnswer()
+        saveNow(model)
+
+        assertTrue(model.edit.saving)
+        assertFalse("a second Save", model.saveEdit("my text"))
+        model.cancelEdit()
+        model.delete(model.row(1))
+        model.startEdit(model.row(2))
+        advanceUntilIdle()
+        assertEquals("nothing else closes or replaces it", "my text", model.edit.text)
+        assertTrue(api.deletes.isEmpty())
+
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        assertEquals("my text", model.row(1).body)
+        assertEquals(1, api.updates.size)
+    }
+
+    @Test
+    fun everyRefusalKeepsTheTextAndSaysWhy() = runTest {
+        val model = editing()
+        val cases = listOf(
+            IOException("offline") to EditProblem.OFFLINE,
+            httpError(400) to EditProblem.REFUSED,
+            httpError(401) to EditProblem.UNAUTHORIZED,
+            httpError(403) to EditProblem.FORBIDDEN,
+            httpError(413) to EditProblem.REFUSED,
+            httpError(422) to EditProblem.REFUSED,
+            httpError(500) to EditProblem.UNAVAILABLE,
+            httpError(503) to EditProblem.UNAVAILABLE,
+            IllegalArgumentException("not JSON") to EditProblem.UNAVAILABLE,
+            rateLimited(null) to EditProblem.RATE_LIMITED,
+        )
+        for ((failure, problem) in cases) {
+            api.changeFailure = { failure }
+            saveNow(model)
+            assertEquals("$failure", problem, model.edit.problem)
+            assertEquals("$failure", "my text", model.edit.text)
+            assertFalse(model.edit.saving)
+            assertNull(model.edit.retryAt)
+            assertEquals("the row goes back", "mine", model.row(1).body)
+        }
+        assertNull("said at the edit", model.notice.value)
+
+        api.changeFailure = null
+        saveNow(model)
+        assertNull(model.editing.value)
+        assertEquals("my text", api.server[0].body)
+    }
+
+    @Test
+    fun aRateLimitSaysWhenToTryAgain() = runTest {
+        val model = editing()
+        api.changeFailure = { rateLimited("30") }
+        saveNow(model)
+        assertEquals(now + 30_000, model.edit.retryAt)
+
+        api.changeFailure = { rateLimited("30", """{"code":"request.rate_limited","retryAfterMs":4500}""") }
+        saveNow(model)
+        assertEquals(now + 4_500, model.edit.retryAt)
+
+        api.changeFailure = { IOException("offline") }
+        saveNow(model)
+        assertNull("another reason has no wait", model.edit.retryAt)
+    }
+
+    @Test
+    fun theUnchangedTextIsNotSent() = runTest {
+        val model = editing("mine")
+        saveNow(model)
+        assertNull(model.editing.value)
+        assertTrue(api.updates.isEmpty())
+    }
+
+    @Test
+    fun whatIsTypedDuringTheSaveIsAFurtherEdit() = runTest {
+        val model = editing("first")
+        val answer = holdAnswer()
+        saveNow(model)
+        model.setEditText("first and more")
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("first and more", model.edit.text)
+        assertFalse(model.edit.saving)
+        assertEquals("first", model.edit.original)
+        api.changeFailure = null
+        saveNow(model)
+        assertEquals(listOf(1, 2), api.updates.map { it.version })
+        assertEquals("first and more", api.server[0].body)
+    }
+
+    @Test
+    fun aTextFromElsewhereAfterTheSaveIsNotOverwrittenUnseen() = runTest {
+        val model = editing("first")
+        val answer = CompletableDeferred<Unit>()
+        api.changeFailure = {
+            answer.await()
+            null
+        }
+        saveNow(model)
+        model.setEditText("first and more")
+        // The event of a later edit overtakes the answer.
+        live(api.server[0].copy(body = "elsewhere", version = 3))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, model.edit.version)
+        api.server[0] = api.server[0].copy(body = "elsewhere", version = 3)
+
+        api.changeFailure = null
+        saveNow(model)
+        assertEquals(LatestText(3, "elsewhere"), model.edit.latest)
+        assertEquals("first and more", model.edit.text)
+    }
+
+    @Test
+    fun theEventOfTheSaveMayComeBeforeOrAfterItsAnswer() = runTest {
+        for (eventFirst in listOf(true, false)) {
+            val model = editing("text $eventFirst")
+            val stored = api.server[0].let { it.copy(body = "text $eventFirst", version = it.version + 1) }
+            val answer = holdAnswer()
+            saveNow(model)
+            if (eventFirst) live(stored)
+            assertTrue("the answer decides", model.edit.saving)
+            answer.complete(Unit)
+            advanceUntilIdle()
+            if (!eventFirst) live(stored)
+            assertNull(model.editing.value)
+            assertEquals("text $eventFirst", model.row(1).body)
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun aLostAnswerIsSettledByTheEvent() = runTest {
+        for (eventFirst in listOf(true, false)) {
+            val model = editing("text $eventFirst")
+            val answer = CompletableDeferred<Unit>()
+            api.changeFailure = {
+                changeElsewhere(api.updates.last().body)
+                answer.await()
+                IOException("timeout")
+            }
+            saveNow(model)
+            if (eventFirst) live(api.server[0])
+            answer.complete(Unit)
+            advanceUntilIdle()
+            if (!eventFirst) {
+                assertEquals(EditProblem.OFFLINE, model.edit.problem)
+                live(api.server[0])
+            }
+            assertNull("event first: $eventFirst", model.editing.value)
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun theSameTextAgainAfterALostAnswerIsNoConflict() = runTest {
+        val model = editing()
+        loseTheAnswer()
+        saveNow(model)
+        assertEquals(EditProblem.OFFLINE, model.edit.problem)
+
+        api.changeFailure = null
+        saveNow(model)
+        assertNull(model.editing.value)
+        assertEquals("my text" to 2, api.server[0].body to api.server[0].version)
+        assertEquals("my text", model.row(1).body)
+    }
+
+    @Test
+    fun theOldTextTypedBackAfterALostAnswerIsSent() = runTest {
+        val model = editing()
+        loseTheAnswer(httpError(502))
+        saveNow(model)
+        api.changeFailure = null
+
+        // Also in an edit opened again.
+        model.cancelEdit()
+        model.startEdit(model.row(1))
+        saveNow(model, "mine")
+        assertEquals(LatestText(2, "my text"), model.edit.latest)
+        saveNow(model, "mine", reviewed = 2)
+        assertNull(model.editing.value)
+        assertEquals("mine", api.server[0].body)
+    }
+
+    @Test
+    fun aRefusalAfterALostAnswerDoesNotForgetIt() = runTest {
+        val model = editing()
+        api.changeFailure = { IOException("timeout") }
+        saveNow(model)
+        api.changeFailure = { httpError(429) }
+        saveNow(model, "another text")
+        assertEquals("my text", model.edit.sent)
+    }
+
+    @Test
+    fun anEditFromElsewhereIsShownAndOnlyTheReviewedTextIsOverwritten() = runTest {
+        val model = editing()
+        // The event came while the edit was open: the save still names the version that was edited.
+        live(changeElsewhere("from the phone"))
+        assertNull(model.edit.problem)
+        saveNow(model)
+        assertEquals(1, api.updates.single().version)
+        assertEquals(EditProblem.CONFLICT, model.edit.problem)
+        assertEquals(LatestText(2, "from the phone"), model.edit.latest)
+        assertEquals("my text", model.edit.text)
+        assertFalse("only over the text shown", model.saveEdit("my text"))
+
+        live(changeElsewhere("from the web"))
+        assertEquals(LatestText(3, "from the web"), model.edit.latest)
+        assertFalse("pressed over the text before", model.saveEdit("my text", reviewed = 2))
+        saveNow(model, reviewed = 3)
+        assertNull(model.editing.value)
+        assertEquals("my text", api.server[0].body)
+    }
+
+    @Test
+    fun aLateLatestTextIsNotForTheNextEdit() = runTest {
+        val model = editing()
+        changeElsewhere("from the web")
+        api.listFailure = { IOException("offline") }
+        saveNow(model)
+        assertTrue(model.edit.latestFailed)
+
+        val read = CompletableDeferred<Unit>()
+        api.listFailure = null
+        api.beforeList = { _, _, _ -> read.await() }
+        model.readLatestText()
+        advanceUntilIdle()
+        assertTrue(model.edit.readingLatest)
+        model.cancelEdit()
+        model.startEdit(model.row(2))
+        model.setEditText("other text")
+        // This one has a conflict of its own, and its own read is out.
+        api.server[1] = api.server[1].copy(body = "other from the web", version = 2)
+        api.beforeList = null
+        api.listFailure = { IOException("offline") }
+        saveNow(model)
+        api.listFailure = null
+        api.beforeList = { _, _, _ -> CompletableDeferred<Unit>().await() }
+        model.readLatestText()
+        advanceUntilIdle()
+        val next = model.edit
+        assertTrue(next.readingLatest)
+        read.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(next, model.edit)
+        assertEquals("from the web", model.row(1).body)
+    }
+
+    @Test
+    fun theTextOfADeletedMessageCanBecomeANewOne() = runTest {
+        for (byEvent in listOf(true, false)) {
+            val model = editing("text $byEvent")
+            assertFalse("only of a deleted one", model.sendEditAsNew("text $byEvent"))
+            if (byEvent) {
+                live(deleted(), LiveMessageKind.DELETED)
+            } else {
+                api.changeFailure = { httpError(404) }
+                saveNow(model)
+            }
+            assertEquals(EditProblem.GONE, model.edit.problem)
+            assertEquals("text $byEvent", model.edit.text)
+            assertFalse(model.saveEdit("text $byEvent"))
+
+            assertTrue(model.sendEditAsNew("text $byEvent"))
+            advanceUntilIdle()
+            assertNull(model.editing.value)
+            assertEquals("text $byEvent", model.items.value?.last()?.body)
+            model.viewModelScope.cancel()
+            messages.onSignOut()
+        }
+    }
+
+    @Test
+    fun aDeletionDuringTheSaveKeepsTheText() = runTest {
+        val model = editing()
+        val answer = holdAnswer(IOException("offline"))
+        saveNow(model)
+        live(deleted(), LiveMessageKind.DELETED)
+        assertTrue(model.edit.saving)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertEquals("my text", model.edit.text)
+    }
+
+    @Test
+    fun anUntouchedEditEndsWithItsMessage() = runTest {
+        val model = editing("mine")
+        live(deleted(), LiveMessageKind.DELETED)
+        assertNull(model.editing.value)
+        assertEquals(FeedNotice.GONE, model.notice.value)
+    }
+
+    @Test
+    fun aMessageThatLeftTheDeviceCanStillBeSaved() = runTest {
+        val model = editing()
+        messages.removeChannels(listOf("$CHANNEL"))
+        advanceUntilIdle()
+        saveNow(model)
+        assertNull(model.editing.value)
+        assertEquals("my text", api.server[0].body)
+    }
+
+    private fun savedBy(process: String? = null): SavedStateHandle {
+        val saved = savedState.get<String>(FeedViewModel.SAVED_EDIT) ?: error("nothing is saved")
+        val text = if (process == null) saved else saved.replace(Regex("\"process\":\"[^\"]*\""), "\"process\":\"$process\"")
+        return SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to text))
+    }
+
+    @Test
+    fun theEndOfTheProcessDuringTheSaveKeepsTheText() = runTest {
+        for (process in listOf(null, "an earlier one")) {
+            val model = editing("text $process")
+            val never = CompletableDeferred<Unit>()
+            api.changeFailure = { never.await(); null }
+            saveNow(model)
+            model.setEditText("text $process and more")
+            val saved = savedBy(process)
+            model.viewModelScope.cancel()
+            advanceUntilIdle()
+
+            val restored = opened(saved)
+            assertEquals("text $process and more", restored.edit.text)
+            assertEquals(EditProblem.INTERRUPTED, restored.edit.problem)
+            assertFalse(restored.edit.saving)
+            // It had arrived: only what was typed since is left to save.
+            live(changeElsewhere("text $process"))
+            assertNull(restored.edit.problem)
+            assertEquals("text $process", restored.edit.original)
+            restored.cancelEdit()
+            restored.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun aSavedEditIsNotForAnotherSignInOrAuthor() = runTest {
+        val model = editing()
+        val sameProcess = savedBy()
+        val earlierProcess = savedBy("an earlier one")
+        model.viewModelScope.cancel()
+
+        users.user.value = CurrentUserEntity("00000000-0000-4000-8000-00000000000a", "ada@example.com", "Ada", true, null, "UTC")
+        val other = SavedStateHandle(mapOf(FeedViewModel.SAVED_EDIT to earlierProcess.get<String>(FeedViewModel.SAVED_EDIT)))
+        opened(other).also { assertNull("another author", it.editing.value) }.viewModelScope.cancel()
+        assertNull(other.get<String>(FeedViewModel.SAVED_EDIT))
+
+        users.user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC")
+        tokens.save(null)
+        tokens.save(Tokens("again", "again"))
+        for (saved in listOf(sameProcess, earlierProcess)) {
+            opened(saved).also { assertNull("another sign-in", it.editing.value) }.viewModelScope.cancel()
+            assertNull(saved.get<String>(FeedViewModel.SAVED_EDIT))
+        }
+    }
+
+    @Test
+    fun nothingIsLeftAfterASignOutDuringTheSave() = runTest {
+        val model = editing()
+        val answer = holdAnswer(httpError(403))
+        saveNow(model)
+        assertNotNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+
+        signIns.change {
+            messages.onSignOut()
+            tokens.save(null)
+        }
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        assertNull(model.notice.value)
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_EDIT))
+    }
+}
