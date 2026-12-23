@@ -23,6 +23,7 @@ import app.mobile.data.local.attachments
 import app.mobile.data.local.encodeAttachments
 import app.mobile.data.local.toLocal
 import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
+import app.mobile.files.UploadApiException
 import app.mobile.realtime.ConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -71,7 +72,7 @@ sealed interface ChangeResult {
     /** Blank or too long: nothing was sent. */
     data object Invalid : ChangeResult
 
-    /** 409: someone else changed it first; the newer copy is read in its place. */
+    /** 409: someone else changed it first; the newer copy is stored, if it could be read. */
     data object Conflict : ChangeResult
 
     data object Forbidden : ChangeResult
@@ -81,6 +82,15 @@ sealed interface ChangeResult {
 
     /** The sign-in that asked is over: there is nobody to tell. */
     data object SignInEnded : ChangeResult
+
+    /** 401 that ended no session: the token could not be refreshed now. */
+    data object Unauthorized : ChangeResult
+
+    /** 400, 413, 422: the server will not take this text. */
+    data object Refused : ChangeResult
+
+    /** 429, with the wait the server named. */
+    data class RateLimited(val retryAfterMs: Long?) : ChangeResult
 
     data object Offline : ChangeResult
 
@@ -122,9 +132,29 @@ sealed interface WindowChangeResult {
     /** The sign-in that asked is over: there is nobody to tell. */
     data object SignInEnded : WindowChangeResult
 
+    data object Unauthorized : WindowChangeResult
+
+    data object Refused : WindowChangeResult
+
+    data class RateLimited(val retryAfterMs: Long?) : WindowChangeResult
+
     data object Offline : WindowChangeResult
 
     data object Unavailable : WindowChangeResult
+
+    fun withoutCopy(): ChangeResult = when (this) {
+        is Done -> ChangeResult.Done
+        is Conflict -> ChangeResult.Conflict
+        Invalid -> ChangeResult.Invalid
+        Forbidden -> ChangeResult.Forbidden
+        Gone -> ChangeResult.Gone
+        SignInEnded -> ChangeResult.SignInEnded
+        Unauthorized -> ChangeResult.Unauthorized
+        Refused -> ChangeResult.Refused
+        is RateLimited -> ChangeResult.RateLimited(retryAfterMs)
+        Offline -> ChangeResult.Offline
+        Unavailable -> ChangeResult.Unavailable
+    }
 }
 
 /** A change of the user's own without an answer yet: a new text, or a deletion when [body] is null. */
@@ -742,13 +772,15 @@ class MessageRepository @Inject constructor(
 
     /**
      * [attachments] are uploaded files, in the order to show; with one the text may be empty. [asOf] is
-     * [removals] when Send was pressed: a channel removed since then gets no new message.
+     * [removals] when Send was pressed: a channel removed since then gets no new message. With a
+     * [clientMsgId] of the caller's the same message is stored once, however often it is asked for.
      */
     suspend fun send(
         channelId: String,
         body: String,
         attachments: List<MessageAttachment> = emptyList(),
         asOf: Int = removals(channelId),
+        clientMsgId: String? = null,
     ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
@@ -758,7 +790,7 @@ class MessageRepository @Inject constructor(
         val now = clock.now()
         val message = MessageEntity(
             authorId = author,
-            clientMsgId = Uuid7.generate(now).toString(),
+            clientMsgId = clientMsgId ?: Uuid7.generate(now).toString(),
             channelId = channelId,
             id = null,
             seq = null,
@@ -775,6 +807,7 @@ class MessageRepository @Inject constructor(
             // Stored now, it would go out as the next user.
             if (signedOut != signOuts) return SendResult.SignedOut
             if (asOf != removals(channelId)) return SendResult.ChannelRemoved
+            if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 dao.upsert(listOf(message))
@@ -787,6 +820,8 @@ class MessageRepository @Inject constructor(
             SendResult.Queued
         }
     }
+
+    suspend fun isStored(authorId: String, clientMsgId: String): Boolean = dao.find(authorId, clientMsgId) != null
 
     /** Messages whose process ended before their worker was asked for: at each start and connect. */
     suspend fun resumeSending() {
@@ -811,14 +846,21 @@ class MessageRepository @Inject constructor(
     /**
      * Edits one of the user's sent messages, optimistically (UL-519): the new text shows at once and
      * goes if the server refuses. The server checks the author; the version guards against an edit
-     * made elsewhere in between (409).
+     * made elsewhere in between (409). [opened] is the copy the user started from: its version is the
+     * one edited, also when the message has left Room meanwhile.
      */
-    suspend fun edit(authorId: String, clientMsgId: String, body: String): ChangeResult {
+    suspend fun edit(authorId: String, clientMsgId: String, body: String, opened: MessageEntity? = null): ChangeResult {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return ChangeResult.Invalid
         return signIns.boundOr(ChangeResult.SignInEnded) {
-            val stored = dao.find(authorId, clientMsgId) ?: return@boundOr ChangeResult.Gone
-            stored(editWindow(stored, body))
+            val stored = dao.find(authorId, clientMsgId) ?: opened ?: return@boundOr ChangeResult.Gone
+            stored(editWindow(stored, body, opened?.version))
         }
+    }
+
+    /** The last copy of [known] that the server confirmed: from Room, or an answer Room does not have. */
+    suspend fun confirmedCopy(known: MessageEntity): MessageEntity {
+        val stored = storedCopy(known)
+        return ownChanges.value.confirmed(if (stored == null || isStaleCopy(known, stored)) known else stored)
     }
 
     /** Deletes one of the user's sent messages, optimistically; a refusal brings it back. */
@@ -836,24 +878,14 @@ class MessageRepository @Inject constructor(
     }
 
     /** Room takes the server's copy that came with [result]. */
-    private suspend fun SignedIn.stored(result: WindowChangeResult): ChangeResult = when (result) {
-        is WindowChangeResult.Done -> {
-            result.message?.let { write { storeAnswer(it) } }
-            ChangeResult.Done
+    private suspend fun SignedIn.stored(result: WindowChangeResult): ChangeResult {
+        val answer = when (result) {
+            is WindowChangeResult.Done -> result.message
+            is WindowChangeResult.Conflict -> result.current
+            else -> null
         }
-        is WindowChangeResult.Conflict -> {
-            // The conflict notice promises the latest text, so it needs that copy.
-            result.current?.let {
-                write { storeAnswer(it) }
-                ChangeResult.Conflict
-            } ?: ChangeResult.Unavailable
-        }
-        WindowChangeResult.Invalid -> ChangeResult.Invalid
-        WindowChangeResult.Forbidden -> ChangeResult.Forbidden
-        WindowChangeResult.Gone -> ChangeResult.Gone
-        WindowChangeResult.SignInEnded -> ChangeResult.SignInEnded
-        WindowChangeResult.Offline -> ChangeResult.Offline
-        WindowChangeResult.Unavailable -> ChangeResult.Unavailable
+        if (answer != null) write { storeAnswer(answer) }
+        return result.withoutCopy()
     }
 
     /**
@@ -916,8 +948,11 @@ class MessageRepository @Inject constructor(
         dao.upsert(listOf(stored.copy(status = MessageStatus.FAILED, attachmentsJson = encodeAttachments(refused))))
     }
 
-    /** Edits a message shown from [before]; the answer is the caller's to store. */
-    suspend fun editWindow(before: MessageEntity, body: String): WindowChangeResult = signIns.boundOr(WindowChangeResult.SignInEnded) {
+    /**
+     * Edits a message shown from [before]; the answer is the caller's to store. [version] is the one
+     * whose text the user has seen, by default the last confirmed one.
+     */
+    suspend fun editWindow(before: MessageEntity, body: String, version: Int? = null): WindowChangeResult = signIns.boundOr(WindowChangeResult.SignInEnded) {
         if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return@boundOr WindowChangeResult.Invalid
         val id = before.id ?: return@boundOr WindowChangeResult.Invalid
         while (true) {
@@ -925,7 +960,9 @@ class MessageRepository @Inject constructor(
             if (out == null) {
                 val confirmed = ownChanges.value.confirmed(before)
                 if (confirmed.deleted) return@boundOr WindowChangeResult.Gone
-                if (confirmed.body == body) return@boundOr WindowChangeResult.Done(null)
+                // Over the version the user names, the same text may still have to go out: an earlier
+                // save without an answer may have put another one on the server.
+                if (confirmed.body == body && (version == null || confirmed.version > version)) return@boundOr WindowChangeResult.Done(null)
                 break
             }
             if (out.body != null && out.body != body) break
@@ -934,16 +971,16 @@ class MessageRepository @Inject constructor(
             if (out.body != null) return@boundOr result
             if (result is WindowChangeResult.Done) return@boundOr WindowChangeResult.Gone
         }
-        val version = ownChanges.value.confirmed(before).version
-        change(before, PendingChange(version, body, clock.now())) {
-            messagesApi { messagesUpdate(UUID.fromString(before.channelId), UUID.fromString(id), MessagesUpdateRequest(body = body, version = version)) }
+        val base = version ?: ownChanges.value.confirmed(before).version
+        change(before, PendingChange(base, body, clock.now())) {
+            messagesApi { messagesUpdate(UUID.fromString(before.channelId), UUID.fromString(id), MessagesUpdateRequest(body = body, version = base)) }
         }
     }
 
     /** The server's copy of one message now, or null when it cannot be read. */
-    private suspend fun readMessage(known: MessageEntity): MessageEntity? {
-        val seq = known.seq ?: return null
+    suspend fun readMessage(known: MessageEntity): MessageEntity? {
         return try {
+            val seq = known.seq ?: storedCopy(known)?.seq ?: return null
             readWindowAfter(known.channelId, seq - 1, 1).messages.firstOrNull { it.id == known.id }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1003,10 +1040,13 @@ class MessageRepository @Inject constructor(
                 WindowChangeResult.Done(entityFromWire(request()))
             } catch (error: HttpException) {
                 when (error.code()) {
+                    400, 413, 422 -> WindowChangeResult.Refused
+                    401 -> WindowChangeResult.Unauthorized
                     403 -> WindowChangeResult.Forbidden
                     404 -> WindowChangeResult.Gone
                     // The newer copy, so the next attempt starts from it.
                     409 -> WindowChangeResult.Conflict(readMessage(before))
+                    429 -> WindowChangeResult.RateLimited(UploadApiException.of(error).retryAfterMs)
                     else -> WindowChangeResult.Unavailable
                 }
             } catch (_: IOException) {

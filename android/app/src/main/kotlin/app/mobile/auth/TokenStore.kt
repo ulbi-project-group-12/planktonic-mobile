@@ -8,9 +8,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -53,6 +55,10 @@ interface SecretFile {
     fun write(bytes: ByteArray?)
 }
 
+/** The persisted form. A pair stored before it had an id keeps the empty one until the next sign-in. */
+@Serializable
+private class StoredTokens(val accessToken: String, val refreshToken: String, val signInId: String = "")
+
 /**
  * The token pair encrypted with a non-exportable AES key in the Android Keystore, the ciphertext in
  * a private preferences file. EncryptedSharedPreferences (androidx.security-crypto) is deprecated,
@@ -69,34 +75,35 @@ class EncryptedTokenStore(
     constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context))
 
     private var signIn = 0
-    private val sessionState = MutableStateFlow(load()?.let { StoredSession(it, signIn) })
+    private val sessionState = MutableStateFlow(load()?.let { StoredSession(Tokens(it.accessToken, it.refreshToken), signIn, it.signInId) })
     override val session: StateFlow<StoredSession?> = sessionState.asStateFlow()
     private val tokensState = MutableStateFlow(sessionState.value?.tokens)
     override val tokens: StateFlow<Tokens?> = tokensState.asStateFlow()
 
     @Synchronized
     override fun save(tokens: Tokens?) {
-        store(tokens, signIn + 1)
+        store(tokens, signIn + 1, UUID.randomUUID().toString())
     }
 
     @Synchronized
     override fun rotate(refreshToken: String, tokens: Tokens?): Boolean {
-        if (sessionState.value?.tokens?.refreshToken != refreshToken) return false
-        store(tokens, signIn)
+        val session = sessionState.value?.takeIf { it.tokens.refreshToken == refreshToken } ?: return false
+        store(tokens, signIn, session.signInId)
         return true
     }
 
-    private fun store(tokens: Tokens?, signIn: Int) {
-        file.write(tokens?.let { cipher.encrypt(json.encodeToString(Tokens.serializer(), it).toByteArray()) })
+    private fun store(tokens: Tokens?, signIn: Int, signInId: String) {
+        val stored = tokens?.let { StoredTokens(it.accessToken, it.refreshToken, signInId) }
+        file.write(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
         this.signIn = signIn
-        sessionState.value = tokens?.let { StoredSession(it, signIn) }
+        sessionState.value = tokens?.let { StoredSession(it, signIn, signInId) }
         tokensState.value = tokens
     }
 
-    private fun load(): Tokens? {
+    private fun load(): StoredTokens? {
         val sealed = file.read() ?: return null
         return try {
-            json.decodeFromString(Tokens.serializer(), cipher.decrypt(sealed).decodeToString())
+            json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString())
         } catch (_: GeneralSecurityException) {
             file.write(null)
             null

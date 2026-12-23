@@ -1,10 +1,10 @@
 package app.mobile
 
 import app.mobile.auth.EncryptedTokenStore
-import app.mobile.auth.StoredSession
 import app.mobile.auth.Tokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,13 +47,38 @@ class TokenStoreTest {
         val file = MemorySecretFile()
         val store = EncryptedTokenStore(cipher, file)
         store.save(Tokens("a1", "r1"))
-        val signIn = store.session.value?.signIn
+        val before = checkNotNull(store.session.value)
 
         assertTrue(store.rotate("r1", Tokens("a2", "r2")))
 
-        assertEquals(StoredSession(Tokens("a2", "r2"), checkNotNull(signIn)), store.session.value)
+        assertEquals(before.copy(tokens = Tokens("a2", "r2")), store.session.value)
         assertEquals(Tokens("a2", "r2"), store.tokens.value)
         assertEquals(Tokens("a2", "r2"), EncryptedTokenStore(cipher, file).tokens.value)
+    }
+
+    @Test
+    fun theIdOfASignInOutlivesTheProcessAndEndsWithIt() {
+        val file = MemorySecretFile()
+        val store = EncryptedTokenStore(cipher, file)
+        store.save(Tokens("a1", "r1"))
+        val first = checkNotNull(store.session.value).signInId
+        store.rotate("r1", Tokens("a2", "r2"))
+        assertEquals(first, EncryptedTokenStore(cipher, file).session.value?.signInId)
+
+        store.save(null)
+        store.save(Tokens("a3", "r3"))
+        assertNotEquals(first, EncryptedTokenStore(cipher, file).session.value?.signInId)
+    }
+
+    @Test
+    fun aPairStoredWithoutAnIdStillSignsIn() {
+        val file = MemorySecretFile(cipher.encrypt("""{"accessToken":"a","refreshToken":"r"}""".toByteArray()))
+        val store = EncryptedTokenStore(cipher, file)
+        assertEquals(Tokens("a", "r"), store.tokens.value)
+        assertTrue(store.rotate("r", Tokens("a2", "r2")))
+        assertEquals(store.session.value, EncryptedTokenStore(cipher, file).session.value)
+        store.save(Tokens("a3", "r3"))
+        assertNotEquals("", store.session.value?.signInId)
     }
 
     @Test

@@ -327,11 +327,12 @@ class FeedRacesTest {
     }
 
     @Test
-    fun aConflictWhoseLatestTextCannotBeReadDoesNotPromiseIt() = runTest {
+    fun aConflictWhoseLatestTextCannotBeReadLeavesTheRowAsItWas() = runTest {
         val mine = ownMessage()
         api.server[0] = api.server[0].copy(body = "elsewhere", version = 2)
         api.listFailure = { IOException("timeout") }
-        assertEquals(ChangeResult.Unavailable, messages.edit(mine.authorId, mine.clientMsgId, "here"))
+        assertEquals(ChangeResult.Conflict, messages.edit(mine.authorId, mine.clientMsgId, "here"))
+        assertEquals("confirmed", shown(1).body)
         api.listFailure = null
         assertEquals(ChangeResult.Conflict, messages.edit(mine.authorId, mine.clientMsgId, "here"))
         assertEquals("elsewhere", shown(1).body)

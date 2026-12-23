@@ -138,7 +138,7 @@ class UnreadWindowEndToEndTest {
             actions = MessageActions(
                 onEdit = viewModel::startEdit,
                 onDelete = viewModel::delete,
-                onSaveEdit = viewModel::saveEdit,
+                onSaveEdit = { viewModel.saveEdit(it) },
                 onCancelEdit = viewModel::cancelEdit,
                 onDismissNotice = viewModel::consumeNotice,
             ),
