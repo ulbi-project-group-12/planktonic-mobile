@@ -364,6 +364,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "platform.admin_mode_required")
     PLATFORM_PERIOD_ADMIN_MODE_REQUIRED("platform.admin_mode_required"),
 
+    @SerialName(value = "admin.user_not_found")
+    ADMIN_PERIOD_USER_NOT_FOUND("admin.user_not_found"),
+
     @SerialName(value = "settings.unknown_key")
     SETTINGS_PERIOD_UNKNOWN_KEY("settings.unknown_key"),
 
@@ -522,6 +525,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "decision.source_message_forbidden")
     DECISION_PERIOD_SOURCE_MESSAGE_FORBIDDEN("decision.source_message_forbidden"),
+
+    @SerialName(value = "decision.already_superseded")
+    DECISION_PERIOD_ALREADY_SUPERSEDED("decision.already_superseded"),
 
     @SerialName(value = "ticket.key_invalid")
     TICKET_PERIOD_KEY_INVALID("ticket.key_invalid"),

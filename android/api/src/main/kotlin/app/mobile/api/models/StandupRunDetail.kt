@@ -25,6 +25,7 @@ package app.mobile.api.models
 
 import app.mobile.api.models.StandupAnswer
 import app.mobile.api.models.StandupConfigQuestionsInner
+import app.mobile.api.models.StandupParticipation
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -38,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param id
  * @param localDate Local date of the standup day, `YYYY-MM-DD`.
  * @param myAnswer
+ * @param participation
  * @param questions
  * @param threadRootId
  */
@@ -66,6 +68,9 @@ data class StandupRunDetail (
 
     @SerialName(value = "myAnswer")
     val myAnswer: StandupAnswer?,
+
+    @SerialName(value = "participation")
+    val participation: StandupParticipation?,
 
     @SerialName(value = "questions")
     val questions: kotlin.collections.List<StandupConfigQuestionsInner>,

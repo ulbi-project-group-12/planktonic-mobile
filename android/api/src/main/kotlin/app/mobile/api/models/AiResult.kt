@@ -24,6 +24,7 @@
 package app.mobile.api.models
 
 import app.mobile.api.models.AiCitation
+import app.mobile.api.models.AiTaskDraft
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -33,6 +34,7 @@ import kotlinx.serialization.Contextual
  * @param citations
  * @param sufficient
  * @param text
+ * @param taskDrafts
  */
 @Serializable
 
@@ -45,7 +47,10 @@ data class AiResult (
     val sufficient: kotlin.Boolean,
 
     @SerialName(value = "text")
-    val text: kotlin.String
+    val text: kotlin.String,
+
+    @SerialName(value = "taskDrafts")
+    val taskDrafts: kotlin.collections.List<AiTaskDraft>? = null
 
 ) {
 
