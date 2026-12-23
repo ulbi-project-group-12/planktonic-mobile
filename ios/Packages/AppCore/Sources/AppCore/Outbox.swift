@@ -28,6 +28,7 @@ public final class Outbox {
         /// As in `StoredMessage`.
         var afterSeq: Int64? = nil
         var searchUntil: Date? = nil
+        var keptSince: Date? = nil
     }
 
     /// A channel's pause before its automatic retry, or before the server's time after a Retry.
@@ -55,8 +56,8 @@ public final class Outbox {
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
-    /// Messages never to send (`RevokedMessages`), as stored.
-    @ObservationIgnored private var revoked: Set<String> = []
+    /// Of a sign-out that is not finished: what is written now is later, so it is not taken for a part of it.
+    @ObservationIgnored private var erasedUntil: Date?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
     @ObservationIgnored private var marksUnreadable = false
@@ -106,7 +107,9 @@ public final class Outbox {
         self.signIn = signIn
         self.storage = storage
         self.clock = clock
-        if let storage { (revoked, marksUnreadable) = storage.settle(signIn: signIn) }
+        // Never to show or send, though their records are still there.
+        var over: Set<String> = []
+        if let storage { (over, marksUnreadable, erasedUntil) = storage.settle(signIn: signIn) }
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -115,7 +118,7 @@ public final class Outbox {
             }
         }
         for record in (storage?.load() ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
-            guard !revoked.contains(record.clientMsgId) else { continue }
+            guard !over.contains(record.clientMsgId) else { continue }
             // Another person's: it waits for them, unseen (UL-875).
             guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame else { continue }
             var entry = Entry(
@@ -124,15 +127,16 @@ public final class Outbox {
                     id: record.clientMsgId, clientMsgId: record.clientMsgId, seq: nil, authorId: accountID,
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
-                restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil)
+                restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil,
+                keptSince: record.keptSince)
             entry.message.filesRefused = record.filesRefused == true
             guard (record.signIn ?? "") == signIn else {
                 // The server ended the sign-in that wrote it: only the user sends it now. From here on it
                 // is of this sign-in; if that is not stored, the next start does it again.
                 entry.message.delivery = .failed
-                if entry.afterSeq != nil {
-                    entry.searchUntil = (record.endedAt ?? .now).addingTimeInterval(Self.searchMargin)
-                }
+                let endedAt = record.endedAt ?? .now
+                entry.keptSince = endedAt
+                entry.searchUntil = entry.afterSeq.map { _ in endedAt.addingTimeInterval(Self.searchMargin) }
                 try? save(entry)
                 entries.append(entry)
                 continue
@@ -165,8 +169,10 @@ public final class Outbox {
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
     }
 
-    /// All of them, in every channel.
-    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
+    /// All of them, in every channel, with the time each was written.
+    var written: [String: Date] {
+        Dictionary(entries.map { ($0.message.clientMsgId, $0.message.createdAt) }, uniquingKeysWith: max)
+    }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -192,7 +198,8 @@ public final class Outbox {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
         // The clock can stand still or go back between two messages.
-        let createdAt = entries.last.map { max(.now, $0.message.createdAt.addingTimeInterval(0.001)) } ?? .now
+        let createdAt = [entries.last?.message.createdAt, erasedUntil].compactMap { $0?.addingTimeInterval(0.001) }
+            .reduce(.now, max)
         var entry = Entry(
             channelID: channelID,
             message: FeedMessage(
@@ -233,7 +240,7 @@ public final class Outbox {
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
                 serverUntil: serverUntil.map(date), savedAt: savedAt, afterSeq: entry.afterSeq,
-                searchUntil: entry.searchUntil
+                searchUntil: entry.searchUntil, keptSince: entry.keptSince
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused))
     }
 
@@ -337,17 +344,15 @@ public final class Outbox {
     }
 
     private func revoke(_ clientMsgIds: Set<String>) throws {
-        guard let storage, !clientMsgIds.isSubset(of: revoked) else { return }
+        guard let storage else { return }
         struct Unreadable: Error {}
         // Writing would replace marks that could not be read.
         guard !marksUnreadable else { throw Unreadable() }
-        let marked = revoked.union(clientMsgIds)
-        try storage.saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: marked))
-        revoked = marked
+        try storage.mark(clientMsgIds, signIn: signIn)
     }
 
-    /// The server has these messages. A record that cannot be deleted now is sent again after a
-    /// restart, gets the same answer and goes then.
+    /// The server has these messages. A record that can be neither deleted nor marked now is sent again
+    /// after a restart, gets the same answer and goes then.
     func confirm(_ clientMsgIds: Set<String>, in channelID: String) {
         remove { $0.channelID == channelID && clientMsgIds.contains($0.message.clientMsgId) }
         dropIdlePause(channelID)
@@ -384,7 +389,7 @@ public final class Outbox {
 
     private func remove(where gone: (Entry) -> Bool) {
         guard entries.contains(where: gone) else { return }
-        for entry in entries where gone(entry) { try? storage?.delete(entry.message.clientMsgId) }
+        for entry in entries where gone(entry) { storage?.drop(entry.message.clientMsgId, signIn: signIn) }
         entries.removeAll(where: gone)
     }
 
@@ -462,7 +467,7 @@ public final class Outbox {
                 ).created.body.json
                 guard !retired else {
                     // The session ended meanwhile, and the message must not wait as unsent.
-                    try? storage?.delete(key)
+                    storage?.drop(key, signIn: signIn)
                     onStoredLate?(key, channelID)
                     return
                 }
@@ -528,18 +533,38 @@ public final class Outbox {
     /// Messages of a session the server ended may be stored there with the answer lost: then they are not
     /// unsent (UL-875). The newest page shows only a recent one, so the messages since each was written
     /// are read, up to the end of that session. Sends nothing. Called with every profile answer, so what
-    /// failed or is not finished goes on then.
+    /// failed or is not finished goes on then. Then `dropLost`.
     func findStored() {
-        guard !retired, search == nil, entries.contains(where: Self.sought) else { return }
+        guard !retired, search == nil, entries.contains(where: { Self.sought($0) || Self.overdue($0) })
+        else { return }
         search = Task {
             var channels: [String] = []
             for entry in entries where Self.sought(entry) && !channels.contains(entry.channelID) {
                 channels.append(entry.channelID)
             }
-            for channelID in channels {
-                guard await findStored(in: channelID) else { break }
-            }
+            var answered = true
+            for channelID in channels where answered { answered = await findStored(in: channelID) }
+            if answered { await dropLost() }
             search = nil
+        }
+    }
+
+    /// Kept for its author for as long as unseen messages are.
+    private static func overdue(_ entry: Entry) -> Bool {
+        entry.keptSince.map { -$0.timeIntervalSinceNow >= keptFor } ?? false
+    }
+
+    /// Nobody can see what was written in a channel the person has lost since, so it stays no longer than
+    /// unseen messages do. Only the server's word counts: a channel the lists leave out may be back.
+    private func dropLost() async {
+        for channelID in Set(entries.filter(Self.overdue).map(\.channelID)) {
+            do {
+                _ = try await client.messagesList(path: .init(channelId: channelID), query: .init(limit: "1")).ok
+            } catch {
+                guard !retired, let status = error.apiError?.status else { return }
+                if status == 403 || status == 404 { remove { $0.channelID == channelID && Self.overdue($0) } }
+            }
+            guard !retired else { return }
         }
     }
 
@@ -573,12 +598,7 @@ public final class Outbox {
             } catch {
                 guard !retired else { return false }
                 guard let status = error.apiError?.status, Self.refusals.contains(status) else { return false }
-                // A channel the user has lost says nothing about the others. Nobody can see what was
-                // written there, so it does not stay longer than unseen messages do.
-                if status == 403 || status == 404 {
-                    let limit = Date.now.addingTimeInterval(Self.searchMargin - Self.keptFor)
-                    remove { $0.channelID == channelID && $0.searchUntil.map { $0 <= limit } ?? false }
-                }
+                // A channel the user has lost says nothing about the others.
                 return true
             }
         }

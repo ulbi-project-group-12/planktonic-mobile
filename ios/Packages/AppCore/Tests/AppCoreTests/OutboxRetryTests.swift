@@ -529,7 +529,7 @@ struct OutboxRetryTests {
         let files = OutboxFiles(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         try files.delete(ClientMessageID.make())
         #expect(try files.loadRevoked() == nil)
-        try files.tidy(locked: true)
+        try files.tidy()
     }
 
     /// A record is replaced whole: a shorter one leaves nothing of the longer one, and no other file.

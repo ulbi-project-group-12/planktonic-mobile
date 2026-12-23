@@ -64,7 +64,7 @@ final class DeviceStorage: OutboxStorage {
         self.life = life
     }
 
-    func load() -> [StoredMessage] { faults.withLock { $0.hide } ? [] : files.load() }
+    func scan() -> (records: [StoredMessage], complete: Bool) { faults.withLock { $0.hide } ? ([], false) : files.scan() }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
         guard life.step(), !faults.save else { throw Broken() }
@@ -75,9 +75,9 @@ final class DeviceStorage: OutboxStorage {
         guard life.step(), !faults.withLock({ $0.delete }) else { throw Broken() }
         try files.delete(clientMsgId)
     }
-    func tidy(locked: Bool) throws {
+    func tidy() throws {
         guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
-        try files.tidy(locked: locked)
+        try files.tidy()
     }
     func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
     func loadLimit() -> SendLimit? { files.loadLimit() }
@@ -96,16 +96,20 @@ final class DeviceTokens: TokenStore {
     private let inner: InMemoryTokenStore
     private let keychain: Keychain
     private let life: Life
+    let isUnreadable: Bool
 
     final class Keychain: Sendable {
         /// The pair and the key of its sign-in, written together.
         let item = Mutex<(pair: SessionTokens?, key: String)>(
             (SessionTokens(accessToken: "a1", refreshToken: "a-r"), "first"))
+        /// The next runs cannot read it.
+        let locked = Mutex(false)
     }
 
     init(_ keychain: Keychain, life: Life) {
         let item = keychain.item.withLock { $0 }
-        inner = InMemoryTokenStore(item.pair, key: item.key)
+        isUnreadable = keychain.locked.withLock { $0 }
+        inner = InMemoryTokenStore(isUnreadable ? nil : item.pair, key: isUnreadable ? "" : item.key)
         (self.keychain, self.life) = (keychain, life)
     }
 
@@ -266,6 +270,7 @@ actor OutboxServer {
                 searches += 1
                 if searchFails { return Self.unavailable }
             }
+            if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)

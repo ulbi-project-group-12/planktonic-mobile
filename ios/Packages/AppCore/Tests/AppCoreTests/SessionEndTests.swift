@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 
 @testable import AppCore
@@ -451,26 +452,56 @@ struct SessionEndTests {
         #expect(shown(on: device).map(\.body) == ["no channel"])
     }
 
-    /// Nobody can see it there: it goes thirty days after the end, and only then.
-    @Test(arguments: [(29.0, true), (31.0, false)])
-    func aMessageOfALostChannelDoesNotStayForGood(days: Double, there: Bool) async throws {
+    /// Nobody can see it there: it goes thirty days after the end, and only then. Whether the search is over,
+    /// or had no place to start at, changes nothing.
+    @Test(arguments: [(29.0, true), (31.0, false)], [false, true])
+    func aMessageOfALostChannelDoesNotStayForGood(age: (days: Double, there: Bool), placed: Bool) async throws {
         let device = await Device.started()
         _ = try #require(device.app.feed().enqueue("lost"))
+        let recent = try #require(device.app.feed().enqueue("recent"))
         _ = try #require(device.app.feed(World.random).enqueue("in sight"))
         await device.app.forceOut()
-        await device.server.failSearch(true)
+        if !placed {
+            for var record in device.files {
+                record.afterSeq = nil
+                try device.app.storage.save(record)
+            }
+        }
         await signIn("ada", on: device)
-        await quiet()
+        // The search is over, with the channel still there.
+        #expect(await until { device.files.allSatisfy { $0.searchUntil == nil } })
         for var record in device.files {
-            #expect(record.searchUntil != nil)
-            record.searchUntil = Date.now.addingTimeInterval((1 - days) * 24 * 60 * 60)
+            #expect(record.keptSince != nil)
+            if record.clientMsgId != recent {
+                record.keptSince = Date.now.addingTimeInterval(-age.days * 24 * 60 * 60)
+            }
             try device.app.storage.save(record)
         }
         await device.server.close(World.general)
-        await device.server.failSearch(false)
+        let left = (age.there ? ["lost"] : []) + ["recent", "in sight"]
         await device.restart()
-        #expect(await until { device.files.last?.searchUntil == nil })
-        #expect(device.files.map(\.body) == (there ? ["lost", "in sight"] : ["in sight"]))
+        #expect(await until { device.files.map(\.body) == left })
+        await quiet()
+        #expect(device.files.map(\.body) == left)
+        #expect(device.app.unsent(World.random).map(\.body) == ["in sight"])
+    }
+
+    /// A server that is in trouble has not said that the channel is lost.
+    @Test func aServerErrorDoesNotMakeAChannelLost() async throws {
+        let device = await Device.started()
+        let id = try #require(device.app.feed().enqueue("in sight"))
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        #expect(await until { device.files.allSatisfy { $0.searchUntil == nil } })
+        for var record in device.files {
+            record.keptSince = Date.now.addingTimeInterval(-31 * 24 * 60 * 60)
+            try device.app.storage.save(record)
+        }
+        await device.server.failSearch(true)
+        await device.restart()
+        await quiet(rounds: 5)
+        #expect(device.files.map(\.clientMsgId) == [id])
+        #expect(shown(on: device).map(\.clientMsgId) == [id])
     }
 
     /// The first message of a channel is looked for from its beginning, whatever the lists said of it.
@@ -602,25 +633,253 @@ struct SessionEndTests {
         #expect(device.files.map(\.clientMsgId) == [ids[0]] && device.files.map(\.endedAt) == [nil])
     }
 
-    /// The end removes everything else: what the server's limit was, damaged records, half-written files.
-    /// A record the system does not open now stays for later, until its person signs out.
-    @Test func onlyReadableAndLockedRecordsStay() async throws {
+    /// The end removes what is no record: the server's limit, damaged and half-written files. A record that
+    /// cannot be read stays, also at a sign-out, and goes once it can be read and is that person's.
+    @Test func onlyWhatIsNoRecordGoesUnread() async throws {
         let device = await Device.started()
         let id = try #require(device.app.feed().enqueue("stays"))
-        let locked = ClientMessageID.make()
-        let files = FileManager.default
+        let locked = try copy(id, on: device, locked: true)
+        let newer = try copy(id, on: device, version: 3)
         func url(_ name: String) -> URL { device.directory.appending(path: name) }
-        try files.copyItem(at: url("\(id).json"), to: url("\(locked).json"))
-        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: url("\(locked).json").path())
+        let all = Set([id, locked, newer].map { "\($0).json" })
         try Data("{".utf8).write(to: url("cut.json"))
         try Data("text".utf8).write(to: url(".half-written"))
         try device.app.storage.saveLimit(SendLimit(signIn: "first", until: .now))
         await device.app.forceOut()
-        #expect(Set(try files.contentsOfDirectory(atPath: device.directory.path())) == ["\(id).json", "\(locked).json"])
+        #expect(Set(names(on: device)) == all)
         #expect(try device.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         await signIn("ada", on: device)
         await device.app.signOut()
-        #expect(!files.fileExists(atPath: device.directory.path()))
+        #expect(Set(names(on: device)) == all.subtracting(["\(id).json"]).union(["revoked.marks"]))
+        try unlock(locked, on: device)
+        await device.restart()
+        #expect(Set(names(on: device)) == ["\(newer).json", "revoked.marks"])
+        // The newer app is back, for which it is a record like the others.
+        try copy(newer, on: device, version: 1, as: newer)
+        await signIn("ada", on: device)
+        #expect(shown(on: device).isEmpty && device.files.isEmpty)
+    }
+
+    /// Another copy of the record [id], as if it had been written beside it.
+    @discardableResult
+    private func copy(
+        _ id: String, on device: Device, version: Int? = nil, author: String = World.ada, locked: Bool = false,
+        as name: String = ClientMessageID.make()
+    ) throws -> String {
+        var fields = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: device.directory.appending(path: "\(id).json")))
+                as? [String: Any])
+        (fields["clientMsgId"], fields["authorId"]) = (name, author)
+        if let version { fields["version"] = version }
+        let file = device.directory.appending(path: "\(name).json")
+        try JSONSerialization.data(withJSONObject: fields).write(to: file)
+        if locked { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path()) }
+        return name
+    }
+
+    private func unlock(_ id: String, on device: Device) throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+    }
+
+    private func names(on device: Device) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: device.directory.path())) ?? []
+    }
+
+    // MARK: what cannot be read is no evidence
+
+    /// Ada's message cannot be read while Grace is there and signs out.
+    @Test func aSignOutLeavesAnUnreadableRecordOfAnotherPerson() async throws {
+        let device = await Device.started()
+        let id = try #require(device.app.feed().enqueue("hers"))
+        await device.app.forceOut()
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+        await signIn("grace", on: device)
+        _ = device.app.feed().enqueue("of Grace")
+        await device.app.signOut()
+        try unlock(id, on: device)
+        await signIn("grace", on: device)
+        #expect(shown(on: device).isEmpty)
+        await device.app.signOut()
+        await signIn("ada", on: device)
+        #expect(shown(on: device).map(\.clientMsgId) == [id])
+        // Nothing is left of the sign-outs.
+        #expect(try device.app.storage.loadRevoked()?.erasures == nil)
+    }
+
+    /// Ada signs out before her profile came, while her message from an earlier session cannot be read, and
+    /// the app may end during the request. Read again, it goes; what she writes after that stays, also
+    /// when the clock was set back, and so does what Grace wrote.
+    @Test(arguments: [false, true]) func aSignOutHoldsForWhatCouldNotBeRead(appEnds: Bool) async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        await device.app.forceOut()
+        try copy(old, on: device, author: World.grace)
+        let locked = try copy(old, on: device, locked: true)
+        let claims = Data(#"{"sub":"\#(World.ada)"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        await device.server.give(accessToken: "h.\(claims).s")
+        await device.server.failProfile(true)
+        await device.app.signIn("ada")
+        await device.server.holdLogout()
+        let leaving = Task { await device.app.session.signOut() }
+        #expect(await until { await device.server.isHolding })
+        if appEnds { device.app.life.end() }
+        await device.server.release()
+        await leaving.value
+        await device.server.failProfile(false)
+        await device.restart()
+        #expect(names(on: device).contains("\(locked).json"))
+        if appEnds {
+            #expect(device.app.session.user != nil)
+        } else {
+            await signIn("ada", on: device)
+        }
+        // As if the sign-out had been an hour later by this phone's clock.
+        var marks = try #require(try device.app.storage.loadRevoked())
+        marks.erasures?[0].until += 3600
+        try device.app.storage.saveRevoked(marks)
+        await device.restart()
+        await device.server.fail([.refused], in: World.general)
+        let new = try #require(device.app.feed().send("new").id)
+        await device.settle()
+        try unlock(locked, on: device)
+        await device.restart()
+        await device.settle()
+        #expect(shown(on: device).map(\.clientMsgId) == [new])
+        #expect(device.files.filter { $0.authorId == World.ada }.map(\.clientMsgId) == [new])
+        #expect(device.files.filter { $0.authorId == World.grace }.map(\.body) == ["old"])
+        #expect(try device.app.storage.loadRevoked()?.erasures == nil)
+    }
+
+    /// A sign-out that is not finished outlives another person's sign-out and marks written since.
+    @Test func everyUnfinishedSignOutHolds() async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        let locked = try copy(old, on: device, locked: true)
+        let hers = try copy(old, on: device, author: World.grace, locked: true)
+        await device.app.signOut()
+        await signIn("grace", on: device)
+        await device.app.signOut()
+        #expect(try device.app.storage.loadRevoked()?.erasures?.map(\.accountID) == [World.ada, World.grace])
+        await signIn("ada", on: device)
+        await device.server.fail([.refused], in: World.general)
+        let deleted = try #require(device.app.feed().send("deleted").id)
+        await device.settle()
+        device.app.storage.faults.withLock { $0.delete = true }
+        #expect(device.app.feed().discard(deleted))
+        let marks = try #require(try device.app.storage.loadRevoked())
+        #expect(marks.clientMsgIds == [deleted] && marks.erasures?.count == 2)
+        try unlock(locked, on: device)
+        try unlock(hers, on: device)
+        await device.restart()
+        #expect(device.files.isEmpty)
+    }
+
+    /// The token was refused, and the person signs out before the app hears of it, with no profile yet.
+    @Test func aSignOutAfterTheTokenIsGoneStillKnowsThePerson() async throws {
+        let device = await Device.started()
+        _ = try await unsent(on: device)
+        await device.app.forceOut()
+        let claims = Data(#"{"sub":"\#(World.ada)"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        await device.server.give(accessToken: "h.\(claims).s")
+        await device.server.failProfile(true)
+        await device.app.signIn("ada")
+        _ = device.app.tokens.rotate(from: device.app.tokens.tokens?.refreshToken ?? "", to: nil)
+        await device.app.session.signOut()
+        #expect(device.files.isEmpty)
+    }
+
+    /// Two starts more than thirty days apart that could not read the session, which still stands.
+    @Test func aSessionThatCannotBeReadIsNotOver() async throws {
+        let device = await Device.started()
+        let ids = try await unsent(on: device)
+        let before = device.files
+        device.keychain.locked.withLock { $0 = true }
+        await device.restart()
+        #expect(device.app.session.state == .signedOut)
+        #expect(device.files == before)
+        for var record in device.files {
+            record.endedAt = Date.now.addingTimeInterval(-31 * 24 * 60 * 60)
+            try device.app.storage.save(record)
+        }
+        await device.restart()
+        #expect(device.files.map(\.clientMsgId) == ids)
+        device.keychain.locked.withLock { $0 = false }
+        await device.restart()
+        await device.settle()
+        #expect(device.files.map(\.clientMsgId) == [ids[0]])
+        #expect(await device.server.rows.map(\.key) == [ids[1]])
+    }
+
+    /// Only "no such item" says that nobody is signed in.
+    @Test func theKeychainTellsUnreadableFromAbsent() {
+        func store(_ status: OSStatus, _ data: Data? = nil) -> KeychainTokenStore {
+            KeychainTokenStore(service: "test") { _, result in
+                result.pointee = data as CFTypeRef?
+                return status
+            }
+        }
+        #expect(!store(errSecItemNotFound).isUnreadable)
+        #expect(store(errSecInteractionNotAllowed).isUnreadable)
+        #expect(store(errSecSuccess).isUnreadable)
+        #expect(store(errSecSuccess, Data("{".utf8)).isUnreadable)
+        let whole = store(errSecSuccess, Data(#"{"accessToken":"a","refreshToken":"r","signIn":"k"}"#.utf8))
+        #expect(!whole.isUnreadable && whole.session?.key == "k")
+        #expect(store(errSecInteractionNotAllowed).session == nil)
+    }
+
+    // MARK: a deletion that fails
+
+    /// The late answer is the only one that says so: the mark keeps it over the next start.
+    @Test func aStoredMessageThatCannotBeDeletedDoesNotComeBack() async throws {
+        let device = await Device.started()
+        await device.server.hold()
+        let id = try #require(device.app.feed().send("stored").id)
+        #expect(await until { await device.server.isHolding })
+        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0.delete = true }
+        await device.server.release()
+        #expect(await until { (try? device.app.storage.loadRevoked())??.clientMsgIds == [id] })
+        #expect(device.files.count == 1)
+        await device.server.failSearch(true)
+        await signIn("ada", on: device)
+        #expect(shown(on: device).isEmpty)
+        await device.restart()
+        #expect(shown(on: device).isEmpty && device.files.isEmpty)
+    }
+
+    /// The mark of a late answer goes beside those written since.
+    @Test func aLateMarkLeavesTheOthers() async throws {
+        let device = await Device.started()
+        await device.server.hold()
+        let id = try #require(device.app.feed().send("stored").id)
+        #expect(await until { await device.server.isHolding })
+        await device.app.forceOut()
+        await signIn("grace", on: device)
+        await device.server.fail([.refused], in: World.random)
+        let hers = try #require(device.app.feed(World.random).send("hers").id)
+        await device.settle(until: .failed)
+        device.app.storage.faults.withLock { $0.delete = true }
+        #expect(device.app.feed(World.random).discard(hers))
+        await device.server.release()
+        #expect(await until { (try? device.app.storage.loadRevoked())??.clientMsgIds == [id, hers] })
+    }
+
+    /// Thirty days are over, and the record cannot be deleted: it does not come back for that.
+    @Test func anExpiredMessageThatCannotBeDeletedStaysAway() async throws {
+        let device = await Device.started()
+        _ = try await unsent(on: device)
+        await device.app.forceOut()
+        for var record in device.files {
+            record.endedAt = Date.now.addingTimeInterval(-31 * 24 * 60 * 60)
+            try device.app.storage.save(record)
+        }
+        device.app.storage.faults.withLock { $0.delete = true }
+        await signIn("ada", on: device)
+        #expect(shown(on: device).isEmpty && device.files.count == 2)
+        await device.restart()
+        #expect(shown(on: device).isEmpty && device.files.isEmpty)
     }
 
     /// Marks damaged for good: the messages wait, and the next sign-in works with marks again.

@@ -53,12 +53,12 @@ private final class App {
 /// Stands in for the files of unsent messages: only the clean-up after a session matters here.
 private final class CountingStorage: OutboxStorage, @unchecked Sendable {
     private(set) var cleanups = 0
-    func load() -> [StoredMessage] { [] }
+    func scan() -> (records: [StoredMessage], complete: Bool) { ([], true) }
     func save(_ message: StoredMessage) throws {}
     func delete(_ clientMsgId: String) throws {}
     func loadRevoked() throws -> RevokedMessages? { nil }
     func saveRevoked(_ revoked: RevokedMessages) throws {}
-    func tidy(locked: Bool) throws { cleanups += 1 }
+    func tidy() throws { cleanups += 1 }
 }
 
 struct NewPasswordTests {

@@ -347,8 +347,8 @@ struct StoredOutboxTests {
 
     // MARK: the files
 
-    /// A damaged file, one of a newer version and one under another name hide nothing and stay
-    /// until the sign-out.
+    /// A damaged file, one of a newer version and one under another name hide nothing and stay until the
+    /// session ends. The newer one stays after it too: whose it is is not known here (UL-875).
     @Test func oneBadRecordDoesNotHideTheOthers() async throws {
         let device = await Device.started()
         _ = device.app.feed().enqueue("good")
@@ -371,7 +371,8 @@ struct StoredOutboxTests {
         #expect(await device.server.bodies() == ["good"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()).count == 4)
         await device.app.signOut()
-        #expect(!FileManager.default.fileExists(atPath: device.directory.path()))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()))
+            == ["\(newer).json", "revoked.marks"])
     }
 
     @Test func aFileHoldsOnlyWhatIsNeededAndStaysOutOfBackups() async throws {
