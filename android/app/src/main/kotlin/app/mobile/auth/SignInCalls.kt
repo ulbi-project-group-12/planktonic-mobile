@@ -52,6 +52,12 @@ class SignIns @Inject constructor(private val store: TokenStore) {
     /** The sign-in of this moment; null when signed out. */
     val current: Int? get() = store.session.value?.signIn
 
+    /** Whose sign-in [signIn] is by its token, known before the profile; null when it is over. */
+    fun userId(signIn: Int): String? = store.session.value?.takeIf { it.signIn == signIn }?.let { tokenUserId(it.tokens.accessToken) }
+
+    /** See [TokenStore.eraseAsked]. Changed by the sign-out hooks only. */
+    var eraseAsked: Set<String> by store::eraseAsked
+
     /** The device's sign-in as it changes; a token refresh keeps it. */
     val changes: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
 

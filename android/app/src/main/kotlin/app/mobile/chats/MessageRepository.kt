@@ -310,12 +310,15 @@ class MessageRepository @Inject constructor(
     /** Under [runMutex]: the sign-in that is being signed out, until its data is gone. */
     private var signingOut: Int? = null
 
-    /** The user of a sign-in, for a message sent while the session ends: the profile goes first. */
+    /** The user of the sign-in, once its profile was there; changed under [runMutex]. Gone with the session. */
     @Volatile
     private var signedInAs: Pair<Int, String>? = null
 
-    /** Under [runMutex]: whose messages were kept when the last session ended. */
-    private val lastKept = mutableSetOf<String>()
+    /** Under [runMutex]: the sign-in whose session was ended without a sign-out, until the next one begins. */
+    private var endedSignIn: Int? = null
+
+    /** Under [runMutex]: the user of a session the server ended, until the next one begins. */
+    private var lastUser: String? = null
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
     fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
@@ -909,8 +912,10 @@ class MessageRepository @Inject constructor(
         val signedOut = signOuts
         val asked = signOutsAsked
         val signIn = signIns.current
-        val author = currentUserDao.observe().first()?.id
-            ?: signedInAs?.takeIf { it.first == signIn }?.second
+        // Now, not after a wait: by then it may be the next user's session.
+        val known = signedInAs?.takeIf { signIn == null || it.first == signIn }?.second ?: signIn?.let(signIns::userId)
+        val author = known
+            ?: currentUserDao.observe().first()?.id?.takeIf { signIns.current == signIn && signOuts == signedOut }
             ?: return SendResult.SignedOut
         val now = clock.now()
         val message = MessageEntity(
@@ -930,21 +935,23 @@ class MessageRepository @Inject constructor(
         )
         return runMutex.withLock {
             if (asked != signOutsAsked || (signingOut != null && (signIn == null || signIn == signingOut))) return SendResult.SignedOut
+            eraseAsked()
             val ended = signOuts - signedOut
             if (asOf + ended != removals(channelId)) return SendResult.ChannelRemoved
-            if (ended > 0) {
+            // Over, or in the middle of its end: the next user's session may not be stored yet.
+            if (signIn == endedSignIn || signIn != signIns.current) {
                 // Stored as usual, it would go out as the next user. The server ended the session after Send
-                // was pressed: the message waits for its author with the others.
+                // was pressed: the message waits for its author with the others. The author cannot be back yet: nothing
+                // but the lock was waited for since the author was read, and it is fair.
                 withContext(NonCancellable) {
                     dao.upsertKept(listOf(KeptMessageEntity(message.copy(status = MessageStatus.FAILED, keptAt = now))))
-                    lastKept += author
                 }
                 return SendResult.Queued
             }
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
-                dao.upsert(listOf(message.copy(writtenAfterSeq = dao.maxSeq(channelId))))
+                dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId))))
                 try {
                     scheduler.schedule(channelId)
                 } catch (_: Exception) {
@@ -996,6 +1003,9 @@ class MessageRepository @Inject constructor(
         val stored = storedCopy(known)
         return ownChanges.value.confirmed(if (stored == null || isStaleCopy(known, stored)) known else stored)
     }
+
+    /** Of the messages stored here; 0 in a loaded channel without any, null in one that was never loaded. */
+    private suspend fun newestSeq(channelId: String): Long? = dao.maxSeq(channelId) ?: if (dao.history(channelId) != null) 0 else null
 
     /** Deletes one of the user's sent messages, optimistically; a refusal brings it back. */
     suspend fun delete(authorId: String, clientMsgId: String): ChangeResult {
@@ -1055,6 +1065,7 @@ class MessageRepository @Inject constructor(
     }
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
+        runMutex.withLock { eraseAsked() }
         for (message in dao.pending(channelId)) {
             var delivered = false
             var stored = false
@@ -1435,11 +1446,11 @@ class MessageRepository @Inject constructor(
 
     /** Unsent messages go with the account: they were written as the user who signed out. */
     override suspend fun onSignOut() = endSession {
+        signedInAs = null
+        // After that: a message that counts from here on finds no user any more.
         signOutsAsked += 1
+        eraseAsked()
         dao.clear()
-        // The server may have ended the session in the moment of the press.
-        lastKept.forEach { dao.deleteKeptOf(it) }
-        lastKept.clear()
         signingOut = null
     }
 
@@ -1448,24 +1459,51 @@ class MessageRepository @Inject constructor(
      * signs in again, for [KEPT_FOR_MS] at most (UL-876). Another account's stay where they are.
      */
     override suspend fun onSessionEnded() = endSession {
+        val user = signedInAs?.second
+        signedInAs = null
+        endedSignIn = signIns.current
+        eraseAsked()
         val now = clock.now()
         val authors = dao.keepUnsent(now)
         dao.deleteKeptUntil(now - KEPT_FOR_MS)
-        lastKept.clear()
-        lastKept += authors
+        lastUser = user ?: authors.firstOrNull() ?: lastUser
     }
 
-    /** From here on nothing is stored for this sign-in, and what it did not send is gone, also for the next start. */
+    /**
+     * From here on nothing is stored for this sign-in, and what it did not send is gone. That is written down
+     * first, outside of Room: if Room fails or the process ends, the next chance erases too, and keeps nothing.
+     */
     override suspend fun onSignOutAsked(userId: String?) {
+        signIns.eraseAsked += userId ?: lastUser ?: ""
         scheduler.cancelAll()
         runMutex.withLock {
-            withContext(NonCancellable) {
-                signOutsAsked += 1
-                signingOut = signIns.current
-                lastKept.clear()
-                dao.deleteUnsentOf(userId)
-            }
+            signOutsAsked += 1
+            signingOut = signIns.current
+            lastUser = null
+            eraseAsked()
         }
+    }
+
+    /** Under [runMutex]. Throws when Room fails: then nothing may be kept, sent or stored either. */
+    private suspend fun eraseAsked() {
+        val users = signIns.eraseAsked
+        if (users.isEmpty()) return
+        withContext(NonCancellable) {
+            users.forEach { dao.deleteUnsentOf(it.ifEmpty { null }) }
+            signIns.eraseAsked = emptySet()
+        }
+    }
+
+    override suspend fun onSessionBegun() = runMutex.withLock {
+        signingOut = null
+        endedSignIn = null
+        lastUser = null
+    }
+
+    /** Without waiting for a profile, which may not come for long. */
+    override suspend fun onStart() = runMutex.withLock {
+        eraseAsked()
+        dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
     }
 
     /** What waited for this user is in the feeds again, as not sent. The server's copy of one, if it is here, stays. */
@@ -1473,11 +1511,10 @@ class MessageRepository @Inject constructor(
         val restored = runMutex.withLock {
             withContext(NonCancellable) {
                 dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
-                dao.restoreKept(userId)
+                dao.restoreKept(userId).also { signedInAs = signIns.current?.let { it to userId } }
             }
         }
         signIns.boundOr(Unit) {
-            signedInAs = signIn to userId
             // A feed that was opened first has had its look already.
             restored.map { it.channelId }.distinct().filter { dao.history(it) != null }.forEach { schedulePendingAttachmentsRepair(it) }
         }

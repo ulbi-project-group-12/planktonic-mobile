@@ -29,6 +29,7 @@ class AccountCleanup @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
+        scope.launch { signIns.change { each { it.onStart() } } }
         scope.launch {
             signIns.changes.collect { signIn ->
                 // In turn with a sign-in: once a new session is stored, what is cached is its own.

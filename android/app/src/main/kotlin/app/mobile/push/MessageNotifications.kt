@@ -63,6 +63,10 @@ object MessageNotifications {
         manager.notify(target?.channelId, NOTIFICATION_ID, notification)
     }
 
+    /** The one [show] showed for this message, or that took its place in the same conversation. */
+    fun cancel(context: Context, data: Map<String, String>) =
+        NotificationManagerCompat.from(context).cancel(PushExtras.target(data::get)?.channelId, NOTIFICATION_ID)
+
     /** Every shown one, FCM's own included: they name people and quote messages. */
     fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()
 

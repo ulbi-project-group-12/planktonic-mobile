@@ -380,6 +380,10 @@ class FakeMessageDao : MessageDao() {
         messages.value = messages.value.filter { it.status == MessageStatus.SENT }
     }
 
+    override suspend fun deleteUnsentBy(authorId: String) {
+        messages.value = messages.value.filterNot { it.authorId == authorId && it.status != MessageStatus.SENT }
+    }
+
     override suspend fun deleteUnsent(authorId: String, clientMsgId: String) {
         messages.value = messages.value.filterNot { it.isKey(authorId, clientMsgId) && it.status != MessageStatus.SENT }
     }

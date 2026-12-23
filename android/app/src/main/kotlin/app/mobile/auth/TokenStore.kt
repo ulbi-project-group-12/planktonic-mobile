@@ -38,6 +38,12 @@ interface TokenStore {
      * Does nothing and returns false unless [refreshToken] is still the stored one.
      */
     fun rotate(refreshToken: String, tokens: Tokens?): Boolean
+
+    /**
+     * Whose unsent messages are still to be erased because the person signed out; "" for a user nobody knows.
+     * Outlives the session and the process, so a failed erase is not taken for an end by the server (UL-876).
+     */
+    var eraseAsked: Set<String>
 }
 
 /** Encrypts and decrypts a small secret; the Keystore in the app, a fake in tests. */
@@ -70,9 +76,10 @@ private class StoredTokens(val accessToken: String, val refreshToken: String, va
 class EncryptedTokenStore(
     private val cipher: SecretCipher,
     private val file: SecretFile,
+    private val eraseFile: SecretFile,
 ) : TokenStore {
     @Inject
-    constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context))
+    constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context), PreferencesSecretFile(context, "erase"))
 
     private var signIn = 0
     private val sessionState = MutableStateFlow(load()?.let { StoredSession(Tokens(it.accessToken, it.refreshToken), signIn, it.signInId) })
@@ -91,6 +98,10 @@ class EncryptedTokenStore(
         store(tokens, signIn, session.signInId)
         return true
     }
+
+    override var eraseAsked: Set<String>
+        get() = eraseFile.read()?.decodeToString()?.split('\n')?.toSet().orEmpty()
+        set(value) = eraseFile.write(value.takeIf { it.isNotEmpty() }?.joinToString("\n")?.toByteArray())
 
     private fun store(tokens: Tokens?, signIn: Int, signInId: String) {
         val stored = tokens?.let { StoredTokens(it.accessToken, it.refreshToken, signInId) }

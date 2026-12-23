@@ -121,6 +121,9 @@ class SignInBindingTest {
 
     private inner class World(private val db: AppDatabase, change: Change, random: Random? = null) {
         val turns = Turns(random)
+
+        /** The change, or the work's own sign-out, is through. */
+        var over = false
         val scope = CoroutineScope(SupervisorJob() + turns)
         val tokens = signedInStore()
         val first = checkNotNull(tokens.signIns.current)
@@ -366,7 +369,10 @@ class SignInBindingTest {
                     }
                 }
                 fun start() {
-                    jobs += world.scope.launch { world.change(change) }
+                    jobs += world.scope.launch {
+                        world.change(change)
+                        world.over = true
+                    }
                 }
                 if (at == 0) start()
                 steps = world.turns.run { if (it == at) start() }
@@ -476,6 +482,53 @@ class SignInBindingTest {
                 assertEquals("${work?.name}, ended after step $at", emptyList<String>(), end.waiting + end.unsentShown)
                 at += 1
             } while (at <= end.steps)
+        }
+    }
+
+    /** Sent at each step of a sign-out: nothing of it is left once that is over. */
+    @Test
+    fun nothingWrittenDuringASignOutStays() {
+        var steps = 0
+        var after = false
+        while (!after) {
+            val signOut = Work("sign-out") {
+                try {
+                    auth.signOut()
+                } finally {
+                    over = true
+                }
+            }
+            val send = Work("late send") {
+                repeat(steps) { yield() }
+                after = over
+                messages.send(channel, "late")
+            }
+            // Something else holds the lock that the sign-out and the message wait for.
+            val busy = Work("busy") { while (!over) messages.delete("$ME", "no such message") }
+            val end = End(listOf(signOut, send, busy), Change.ENDED, Int.MAX_VALUE)
+            assertEquals("sent at step $steps", emptyList<String>(), end.waiting + end.unsentShown)
+            steps += 1
+        }
+    }
+
+    /** Sent at each step of a change that is no sign-out: never in the feed of the next user or of nobody. */
+    @Test
+    fun aMessageSentDuringTheChangeIsOnlyItsAuthors() {
+        for (change in listOf(Change.ENDED, Change.REPLACED, Change.ENDED_OTHER_USER)) {
+            var steps = 0
+            var after = false
+            while (!after) {
+                val send = Work("late send") {
+                    repeat(steps) { yield() }
+                    after = over
+                    messages.send(channel, "late")
+                }
+                val busy = Work("busy") { repeat(3) { messages.delete("$ME", "no such message") } }
+                val end = End(listOf(busy, send), change, 0)
+                assertEquals("$change, sent at step $steps", emptyList<String>(), end.unsentShown.filter { it.startsWith("$ME") || change == Change.ENDED })
+                assertEquals("$change, sent at step $steps", emptyList<String>(), end.waiting.filter { !it.startsWith("$ME") || !it.endsWith("FAILED") })
+                steps += 1
+            }
         }
     }
 

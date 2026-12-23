@@ -201,6 +201,9 @@ abstract class MessageDao {
     @Query("DELETE FROM messages WHERE status != 'SENT'")
     abstract suspend fun deleteUnsent()
 
+    @Query("DELETE FROM messages WHERE authorId = :authorId AND status != 'SENT'")
+    abstract suspend fun deleteUnsentBy(authorId: String)
+
     @Query("DELETE FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT'")
     abstract suspend fun deleteUnsent(authorId: String, clientMsgId: String)
 
@@ -256,10 +259,11 @@ abstract class MessageDao {
         return kept
     }
 
-    /** The person signs out: nothing they did not send stays, wherever it is. */
+    /** The person signs out: nothing they did not send stays, wherever it is. Null: whoever is in the feeds. */
     @Transaction
     open suspend fun deleteUnsentOf(authorId: String?) {
-        deleteUnsent()
-        if (authorId != null) deleteKeptOf(authorId)
+        if (authorId == null) return deleteUnsent()
+        deleteUnsentBy(authorId)
+        deleteKeptOf(authorId)
     }
 }

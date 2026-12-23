@@ -65,8 +65,17 @@ fun interface SignOutHook {
     /** The session ended without that: what the person would lose for good may wait for them, unseen (UL-876). */
     suspend fun onSessionEnded() = onSignOut()
 
-    /** "Sign out" was pressed, and the server is still to be told. [userId] is null when nobody knows it. */
+    /**
+     * "Sign out" was pressed, and the server is still to be told. [userId] is null when nobody knows it, or
+     * when the session had ended already.
+     */
     suspend fun onSignOutAsked(userId: String?) {}
+
+    /** The next session is stored: a sign-out of the last one has nothing to do any more. */
+    suspend fun onSessionBegun() {}
+
+    /** The app starts, signed in or not. */
+    suspend fun onStart() {}
 
     /** The profile of the current sign-in is known. Also at every start, and perhaps more than once. */
     suspend fun onSignedIn(userId: String) {}
@@ -241,6 +250,10 @@ class AuthRepository @Inject constructor(
     // The sign-in the last sign-out ended; read and written in [SignIns.change].
     private var signedOut: Int? = null
 
+    /** Under the sign-in lock. */
+    @Volatile
+    private var sessionsBegun = 0
+
     val session: Flow<Session> =
         combine(store.tokens.map { it != null }.distinctUntilChanged(), users.observe()) { signedIn, user ->
             if (!signedIn) Session.SignedOut else Session.SignedIn(user?.toUser())
@@ -342,6 +355,8 @@ class AuthRepository @Inject constructor(
             users.clear()
             signOutHooks.forEach { it.onSessionEnded() }
             store.save(tokens)
+            sessionsBegun += 1
+            signOutHooks.forEach { it.onSessionBegun() }
         }
         refreshProfile()
     }
@@ -540,9 +555,10 @@ class AuthRepository @Inject constructor(
      * the request (a closed screen) must not leave the user signed in.
      */
     suspend fun signOut(): Boolean = withContext(NonCancellable) {
+        val begun = sessionsBegun
         val ending = store.session.value
+        signOutAsked(ending, begun)
         if (ending != null) {
-            signOutAsked(ending)
             try {
                 withTimeoutOrNull(LOGOUT_TIMEOUT_MS) {
                     signInWork.bound(ending.signIn) { logoutApi { authLogout(AuthLogoutRequest(ending.tokens.refreshToken)) } }
@@ -557,6 +573,8 @@ class AuthRepository @Inject constructor(
         signInWork.change {
             val current = store.session.value
             if (current != null && current.signIn != ending?.signIn) return@change false
+            // No session is no proof that it is this one's end: another may have begun and ended meanwhile.
+            if (begun != sessionsBegun) return@change false
             if (ending != null && ending.signIn == signedOut) return@change false
             store.save(null)
             users.clear()
@@ -571,10 +589,17 @@ class AuthRepository @Inject constructor(
      * Before the request: its 401, or the end of the process, looks like a session the server ended, and
      * then the unsent messages would be kept.
      */
-    private suspend fun signOutAsked(ending: StoredSession) = signInWork.change {
-        if (store.session.value?.signIn != ending.signIn) return@change
+    private suspend fun signOutAsked(ending: StoredSession?, begun: Int) = signInWork.change {
+        if (begun != sessionsBegun || store.session.value?.signIn != ending?.signIn) return@change
         try {
-            val userId = users.observe().first()?.id ?: tokenUserId(ending.tokens.accessToken)
+            // The token first: Room may fail, and the hooks must hear of it all the same.
+            val userId = ending?.let {
+                tokenUserId(it.tokens.accessToken) ?: try {
+                    users.observe().first()?.id
+                } catch (_: Exception) {
+                    null
+                }
+            }
             signOutHooks.forEach { it.onSignOutAsked(userId) }
         } catch (error: Exception) {
             // The hooks of the sign-out itself delete the same.

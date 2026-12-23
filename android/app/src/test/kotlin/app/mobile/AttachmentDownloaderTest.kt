@@ -308,8 +308,8 @@ class AttachmentDownloaderTest {
     fun aRestoredSessionKeepsItsFilesOfTheLastProcess() = runBlocking {
         // Signed in by this process, then loaded by the next one.
         val secrets = MemorySecretFile()
-        EncryptedTokenStore(FakeCipher(), secrets).save(app.mobile.auth.Tokens("access", "refresh"))
-        val restored = EncryptedTokenStore(FakeCipher(), secrets)
+        EncryptedTokenStore(FakeCipher(), secrets, MemorySecretFile()).save(app.mobile.auth.Tokens("access", "refresh"))
+        val restored = EncryptedTokenStore(FakeCipher(), secrets, MemorySecretFile())
         assertEquals(0, restored.session.value?.signIn)
         val kept = stored("1/${UUID.randomUUID()}/report.download", DOWNLOAD_IN_USE_MS + 60_000)
         val old = stored("1/${UUID.randomUUID()}/old.pdf", DOWNLOAD_MAX_AGE_MS + 60_000)

@@ -223,6 +223,10 @@ Versions without a path in their filter leave its links to the browser.
   They are deleted 30 days after the app heard of the end, at the next start or sign-in: nothing runs for
   that while the app is closed. A sign-out by the person deletes the unsent messages before its request, so
   that neither the 401 of that request nor the end of the process turns it into a session the server ended.
+  That it was asked for is written down first, outside of Room (`TokenStore.eraseAsked`): if Room fails, the
+  next start, sign-in, send or end of the session erases before it does anything else. A sign-out that is
+  over only after somebody else signed in deletes nothing. A message has the author of the sign-in in which
+  Send was pressed, also when the session ends meanwhile.
   If the server has a kept message after all (its answer was lost), the pages after the place it was written
   at show it, and it leaves the unsent ones. Its files live on the server for 7 days without a message; after
   that Retry is refused and the message can only be deleted. An open edit, the draft, files still in the

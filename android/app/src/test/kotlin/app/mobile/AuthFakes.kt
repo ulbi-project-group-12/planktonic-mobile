@@ -40,7 +40,7 @@ fun httpError(code: Int, body: String = "{}"): HttpException =
 
 /** The real store over memory, starting with [initial]. */
 class MemoryTokenStore(initial: Tokens? = null) :
-    TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile()) {
+    TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile(), MemorySecretFile()) {
     init {
         initial?.let(::save)
     }
