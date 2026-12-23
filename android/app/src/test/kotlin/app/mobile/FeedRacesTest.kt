@@ -889,7 +889,7 @@ class FeedRacesTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "$lastRead", unreadCount = unread)) }
         conversations.refresh("team")
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(connection), conversations, tokens, Clock { 1_765_000_000_000L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(connection, messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L })
         viewModel.open(channel)
         backgroundScope.launch { viewModel.items.collect {} }
         advanceUntilIdle()

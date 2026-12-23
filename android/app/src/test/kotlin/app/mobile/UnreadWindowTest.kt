@@ -64,7 +64,7 @@ class UnreadWindowTest {
             listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount))
         }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
+        return FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L })
             .also { it.open(channel) }
     }
 
@@ -753,7 +753,7 @@ class UnreadWindowTest {
         assertEquals(41L, first.firstUnreadSeq.value)
         conversationDao.writeUnread(channel, ChannelUnread(100, 100, 0))
 
-        val recreated = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1_765_000_000_000L })
+        val recreated = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L })
         collectItems(recreated)
         recreated.open(channel)
         advanceUntilIdle()

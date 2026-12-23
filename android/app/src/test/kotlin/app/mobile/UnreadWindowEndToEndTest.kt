@@ -187,7 +187,7 @@ class UnreadWindowEndToEndTest {
             }
             conversations.refresh("team")
         }
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, signedInStore(), Clock { 1L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, signedInStore(), Clock { 1L })
         viewModel.setReadingActive(true)
         var seenOnScreen = emptySet<Long>()
         compose.setContent {
@@ -314,7 +314,7 @@ class UnreadWindowEndToEndTest {
             }
             conversations.refresh("team")
         }
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, signedInStore(), Clock { 1L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, signedInStore(), Clock { 1L })
         if (lifecycle == null) {
             viewModel.setReadingActive(true)
             compose.setContent { AppTheme { RealFeed(viewModel, viewModel::noteVisibleSeqs) } }

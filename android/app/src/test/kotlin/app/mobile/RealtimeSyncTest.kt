@@ -10,6 +10,7 @@ import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.attachments
+import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -1007,5 +1008,22 @@ class RealtimeSyncTest {
         workspaces.switchTo("team")
         advanceTimeBy(600_000)
         assertEquals(2, reads())
+    }
+
+    /** Whatever feed is open, or none: the check of a row ends with the connection it was made on (UL-833). */
+    @Test
+    fun aDropMakesEveryStoredRowDoubtful() = runSyncTest { sync ->
+        sync.onState(ConnectionState.CONNECTED)
+        loaded(2)
+        assertEquals(null, messages.unverifiedAt(channel, listOf(1, 2)))
+
+        sync.onState(ConnectionState.RECONNECTING)
+        assertEquals("nothing can be checked", null, messages.unverifiedAt(channel, listOf(1, 2)))
+        // The catch-up reads on, but only what was missed after the run.
+        sync.onState(ConnectionState.SYNCING)
+        sync.onConnected()
+        sync.onState(ConnectionState.CONNECTED)
+
+        assertEquals(1L, messages.unverifiedAt(channel, listOf(1, 2)))
     }
 }

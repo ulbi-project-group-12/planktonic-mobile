@@ -22,6 +22,7 @@ import app.mobile.data.local.MemberEntity
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -167,8 +168,22 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     }
 }
 
-class FakeRealtime(initial: ConnectionState = ConnectionState.CONNECTED) : Realtime {
-    override val state = MutableStateFlow(initial)
+/** [onState] hears of each state before it shows, as the handler of the real client does. */
+@OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+class FakeRealtime(initial: ConnectionState = ConnectionState.CONNECTED, private val onState: (ConnectionState) -> Unit = {}) : Realtime {
+    private val shown = MutableStateFlow(initial)
+    override val state: MutableStateFlow<ConnectionState> = object : MutableStateFlow<ConnectionState> by shown {
+        override var value: ConnectionState
+            get() = shown.value
+            set(next) {
+                onState(next)
+                shown.value = next
+            }
+    }
+
+    init {
+        onState(initial)
+    }
 }
 
 class FakeSendScheduler : SendScheduler {

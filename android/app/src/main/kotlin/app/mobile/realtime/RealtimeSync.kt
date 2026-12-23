@@ -164,6 +164,9 @@ class RealtimeSync @Inject constructor(
         }
     }
 
+    /** Here and not from a screen: what a drop makes doubtful is doubtful for every channel and every feed. */
+    override fun onState(state: ConnectionState) = messages.noteConnection(state)
+
     override suspend fun onConnected() {
         messages.resumeSending()
         // Channel lists may have changed while away (joined, left, renamed): read the current one.

@@ -182,13 +182,23 @@ Versions without a path in their filter leave its links to the browser.
   of the open channel are read again once, in place, for the edits, deletions and settled files that were
   missed (UL-831): those of a detached window and, independently, Room's run. The page at the reader's place goes first,
   then the next ones below and above it, one at a time and at most 10 pages of 100 rows for each of the
-  two. In a stored run longer than about 1000 rows, those further than about 500 from the reader stay as
-  they are until a reconnect near them: the text of a message deleted meanwhile stays readable there too.
+  two. In a stored run longer than about 1000 rows, those further than about 500 from the reader are left
+  for the moment the reader comes to them, see "Checked rows".
   A page asked for before the reconnect whose answer comes after it is read again too. A failure is tried
   again after a growing pause until the connection drops or the channel leaves the screen; a re-read that
   was still owed then, or a reconnect meanwhile, is made up for when the feed is shown again (rotation
   included). Files that settled in a window beyond the limit are asked for by themselves, up to 4 pages.
-  Channels that are not open are not read again. UL-833 covers both gaps.
+- **Checked rows** (UL-833): a stored message may have been edited or deleted while the phone was not
+  listening: the app closed or in the background, or a drop that the re-read above does not make up for.
+  `chats/VerifiedRows.kt` keeps, in memory only, which rows of each channel were read from the server since
+  the live connection came up; `RealtimeClient` tells `RealtimeSync` of every state before a screen sees it,
+  and any drop empties the ledger for all channels. A page counts only if it was asked for and answered on
+  the same connection, and only once Room and the window have taken it; live events keep checked rows current.
+  When rows on screen are not checked and the reader has stopped for 300 ms, the page around them is read
+  once, in place: one request at a time, after the reconnect's own re-read, nothing for places passed in a
+  fling. A failure shows nothing and is tried again after a growing pause while the rows are on screen.
+  Without a connection nothing is asked and the stored rows stay, so old text is readable until then. A
+  message missing from an answer stays: only `deletedAt` deletes.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,
   keyed by `(authorId, clientMsgId)` like the server's idempotency. Opening a channel reads the
   newest page; scrolling up reads the page before (`beforeSeq`); a newest page that does not reach

@@ -99,7 +99,7 @@ class UnreadWindowRoomJoinTest {
             conversations.refresh("team")
             messages.refreshLatest(channel)
         }
-        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, Clock { 1L })
+        val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1L })
         val ranges = mutableListOf<LongRange>()
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         collector = scope.launch {
