@@ -44,6 +44,9 @@ case $ASC_KEY_PATH in
   *) fail "ASC_KEY_PATH must be an absolute path" ;;
 esac
 [ -s "$ASC_KEY_PATH" ] || fail "no API key file at ASC_KEY_PATH"
+# -q: no part of the key is ever printed.
+grep -q -e '-----BEGIN PRIVATE KEY-----' "$ASC_KEY_PATH" ||
+  fail "ASC_PRIVATE_KEY has no BEGIN PRIVATE KEY line: put the whole text of the .p8 file into the secret"
 
 ios=$(cd "$(dirname "$0")/.." && pwd)
 work=${RUNNER_TEMP:-$(mktemp -d)}

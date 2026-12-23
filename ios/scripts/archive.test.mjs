@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(new URL('archive.sh', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'archive-'));
 const key = join(work, 'AuthKey.p8');
-writeFileSync(key, 'not a key\n');
+writeFileSync(key, '-----BEGIN PRIVATE KEY-----\nnot a real key\n-----END PRIVATE KEY-----\n');
 after(() => rmSync(work, { recursive: true, force: true }));
 
 const inputs = {
@@ -76,6 +76,14 @@ test('refuses malformed inputs', () => {
     refused(run(undefined, { [name]: value }), new RegExp(`${name} must`));
   }
   refused(run(undefined, { ASC_KEY_PATH: join(work, 'absent.p8') }), /no API key file/);
+});
+
+test('refuses a key without its BEGIN line, and prints none of it', () => {
+  const bare = join(work, 'bare.p8');
+  writeFileSync(bare, 'c2VjcmV0LWtleS1ib2R5\n');
+  const result = run(undefined, { ASC_KEY_PATH: bare });
+  refused(result, /ASC_PRIVATE_KEY has no BEGIN PRIVATE KEY line/);
+  assert.doesNotMatch(result.stdout + result.stderr, /c2VjcmV0/);
 });
 
 test('refuses a wrong number of arguments', () => {

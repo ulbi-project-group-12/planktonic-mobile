@@ -46,23 +46,27 @@ No key, certificate or password goes into the repository, a ticket or a chat.
    **Associated Domains**. Without it, signing fails on that entitlement.
 3. **App record.** App Store Connect → Apps → **+** → New App, iOS, with that bundle id, a name,
    the primary language and an SKU.
-4. **Tag ruleset.** Do this before the key exists in GitHub, or anyone with push access could make
-   the tag that opens the environment. As an org admin, either Settings → Rules → Rulesets → New
-   ruleset → Import a ruleset → `.github/rulesets/ios-release-tags.json`, or:
+4. **A device.** Certificates, Identifiers & Profiles → Devices → **+**: register at least one
+   iPhone or iPad by its UDID. Without one, the automatic-signing archive may fail with "Your team
+   has no devices".
+5. **Tag ruleset.** Do this before the key exists in GitHub, or anyone with push access could make
+   the tag that opens the environment. `ios-release-tags` is already active in this repository:
+   check that it is listed under Settings → Rules → Rulesets. Only if it is missing, an org admin
+   creates it, with "Import a ruleset" → `.github/rulesets/ios-release-tags.json`, or:
 
    ```bash
    gh api repos/<owner>/<repo>/rulesets --method POST --input .github/rulesets/ios-release-tags.json
    ```
 
-5. **Environment.** Settings → Environments → New environment `testflight`. Under "Deployment
+6. **Environment.** Settings → Environments → New environment `testflight`. Under "Deployment
    branches and tags" choose "Selected branches and tags" and add one rule of type **tag** with the
    pattern `ios-v*`. Add required reviewers if a person should approve each upload. Set this rule
    **before** adding the secrets.
-6. **API key.** App Store Connect → Users and Access → Integrations → App Store Connect API → Team
+7. **API key.** App Store Connect → Users and Access → Integrations → App Store Connect API → Team
    Keys → **+**, role Admin. Note the **Key ID** and the **Issuer ID** (above the list). Download the
    `.p8` file (possible once), put its whole text into the secret `ASC_PRIVATE_KEY`, then delete the
    file.
-7. **Secrets and variables** of the `testflight` environment (never repository secrets):
+8. **Secrets and variables** of the `testflight` environment (never repository secrets):
 
    | Name              | Kind     | Value                                              |
    | ----------------- | -------- | -------------------------------------------------- |
@@ -72,10 +76,10 @@ No key, certificate or password goes into the repository, a ticket or a chat.
    | `APPLE_TEAM_ID`   | variable | the 10-character Team ID                           |
    | `APP_DOMAIN`      | variable | the bare product domain (builds call `app.<domain>`) |
 
-8. **Universal Links.** Set `APPLE_TEAM_ID` for the prod web container too, so that
+9. **Universal Links.** Set `APPLE_TEAM_ID` for the prod web container too, so that
    `/.well-known/apple-app-site-association` names the app.
-9. **First tag.** Push it (above) and watch the run.
-10. **Testers.** App Store Connect → the app → TestFlight → **Internal Testing** → **+**, make a
+10. **First tag.** Push it (above) and watch the run.
+11. **Testers.** App Store Connect → the app → TestFlight → **Internal Testing** → **+**, make a
     group (with automatic distribution) and add testers. They must be App Store Connect users of
     the team, up to 100. No review is needed. Each tester accepts the invitation and installs the
     build with the TestFlight app. External testers need Beta App Review and are not set up.
@@ -98,6 +102,13 @@ No key, certificate or password goes into the repository, a ticket or a chat.
   it already has. Push a new tag (`ios-v0.2.1`).
 - A macOS runner that is "not acquired" is GitHub's side: re-run.
 - If the workflow file is ever renamed, run numbers start at 1 again: raise the offset in it.
+
+## Undo
+
+- **A bad build:** App Store Connect → the app → TestFlight → the build → **Expire Build**, so that
+  testers can no longer install it. Then push a new tag with the fix.
+- **A wrong tag:** only an org admin can delete it. Deleting the tag does not stop the run it
+  started: cancel the run in Actions too. If the build was already uploaded, expire it as above.
 
 ## Replacing a key or a certificate
 
