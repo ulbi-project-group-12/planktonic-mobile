@@ -1292,8 +1292,11 @@ class FeedViewModel @Inject constructor(
         rereads.coroutineContext.cancelChildren()
     }
 
-    /** Tries again after a growing pause until [block] gives an answer: the server or Room may fail. */
-    private suspend fun <T> retrying(block: suspend () -> T): T {
+    /**
+     * Tries again after a growing pause until [block] gives an answer: the server or Room may fail. A pause
+     * ends early, but never before the shortest one, once the answer is not [wanted] any more.
+     */
+    private suspend fun <T> retrying(wanted: () -> Boolean = { true }, block: suspend () -> T): T {
         var pause = RealtimeSync.FIRST_SETTLE_PAUSE_MS
         while (true) {
             try {
@@ -1301,7 +1304,12 @@ class FeedViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                delay(pause)
+                var left = pause
+                do {
+                    val step = minOf(left, RealtimeSync.FIRST_SETTLE_PAUSE_MS)
+                    delay(step)
+                    left -= step
+                } while (left > 0 && wanted())
                 pause = minOf(pause * 2, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
             }
         }
@@ -1392,7 +1400,7 @@ class FeedViewModel @Inject constructor(
             val removals = messages.removals(id)
             val identity = detachedWindow()?.identity
             suspend fun held(): Boolean = isHeld(id, SeqRange(seq, seq), removals, identity)
-            val kept = retrying {
+            val kept = retrying(wanted = { seq in onScreen() }) {
                 when {
                     // Read by someone else, or gone from the screen: on to what is there now.
                     seq !in onScreen() || messages.unverifiedAt(id, listOf(seq)) == null -> true

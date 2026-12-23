@@ -150,10 +150,14 @@ class FeedStaleRowsTest {
         api.listArgs.clear()
 
         viewModel.scrollTo(20L..30L)
-        advanceUntilIdle()
+        testScheduler.advanceTimeBy(30_000)
+        val requests = asked
+        val body = viewModel.item(20).body
+        // Before the assertions: a loop would keep the test from ending.
+        viewModel.viewModelScope.cancel()
 
-        assertEquals(listOf(around(20)), asked)
-        assertEquals("m20", viewModel.item(20).body)
+        assertEquals(listOf(around(20)), requests)
+        assertEquals("m20", body)
     }
 
     @Test
@@ -316,6 +320,51 @@ class FeedStaleRowsTest {
 
         // Before the assertion: a request that goes on would keep the test from ending.
         viewModel.viewModelScope.cancel()
+        assertEquals(listOf(around(125)), asked)
+    }
+
+    /** The long pause belongs to the place that failed; scrolling on is still no way to ask without one. */
+    @Test
+    fun anotherPlaceDoesNotWaitForTheLongPauseOfTheLastOne() = runTest {
+        storedEarlier(1_000)
+        val viewModel = opened()
+        api.listArgs.clear()
+        val times = mutableListOf<Long>()
+        api.listFailureFor = { _, _, _ -> IOException("offline").also { times += testScheduler.currentTime } }
+        viewModel.scrollTo(125L..135L)
+        testScheduler.advanceTimeBy(70_000)
+        val moved = testScheduler.currentTime
+        val before = times.size
+
+        // The next pause of the first place would end at 122.3 s.
+        viewModel.scrollTo(325L..335L)
+        testScheduler.advanceTimeBy(2_400)
+        val soon = asked.last()
+        for (step in 1..50) {
+            viewModel.scrollTo(400L + step..410L + step)
+            testScheduler.advanceTimeBy(400)
+        }
+        val gaps = times.filter { it >= moved }.zipWithNext { a, b -> b - a }
+        viewModel.viewModelScope.cancel()
+
+        assertEquals(6, before)
+        assertEquals(around(325), soon)
+        assertTrue("$gaps", gaps.size > 3 && gaps.all { it >= 2_300 })
+    }
+
+    @Test
+    fun nothingIsAskedWhileNoScreenShowsTheFeed() = runTest {
+        storedEarlier(300)
+        val viewModel = opened()
+        api.listArgs.clear()
+
+        viewModel.noteHidden()
+        viewModel.scrollTo(125L..135L)
+        testScheduler.advanceTimeBy(60_000)
+        assertEquals(emptyList<String>(), asked)
+
+        viewModel.noteShown()
+        advanceUntilIdle()
         assertEquals(listOf(around(125)), asked)
     }
 

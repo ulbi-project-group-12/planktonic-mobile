@@ -1026,4 +1026,22 @@ class RealtimeSyncTest {
 
         assertEquals(1L, messages.unverifiedAt(channel, listOf(1, 2)))
     }
+
+    /** The counts come first: when they fail, the feed does not hear of the event at all. */
+    @Test
+    fun anEventLostBeforeTheFeedMakesItsChannelDoubtful() = runSyncTest { sync ->
+        sync.onState(ConnectionState.CONNECTED)
+        api.seed(3)
+        for (event in listOf("message:new", "message:deleted")) {
+            messages.refreshLatest(channel)
+            assertEquals(null, messages.unverifiedAt(channel, listOf(1, 2, 3)))
+            conversationDao.beforeChannelRows = { throw IOException("disk") }
+            val message = if (event == "message:new") serverMessage(4) else api.server.last().copy(body = "", version = 2, deletedAt = OffsetDateTime.now())
+
+            assertTrue(event, runCatching { sync.onEvent(event, json(message)) }.isFailure)
+
+            conversationDao.beforeChannelRows = {}
+            assertEquals(event, 1L, messages.unverifiedAt(channel, listOf(1, 2, 3)))
+        }
+    }
 }

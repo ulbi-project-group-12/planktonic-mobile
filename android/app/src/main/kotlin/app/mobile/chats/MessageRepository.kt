@@ -267,6 +267,9 @@ class MessageRepository @Inject constructor(
     /** The oldest of [seqs] that may have changed unheard; null without a connection, which could not tell. */
     fun unverifiedAt(channelId: String, seqs: Collection<Long>): Long? = verified.firstUnverified(channelId, seqs)
 
+    /** An event of this channel was lost on the device, and nothing repeats it: its stored copies are doubtful again. */
+    fun doubt(channelId: String) = verified.forget(listOf(channelId))
+
     /**
      * [page] has reached the window on screen and Room's copies of its rows ([storeReread]), unless the
      * channel was removed since [removals] was read. [asked] counts too: the answer around it says all
@@ -997,8 +1000,7 @@ class MessageRepository @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            // Nothing repeats an event that Room did not take: the stored copy is doubtful again.
-            verified.forget(listOf(channelId))
+            doubt(channelId)
             throw error
         }
         if (end != null && seq > end + 1) catchUp(channelId)

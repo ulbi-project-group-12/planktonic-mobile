@@ -88,7 +88,13 @@ class FakeConversationDao : ConversationDao() {
         return rows.value.filter { it.workspaceSlug == slug }
     }
 
-    override suspend fun channelRows(channelId: String): List<ConversationEntity> = rows.value.filter { it.id == channelId }
+    /** Test hook when a channel's rows are read, as for the first event it gets. */
+    var beforeChannelRows: suspend () -> Unit = {}
+
+    override suspend fun channelRows(channelId: String): List<ConversationEntity> {
+        beforeChannelRows()
+        return rows.value.filter { it.id == channelId }
+    }
 
     override suspend fun unreadCount(channelId: String): Int? = rows.value.firstOrNull { it.id == channelId }?.unreadCount
 
