@@ -9,9 +9,10 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.DecisionCreateRequest
 import app.mobile.api.models.DecisionList200ResponseInner
+import app.mobile.api.models.DecisionSupersedeRequest
 
 interface DecisionsApi {
     /**
@@ -69,5 +70,26 @@ interface DecisionsApi {
      */
     @GET("api/workspaces/{slug}/projects/{key}/decisions")
     suspend fun decisionList(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String): kotlin.collections.List<DecisionList200ResponseInner>
+
+    /**
+     * POST api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede
+     * Replace a decision with a new one and explain why
+     * 
+     * Responses:
+     *  - 201: The new decision
+     *  - 400: Invalid decision fields, reason, workspace slug, project key or decision id
+     *  - 401: Authentication required
+     *  - 403: Saving decisions is forbidden
+     *  - 404: Project or decision not found
+     *  - 409: The decision has already been replaced
+     *
+     * @param slug 
+     * @param key 
+     * @param decisionId 
+     * @param decisionSupersedeRequest 
+     * @return [DecisionList200ResponseInner]
+     */
+    @POST("api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede")
+    suspend fun decisionSupersede(@Path("slug") slug: kotlin.String, @Path("key") key: kotlin.String, @Path("decisionId") decisionId: java.util.UUID, @Body decisionSupersedeRequest: DecisionSupersedeRequest): DecisionList200ResponseInner
 
 }

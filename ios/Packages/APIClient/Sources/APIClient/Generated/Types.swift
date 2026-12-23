@@ -59,6 +59,21 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /api/admin/settings/{key}`.
     /// - Remark: Generated from `#/paths//api/admin/settings/{key}/put(Admin_updateSetting)`.
     func adminUpdateSetting(_ input: Operations.AdminUpdateSetting.Input) async throws -> Operations.AdminUpdateSetting.Output
+    /// Platform counters
+    ///
+    /// - Remark: HTTP `GET /api/admin/stats`.
+    /// - Remark: Generated from `#/paths//api/admin/stats/get(Admin_stats)`.
+    func adminStats(_ input: Operations.AdminStats.Input) async throws -> Operations.AdminStats.Output
+    /// List and search users (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/users`.
+    /// - Remark: Generated from `#/paths//api/admin/users/get(Admin_users)`.
+    func adminUsers(_ input: Operations.AdminUsers.Input) async throws -> Operations.AdminUsers.Output
+    /// One user's card (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/users/{userId}`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/get(Admin_user)`.
+    func adminUser(_ input: Operations.AdminUser.Input) async throws -> Operations.AdminUser.Output
     /// Ask the AI assistant: queue a request over a scope the caller may read
     ///
     /// - Remark: HTTP `POST /api/ai/requests`.
@@ -717,6 +732,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/members/{userId}/role`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/members/{userId}/role/patch(Workspace_changeMemberRole)`.
     func workspaceChangeMemberRole(_ input: Operations.WorkspaceChangeMemberRole.Input) async throws -> Operations.WorkspaceChangeMemberRole.Output
+    /// The messages of the workspace that mention the caller («My work»), newest first
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/my-mentions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/my-mentions/get(Mention_listMine)`.
+    func mentionListMine(_ input: Operations.MentionListMine.Input) async throws -> Operations.MentionListMine.Output
     /// The caller's open tasks across the projects of the workspace («My work»)
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/my-tasks`.
@@ -791,6 +811,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/get(Decision_getById)`.
     func decisionGetById(_ input: Operations.DecisionGetById.Input) async throws -> Operations.DecisionGetById.Output
+    /// Replace a decision with a new one and explain why
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/post(Decision_supersede)`.
+    func decisionSupersede(_ input: Operations.DecisionSupersede.Input) async throws -> Operations.DecisionSupersede.Output
     /// Leave a workspace project
     ///
     /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/leave`.
@@ -1049,6 +1074,39 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Platform counters
+    ///
+    /// - Remark: HTTP `GET /api/admin/stats`.
+    /// - Remark: Generated from `#/paths//api/admin/stats/get(Admin_stats)`.
+    public func adminStats(headers: Operations.AdminStats.Input.Headers = .init()) async throws -> Operations.AdminStats.Output {
+        try await adminStats(Operations.AdminStats.Input(headers: headers))
+    }
+    /// List and search users (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/users`.
+    /// - Remark: Generated from `#/paths//api/admin/users/get(Admin_users)`.
+    public func adminUsers(
+        query: Operations.AdminUsers.Input.Query = .init(),
+        headers: Operations.AdminUsers.Input.Headers = .init()
+    ) async throws -> Operations.AdminUsers.Output {
+        try await adminUsers(Operations.AdminUsers.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// One user's card (journaled)
+    ///
+    /// - Remark: HTTP `GET /api/admin/users/{userId}`.
+    /// - Remark: Generated from `#/paths//api/admin/users/{userId}/get(Admin_user)`.
+    public func adminUser(
+        path: Operations.AdminUser.Input.Path,
+        headers: Operations.AdminUser.Input.Headers = .init()
+    ) async throws -> Operations.AdminUser.Output {
+        try await adminUser(Operations.AdminUser.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Ask the AI assistant: queue a request over a scope the caller may read
@@ -2587,6 +2645,21 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// The messages of the workspace that mention the caller («My work»), newest first
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/my-mentions`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/my-mentions/get(Mention_listMine)`.
+    public func mentionListMine(
+        path: Operations.MentionListMine.Input.Path,
+        query: Operations.MentionListMine.Input.Query = .init(),
+        headers: Operations.MentionListMine.Input.Headers = .init()
+    ) async throws -> Operations.MentionListMine.Output {
+        try await mentionListMine(Operations.MentionListMine.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
     /// The caller's open tasks across the projects of the workspace («My work»)
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/my-tasks`.
@@ -2779,6 +2852,21 @@ extension APIProtocol {
         try await decisionGetById(Operations.DecisionGetById.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Replace a decision with a new one and explain why
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/decisions/{decisionId}/supersede/post(Decision_supersede)`.
+    public func decisionSupersede(
+        path: Operations.DecisionSupersede.Input.Path,
+        headers: Operations.DecisionSupersede.Input.Headers = .init(),
+        body: Operations.DecisionSupersede.Input.Body
+    ) async throws -> Operations.DecisionSupersede.Output {
+        try await decisionSupersede(Operations.DecisionSupersede.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// Leave a workspace project

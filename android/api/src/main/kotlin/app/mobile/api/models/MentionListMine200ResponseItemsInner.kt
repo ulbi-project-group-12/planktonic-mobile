@@ -23,28 +23,38 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.MentionListMine200ResponseItemsInnerChannel
+import app.mobile.api.models.MentionListMine200ResponseItemsInnerMessage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * @param code
+ * @param channel
+ * @param createdAt
+ * @param id
+ * @param kind
  * @param message
- * @param statusCode
  */
 @Serializable
 
-data class AiRequestCreate401Response (
+data class MentionListMine200ResponseItemsInner (
 
-    @SerialName(value = "code")
-    val code: kotlin.String,
+    @SerialName(value = "channel")
+    val channel: MentionListMine200ResponseItemsInnerChannel,
+
+    @Contextual @SerialName(value = "createdAt")
+    val createdAt: java.time.OffsetDateTime,
+
+    @Contextual @SerialName(value = "id")
+    val id: java.util.UUID,
+
+    @SerialName(value = "kind")
+    val kind: kotlin.String,
 
     @SerialName(value = "message")
-    val message: kotlin.String,
-
-    @SerialName(value = "statusCode")
-    val statusCode: kotlin.Int
+    val message: MentionListMine200ResponseItemsInnerMessage
 
 ) {
 

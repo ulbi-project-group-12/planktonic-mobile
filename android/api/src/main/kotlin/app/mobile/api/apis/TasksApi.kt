@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
-import app.mobile.api.models.AiRequestCreate401Response
+import app.mobile.api.models.AdminStats401Response
 import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.BoardGet200Response
 import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
