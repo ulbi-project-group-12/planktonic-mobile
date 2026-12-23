@@ -145,8 +145,17 @@ Versions without a path in their filter leave its links to the browser.
   `GET …/projects/:key/channels`, archived ones left out), then direct messages and groups — and the
   chats tab shows them under sticky section headers. The list refreshes when the workspace changes,
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
-  too, never polling. "New message" lists the workspace's people and opens the direct message with
-  the one picked (`POST …/direct-messages`).
+  too, never polling.
+- **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
+  user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
+  make a new group (`POST …/group-conversations`). That route makes a group every time, so it goes
+  through a client that never resends by itself (`singleShotClient`), and after an unclear answer the
+  list is read and the sheet says the group may exist. "About channel" of a group
+  (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
+  (`POST …/channels/:id/leave`, asked for confirmation). A 404 means the user is out already; after a
+  timeout the group list decides, and the POST is not repeated. What leaves the device is what
+  `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). A sign-out or a
+  workspace switch while a request is out changes nothing.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

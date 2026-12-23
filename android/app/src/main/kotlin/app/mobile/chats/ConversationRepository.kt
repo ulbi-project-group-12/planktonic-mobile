@@ -64,6 +64,12 @@ sealed interface OpenResult {
     data object Offline : OpenResult
 
     data object Unavailable : OpenResult
+
+    /** The server refused the group (UL-625): somebody picked may be gone. */
+    data object GroupRefused : OpenResult
+
+    /** No clear answer to a group's POST: it may exist, and asking again would make a second one. */
+    data object MayHaveBeenCreated : OpenResult
 }
 
 /**
@@ -319,7 +325,7 @@ class ConversationRepository @Inject constructor(
     suspend fun members(slug: String): List<Member> = signIns.bound {
         val self = currentUserDao.observe().first()?.id
         workspaceApi { workspaceListMembers(slug) }
-            .filter { it.userId.toString() != self }
+            .filterNot { it.userId.toString().equals(self, ignoreCase = true) }
             .map { Member(it.userId.toString(), it.name) }
             .sortedBy { it.name.lowercase() }
     }

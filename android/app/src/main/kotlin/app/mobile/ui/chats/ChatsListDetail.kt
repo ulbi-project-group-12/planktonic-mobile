@@ -94,15 +94,19 @@ data object ChannelListKey : NavKey
 @Serializable
 data class ChannelKey(val id: String) : NavKey
 
+/** "About channel" (UL-625), on top of its conversation. */
+@Serializable
+data class ChannelInfoKey(val id: String) : NavKey
+
 /** Opens [id], replacing the conversation that was open: list → one detail, never a pile of them. */
 fun NavBackStack<NavKey>.openChannel(id: String) {
-    removeAll { it is ChannelKey }
+    closeChannel()
     add(ChannelKey(id))
 }
 
 /** Back to the bare list, e.g. before starting a new message. */
 fun NavBackStack<NavKey>.closeChannel() {
-    removeAll { it is ChannelKey }
+    removeAll { it is ChannelKey || it is ChannelInfoKey }
 }
 
 /**
@@ -120,12 +124,13 @@ fun ChatsListDetail(
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_chats)) },
     conversation: (@Composable (channelId: String) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
+    info: (@Composable (channelId: String, title: String?, onBack: () -> Unit, onLeft: () -> Unit) -> Unit)? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
     val twoPane = directive.maxHorizontalPartitions > 1
     val strategy = rememberListDetailSceneStrategy<NavKey>(directive = directive)
-    val selectedId = (backStack.lastOrNull() as? ChannelKey)?.id
+    val selectedId = (backStack.lastOrNull { it is ChannelKey } as? ChannelKey)?.id
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -140,6 +145,19 @@ fun ChatsListDetail(
                     showBack = !twoPane,
                     onBack = { backStack.removeLastOrNull() },
                     content = conversation?.let { feed -> @Composable { feed(key.id) } },
+                    // Only a group has something to show there yet (UL-625).
+                    onInfo = info?.let {
+                        // A second tap during the transition must not stack the screen twice.
+                        { if (backStack.lastOrNull() !is ChannelInfoKey) backStack.add(ChannelInfoKey(key.id)) }
+                    },
+                )
+            }
+            entry<ChannelInfoKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                info?.invoke(
+                    key.id,
+                    chats.rows.firstOrNull { it.id == key.id }?.name,
+                    { backStack.removeLastOrNull() },
+                    backStack::closeChannel,
                 )
             }
         },
@@ -270,6 +288,7 @@ fun ChannelPane(
     showBack: Boolean,
     onBack: () -> Unit,
     content: (@Composable () -> Unit)? = null,
+    onInfo: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -278,6 +297,13 @@ fun ChannelPane(
                 if (showBack) {
                     IconButton(onClick = onBack) {
                         Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
+                    }
+                }
+            },
+            actions = {
+                if (onInfo != null && channel?.kind == ConversationKind.GROUP) {
+                    IconButton(onClick = onInfo) {
+                        Icon(painterResource(R.drawable.ic_info), contentDescription = stringResource(R.string.channel_info))
                     }
                 }
             },

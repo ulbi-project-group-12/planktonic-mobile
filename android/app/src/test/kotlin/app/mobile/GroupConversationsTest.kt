@@ -1,0 +1,478 @@
+package app.mobile
+
+import app.mobile.api.models.ChannelGetById200Response
+import app.mobile.api.models.ChannelOpenDirectMessage200Response
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.GroupMembership
+import app.mobile.chats.LeaveResult
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.NewGroups
+import app.mobile.chats.OpenResult
+import app.mobile.chats.Participant
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.push.PendingPushOpen
+import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.chats.ChannelInfoViewModel
+import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.NewMessageState
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Group conversations: who the "New message" button asks for what, and leaving (UL-625). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class GroupConversationsTest {
+    private val tokens = signedInStore()
+    private val currentWorkspace = MemoryCurrentWorkspaceStore()
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { listOf(workspace("team"), workspace("other")) }
+        members = { people.map { member(it) } }
+    }
+    private var people = listOf("Ada", "Alan", "Grace")
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), currentWorkspace, PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+    private val channelsApi = FakeChannelsApi()
+    private val users = FakeCurrentUserDao().apply {
+        user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+    }
+    private val conversationDao = FakeConversationDao()
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    private val messageDao = FakeMessageDao()
+    private val messagesApi = FakeMessagesApi()
+    private val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns)
+
+    /** Its background work never runs: what a test sees removed, the leave itself removed. */
+    private val syncJob = SupervisorJob()
+    private val sync = RealtimeSync(
+        messages, conversations, workspaces, tokens.signIns,
+        CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
+    )
+    private val membership = GroupMembership(SessionApi(channelsApi), workspaces, sync, tokens.signIns)
+
+    private val group = groupConversation("Ada", "Alan")
+    private val groupId = group.channelId.toString()
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() {
+        syncJob.cancel()
+        Dispatchers.resetMain()
+    }
+
+    private fun id(name: String) = idOf("user:$name").toString()
+
+    private suspend fun TestScope.picker(vararg picked: String): ChatsViewModel {
+        workspaces.refresh()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), conversations, tokens.signIns))
+        advanceUntilIdle()
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        picked.forEach { viewModel.togglePerson(id(it)) }
+        return viewModel
+    }
+
+    private val ChatsViewModel.ready get() = newMessage.value as NewMessageState.Ready
+
+    @Test
+    fun nobodyPickedAsksForNothing() = runTest {
+        val viewModel = picker()
+
+        assertFalse(viewModel.ready.canSubmit)
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertTrue(channelsApi.opened.isEmpty())
+        assertTrue(channelsApi.created.isEmpty())
+    }
+
+    @Test
+    fun onePersonIsADirectMessageAndNeverAGroup() = runTest {
+        val viewModel = picker("Ada")
+
+        assertFalse(viewModel.ready.isGroup)
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(listOf("team" to idOf("user:Ada")), channelsApi.opened)
+        assertTrue(channelsApi.created.isEmpty())
+    }
+
+    @Test
+    fun twoPeopleAreAGroupThatIsOpenedAfterTheListIsRead() = runTest {
+        var reads = 0
+        channelsApi.groups = {
+            reads++
+            listOf(group)
+        }
+        channelsApi.create = { ChannelOpenDirectMessage200Response(group.channelId) }
+        val viewModel = picker("Ada", "Alan")
+        val readBefore = reads
+
+        assertTrue(viewModel.ready.isGroup)
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(listOf("team" to listOf(idOf("user:Ada"), idOf("user:Alan"))), channelsApi.created)
+        assertTrue(channelsApi.opened.isEmpty())
+        assertEquals(readBefore + 1, reads)
+        assertEquals(groupId, viewModel.opened.value)
+        assertNull(viewModel.newMessage.value)
+    }
+
+    @Test
+    fun aListThatFailsAfterTheGroupWasMadeStillOpensIt() = runTest {
+        val viewModel = picker("Ada", "Alan")
+        channelsApi.groups = { throw IOException("offline") }
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+    }
+
+    @Test
+    fun fortyNineOthersAreAllowedAndFiftyAreNot() = runTest {
+        people = (1..50).map { "P$it" }
+        val viewModel = picker(*people.take(49).toTypedArray())
+        assertTrue(viewModel.ready.canSubmit)
+
+        viewModel.togglePerson(id("P50"))
+
+        assertFalse(viewModel.ready.canSubmit)
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        assertTrue(channelsApi.created.isEmpty())
+    }
+
+    @Test
+    fun aSearchNarrowsTheRowsAndKeepsTheHiddenPeoplePicked() = runTest {
+        val viewModel = picker("Ada")
+
+        viewModel.searchPeople("gra")
+
+        assertEquals(listOf("Grace"), viewModel.ready.shown.map { it.name })
+        assertEquals(setOf(id("Ada")), viewModel.ready.picked)
+    }
+
+    @Test
+    fun aPersonIsUntickedByASecondTap() = runTest {
+        val viewModel = picker("Ada", "Alan")
+
+        viewModel.togglePerson(id("Alan"))
+
+        assertEquals(setOf(id("Ada")), viewModel.ready.picked)
+    }
+
+    @Test
+    fun oneselfIsNotOfferedInAnyCase() = runTest {
+        users.user.value = users.user.value?.copy(id = ME.toString().uppercase())
+        workspaceApi.members = { listOf(member("Me"), member("Ada")) }
+
+        assertEquals(listOf("Ada"), conversations.members("team").map { it.name })
+    }
+
+    @Test
+    fun aSecondTapWhileTheGroupIsAskedForSendsNothing() = runTest {
+        val release = CompletableDeferred<Unit>()
+        channelsApi.create = {
+            release.await()
+            ChannelOpenDirectMessage200Response(group.channelId)
+        }
+        val viewModel = picker("Ada", "Alan")
+
+        viewModel.submitNewMessage()
+        viewModel.submitNewMessage()
+        viewModel.togglePerson(id("Grace"))
+        advanceUntilIdle()
+
+        assertEquals(1, channelsApi.created.size)
+        assertEquals(setOf(id("Ada"), id("Alan")), viewModel.ready.picked)
+        release.complete(Unit)
+    }
+
+    @Test
+    fun aTimeoutSaysTheGroupMayExistReadsTheListOnceAndDoesNotAskAgain() = runTest {
+        var reads = 0
+        channelsApi.groups = {
+            reads++
+            emptyList()
+        }
+        channelsApi.create = { throw SocketTimeoutException() }
+        val viewModel = picker("Ada", "Alan")
+        val readBefore = reads
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertEquals(1, channelsApi.created.size)
+        assertEquals(readBefore + 1, reads)
+        assertNull(viewModel.opened.value)
+    }
+
+    @Test
+    fun aServerErrorMayHaveCreatedTheGroupAndNoNetworkCannotHave() = runTest {
+        val viewModel = picker("Ada", "Alan")
+        channelsApi.create = { throw httpError(502) }
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+
+        channelsApi.create = { throw UnknownHostException() }
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        assertEquals(OpenResult.Offline, viewModel.ready.failed)
+    }
+
+    @Test
+    fun aRefusedGroupReadsThePeopleAgainAndUnticksTheOnesWhoLeft() = runTest {
+        channelsApi.create = { throw httpError(404) }
+        val viewModel = picker("Ada", "Alan")
+        people = listOf("Ada", "Grace")
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(OpenResult.GroupRefused, viewModel.ready.failed)
+        assertEquals(listOf("Ada", "Grace"), viewModel.ready.members.map { it.name })
+        assertEquals(setOf(id("Ada")), viewModel.ready.picked)
+        assertFalse(viewModel.ready.opening)
+    }
+
+    @Test
+    fun aSignOutWhileTheGroupIsAskedForOpensAndReadsNothing() = runTest {
+        var reads = 0
+        channelsApi.groups = {
+            reads++
+            emptyList()
+        }
+        val release = CompletableDeferred<Unit>()
+        channelsApi.create = {
+            release.await()
+            ChannelOpenDirectMessage200Response(group.channelId)
+        }
+        val viewModel = picker("Ada", "Alan")
+        viewModel.submitNewMessage()
+        val readBefore = reads
+
+        tokens.save(null)
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.opened.value)
+        assertNull(viewModel.newMessage.value)
+        assertEquals(readBefore, reads)
+    }
+
+    @Test
+    fun aWorkspaceSwitchWhileTheGroupIsAskedForOpensNothing() = runTest {
+        val release = CompletableDeferred<Unit>()
+        channelsApi.create = {
+            release.await()
+            ChannelOpenDirectMessage200Response(group.channelId)
+        }
+        val viewModel = picker("Ada", "Alan")
+        viewModel.submitNewMessage()
+
+        currentWorkspace.set("other")
+        advanceUntilIdle()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.opened.value)
+        assertNull(viewModel.newMessage.value)
+    }
+
+    /** The group listed, with a stored message and an unsent one. */
+    private suspend fun inTheGroup() {
+        workspaces.refresh()
+        channelsApi.groups = { listOf(group) }
+        conversations.refresh("team")
+        messagesApi.server += serverMessage(1)
+        messages.send(groupId, "unsent")
+        assertEquals(1, messageDao.messages.value.size)
+    }
+
+    private suspend fun listed() = conversations.observe("team").first().map { it.id }
+
+    private suspend fun assertGone() {
+        assertEquals(emptyList<String>(), listed())
+        assertTrue(messageDao.messages.value.isEmpty())
+    }
+
+    private suspend fun assertKept() {
+        assertEquals(listOf(groupId), listed())
+        assertEquals(1, messageDao.messages.value.size)
+    }
+
+    @Test
+    fun leavingRemovesTheRowAndTheUnsentMessagesAndTheLaterEventDoesNothing() = runTest {
+        inTheGroup()
+        val before = messages.removals(groupId)
+
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+        assertGone()
+        // A window read before the leave never joins, as after the server's removal.
+        assertTrue(messages.removals(groupId) > before)
+        sync.onEvent(RealtimeSync.CHANNEL_REMOVED, buildJsonObject { put("channelIds", buildJsonArray { add(groupId) }) })
+        assertGone()
+        assertEquals(listOf("team" to group.channelId), channelsApi.leftChannels)
+    }
+
+    @Test
+    fun aRefusedLeaveKeepsEverything() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw httpError(403) }
+        // Not asked after a clear refusal: a list without the group must not count.
+        channelsApi.groups = { emptyList() }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+    }
+
+    @Test
+    fun aNotFoundMeansTheUserIsOutAlready() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw httpError(404) }
+
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+        assertGone()
+    }
+
+    @Test
+    fun aTimeoutWithTheGroupGoneFromTheListIsALeaveWithoutASecondPost() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw SocketTimeoutException() }
+        channelsApi.groups = { emptyList() }
+
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+        assertGone()
+        assertEquals(1, channelsApi.leftChannels.size)
+    }
+
+    @Test
+    fun aTimeoutWithTheGroupStillListedFails() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw SocketTimeoutException() }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+        assertEquals(1, channelsApi.leftChannels.size)
+    }
+
+    @Test
+    fun aListThatCannotBeReadAfterATimeoutFails() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw SocketTimeoutException() }
+        channelsApi.groups = { throw IOException("offline") }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+    }
+
+    @Test
+    fun aWorkspaceSwitchWhileLeavingChangesNothing() = runTest {
+        inTheGroup()
+        channelsApi.leave = { currentWorkspace.set("other") }
+
+        assertEquals(LeaveResult.ABANDONED, membership.leave("team", groupId))
+
+        assertKept()
+    }
+
+    @Test
+    fun aSignOutWhileLeavingChangesNothing() = runTest {
+        inTheGroup()
+        channelsApi.leave = { tokens.save(null) }
+
+        assertEquals(LeaveResult.ABANDONED, membership.leave("team", groupId))
+
+        assertKept()
+    }
+
+    @Test
+    fun theScreenSendsOnePostPerTapAndSaysWhenTheUserIsOut() = runTest {
+        inTheGroup()
+        channelsApi.byId = {
+            ChannelGetById200Response(null, false, "", it, "", null, "GROUP", groupParticipants = listOf(peer("Ada"), peer("Alan", active = false)))
+        }
+        val release = CompletableDeferred<Unit>()
+        channelsApi.leave = { release.await() }
+        val viewModel = ChannelInfoViewModel(workspaces, membership, tokens.signIns)
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        assertEquals(listOf(Participant(id("Ada"), "Ada", true), Participant(id("Alan"), "Alan", false)), viewModel.state.value.participants)
+
+        viewModel.leave()
+        viewModel.leave()
+        // The title changed meanwhile and the people are read again: the request stays one.
+        viewModel.load(groupId)
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertEquals(1, channelsApi.leftChannels.size)
+        assertTrue(viewModel.state.value.leaving)
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.left)
+        assertFalse(viewModel.state.value.leaving)
+    }
+
+    @Test
+    fun aFailedLeaveSaysSoAndCanBeTriedAgain() = runTest {
+        inTheGroup()
+        channelsApi.byId = { throw IOException("offline") }
+        channelsApi.leave = { throw httpError(403) }
+        val viewModel = ChannelInfoViewModel(workspaces, membership, tokens.signIns)
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.loadFailed)
+
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.leaveFailed)
+        assertFalse(viewModel.state.value.left)
+        channelsApi.leave = {}
+        viewModel.leave()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.left)
+    }
+}

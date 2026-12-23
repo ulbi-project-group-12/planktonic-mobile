@@ -54,7 +54,9 @@ fun NewMessageHost(viewModel: ChatsViewModel) {
     state?.let { current ->
         NewMessageSheet(
             state = current,
-            onPick = viewModel::openDirectMessage,
+            onToggle = viewModel::togglePerson,
+            onSearch = viewModel::searchPeople,
+            onSubmit = viewModel::submitNewMessage,
             onRetry = viewModel::startNewMessage,
             onDismiss = viewModel::cancelNewMessage,
         )

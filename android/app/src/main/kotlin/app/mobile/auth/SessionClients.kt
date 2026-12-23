@@ -33,6 +33,14 @@ fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresh
         .authenticator(RefreshAuthenticator(refresher))
         .build()
 
+/**
+ * [client] that never sends a request a second time by itself (UL-625). OkHttp resends even a POST
+ * when a kept-alive connection turns out to be gone, and a route that makes something new without an
+ * idempotency key (a group conversation) would make it twice. A 401 is still refreshed and repeated:
+ * the api did nothing with that request.
+ */
+fun singleShotClient(client: OkHttpClient): OkHttpClient = client.newBuilder().retryOnConnectionFailure(false).build()
+
 /** The api copies and checks an uploaded file before it answers `complete`, for up to 30 seconds (UL-615). */
 private fun waitForTheStorage(chain: Interceptor.Chain): Response {
     val path = chain.request().url.encodedPath

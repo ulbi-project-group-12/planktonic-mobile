@@ -69,6 +69,7 @@ fun MainScaffold(
     onOpenedHandled: () -> Unit = {},
     conversation: (@Composable (channelId: String) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
+    channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit, onLeft: () -> Unit) -> Unit)? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -116,9 +117,9 @@ fun MainScaffold(
     ) {
         when (destination) {
             Destination.CHATS -> if (workspaceSwitcher != null) {
-                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice)
+                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo)
             } else {
-                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice)
+                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo)
             }
             Destination.TASKS -> ComingSoon(Destination.TASKS)
             Destination.SEARCH -> ComingSoon(Destination.SEARCH)

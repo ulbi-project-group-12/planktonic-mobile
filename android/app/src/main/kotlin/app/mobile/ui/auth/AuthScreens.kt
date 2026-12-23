@@ -60,6 +60,7 @@ import app.mobile.auth.PasskeyPrompt
 import app.mobile.auth.PasskeyPrompts
 import app.mobile.auth.Session
 import app.mobile.auth.User
+import app.mobile.ui.chats.ChannelInfoRoute
 import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
@@ -94,6 +95,7 @@ fun SessionRoot(
                 onOpenedHandled = host.onOpenedHandled,
                 conversation = { channelId -> ChannelFeedRoute(channelId) },
                 notice = { NotificationPrompt() },
+                channelInfo = { channelId, title, onBack, onLeft -> ChannelInfoRoute(channelId, title, onBack, onLeft) },
             )
             NewMessageHost(chatsViewModel)
         }
