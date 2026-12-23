@@ -172,6 +172,12 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Unread messages above the loaded rows look the same as lost ones, so the server is asked once. A live message raises the count and adds a row, which asks nothing; a lost one only raises the count.
   - It waits a second first, so a live message can arrive by itself. One answer settles one state until the server counts again. A request that fails or finds nothing known to be missing doubles the pause, up to a minute; messages posted just now are no find.
   - A page requested before a reconnect is never taken for the live end.
+  - An answer settles nothing when the server counted again while it was on its way: the new count asks its own question.
+- **Jumps** (UL-763, UL-891) to a pin, a saved or found message or the first unread one put a window of the history in the place of the rows.
+  - A row shown before and after keeps its newer version, so an edit or a deletion that came while the page was on its way stays.
+  - Only the reader's newer action takes a jump over: another jump, "Back to latest", a message written after it (once it is stored). The feed's own loads (a reconnect, a missed message, a message stored late) wait for it. The window then makes up for them, or, if the jump fails, the look past the end does. A failed jump says so and offers "Try again"; a jump without an answer fails after 15 seconds. A target posted meanwhile that cannot be fetched is a failure too.
+  - A reconnect repeats the jump that was to open the channel when it left the feed without a page, or with a page that lacks its target. The banner shows "updating" and the repeats go on, with the pauses of the catch-up (doubling to about 30 seconds), until one succeeds. With a page shown they stop once the reader has scrolled up from its newest row, paged on, gone elsewhere or left the channel; "Try again" stays. Rows kept from an earlier visit are caught up instead, and the target is left to "Try again".
+  - A jump past the channel's end opens the end.
 - **Reading** (UL-769). A message is read after a second on screen in the active app, and the mark moves only along an unbroken stretch from the first unread one (`ChannelReadTracker`).
   - A jump moves neither the mark nor the counter. What was seen past a gap counts once the stretch reaches it.
   - While skipped messages lie above the screen, a bar shows how many, with "Go to first unread" and "Mark all read".
