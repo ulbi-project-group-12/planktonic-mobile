@@ -13,6 +13,13 @@ private func limited(_ seconds: Int) -> String {
     #"{"statusCode":429,"code":"auth.too_many_two_factor_recovery_requests","message":"x","retryAfterSeconds":\#(seconds)}"#
 }
 
+/// Waits for [condition], and fails instead of hanging when it never comes.
+@MainActor
+private func until(_ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation) async {
+    for _ in 0..<2_000 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(condition(), sourceLocation: location)
+}
+
 /// Recovering access from the code step (UL-722), over a scripted server.
 @MainActor
 struct TwoFactorRecoveryTests {
@@ -126,13 +133,13 @@ struct TwoFactorRecoveryTests {
         let recovery = try app.recovery()
         _ = await recovery.send()
         #expect(recovery.countdown == 42)
-        while app.clock.waiting == 0 { await Task.yield() }
+        await until { app.clock.waiting == 1 }
         app.clock.advance(by: .seconds(40))
         #expect(recovery.countdown == 2)
         _ = await recovery.send()
         #expect(await app.transport.count(path) == 2)
         app.clock.advance(by: .seconds(2))
-        while recovery.isWaiting { await Task.yield() }
+        await until { !recovery.isWaiting }
         #expect(recovery.countdown == nil)
         _ = await recovery.send()
         #expect(await app.transport.count(path) == 3)
@@ -148,9 +155,9 @@ struct TwoFactorRecoveryTests {
         #expect(recovery.isWaiting)
         _ = await recovery.send()
         #expect(await app.transport.count(path) == 1)
-        while app.clock.waiting == 0 { await Task.yield() }
+        await until { app.clock.waiting == 1 }
         app.clock.advance(by: .seconds(6 * 3600))
-        while recovery.isWaiting { await Task.yield() }
+        await until { !recovery.isWaiting }
         #expect(recovery.failure == nil)
     }
 
@@ -175,14 +182,56 @@ struct TwoFactorRecoveryTests {
         let first = Task { await recovery.send() }
         await asked.untilRaised()
         let second = Task { await recovery.send() }
-        // Its answer decides whether there is a code entry to go back to.
-        recovery.close()
-        #expect(recovery.isOpen)
         await answered.raise()
         _ = await (first.value, second.value)
         // Nor does one after the answer.
         _ = await recovery.send()
         #expect(await app.transport.count(path) == 1)
+    }
+
+    @Test func aClosedFailureIsNotThereWhenOpenedAgain() async throws {
+        let app = App { _, _, _ in (500, "{}") }
+        let recovery = try app.recovery()
+        _ = await recovery.send()
+        #expect(recovery.failure == .recoveryFailed)
+        recovery.close()
+        recovery.open()
+        #expect(recovery.failure == nil)
+    }
+
+    @Test func closingKeepsTheServersWait() async throws {
+        let app = App { _, _, _ in (429, limited(6 * 3600)) }
+        let recovery = try app.recovery()
+        _ = await recovery.send()
+        recovery.close()
+        recovery.open()
+        #expect(recovery.isWaiting)
+        #expect(recovery.failure == .rateLimited(retryAfterSeconds: nil))
+        _ = await recovery.send()
+        #expect(await app.transport.count(path) == 1)
+    }
+
+    /// A stalled request does not hold the user, and its answer leaves the code entry alone.
+    @Test(arguments: [(200, accepted), (401, expired), (500, "{}")])
+    func theCodeEntryIsBackWhileARequestIsOut(_ status: Int, _ body: String) async throws {
+        let (asked, answered) = (Flag(), Flag())
+        let app = App { _, _, _ in
+            await asked.raise()
+            await answered.untilRaised()
+            return (status, body)
+        }
+        let recovery = try app.recovery()
+        let send = Task { await recovery.send() }
+        await asked.untilRaised()
+        recovery.close()
+        #expect(!recovery.isOpen)
+        await answered.raise()
+        #expect(await !send.value)
+        #expect(!recovery.isOpen)
+        #expect(app.store.twoFactorTicket == "t1")
+        recovery.open()
+        #expect(recovery.failure == nil)
+        #expect(recovery.request == (status == 200 ? .sent(executeAt: executeAt) : .notSent))
     }
 
     @Test func codeEntryStillWorksAfterARecoveryRequest() async throws {

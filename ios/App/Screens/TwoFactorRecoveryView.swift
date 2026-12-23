@@ -36,8 +36,7 @@ struct TwoFactorRecoveryView: View {
                 ResetNote(
                     "If the request is not cancelled, two-factor authentication will be disabled after a safety delay. Check your email: the letter can cancel the request.")
             }
-            Button("Back to code entry", action: recovery.close)
-                .disabled(recovery.busy)
+            Button("Back to the code", action: recovery.close)
         }
         .onAppear { titleFocused = true }
     }

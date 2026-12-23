@@ -42,10 +42,11 @@ public final class TwoFactorRecovery {
 
     public func open() { isOpen = true }
 
-    /// Back to the code entry. Not while a request is out: its answer decides whether there is one.
+    /// Back to the code entry, also while a request is out: a stalled one must not hold the user here.
+    /// A failure goes with the screen; the server's wait stays.
     public func close() {
-        guard !busy else { return }
         isOpen = false
+        if !isWaiting { failure = nil }
     }
 
     /// Seconds left of a wait short enough to count down; nil without one.
@@ -55,7 +56,8 @@ public final class TwoFactorRecovery {
     }
 
     /// Asks for the letter. True when the ticket turned out to be spent or expired and its code step
-    /// was left: the sign-in starts again from the first factor.
+    /// was left: the sign-in starts again from the first factor. An answer that comes after `close` never
+    /// disturbs the code entry; a letter that went out shows when the recovery is opened again.
     public func send() async -> Bool {
         // `busy` is set before the first suspension: a second tap sends nothing.
         guard !busy, !isWaiting, request == .notSent, session.twoFactorTicket == ticket else { return false }
@@ -67,6 +69,9 @@ public final class TwoFactorRecovery {
         case .success(let executeAt):
             request = .sent(executeAt: executeAt)
         case .failure(.twoFactorExpired):
+            // Back at the code entry, a code on its way may be what spent the ticket: that sign-in goes on,
+            // and an expired ticket shows with the next code or request.
+            guard isOpen else { return false }
             // False when a newer sign-in has taken the step meanwhile: that one stays.
             return session.leaveTwoFactor(ticket: ticket)
         case .failure(.rateLimited(let seconds)):
@@ -74,6 +79,7 @@ public final class TwoFactorRecovery {
         case .failure(let other):
             failure = other
         }
+        if !isOpen, !isWaiting { failure = nil }
         return false
     }
 

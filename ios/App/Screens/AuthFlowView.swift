@@ -531,11 +531,11 @@ struct FailureText: View {
         case .twoFactorExpired:
             return "This sign-in attempt has expired. Sign in again."
         case .recoveryUnavailable:
-            return "Recovery isn’t available for this account. Contact your workspace admin or support."
+            return "Account recovery is not available for this account. Contact support."
         case .recoveryMailUnavailable:
             return "Recovery by email isn’t available on this server right now."
         case .recoveryFailed:
-            return "Couldn’t request recovery"
+            return "Couldn’t request recovery. Try again a little later."
         case .emailLinkInvalid:
             return "This link or code is invalid or has expired. Request a new letter."
         case .rateLimited(let seconds):

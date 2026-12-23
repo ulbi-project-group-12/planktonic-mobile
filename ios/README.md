@@ -265,6 +265,8 @@ names and ends every session of the account.
   that 401 never refreshes or ends a session.
 - After a 429 nothing is sent until the server's time is over. Up to a minute counts down; a longer wait
   (the daily limit lasts hours) only says "Try again later".
+- The way back to the code works while a request is out. Its late answer never disturbs the code entry; a
+  letter that went out shows when the recovery is opened again.
 - The cancel link opens in the browser: the api does not list its path for the app.
 
 ## Theme and language
