@@ -1702,13 +1702,15 @@ class FeedViewModel @Inject constructor(
     fun send(text: String): Boolean {
         val id = channel.value ?: return false
         if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
+        // Before the files are taken: a removal from here on stops the message.
+        val removals = messages.removals(id)
         val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
         writing {
             var queued = false
             try {
-                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }) == SendResult.Queued
+                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, removals) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

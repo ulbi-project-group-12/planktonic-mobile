@@ -203,6 +203,9 @@ sealed interface SendResult {
     /** Neither text nor files, or more of either than a message holds. */
     data object Invalid : SendResult
 
+    /** The user lost the channel after pressing Send: nothing is stored. */
+    data object ChannelRemoved : SendResult
+
     /** No signed-in user is stored, so there is no author to send as. */
     data object SignedOut : SendResult
 }
@@ -737,8 +740,16 @@ class MessageRepository @Inject constructor(
 
     private fun withRememberedSettlements(row: MessageEntity): MessageEntity = withFileSettlements(row)
 
-    /** [attachments] are uploaded files, in the order to show; with one the text may be empty. */
-    suspend fun send(channelId: String, body: String, attachments: List<MessageAttachment> = emptyList()): SendResult {
+    /**
+     * [attachments] are uploaded files, in the order to show; with one the text may be empty. [asOf] is
+     * [removals] when Send was pressed: a channel removed since then gets no new message.
+     */
+    suspend fun send(
+        channelId: String,
+        body: String,
+        attachments: List<MessageAttachment> = emptyList(),
+        asOf: Int = removals(channelId),
+    ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
         // Before the author: a sign-out clears the profile first, then counts.
@@ -763,6 +774,7 @@ class MessageRepository @Inject constructor(
         return runMutex.withLock {
             // Stored now, it would go out as the next user.
             if (signedOut != signOuts) return SendResult.SignedOut
+            if (asOf != removals(channelId)) return SendResult.ChannelRemoved
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
                 dao.upsert(listOf(message))

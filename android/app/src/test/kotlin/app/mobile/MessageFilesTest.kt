@@ -367,6 +367,47 @@ class MessageFilesTest {
     }
 
     @Test
+    fun aChannelRemovedAfterSendGetsNoMessage() = runTest {
+        val dao = FakeMessageDao()
+        val messages = repository(dao)
+        // Taken by Send, but not stored yet.
+        val pressed = messages.removals(channel)
+        messages.removeChannels(listOf(channel.uppercase()))
+
+        assertEquals(SendResult.ChannelRemoved, messages.send(channel, "look", files, pressed))
+        assertTrue(dao.messages.value.isEmpty())
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        assertEquals("a channel the user is back in", SendResult.Queued, messages.send(channel, "look", files))
+    }
+
+    @Test
+    fun aRemovalBetweenSendAndItsStorageLeavesNothingBehind() = runTest {
+        val dao = FakeMessageDao()
+        val messages = repository(dao)
+        // Runs what Send started only when told to, so the removal comes in between.
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val later = CoroutineScope(backgroundScope.coroutineContext + StandardTestDispatcher(testScheduler))
+        val uploads = AttachmentUploads(
+            SessionApi(filesApi), tokens.signIns, UploadFiles(context, UnconfinedTestDispatcher(testScheduler)), storage, clock, later,
+        )
+        val viewModel = viewModel(messages, uploads, later)
+        viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+
+        assertTrue(viewModel.send("look"))
+        assertTrue("not stored yet", dao.messages.value.isEmpty())
+        uploads.removeChannels(listOf(channel))
+        messages.removeChannels(listOf(channel))
+        advanceUntilIdle()
+
+        assertTrue(dao.messages.value.isEmpty())
+        assertTrue(scheduler.scheduled.isEmpty())
+        assertTrue(uploads.items.value.isEmpty())
+        assertEquals(emptyList<String>(), java.io.File(context.cacheDir, "uploads").list().orEmpty().toList())
+    }
+
+    @Test
     fun whatDoesNotFitIsCountedUntilTheListChanges() = runTest {
         val composer = composer()
         composer.viewModel.attach(List(12) { picked("$it.txt") })
