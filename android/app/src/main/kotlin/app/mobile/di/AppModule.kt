@@ -70,6 +70,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import kotlin.random.Random
 
 /** A scope that lives as long as the process, for writes that must outlive a screen. */
 @Qualifier
@@ -129,6 +130,10 @@ object AppModule {
 
     @Provides
     fun clock(): Clock = Clock(System::currentTimeMillis)
+
+    /** For pauses that differ from one device to the next. */
+    @Provides
+    fun random(): Random = Random.Default
 
     @Provides
     @Singleton
