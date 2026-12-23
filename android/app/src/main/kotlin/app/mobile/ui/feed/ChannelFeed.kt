@@ -69,6 +69,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -86,6 +87,7 @@ import app.mobile.chats.qualifiesForReading
 import app.mobile.data.local.MessageStatus
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentLinkState
+import app.mobile.files.UploadItem
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
 import app.mobile.ui.realtime.ConnectionBanner
@@ -132,6 +134,9 @@ data class FeedUi(
     val unsentText: String? = null,
     val attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     val attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
+    /** The files attached in the composer (UL-615). */
+    val uploads: List<UploadItem> = emptyList(),
+    val skippedUploads: SkippedUploads? = null,
 )
 
 /** What the user can do to their own messages (UL-519). */
@@ -187,6 +192,8 @@ fun ChannelFeedRoute(channelId: String) {
     val unsentText by viewModel.unsentText.collectAsStateWithLifecycle()
     val attachmentLinks by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
     val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
+    val uploads by viewModel.uploads.collectAsStateWithLifecycle()
+    val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
@@ -195,6 +202,8 @@ fun ChannelFeedRoute(channelId: String) {
             firstUnreadToken, markAllOutcome, unsentText,
             attachmentLinks = attachmentLinks,
             attachmentDownloads = attachmentDownloads,
+            uploads = uploads,
+            skippedUploads = skippedUploads,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -220,6 +229,14 @@ fun ChannelFeedRoute(channelId: String) {
             refreshLink = viewModel::refreshAttachmentLink,
             download = viewModel::downloadAttachment,
         ),
+        uploadActions = UploadActions(
+            attach = viewModel::attach,
+            newPhoto = viewModel::newPhoto,
+            attachPhoto = viewModel::attachPhoto,
+            full = viewModel::noteUploadsFull,
+            retry = viewModel::retryUpload,
+            remove = viewModel::removeUpload,
+        ),
     )
 }
 
@@ -240,6 +257,7 @@ fun ChannelFeed(
     onFeedCovered: (Boolean) -> Unit = {},
     actions: MessageActions = MessageActions(),
     attachmentActions: AttachmentActions = AttachmentActions(),
+    uploadActions: UploadActions = UploadActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
     // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
@@ -323,12 +341,12 @@ fun ChannelFeed(
                 TextButton(onClick = actions.onDismissNotice) { Text(stringResource(R.string.action_close)) }
             }
         }
-        Composer(onSend, state.editing, state.unsentText, actions)
+        Composer(onSend, state, actions, uploadActions)
     }
 
     val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
     val openedImages = openedMessage
-        ?.takeUnless { it.deleted }
+        ?.takeIf { !it.deleted && it.status == MessageStatus.SENT }
         ?.attachments
         ?.filter { it.isImagePreview && it.status == "READY" }
         .orEmpty()
@@ -899,7 +917,7 @@ private fun MessageView(
                     role = Role.Button,
                     // A tap sends a failed message again; the menu is on the long press.
                     onClick = {
-                        if (failed) onRetry(item)
+                        if (item.canRetry) onRetry(item)
                     },
                     onLongClick = if (hasMenu) ({ menu = true }) else null,
                 )
@@ -941,6 +959,7 @@ private fun MessageView(
                     attachmentLinks,
                     attachmentDownloads,
                     attachmentActions,
+                    unsent = item.status != MessageStatus.SENT,
                     onOpenImage = onOpenImage,
                     onLongPress = if (hasMenu) ({ menu = true }) else null,
                 )
@@ -952,7 +971,7 @@ private fun MessageView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MessageStatus.FAILED -> Text(
-                    stringResource(R.string.feed_failed),
+                    stringResource(if (item.filesInvalid) R.string.feed_failed_files else R.string.feed_failed),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -960,7 +979,7 @@ private fun MessageView(
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (failed) {
+            if (item.canRetry) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.feed_action_retry)) }, onClick = {
                     menu = false
                     onRetry(item)
@@ -983,7 +1002,11 @@ private fun MessageView(
 }
 
 @Composable
-private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, unsent: String?, actions: MessageActions) {
+private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: MessageActions, uploadActions: UploadActions) {
+    val editing = state.editing
+    val unsent = state.unsentText
+    // An edit cannot add files: they wait, out of sight, until it ends.
+    val uploads = if (editing == null) state.uploads else emptyList()
     var text by rememberSaveable { mutableStateOf("") }
     // Entering edit mode puts the message's text in the field; leaving it clears the field.
     var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1000,7 +1023,8 @@ private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, unsent: St
             actions.onUnsentTextTaken()
         }
     }
-    val canSend = FeedViewModel.canSend(text)
+    val canSend = FeedViewModel.canSend(text, uploads)
+    val sendWaits = sendWaitsText(uploads)
     Column(Modifier.fillMaxWidth()) {
         if (editing != null) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1013,10 +1037,12 @@ private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, unsent: St
                 TextButton(onClick = actions.onCancelEdit) { Text(stringResource(R.string.action_cancel)) }
             }
         }
+        if (editing == null) UploadStrip(uploads, state.skippedUploads, uploadActions)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            if (editing == null) AttachButton(uploads.size, uploadActions)
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -1037,6 +1063,7 @@ private fun Composer(onSend: (String) -> Boolean, editing: FeedItem?, unsent: St
                     if (done) text = ""
                 },
                 enabled = canSend,
+                modifier = if (sendWaits == null) Modifier else Modifier.semantics { stateDescription = sendWaits },
             ) {
                 Icon(
                     painterResource(if (editing != null) R.drawable.ic_check else R.drawable.ic_send),

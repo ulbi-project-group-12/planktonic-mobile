@@ -1,0 +1,321 @@
+package app.mobile
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import app.mobile.api.models.MessagesCreateRequest
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ATTACHMENT_INVALID
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DrainResult
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.SendResult
+import app.mobile.data.Clock
+import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageAttachment
+import app.mobile.data.local.MessageDao
+import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.attachments
+import app.mobile.di.apiJson
+import app.mobile.files.AttachmentUploads
+import app.mobile.files.UploadFiles
+import app.mobile.files.UploadState
+import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.feed.FeedViewModel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+/** A message with files through the send queue, and the composer's side of it (UL-615). */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class MessageFilesTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val channel = CHANNEL.toString()
+    private val api = FakeMessagesApi()
+    private val filesApi = FakeFilesApi(now = { 0L })
+    private val storage = FakeUploadStorage()
+    private val scheduler = FakeSendScheduler()
+    private val tokens = signedInStore()
+    private val users = FakeCurrentUserDao().apply {
+        user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+    }
+    private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+    private val clock = object : Clock {
+        override fun now() = 1_765_000_000_000L
+        override fun elapsedRealtime() = 0L
+    }
+    private val fileIds = List(2) { UUID(0x4000, 10L + it) }
+    private val files = fileIds.mapIndexed { n, id -> MessageAttachment(id.toString(), "image/png", "$n.png", 10, "PENDING") }
+
+    private fun repository(dao: MessageDao) =
+        MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, clock, tokens.signIns)
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    /** The server's own copy: what it stored for the ids it was sent. */
+    private fun serverStoresFiles() {
+        api.createFailure = { request ->
+            val attachments = request.attachmentIds.orEmpty().map {
+                MessagesList200ResponseMessagesInnerAttachmentsInner(
+                    fileId = it, height = 5, mime = "image/png", name = "server.png", propertySize = 10, status = "READY", width = 5,
+                )
+            }
+            if (api.server.none { it.clientMsgId == request.clientMsgId }) {
+                api.server += serverMessage(api.server.size + 1L, ME, request.body.orEmpty(), request.clientMsgId, attachments)
+            }
+            null
+        }
+    }
+
+    @Test
+    fun aQueuedMessageKeepsItsFilesThroughARestartAndALostAnswer() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCoroutineContext(StandardTestDispatcher(testScheduler)).build()
+        try {
+            assertEquals(SendResult.Queued, repository(db.messageDao()).send(channel, "", files))
+            // The process ended: another repository finds the message in Room.
+            val restarted = repository(db.messageDao())
+            serverStoresFiles()
+            api.lostResponse = true
+            assertEquals(DrainResult.Retry, restarted.drain(channel))
+            assertEquals(DrainResult.Done, restarted.drain(channel))
+
+            assertEquals(listOf(fileIds, fileIds), api.createRequests.map { it.attachmentIds })
+            assertEquals(1, api.createRequests.map { it.clientMsgId }.distinct().size)
+            val row = db.messageDao().observe(channel).first().single()
+            assertEquals(MessageStatus.SENT, row.status)
+            assertEquals("the server's copy", listOf("server.png" to "READY", "server.png" to "READY"), row.attachments().map { it.name to it.status })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun theRequestIsTheOneTheServerTakes() {
+        val json = apiJson.parseToJsonElement(
+            apiJson.encodeToString(MessagesCreateRequest.serializer(), MessagesCreateRequest(idOf("client"), fileIds, "")),
+        ).jsonObject
+        assertEquals("", json.getValue("body").jsonPrimitive.content)
+        assertEquals(fileIds.map { it.toString() }, json.getValue("attachmentIds").jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun aMessageNeedsTextOrFilesAndHoldsTen() = runTest {
+        val messages = repository(FakeMessageDao())
+        assertEquals(SendResult.Invalid, messages.send(channel, " "))
+        assertEquals(SendResult.Invalid, messages.send(channel, "text", List(11) { files[0] }))
+        assertEquals(SendResult.Queued, messages.send(channel, " ", List(10) { files[0] }))
+        assertEquals("", messages.observe(channel).first().single().body)
+    }
+
+    @Test
+    fun filesTheServerNoLongerTakesFailTheMessageForGood() = runTest {
+        val messages = repository(FakeMessageDao())
+        messages.send(channel, "look", files)
+        messages.send(channel, "next")
+        api.createFailure = { if (it.attachmentIds.isNullOrEmpty()) null else httpError(400, """{"code":"message.attachment_invalid"}""") }
+
+        assertEquals(DrainResult.Done, messages.drain(channel))
+
+        val refused = messages.observe(channel).first().single { it.body == "look" }
+        assertEquals(MessageStatus.FAILED, refused.status)
+        assertEquals(listOf(ATTACHMENT_INVALID, ATTACHMENT_INVALID), refused.attachments().map { it.status })
+        assertEquals("the others go on", MessageStatus.SENT, messages.observe(channel).first().single { it.body == "next" }.status)
+        messages.retry(refused.authorId, refused.clientMsgId)
+        assertEquals(MessageStatus.FAILED, messages.observe(channel).first().single { it.body == "look" }.status)
+    }
+
+    @Test
+    fun anotherRefusalLeavesTheFilesForAnotherTry() = runTest {
+        val messages = repository(FakeMessageDao())
+        messages.send(channel, "look", files)
+        api.createFailure = { httpError(400, """{"code":"request.validation_failed"}""") }
+        messages.drain(channel)
+
+        val failed = messages.observe(channel).first().single()
+        assertEquals(listOf("PENDING", "PENDING"), failed.attachments().map { it.status })
+        messages.retry(failed.authorId, failed.clientMsgId)
+        assertEquals(MessageStatus.PENDING, messages.observe(channel).first().single().status)
+    }
+
+    private class Composer(val viewModel: FeedViewModel, val uploads: AttachmentUploads, val messages: MessageRepository)
+
+    private suspend fun TestScope.composer(dao: MessageDao = FakeMessageDao()): Composer {
+        val scope = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val messages = repository(dao)
+        val uploads = AttachmentUploads(
+            SessionApi(filesApi), tokens.signIns, UploadFiles(context, UnconfinedTestDispatcher(testScheduler)), storage, clock, scope,
+        )
+        return Composer(viewModel(messages, uploads, scope), uploads, messages)
+    }
+
+    private suspend fun viewModel(messages: MessageRepository, uploads: AttachmentUploads, scope: CoroutineScope): FeedViewModel {
+        val workspaces = WorkspaceRepository(
+            FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+        ).also { it.refresh() }
+        val conversations = ConversationRepository(
+            FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+        )
+        return FeedViewModel(
+            messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, clock, scope, attachmentUploads = uploads,
+        ).also {
+            it.open(channel)
+            scope.launch { it.items.collect {} }
+        }
+    }
+
+    private val picker by lazy { PickedFilesProvider.create() }
+
+    private fun picked(name: String) = picker.serve(name, "text/plain", name.toByteArray())
+
+    @Test
+    fun sendWaitsForTheFilesAndGoesWithoutText() = runTest {
+        val held = CompletableDeferred<Unit>()
+        storage.answer = { _, _ -> held.await() }
+        val composer = composer()
+        composer.viewModel.attach(listOf(picked("1.txt"), picked("2.txt")))
+        advanceUntilIdle()
+        assertEquals(2, composer.viewModel.uploads.value.size)
+        assertFalse("a file is still uploading", composer.viewModel.send("text"))
+        assertFalse(FeedViewModel.canSend("text", composer.viewModel.uploads.value))
+        held.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(FeedViewModel.canSend("", composer.viewModel.uploads.value))
+
+        assertTrue(composer.viewModel.send(""))
+        advanceUntilIdle()
+
+        val row = composer.messages.observe(channel).first().single()
+        assertEquals("in the order picked", listOf("1.txt", "2.txt"), row.attachments().map { it.name })
+        assertTrue(composer.viewModel.uploads.value.isEmpty())
+        assertFalse("nothing is left to send", composer.viewModel.send(""))
+    }
+
+    @Test
+    fun aMessageThatCouldNotBeStoredGivesTextAndFilesBack() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        dao.afterUpsert = { throw IllegalStateException("disk full") }
+
+        assertTrue(composer.viewModel.send("look"))
+        advanceUntilIdle()
+
+        assertEquals("look", composer.viewModel.unsentText.value)
+        val kept = composer.viewModel.uploads.value.single()
+        assertTrue(kept.state is UploadState.Ready && !kept.sending)
+
+        composer.viewModel.consumeUnsentText()
+        composer.viewModel.send("")
+        advanceUntilIdle()
+        assertNull("no empty line for the composer", composer.viewModel.unsentText.value)
+    }
+
+    @Test
+    fun aSecondTapWhileTheMessageIsBeingStoredSendsNothing() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        val storing = CompletableDeferred<Unit>()
+        dao.afterUpsert = { storing.await() }
+
+        assertTrue(composer.viewModel.send(""))
+        assertFalse(composer.viewModel.send(""))
+        storing.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, dao.messages.value.size)
+    }
+
+    @Test
+    fun theFilesOutliveTheScreenAndItsViewModel() = runTest {
+        val held = CompletableDeferred<Unit>()
+        storage.answer = { _, onSent ->
+            onSent(3)
+            held.await()
+        }
+        val composer = composer()
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+
+        val next = viewModel(composer.messages, composer.uploads, backgroundScope)
+        advanceUntilIdle()
+
+        assertEquals(composer.viewModel.uploads.value, next.uploads.value)
+        assertEquals(UploadState.Uploading(3 * 95 / 5), next.uploads.value.single().state)
+    }
+
+    @Test
+    fun aRemovedChannelTakesItsFilesAlong() = runTest {
+        val composer = composer()
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        val workspaces = WorkspaceRepository(
+            FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+        )
+        val conversations = ConversationRepository(
+            FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+        )
+        val sync = RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        advanceUntilIdle()
+
+        assertTrue(composer.viewModel.uploads.value.isEmpty())
+    }
+
+    @Test
+    fun whatDoesNotFitIsCountedUntilTheListChanges() = runTest {
+        val composer = composer()
+        composer.viewModel.attach(List(12) { picked("$it.txt") })
+        advanceUntilIdle()
+        val first = checkNotNull(composer.viewModel.skippedUploads.value)
+        assertEquals(2, first.count)
+
+        composer.viewModel.attach(List(2) { picked("again$it.txt") })
+        assertEquals("heard again", first.token + 1, composer.viewModel.skippedUploads.value?.token)
+
+        composer.viewModel.removeUpload(composer.viewModel.uploads.value.first().id)
+        assertNull(composer.viewModel.skippedUploads.value)
+    }
+}

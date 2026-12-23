@@ -6,6 +6,7 @@ import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesUpdateRequest
+import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -14,12 +15,14 @@ import app.mobile.data.Clock
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.MemberEntity
+import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
 import app.mobile.data.local.encodeAttachments
 import app.mobile.data.local.toLocal
+import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
 import app.mobile.realtime.ConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -196,7 +199,7 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
 sealed interface SendResult {
     data object Queued : SendResult
 
-    /** Empty, or longer than [MESSAGE_BODY_MAX_LENGTH]. */
+    /** Neither text nor files, or more of either than a message holds. */
     data object Invalid : SendResult
 
     /** No signed-in user is stored, so there is no author to send as. */
@@ -205,6 +208,15 @@ sealed interface SendResult {
 
 /** MESSAGE_BODY_MAX_LENGTH in packages/contracts/src/message.ts. */
 const val MESSAGE_BODY_MAX_LENGTH = 4000
+
+/**
+ * Of a file in an unsent message, on this device only: the server does not take the message with these
+ * files, and never will. The message can only be deleted.
+ */
+const val ATTACHMENT_INVALID = "INVALID"
+
+/** Not sent, and trying again cannot help, see [ATTACHMENT_INVALID]. */
+fun MessageEntity.hasInvalidFiles(): Boolean = status == MessageStatus.FAILED && attachments().any { it.status == ATTACHMENT_INVALID }
 
 /**
  * A channel's feed offline-first (UL-517): Room holds the messages and the screen observes them.
@@ -716,8 +728,10 @@ class MessageRepository @Inject constructor(
 
     private fun withRememberedSettlements(row: MessageEntity): MessageEntity = withFileSettlements(row)
 
-    suspend fun send(channelId: String, body: String): SendResult {
-        if (body.isBlank() || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
+    /** [attachments] are uploaded files, in the order to show; with one the text may be empty. */
+    suspend fun send(channelId: String, body: String, attachments: List<MessageAttachment> = emptyList()): SendResult {
+        if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
+        if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
         // Before the author: a sign-out clears the profile first, then counts.
         val signedOut = signOuts
         val author = currentUserDao.observe().first()?.id ?: return SendResult.SignedOut
@@ -728,13 +742,14 @@ class MessageRepository @Inject constructor(
             channelId = channelId,
             id = null,
             seq = null,
-            body = body,
+            body = if (body.isBlank()) "" else body,
             createdAt = now,
             editedAt = null,
             deleted = false,
             deletedByModerator = false,
             version = 1,
             status = MessageStatus.PENDING,
+            attachmentsJson = encodeAttachments(attachments),
         )
         return runMutex.withLock {
             // Stored now, it would go out as the next user.
@@ -754,10 +769,10 @@ class MessageRepository @Inject constructor(
         runMutex.withLock { dao.pendingChannels(author).forEach(scheduler::resume) }
     }
 
-    /** Sends a failed message again, with the clientMsgId it was first sent with. */
+    /** Sends a failed message again, with the clientMsgId it was first sent with; not one with [hasInvalidFiles]. */
     suspend fun retry(authorId: String, clientMsgId: String) {
         runMutex.withLock {
-            val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED } ?: return
+            val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
                 scheduler.schedule(failed.channelId)
@@ -848,16 +863,32 @@ class MessageRepository @Inject constructor(
                 val saved = messagesApi {
                     messagesCreate(
                         UUID.fromString(channelId),
-                        MessagesCreateRequest(clientMsgId = UUID.fromString(message.clientMsgId), body = message.body),
+                        MessagesCreateRequest(
+                            clientMsgId = UUID.fromString(message.clientMsgId),
+                            attachmentIds = message.attachments().map { UUID.fromString(it.fileId) },
+                            body = message.body,
+                        ),
                     )
                 }
                 write { storeAnswer(entityFromWire(saved), askedIn = askedIn) }
             } catch (error: HttpException) {
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
-                write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
+                if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
+                    write { refuseFiles(message) }
+                } else {
+                    write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
+                }
             }
         }
         return DrainResult.Done
+    }
+
+    /** The server does not say which file it was: the message fails as a whole, for good. */
+    private suspend fun refuseFiles(message: MessageEntity) = runMutex.withLock {
+        // Removed with its channel meanwhile, it does not come back.
+        val stored = dao.find(message.authorId, message.clientMsgId) ?: return@withLock
+        val refused = stored.attachments().map { it.copy(status = ATTACHMENT_INVALID) }
+        dao.upsert(listOf(stored.copy(status = MessageStatus.FAILED, attachmentsJson = encodeAttachments(refused))))
     }
 
     /** Edits a message shown from [before]; the answer is the caller's to store. */
@@ -1161,7 +1192,8 @@ class MessageRepository @Inject constructor(
      */
     private suspend fun withStoredSettlements(row: MessageEntity): MessageEntity {
         if (row.attachments().none { it.status == ATTACHMENT_PENDING }) return row
-        val settled = storedCopy(row)?.attachments().orEmpty().filter { it.status != ATTACHMENT_PENDING }
+        // An unsent copy has what `complete` said, or [ATTACHMENT_INVALID]: neither is the worker's word.
+        val settled = storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.attachments().orEmpty().filter { it.status != ATTACHMENT_PENDING }
         return withFileSettlements(row, settled.associate { it.fileId.lowercase() to FileSettlement(it.status, it.width, it.height) })
     }
 

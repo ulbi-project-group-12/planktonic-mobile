@@ -10,6 +10,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
+import app.mobile.files.AttachmentUploads
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,7 @@ class RealtimeSync @Inject constructor(
     private val workspaces: WorkspaceRepository,
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
+    private val uploads: AttachmentUploads? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -227,6 +229,7 @@ class RealtimeSync @Inject constructor(
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
+                uploads?.removeChannels(ids)
                 counting {
                     messages.removeChannels(ids)
                     conversations.removeChannels(ids)
