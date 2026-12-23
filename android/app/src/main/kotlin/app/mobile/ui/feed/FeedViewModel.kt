@@ -57,7 +57,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -66,6 +65,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
@@ -510,8 +510,10 @@ class FeedViewModel @Inject constructor(
                 fun MessageEntity.isEdited() = authorId == edited.authorId && clientMsgId == edited.clientMsgId
                 combine(messages.observeConfirmed(edited.channelId), windowState, messages.ownChanges) { rows, presented, own ->
                     listOfNotNull(rows.firstOrNull { it.isEdited() }, presented?.window?.messages?.firstOrNull { it.isEdited() }).map(own::confirmed)
-                }.catch {
-                    // Room failed: the events of the message still tell.
+                }.retryWhen { failure, _ ->
+                    // Room failed: the events of the message still tell meanwhile.
+                    if (failure !is CancellationException) delay(EDITED_COPY_PAUSE_MS)
+                    failure !is CancellationException
                 }
             }.distinctUntilChanged().collect { copies -> copies.forEach(::noteEditedCopy) }
         }
@@ -1882,8 +1884,8 @@ class FeedViewModel @Inject constructor(
         setEdit(asked)
         heardSaved = false
         changes.launch {
-            var result: ChangeResult
-            var copy = asked.message
+            var result: ChangeResult = ChangeResult.Unavailable
+            var copy: MessageEntity? = null
             try {
                 val inWindow = windowEntity(asked.key)
                 result = if (inWindow != null) {
@@ -1896,10 +1898,10 @@ class FeedViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // An answer that cannot be read, or Room failed after it: the server may have the text.
-                result = ChangeResult.Unavailable
+                // No answer that could be read, or Room failed while it was stored: the server may have the
+                // text. A result that is already here stays when only the lookup of the copy failed.
             }
-            onEditAnswer(asked, body, edit.sent, result, copy)
+            onEditAnswer(asked, body, edit.sent, result, copy ?: windowEntity(asked.key) ?: asked.message)
         }
     }
 
@@ -1989,9 +1991,15 @@ class FeedViewModel @Inject constructor(
         changes.launch {
             val removals = messages.removals(asked.channelId)
             val copy = messages.readMessage(asked.message)
-            editState.value?.takeIf { it.token == asked.token }?.let { setEdit(it.copy(readingLatest = false)) }
+            val now = editState.value
+            if (now?.token == asked.token) {
+                setEdit(now.copy(readingLatest = false))
+                copy?.let(::noteEditedCopy)
+            } else if (now?.key == asked.key) {
+                // The message was opened again: an old answer must not reach that edit through its row either.
+                return@launch
+            }
             if (copy == null) return@launch
-            noteEditedCopy(copy)
             try {
                 takeWindowAnswer(copy, removals)
             } catch (cancelled: CancellationException) {
@@ -2061,6 +2069,7 @@ class FeedViewModel @Inject constructor(
         }
         val signIn = tokens.session.value?.signInId
         if (saved == null || saved.signIn != signIn || !saved.edit.authorId.equals(userId, ignoreCase = true)) return setEdit(null)
+        val opened = editTokens
         // The process may have ended after the send queue had stored the new message.
         val stored = try {
             saved.edit.newMessage?.let { messages.isStored(saved.edit.authorId, it.clientMsgId) } == true
@@ -2070,8 +2079,8 @@ class FeedViewModel @Inject constructor(
             // Not known: sent again it is still stored once.
             false
         }
-        // Reading that took a while: the edit or the sign-in may be another one by now.
-        if (editState.value != null || tokens.session.value?.signInId != signIn) return
+        // Reading that took a while: another edit may have been opened, and closed, or the sign-in changed.
+        if (editTokens != opened || tokens.session.value?.signInId != signIn) return
         editTokens = maxOf(editTokens, saved.edit.token)
         val edit = (if (stored) saved.edit.afterNewMessage() else saved.edit.copy(sendingNew = false))?.copy(readingLatest = false)
             ?: return setEdit(null)
@@ -2146,6 +2155,9 @@ class FeedViewModel @Inject constructor(
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
+
+        /** Between two tries to observe the edited message after Room failed. */
+        internal const val EDITED_COPY_PAUSE_MS = 5_000L
 
         /** Unanswered saves an edit remembers; one forgotten is only worded as a text from elsewhere. */
         internal const val SENT_KEPT = 10

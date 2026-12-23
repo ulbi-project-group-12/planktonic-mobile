@@ -27,8 +27,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.MediaType.Companion.toMediaType
@@ -635,12 +637,162 @@ class MessageEditingTest {
         dao.observeFailure = IOException("disk")
         model.startEdit(model.row(1))
         model.setEditText("my text")
-        advanceUntilIdle()
+        runCurrent()
+        // Observed again after a pause: a deletion that only the store has is not missed.
         dao.observeFailure = null
-        loseTheAnswer()
+        dao.messages.value = dao.messages.value.map { if (it.seq == 1L) it.copy(body = "", deleted = true, version = 2) else it }
+        runCurrent()
+        assertNull(model.edit.problem)
+        advanceTimeBy(FeedViewModel.EDITED_COPY_PAUSE_MS + 1)
+        assertEquals(EditProblem.GONE, model.edit.problem)
+        assertEquals("my text", model.edit.text)
+    }
+
+    @Test
+    fun aStoreThatFailsAfterTheAnswerKeepsWhatTheServerSaid() = runTest {
+        val model = editing()
+        api.changeFailure = {
+            dao.afterFind = { throw IOException("disk") }
+            rateLimited("30")
+        }
         saveNow(model)
-        live(api.server[0])
+        assertEquals(EditProblem.RATE_LIMITED, model.edit.problem)
+        assertEquals(now + 30_000, model.edit.retryAt)
+
+        api.changeFailure = { null }
+        dao.afterFind = {}
+        saveNow(model)
         assertNull(model.editing.value)
+    }
+
+    @Test
+    fun aStoreThatFailsAfterAConflictInAWindowKeepsTheConflict() = runTest {
+        api.server += (3L..60L).map { serverMessage(it, author = ME, body = "m$it") }
+        val model = opened()
+        model.jumpTo(1)
+        advanceUntilIdle()
+        model.startEdit(model.row(1))
+        model.setEditText("my text")
+        changeElsewhere("from the web")
+        api.changeFailure = {
+            dao.afterFind = { throw IOException("disk") }
+            null
+        }
+        saveNow(model)
+        dao.afterFind = {}
+        assertEquals(EditProblem.CONFLICT, model.edit.problem)
+        assertEquals(LatestText(2, "from the web"), model.edit.latest)
+        assertEquals("my text", model.edit.text)
+    }
+
+    @Test
+    fun aLateLatestTextIsNotForTheSameMessageOpenedAgain() = runTest {
+        val model = editing()
+        val between = changeElsewhere("from the tablet")
+        api.listFailure = { IOException("offline") }
+        saveNow(model)
+        assertTrue(model.edit.latestFailed)
+        val read = CompletableDeferred<Unit>()
+        api.listFailure = null
+        api.beforeList = { _, _, _ -> read.await() }
+        model.readLatestText()
+        advanceUntilIdle()
+
+        model.cancelEdit()
+        model.startEdit(model.row(1))
+        model.setEditText("from the tablet")
+        api.changeFailure = { httpError(409) }
+        api.listFailure = { IOException("offline") }
+        api.beforeList = null
+        saveNow(model)
+        val again = model.edit
+        assertTrue(again.latestFailed)
+        val kept = savedState.get<String>(FeedViewModel.SAVED_EDIT)
+
+        // The answer of the first edit: a text that is not the latest any more.
+        api.listFailure = null
+        assertEquals(between, api.server[0])
+        read.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(again, model.edit)
+        assertEquals(kept, savedState.get<String>(FeedViewModel.SAVED_EDIT))
+    }
+
+    /** Signs out and in again as the same person, and opens the first message with [text] once more. */
+    private suspend fun TestScope.openedInTheNextSignIn(model: FeedViewModel, text: String, duringSignOut: () -> Unit = {}): MessageEdit {
+        val signOut = launch {
+            signIns.change {
+                messages.onSignOut()
+                tokens.save(null)
+            }
+        }
+        runCurrent()
+        duringSignOut()
+        signOut.join()
+        advanceUntilIdle()
+        assertNull(model.editing.value)
+        tokens.save(Tokens("again", "again"))
+        model.open("$CHANNEL")
+        model.refresh()
+        advanceUntilIdle()
+        model.startEdit(model.row(1))
+        model.setEditText(text)
+        return model.edit
+    }
+
+    @Test
+    fun aLateAnswerOfASaveIsNotForTheSameMessageOpenedAgain() = runTest {
+        for (failure in listOf(null, httpError(403))) {
+            val model = editing("text $failure")
+            val answer = holdAnswer(failure)
+            saveNow(model)
+            val again = openedInTheNextSignIn(model, "text $failure")
+            answer.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(again, model.edit)
+            model.cancelEdit()
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun aLateNewMessageIsNotForTheSameMessageOpenedAgain() = runTest {
+        val model = gone()
+        val insert = CompletableDeferred<Unit>()
+        dao.afterFind = { insert.await() }
+        assertTrue(model.sendEditAsNew("my text"))
+        advanceUntilIdle()
+        dao.afterFind = {}
+        dao.upsertFailure = IOException("disk")
+        // The sign-out waits for the store.
+        val again = openedInTheNextSignIn(model, "my text") {
+            insert.complete(Unit)
+            runCurrent()
+            dao.upsertFailure = null
+        }
+        assertEquals(again, model.edit)
+        assertNull(model.notice.value)
+    }
+
+    @Test
+    fun aLateRestoreDoesNotBringBackAnEditAfterAnother() = runTest {
+        val model = gone()
+        dao.upsertFailure = IOException("disk")
+        model.sendEditAsNew("my text")
+        advanceUntilIdle()
+        val saved = savedNow()
+        model.viewModelScope.cancel()
+        dao.upsertFailure = null
+
+        val lookup = CompletableDeferred<Unit>()
+        dao.afterFind = { lookup.await() }
+        val restored = opened(saved, nextProcess())
+        assertNull(restored.editing.value)
+        restored.startEdit(restored.row(2))
+        restored.cancelEdit()
+        lookup.complete(Unit)
+        advanceUntilIdle()
+        assertNull(restored.editing.value)
     }
 
     @Test

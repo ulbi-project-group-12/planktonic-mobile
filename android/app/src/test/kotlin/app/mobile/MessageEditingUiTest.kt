@@ -98,9 +98,10 @@ class MessageEditingUiTest {
         compose.mainClock.autoAdvance = false
         compose.runOnIdle { ui = ui.copy(editing = null) }
         compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(100)
+        // The frame that drew Send started the half second.
+        compose.mainClock.advanceTimeBy(512)
         compose.onNodeWithContentDescription("Send").assertIsNotEnabled()
-        compose.mainClock.advanceTimeBy(600)
+        compose.mainClock.advanceTimeBy(32)
         compose.onNodeWithContentDescription("Send").assertIsEnabled()
     }
 
@@ -142,6 +143,7 @@ class MessageEditingUiTest {
         show(opened.copy(text = "my text", problem = EditProblem.CONFLICT, latest = LatestText(4, "line\n".repeat(200))))
         save().assertIsNotEnabled()
         field().assertIsDisplayed()
+        compose.onNodeWithText("line\n".repeat(200)).assertIsDisplayed()
         compose.onNodeWithText("Save my text over it").assertIsDisplayed().performClick()
         assertEquals(listOf<Pair<String, Int?>>("my text" to 4), saves)
 
@@ -191,7 +193,9 @@ class MessageEditingUiTest {
     fun aRateLimitNamesTheWait() {
         show(opened.copy(problem = EditProblem.RATE_LIMITED, retryAt = System.currentTimeMillis() + 600_000))
         compose.onNodeWithContentDescription("Too many attempts. Try again in 10 min.").assertIsDisplayed()
+        save().assertIsEnabled()
         ui = ui.copy(editing = opened.copy(problem = EditProblem.RATE_LIMITED, retryAt = 1))
         compose.onNodeWithContentDescription("You can try again now.").assertIsDisplayed()
+        save().assertIsEnabled()
     }
 }
