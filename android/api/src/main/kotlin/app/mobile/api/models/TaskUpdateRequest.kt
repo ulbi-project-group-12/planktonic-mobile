@@ -35,6 +35,7 @@ import kotlinx.serialization.encoding.Encoder
 /**
  * @param version
  * @param assigneeId
+ * @param blockedReason
  * @param columnId
  * @param description
  * @param dueAt
@@ -50,6 +51,9 @@ data class TaskUpdateRequest (
 
     @Contextual @SerialName(value = "assigneeId")
     val assigneeId: java.util.UUID? = null,
+
+    @SerialName(value = "blockedReason")
+    val blockedReason: kotlin.String? = null,
 
     @Contextual @SerialName(value = "columnId")
     val columnId: java.util.UUID? = null,
