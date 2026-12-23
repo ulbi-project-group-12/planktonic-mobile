@@ -195,8 +195,10 @@ Versions without a path in their filter leave its links to the browser.
   and any drop empties the ledger for all channels. A page counts only if it was asked for and answered on
   the same connection, and only once Room and the window have taken it; live events keep checked rows current.
   When rows on screen are not checked and the reader has stopped for 300 ms, the page around them is read
-  once, in place: one request at a time, after the reconnect's own re-read, nothing for places passed in a
-  fling. A failure shows nothing and is tried again after a growing pause while the rows are on screen.
+  once, in place: one request at a time, after the reconnect's own re-read (one that keeps failing for other
+  rows is not waited for), nothing for places passed in a fling. An event that could not be stored makes its
+  channel unchecked again, answers under way included, and the rows on screen are read at once; while that
+  goes on, less and less often. A failure shows nothing and is tried again after a growing pause while the rows are on screen.
   Without a connection nothing is asked and the stored rows stay, so old text is readable until then. A
   message missing from an answer stays: only `deletedAt` deletes.
 - **Channel feed** (UL-517): `chats/MessageRepository.kt` keeps each channel's messages in Room,

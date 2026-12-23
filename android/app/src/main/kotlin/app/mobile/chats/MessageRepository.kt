@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,8 +98,8 @@ data class WindowPage(
     val messages: List<MessageEntity>,
     val hasMoreBefore: Boolean,
     val hasMoreAfter: Boolean,
-    /** The [VerifiedRows.epoch] it was asked for in. */
-    val askedIn: Long? = null,
+    /** The [VerifiedRows.now] it was asked for at. */
+    val askedAt: Long? = null,
 )
 
 /** How an edit or a delete ended, with the server's copy: the caller puts it where the message is shown. */
@@ -268,7 +269,15 @@ class MessageRepository @Inject constructor(
     fun unverifiedAt(channelId: String, seqs: Collection<Long>): Long? = verified.firstUnverified(channelId, seqs)
 
     /** An event of this channel was lost on the device, and nothing repeats it: its stored copies are doubtful again. */
-    fun doubt(channelId: String) = verified.forget(listOf(channelId))
+    fun doubt(channelId: String) {
+        verified.doubt(channelId)
+        doubtsFlow.tryEmit(channelId)
+    }
+
+    private val doubtsFlow = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Channels whose rows have just become doubtful on a connection that stays up: no drop tells their feed. */
+    val doubts: SharedFlow<String> = doubtsFlow
 
     /**
      * [page] has reached the window on screen and Room's copies of its rows ([storeReread]), unless the
@@ -280,7 +289,7 @@ class MessageRepository @Inject constructor(
         if (seqs.isEmpty()) return
         // [forget] and [onSignOut] count the removal first and clear the ledger then.
         synchronized(verified) {
-            if (removals == removals(channelId)) verified.note(channelId, SeqRange(seqs.min(), seqs.max()), page.askedIn)
+            if (removals == removals(channelId)) verified.note(channelId, SeqRange(seqs.min(), seqs.max()), page.askedAt)
         }
     }
 
@@ -467,7 +476,7 @@ class MessageRepository @Inject constructor(
      * [failedCatchUps] from before the request. [store] returns the place of the rows Room took: those are checked now.
      */
     private suspend fun <T> SignedIn.reading(channelId: String, request: suspend () -> T, store: suspend (T, Int) -> SeqRange?) {
-        val askedIn = verified.epoch
+        val askedAt = verified.now
         val removals = removals(channelId)
         val failures = runMutex.withLock {
             readsOut += 1
@@ -477,7 +486,7 @@ class MessageRepository @Inject constructor(
             val answer = request()
             write {
                 runMutex.withLock {
-                    if (removals == removals(channelId)) store(answer, failures)?.let { verified.note(channelId, it, askedIn) }
+                    if (removals == removals(channelId)) store(answer, failures)?.let { verified.note(channelId, it, askedAt) }
                 }
             }
         } finally {
@@ -590,37 +599,37 @@ class MessageRepository @Inject constructor(
 
     /** The window's first page around [seq], without touching Room. */
     suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
-        val askedIn = verified.epoch
+        val askedAt = verified.now
         val page = readPage { messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString()) }
         return WindowPage(
             messages = page.messages.map(::entityFromWire),
             hasMoreBefore = page.hasMore,
             hasMoreAfter = page.hasMoreAfter ?: true,
-            askedIn = askedIn,
+            askedAt = askedAt,
         )
     }
 
     /** The next window page upward, without touching Room. */
     suspend fun readWindowBefore(channelId: String, beforeSeq: Long, limit: Int): WindowPage {
-        val askedIn = verified.epoch
+        val askedAt = verified.now
         val page = readPage { messagesList(UUID.fromString(channelId), beforeSeq = beforeSeq.toString(), limit = limit.toString()) }
         return WindowPage(
             messages = page.messages.map(::entityFromWire),
             hasMoreBefore = page.hasMore,
             hasMoreAfter = false,
-            askedIn = askedIn,
+            askedAt = askedAt,
         )
     }
 
     /** The next window page downward, without touching Room. */
     suspend fun readWindowAfter(channelId: String, afterSeq: Long, limit: Int): WindowPage {
-        val askedIn = verified.epoch
+        val askedAt = verified.now
         val page = readPage { messagesList(UUID.fromString(channelId), afterSeq = afterSeq.toString(), limit = limit.toString()) }
         return WindowPage(
             messages = page.messages.map(::entityFromWire),
             hasMoreBefore = false,
             hasMoreAfter = page.hasMore,
-            askedIn = askedIn,
+            askedAt = askedAt,
         )
     }
 
@@ -844,14 +853,14 @@ class MessageRepository @Inject constructor(
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
         for (message in dao.pending(channelId)) {
             try {
-                val askedIn = verified.epoch
+                val askedAt = verified.now
                 val saved = messagesApi {
                     messagesCreate(
                         UUID.fromString(channelId),
                         MessagesCreateRequest(clientMsgId = UUID.fromString(message.clientMsgId), body = message.body),
                     )
                 }
-                write { storeAnswer(entityFromWire(saved), askedIn = askedIn) }
+                write { storeAnswer(entityFromWire(saved), askedAt = askedAt) }
             } catch (error: HttpException) {
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
@@ -926,11 +935,11 @@ class MessageRepository @Inject constructor(
     }
 
     /** The server's copy of one message; one that left Room while the request was out does not come back. */
-    private suspend fun storeAnswer(answer: MessageEntity, removals: Int = removals(answer.channelId), askedIn: Long? = null) {
+    private suspend fun storeAnswer(answer: MessageEntity, removals: Int = removals(answer.channelId), askedAt: Long? = null) {
         runMutex.withLock {
             if (removals != removals(answer.channelId) || dao.find(answer.authorId, answer.clientMsgId) == null) return
             storeSingle(answer)
-            answer.seq?.let { verified.note(answer.channelId, SeqRange(it, it), askedIn) }
+            answer.seq?.let { verified.note(answer.channelId, SeqRange(it, it), askedAt) }
         }
     }
 
@@ -979,7 +988,7 @@ class MessageRepository @Inject constructor(
         val row = entityFromWire(message)
         val channelId = row.channelId
         val seq = message.seq.toLong()
-        val heardIn = verified.epoch
+        val heardAt = verified.now
         val end = try {
             write {
                 runMutex.withLock {
@@ -990,7 +999,7 @@ class MessageRepository @Inject constructor(
                     // Before the first load only an own message can be here: its changes count already.
                     if (known) storeSingle(row)
                     // As good as a page: without this, every new message on screen would be asked for again.
-                    verified.note(channelId, SeqRange(seq, seq), heardIn)
+                    verified.note(channelId, SeqRange(seq, seq), heardAt)
                     if (dao.history(channelId) == null) return@write null
                     val end = syncedSeq(dao.seqs(channelId)) ?: 0
                     if (!known && seq == end + 1) store(listOf(row))

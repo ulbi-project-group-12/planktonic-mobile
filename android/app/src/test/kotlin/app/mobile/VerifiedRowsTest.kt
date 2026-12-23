@@ -16,24 +16,24 @@ class VerifiedRowsTest {
 
     @Test
     fun rangesMergeWhereverTheyMeet() {
-        rows.note("a", SeqRange(10, 20), rows.epoch)
-        rows.note("a", SeqRange(40, 50), rows.epoch)
+        rows.note("a", SeqRange(10, 20), rows.now)
+        rows.note("a", SeqRange(40, 50), rows.now)
         assertEquals(all - (10L..20L) - (40L..50L), unverified())
 
         // Touches the one and overlaps the other.
-        rows.note("a", SeqRange(21, 42), rows.epoch)
+        rows.note("a", SeqRange(21, 42), rows.now)
         assertEquals(all - (10L..50L), unverified())
 
         // Inside, and around.
-        rows.note("a", SeqRange(30, 31), rows.epoch)
+        rows.note("a", SeqRange(30, 31), rows.now)
         assertEquals(all - (10L..50L), unverified())
-        rows.note("a", SeqRange(2, 99), rows.epoch)
+        rows.note("a", SeqRange(2, 99), rows.now)
         assertEquals(listOf(1L, 100L), unverified())
     }
 
     @Test
     fun theOldestUncheckedRowIsNamedWhateverTheOrder() {
-        rows.note("A", SeqRange(1, 4), rows.epoch)
+        rows.note("A", SeqRange(1, 4), rows.now)
 
         assertEquals(6L, rows.firstUnverified("a", listOf(9, 3, 6)))
         assertNull(rows.firstUnverified("a", listOf(4, 3)))
@@ -43,7 +43,7 @@ class VerifiedRowsTest {
 
     @Test
     fun aDropForgetsEverythingAndAnAnswerFromBeforeItCountsForNothing() {
-        val before = rows.epoch
+        val before = rows.now
         rows.note("a", SeqRange(1, 50), before)
         // The same state again is no drop.
         rows.noteConnected(true)
@@ -52,7 +52,7 @@ class VerifiedRowsTest {
         rows.noteConnected(false)
         assertNull("nothing can be checked now", rows.firstUnverified("a", listOf(1)))
         rows.note("a", SeqRange(1, 50), before)
-        rows.note("a", SeqRange(1, 50), rows.epoch)
+        rows.note("a", SeqRange(1, 50), rows.now)
         rows.noteConnected(true)
         rows.note("a", SeqRange(1, 50), before)
         rows.note("a", SeqRange(1, 50), null)
@@ -62,12 +62,27 @@ class VerifiedRowsTest {
 
     @Test
     fun channelsAreForgottenOneByOneOrTogether() {
-        for (channel in listOf("a", "b", "c")) rows.note(channel, SeqRange(1, 5), rows.epoch)
+        for (channel in listOf("a", "b", "c")) rows.note(channel, SeqRange(1, 5), rows.now)
 
         rows.forget(listOf("A"))
         assertEquals(listOf(1L, null, null), listOf("a", "b", "c").map { rows.firstUnverified(it, listOf(1)) })
 
         rows.clear()
         assertEquals(listOf(1L, 1L, 1L), listOf("a", "b", "c").map { rows.firstUnverified(it, listOf(1)) })
+    }
+
+    @Test
+    fun anAnswerAskedForBeforeADoubtCountsForNothing() {
+        rows.note("a", SeqRange(1, 5), rows.now)
+        val before = rows.now
+        rows.doubt("A")
+
+        assertEquals(1L, rows.firstUnverified("a", listOf(1)))
+        rows.note("a", SeqRange(1, 5), before)
+        assertEquals("asked before it", 1L, rows.firstUnverified("a", listOf(1)))
+        rows.note("b", SeqRange(1, 5), before)
+        assertNull("another channel", rows.firstUnverified("b", listOf(1)))
+        rows.note("a", SeqRange(1, 5), rows.now)
+        assertNull("asked after it", rows.firstUnverified("a", listOf(1)))
     }
 }

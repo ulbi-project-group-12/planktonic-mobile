@@ -321,4 +321,24 @@ class MessageRepositoryTest {
 
         assertEquals((1L..7L).toList(), unverified())
     }
+
+    @Test
+    fun anAnswerFromBeforeADoubtIsNotChecked() = runTest {
+        api.seed(3)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        api.afterList = { repository.doubt(channel) }
+        repository.refreshLatest(channel)
+        assertEquals("a page", (1L..7L).toList(), unverified())
+        api.afterList = null
+        repository.refreshLatest(channel)
+
+        repository.send(channel, "mine")
+        api.createFailure = {
+            repository.doubt(channel)
+            null
+        }
+        repository.drain(channel)
+        assertEquals(listOf(1L, 2L, 3L, 4L), seqs())
+        assertEquals("an own send", (1L..7L).toList(), unverified())
+    }
 }
