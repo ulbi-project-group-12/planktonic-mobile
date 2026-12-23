@@ -172,9 +172,16 @@ class FakeTwoFactorApi(
         authTwoFactorDisableRequest: app.mobile.api.models.AuthTwoFactorDisableRequest,
     ): app.mobile.api.models.AuthTwoFactorSetupConfirm200Response = throw UnsupportedOperationException()
 
+    /** Tickets of the recovery requests; [recoveryAnswer] programs their answer. */
+    val recoveryTickets = mutableListOf<String>()
+    var recoveryAnswer: suspend () -> String = { "2026-12-24T10:00:00.000Z" }
+
     override suspend fun authTwoFactorRecoveryRequest(
         authTwoFactorRecoveryRequestRequest: app.mobile.api.models.AuthTwoFactorRecoveryRequestRequest,
-    ): app.mobile.api.models.AuthTwoFactorRecoveryRequest200Response = throw UnsupportedOperationException()
+    ): app.mobile.api.models.AuthTwoFactorRecoveryRequest200Response {
+        recoveryTickets += authTwoFactorRecoveryRequestRequest.ticket
+        return app.mobile.api.models.AuthTwoFactorRecoveryRequest200Response(java.time.OffsetDateTime.parse(recoveryAnswer()))
+    }
 
     override suspend fun authTwoFactorRecoveryCancel(
         authTwoFactorRecoveryCancelRequest: app.mobile.api.models.AuthTwoFactorRecoveryCancelRequest,

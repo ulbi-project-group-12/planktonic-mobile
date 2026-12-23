@@ -14,6 +14,7 @@ import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.OAuthRedirects
 import app.mobile.auth.PasskeyRepository
 import app.mobile.auth.PendingGitHubStore
+import app.mobile.data.Clock
 import app.mobile.ui.auth.AuthViewModel
 import app.mobile.workspace.PendingInvite
 import kotlinx.coroutines.CoroutineScope
@@ -36,7 +37,8 @@ fun authViewModel(
     ),
     pendingInvite: PendingInvite = PendingInvite(),
     linked: LinkedAccounts = linkedAccounts(store, redirects),
-) = AuthViewModel(repository, appLinks, savedState, github, redirects, passkeys, google, apple, linked, pendingInvite)
+    clock: Clock = Clock { 0L },
+) = AuthViewModel(repository, appLinks, savedState, github, redirects, passkeys, google, apple, linked, pendingInvite, clock)
 
 /** The process's linked accounts (UL-721); [scope] runs its work at once, on the caller's thread. */
 fun linkedAccounts(

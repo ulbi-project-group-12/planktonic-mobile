@@ -243,10 +243,17 @@ Versions without a path in their filter leave its links to the browser.
   once and keeps nothing for an absent client, so every connect, the first included, catches up
   through REST before the state says connected (`catchUp` of packages/contracts/src/feed-sync.ts:
   after the end of the gapless run, or the newest page when more than a page was missed). A seq
-  above a hole does the same. Live `message:*` events go into Room, an older copy never replaces a
+  above a hole marks the channel as behind, and `RealtimeSync` reads what it lacks beside the events. Live `message:*` events go into Room, an older copy never replaces a
   newer one, and `channel:removed` wipes the channel. A lost connection retries with exponential
   backoff and jitter, and a refused token is refreshed through the REST refresher. The state
   (connecting, catching up, reconnecting, offline) shows above the chat list and the feed.
+- **A feed that is behind** (UL-893): a read of the newest messages that fails is repeated while the
+  connection is up, after 2 seconds and then with a doubled pause of at most a minute, one read at a
+  time per channel and four in all; a refused channel (403, 404) every ten minutes, or once a list has it.
+  Until then the feed says "Could not load new messages." with Retry. When more than a page was missed, a
+  reader who had scrolled up keeps the old rows as a history window, and the way down closes the gap; they
+  go back to Room only once they are read again, since a text may have been deleted meanwhile. An event lost
+  on a live connection is noticed only by a later sign of it: the next message, the unread count or a reconnect.
 - **Edit and delete** (UL-519): a long press on one's own sent message opens a menu (TalkBack gets
   the same as custom actions). Edit puts the text in the composer; delete asks first. Both apply
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it
@@ -301,6 +308,18 @@ Versions without a path in their filter leave its links to the browser.
   Replacing and unlinking are asked about first, and the list is read again right before every change:
   another account than the one shown is asked about anew. The api takes no expected account, so a change
   in the moment between that read and the request is not noticed.
+- **Recovery without the second factor** (UL-723): "No access to the app or recovery codes?" on the code
+  entry opens a screen inside the same step, says what will happen and sends
+  `POST /api/auth/login/two-factor/recovery` with the sign-in's ticket, on the public client. The server
+  emails a letter that can cancel it (its link opens in the browser) and answers when the second factor
+  goes. The ticket stays good, so the code still signs in afterwards. One request for a sign-in: its state
+  lives and goes with the ticket, and an answer about an older ticket is dropped. The way back to the code
+  works while a request is out, and its late refusal never disturbs the code entry. After a 429 nothing is
+  sent until the server's time is over, also after a way back or a rotation; a wait over a minute is told
+  without a countdown. The answer may take 20 seconds in all: the server sends the letter first. Without
+  one the text says that the letter may be on its way. A finished password reset ends every unfinished
+  sign-in (`SignIns.endUnfinished`), as the server does for its account: the app cannot tell whose the
+  reset was. The ticket and the typed code are in memory only, not in saved state.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
   Android 13 and older) over the api's WebAuthn routes (UL-530). The api's options go to the prompt
   as they are and the prompt's JSON answer goes back as it is (`auth/Passkeys.kt`). Signing in uses
