@@ -22,10 +22,6 @@ TestFlight.
 No run has uploaded a build yet: the Apple account did not exist when this was written. Expect the
 first tag to need a fix.
 
-**Add a privacy manifest before the first tag.** The app has no `PrivacyInfo.xcprivacy` yet, and it
-uses `UserDefaults`, a "required reason" API. App Store Connect refuses uploads that use such an API
-without declaring the reason (error ITMS-91053).
-
 ## Signing and keys
 
 - One **App Store Connect API team key** does everything: signing and the upload. Signing is
@@ -116,3 +112,26 @@ No key, certificate or password goes into the repository, a ticket or a chat.
 `ITSAppUsesNonExemptEncryption` is `false` in both Info plists: the app uses only the system's
 HTTPS/TLS and hashing. Revisit it before adding any other encryption (for example end-to-end
 encryption in calls).
+
+## Privacy manifest
+
+`ios/App/PrivacyInfo.xcprivacy` is bundled in the app: no tracking, one "required reason" API
+(`UserDefaults`, reason `CA92.1`), and the data the app sends to the server. The Swift packages the
+app uses bring no manifest of their own and use no such API.
+
+**The lead confirms this list** against the answers in App Store Connect → the app → App Privacy,
+which must say the same. All of it is linked to the user, used for app functionality only, never for
+tracking:
+
+| Data type (manifest name) | What the app sends                                 |
+| ------------------------- | -------------------------------------------------- |
+| `Name`                    | registration and profile                           |
+| `EmailAddress`            | registration, sign-in, password reset, email links |
+| `UserID`                  | the account's session and ids in requests          |
+| `EmailsOrTextMessages`    | chat messages                                      |
+| `PhotosorVideos`          | photos and videos attached to messages             |
+| `OtherUserContent`        | attached files, workspace names                    |
+
+Left out, also to confirm: search queries (the server keeps no search history), and whatever the
+server logs by itself (IP address, `User-Agent`). The app sends no push token, device id,
+analytics or crash reports. Add them here and in the manifest when it does.
