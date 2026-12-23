@@ -1621,7 +1621,32 @@ struct FeedCompletenessTests {
         await store.stop()
     }
 
-    enum MovedOn: CaseIterable { case failedPin, paged, left }
+    /// The repeats fail as well, one of them perhaps by the reader's own "Try again" while the socket
+    /// comes back: it goes on until the target is there.
+    @Test(arguments: [false, true]) func anOpeningIsRepeatedUntilItSucceeds(retrying: Bool) async throws {
+        let (feed, opening, release) = try await openAtAMissingTarget()
+        await release.raise()
+        await opening.value
+        // The reader has seen the newest row there is, and stays at it.
+        feed.noteRow(try #require(feed.messages.last), shown: true)
+        let store = quickStore()
+        let held = await server.hold("aroundSeq=201", failing: true)
+        let retry = Task { if retrying { _ = await feed.retryOpen() } }
+        if retrying { #expect(await eventually { await held.reached.raised == 1 }) }
+        await store.start()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await quiet()
+        #expect(store.state == .syncing)
+        await server.fail("aroundSeq=201", times: 2)
+        await held.release.raise()
+        await retry.value
+        #expect(await eventually { await store.state == .connected })
+        #expect(feed.jumpSeq == 201 && feed.loadFailure == nil)
+        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer)
+        await store.stop()
+    }
+
+    enum MovedOn: CaseIterable { case failedPin, paged, left, leftDuringARetry, scrolledUp, readOlder }
 
     /// The reader is somewhere else by then, or gone: a reconnect does not take them back.
     @Test(arguments: MovedOn.allCases) func aReconnectLeavesAReaderWhoMovedOn(_ kind: MovedOn) async throws {
@@ -1639,6 +1664,18 @@ struct FeedCompletenessTests {
             await feed.loadNewer()
             #expect(feed.hasNewer)
         case .left: feed.endVisit()
+        case .leftDuringARetry:
+            let held = await server.hold("aroundSeq=201", failing: true)
+            let retry = Task { await feed.retryOpen() }
+            #expect(await eventually { await held.reached.raised == 1 })
+            feed.endVisit()
+            await held.release.raise()
+            #expect(await !retry.value)
+        case .scrolledUp, .readOlder:
+            let newest = try #require(feed.messages.last)
+            feed.noteRow(newest, shown: true)
+            feed.noteRow(newest, shown: false)
+            if kind == .readOlder { await feed.loadOlder() }
         }
         let (token, rows) = (feed.jumpToken, seqs(feed))
         await store.connect()

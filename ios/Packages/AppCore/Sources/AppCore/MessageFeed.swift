@@ -244,7 +244,7 @@ public final class MessageFeed {
     private var endAskedAt: ContinuousClock.Instant?
     private var openTarget: Int64?
     /// The navigation that opened the visit and has a page, but not its target yet: still looking for
-    /// it, or that failed. Any newer navigation ends it.
+    /// it, or that failed. A repeat of the opening carries it on; any other navigation ends it.
     private var openingLook: Int?
     private let readPause: Duration
     private let clock: any PauseClock
@@ -486,7 +486,7 @@ public final class MessageFeed {
     private func jump(to seq: Int64, opening: Bool) async -> JumpOutcome {
         guard seq > 0 else { return .failed }
         let deadline = clock.now + Self.jumpDeadline
-        let outcome = await loadAround(seq, by: deadline)
+        let outcome = await loadAround(seq, by: deadline, repeating: opening && openingLook == historyGeneration)
         guard outcome == .opened else { return outcome }
         let unproven = endUnproven
         endUnproven = false
@@ -652,8 +652,12 @@ public final class MessageFeed {
         throw CancellationError()
     }
 
-    private func loadAround(_ seq: Int64, by deadline: ContinuousClock.Instant) async -> JumpOutcome {
+    /// [repeating]: an opening that has not reached its target yet is tried again.
+    private func loadAround(
+        _ seq: Int64, by deadline: ContinuousClock.Instant, repeating: Bool
+    ) async -> JumpOutcome {
         beginNavigation()
+        if repeating { openingLook = historyGeneration }
         let started = historyGeneration
         let catchUpsAtRequest = catchUps
         let returnsAtRequest = returns
@@ -1443,8 +1447,9 @@ public final class MessageFeed {
         // A history window does not follow the live end; leaving it fetches the newest page. Its own
         // rows are read again beside the catch-up (`noteReconnected`).
         if hasNewer {
-            guard openingLook == historyGeneration else { return true }
-            // The visit has not reached the place it was opened for: the caller keeps its retry.
+            // The visit has not reached the place it was opened for: the caller keeps its retry. A
+            // reader who has scrolled up from the newest row is reading, and is left there.
+            guard openingLook == historyGeneration, windowLoadInProgress || followsEnd else { return true }
             return windowLoadInProgress ? false : await retryOpen()
         }
         // The reader is on the way to another place: this load must not take that over. The window
