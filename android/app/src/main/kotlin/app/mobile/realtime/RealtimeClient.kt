@@ -45,6 +45,9 @@ fun interface FrameSocketFactory {
 
 /** What the client does with the connection: catch up after each connect, apply each event. */
 interface RealtimeHandler {
+    /** Every state, in order and before anyone else sees it: [Realtime.state] may skip a short drop. */
+    fun onState(state: ConnectionState)
+
     /** After every (re)connect: read through REST what the socket could not deliver. */
     suspend fun onConnected()
 
@@ -79,6 +82,11 @@ class RealtimeClient(
     private val mutableState = MutableStateFlow(ConnectionState.OFFLINE)
     override val state: StateFlow<ConnectionState> = mutableState.asStateFlow()
 
+    private fun enter(state: ConnectionState) {
+        handler.onState(state)
+        mutableState.value = state
+    }
+
     /** Why one connection ended. */
     internal enum class Ending { LOST, REFUSED_TOKEN, REFUSED_FOR_GOOD }
 
@@ -90,7 +98,7 @@ class RealtimeClient(
         try {
             while (true) {
                 val token = auth.token() ?: return
-                mutableState.value = if (everConnected || failures > 0) ConnectionState.RECONNECTING else ConnectionState.CONNECTING
+                enter(if (everConnected || failures > 0) ConnectionState.RECONNECTING else ConnectionState.CONNECTING)
                 val ending = connectOnce(token) {
                     everConnected = true
                     failures = 0
@@ -101,7 +109,7 @@ class RealtimeClient(
                         if (auth.refresh(token) == null) {
                             if (auth.token() == null) return
                             // Signed in, but the refresh got no answer: that says nothing about the session.
-                            mutableState.value = ConnectionState.RECONNECTING
+                            enter(ConnectionState.RECONNECTING)
                             delay(backoff(failures++))
                         } else if (++refusals > 1) {
                             // A fresh token refused again: back off instead of a tight loop.
@@ -110,13 +118,13 @@ class RealtimeClient(
                     }
                     Ending.REFUSED_FOR_GOOD -> return
                     Ending.LOST -> {
-                        mutableState.value = ConnectionState.RECONNECTING
+                        enter(ConnectionState.RECONNECTING)
                         delay(backoff(failures++))
                     }
                 }
             }
         } finally {
-            mutableState.value = ConnectionState.OFFLINE
+            enter(ConnectionState.OFFLINE)
         }
     }
 
@@ -146,7 +154,7 @@ class RealtimeClient(
             return coroutineScope {
                 // Events that arrive during the catch-up are applied as they come; the catch-up
                 // merges with them (the newer copy of a message wins).
-                mutableState.value = ConnectionState.SYNCING
+                enter(ConnectionState.SYNCING)
                 val sync = launch {
                     try {
                         handler.onConnected()
@@ -155,7 +163,7 @@ class RealtimeClient(
                     } catch (_: Exception) {
                         // A failed read leaves the stored data; the next connect tries again.
                     }
-                    if (mutableState.value == ConnectionState.SYNCING) mutableState.value = ConnectionState.CONNECTED
+                    if (mutableState.value == ConnectionState.SYNCING) enter(ConnectionState.CONNECTED)
                 }
                 val ending = listen(socket, deadline)
                 sync.cancel()

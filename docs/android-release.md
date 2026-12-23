@@ -20,6 +20,9 @@ git tag android-v0.2.0 && git push origin android-v0.2.0
 Re-running a failed run reuses its run number. If the bundle was already uploaded, push a new
 tag (`android-v0.2.1`) instead.
 
+After the first release, never roll back to a build from before UL-615: it would send a queued message
+without its files.
+
 ## Keys
 
 - **Play App Signing** is on: Google holds the app signing key, and CI holds only the upload key.

@@ -8,6 +8,7 @@ import app.mobile.chats.SendResult
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.realtime.ConnectionState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -240,5 +241,104 @@ class MessageRepositoryTest {
 
         assertTrue(stored().isEmpty())
         assertEquals(1, scheduler.cancelled)
+    }
+
+    /** The first of 1..7 that was not read since the connection came up, then the next one, and so on. */
+    private fun unverified() = (1L..7L).filter { repository.unverifiedAt(channel, listOf(it)) != null }
+
+    @Test
+    fun pagesReadOnAConnectionAreCheckedUntilItDrops() = runTest {
+        api.seed(7)
+        repository.refreshLatest(channel)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        assertEquals("read before it", (1L..7L).toList(), unverified())
+
+        repository.refreshLatest(channel)
+        assertEquals((1L..4L).toList(), unverified())
+        repository.loadOlder(channel)
+        assertEquals(listOf(1L), unverified())
+
+        repository.noteConnection(ConnectionState.OFFLINE)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        assertEquals((1L..7L).toList(), unverified())
+    }
+
+    @Test
+    fun aPageThatWasOutAcrossADropIsNotChecked() = runTest {
+        api.seed(7)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        api.afterList = {
+            repository.noteConnection(ConnectionState.RECONNECTING)
+            repository.noteConnection(ConnectionState.CONNECTED)
+        }
+
+        repository.refreshLatest(channel)
+        repository.loadOlder(channel)
+
+        assertEquals((2L..7L).toList(), seqs())
+        assertEquals((1L..7L).toList(), unverified())
+    }
+
+    @Test
+    fun aWindowPageCountsOnlyOnceItIsNoted() = runTest {
+        api.seed(7)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        val removals = repository.removals(channel)
+        val page = repository.readWindowAround(channel, 4, 2)
+        assertEquals((1L..7L).toList(), unverified())
+
+        repository.noteRead(channel, page, removals)
+        assertEquals(listOf(1L, 2L, 5L, 6L, 7L), unverified())
+
+        repository.removeChannels(listOf(channel))
+        repository.noteRead(channel, page, removals)
+        assertEquals("the channel was removed", (1L..7L).toList(), unverified())
+    }
+
+    @Test
+    fun aRemovalAndASignOutForgetWhatWasChecked() = runTest {
+        api.seed(3)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        for (end in listOf<suspend () -> Unit>({ repository.removeChannels(listOf(channel)) }, { repository.onSignOut() })) {
+            repository.refreshLatest(channel)
+            assertEquals((4L..7L).toList(), unverified())
+
+            end()
+
+            assertEquals((1L..7L).toList(), unverified())
+        }
+    }
+
+    @Test
+    fun anEventThatRoomDidNotTakeMakesItsChannelDoubtful() = runTest {
+        api.seed(3)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        repository.refreshLatest(channel)
+        dao.afterUpsert = { throw IOException("disk") }
+
+        val change = api.server[1].copy(body = "", version = 2)
+        assertTrue(runCatching { repository.applyLive(change) }.isFailure)
+
+        assertEquals((1L..7L).toList(), unverified())
+    }
+
+    @Test
+    fun anAnswerFromBeforeADoubtIsNotChecked() = runTest {
+        api.seed(3)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        api.afterList = { repository.doubt(channel) }
+        repository.refreshLatest(channel)
+        assertEquals("a page", (1L..7L).toList(), unverified())
+        api.afterList = null
+        repository.refreshLatest(channel)
+
+        repository.send(channel, "mine")
+        api.createFailure = {
+            repository.doubt(channel)
+            null
+        }
+        repository.drain(channel)
+        assertEquals(listOf(1L, 2L, 3L, 4L), seqs())
+        assertEquals("an own send", (1L..7L).toList(), unverified())
     }
 }

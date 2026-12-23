@@ -10,6 +10,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
+import app.mobile.files.AttachmentUploads
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +46,7 @@ class RealtimeSync @Inject constructor(
     private val workspaces: WorkspaceRepository,
     private val signIns: SignIns,
     @ApplicationScope private val scope: CoroutineScope,
+    private val uploads: AttachmentUploads? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -164,6 +166,9 @@ class RealtimeSync @Inject constructor(
         }
     }
 
+    /** Here and not from a screen: what a drop makes doubtful is doubtful for every channel and every feed. */
+    override fun onState(state: ConnectionState) = messages.noteConnection(state)
+
     override suspend fun onConnected() {
         messages.resumeSending()
         // Channel lists may have changed while away (joined, left, renamed): read the current one.
@@ -181,7 +186,8 @@ class RealtimeSync @Inject constructor(
             MESSAGE_NEW -> data["message"]?.let { element ->
                 val message = decodeMessage(element)
                 val seq = message.seq.toLongOrNull() ?: return@let
-                applyMessageCounter(message.channelId.toString(), seq, message.authorId.toString())
+                val channelId = message.channelId.toString()
+                beforeLive(channelId) { applyMessageCounter(channelId, seq, message.authorId.toString()) }
                 messages.receiveLive(LiveMessageKind.NEW, message)
             }
             MESSAGE_UPDATED, MESSAGE_DELETED -> {
@@ -192,7 +198,8 @@ class RealtimeSync @Inject constructor(
                     val kind = if (name == MESSAGE_UPDATED) LiveMessageKind.UPDATED else LiveMessageKind.DELETED
                     val seq = message.seq.toLongOrNull()
                     if (kind == LiveMessageKind.DELETED && seq != null) {
-                        write { conversations.applyDeleted(message.channelId.toString(), seq) }
+                        val channelId = message.channelId.toString()
+                        beforeLive(channelId) { write { conversations.applyDeleted(channelId, seq) } }
                     }
                     messages.receiveLive(kind, message)
                 }
@@ -223,6 +230,7 @@ class RealtimeSync @Inject constructor(
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 counting {
+                    uploads?.removeChannels(ids)
                     messages.removeChannels(ids)
                     conversations.removeChannels(ids)
                     pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
@@ -236,6 +244,18 @@ class RealtimeSync @Inject constructor(
                 // Only the shown workspace's list is kept fresh; another one is read when opened.
                 if (slug == currentSlug()) listReloads.trySend(Unit)
             }
+        }
+    }
+
+    /** The counts take an event before the feed does. When they fail the feed never hears of it. */
+    private suspend fun beforeLive(channelId: String, count: suspend () -> Unit) {
+        try {
+            count()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            messages.doubt(channelId)
+            throw error
         }
     }
 

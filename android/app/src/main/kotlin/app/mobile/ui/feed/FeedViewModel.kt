@@ -1,5 +1,6 @@
 package app.mobile.ui.feed
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.mobile.auth.TokenStore
@@ -18,6 +19,7 @@ import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.UnreadAboveCounter
 import app.mobile.chats.firstNotOwn
 import app.mobile.chats.firstUnreadPosition
+import app.mobile.chats.hasInvalidFiles
 import app.mobile.chats.WindowChangeResult
 import app.mobile.chats.WindowPage
 import app.mobile.data.Clock
@@ -30,7 +32,11 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
 import app.mobile.files.AttachmentLinkState
+import app.mobile.files.AttachmentUploads
 import app.mobile.files.FileLinkRepository
+import app.mobile.files.UploadItem
+import app.mobile.files.UploadSource
+import app.mobile.files.UploadState
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.Realtime
 import app.mobile.realtime.RealtimeSync
@@ -51,6 +57,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -62,6 +69,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 
@@ -81,12 +89,17 @@ data class FeedItem(
     /** Written by the signed-in user. */
     val own: Boolean = false,
     val attachments: List<MessageAttachment> = emptyList(),
+    /** The server will never take this message with its files: it can only be deleted (UL-615). */
+    val filesInvalid: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
 
     /** The menu's edit (UL-519): the user's own message, on the server, not deleted. */
     val canEdit: Boolean get() = own && status == MessageStatus.SENT && !deleted
+
+    /** A tap sends a message again that did not go out. */
+    val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
 
     /** Delete also takes back a message that never went out. */
     val canDelete: Boolean get() = own && !deleted && status != MessageStatus.PENDING
@@ -101,6 +114,9 @@ data class UnreadAboveUi(
     val failed: Boolean = false,
     val marking: Boolean = false,
 )
+
+/** [count] picked files did not fit into the message; [token] tells two equal answers apart. */
+data class SkippedUploads(val token: Int, val count: Int)
 
 /** How "Mark all read" ended, once per press; [token] tells two equal ones apart. */
 data class MarkAllOutcome(
@@ -164,6 +180,7 @@ class FeedViewModel @Inject constructor(
     @ApplicationScope private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob()),
     private val fileLinks: FileLinkRepository? = null,
     private val attachmentDownloader: AttachmentDownloader? = null,
+    private val attachmentUploads: AttachmentUploads? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -191,6 +208,18 @@ class FeedViewModel @Inject constructor(
     val restorationId: String = UUID.randomUUID().toString()
 
     private val channel = MutableStateFlow<String?>(null)
+
+    /** The files attached in this channel's composer; they outlive this view model. */
+    val uploads: StateFlow<List<UploadItem>> =
+        combine(channel, attachmentUploads?.items ?: MutableStateFlow(emptyMap())) { id, all -> id?.let { all[it.lowercase()] }.orEmpty() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val skippedUploadsState = MutableStateFlow<SkippedUploads?>(null)
+
+    /** Set when picked files were left out, until the list is changed again. */
+    val skippedUploads: StateFlow<SkippedUploads?> = skippedUploadsState.asStateFlow()
+    private var skippedToken = 0
+
     private val slug = workspaces.current.map { it?.slug }.distinctUntilChanged()
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
@@ -306,6 +335,19 @@ class FeedViewModel @Inject constructor(
     /** This view model outlives its screen: until the next one, a re-read is only remembered in [rereadOwed]. */
     private var offScreen = false
     private var rereadOwed = false
+
+    /** The one check of the rows on screen ([checkVisible]), among the [rereads]. */
+    private var visibleCheck: Job? = null
+
+    /** Grows with every change of what is on screen. */
+    private val visibleMoves = MutableStateFlow(0)
+
+    /** The [rereads] of a reconnect that are not done, each with the rows it fails to get, if it does. */
+    private val rereadsLeft = MutableStateFlow<Map<Any, SeqRange?>>(emptyMap())
+
+    /** The open channel's rows became doubtful since the last check; the pause grows while that goes on. */
+    private var doubted = false
+    private var doubtPause = 0L
 
     private val noticeState = MutableStateFlow<FeedNotice?>(null)
     val notice: StateFlow<FeedNotice?> = noticeState.asStateFlow()
@@ -461,6 +503,7 @@ class FeedViewModel @Inject constructor(
                     if (previous != null) {
                         connectionChanges += 1
                         channel.value?.let(::rereadChannelLater)
+                        checkVisibleLater()
                     }
                 }
                 previous = state
@@ -468,6 +511,15 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             messages.liveMessages.collect(::onLiveMessage)
+        }
+        viewModelScope.launch {
+            messages.doubts.filter { it.equals(channel.value, ignoreCase = true) }.collectLatest {
+                doubted = true
+                checkVisibleLater()
+                // Quiet again.
+                delay(RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+                doubtPause = 0
+            }
         }
         viewModelScope.launch {
             slug.collect { current ->
@@ -487,6 +539,7 @@ class FeedViewModel @Inject constructor(
                     noteSync(failed = false)
                     // Typed by the user who left: not for the next one.
                     unsentTextState.value = null
+                    skippedUploadsState.value = null
                     editingState.value = null
                 }
                 if (signIn != null) watchedSignIn = signIn
@@ -537,7 +590,12 @@ class FeedViewModel @Inject constructor(
         if (activeVisitId == visitId && channel.value == channelId) return
         activeVisitId = visitId
         val switching = channel.value != channelId
-        if (switching) rereadOwed = false
+        if (switching) {
+            rereadOwed = false
+            doubted = false
+            doubtPause = 0
+        }
+        visibleCheck?.cancel()
         readTracker?.dispose(sending = true)
         readTracker = null
         trackerChannelId = null
@@ -796,6 +854,7 @@ class FeedViewModel @Inject constructor(
                 moveReaderTo(target)
                 joinShown(id)
             }
+            noteWindowPage(id, page, removals)
             rereadIfReadAcrossADrop(id, readAt, page.place())
             return true
         } finally {
@@ -1041,7 +1100,9 @@ class FeedViewModel @Inject constructor(
      */
     fun noteVisibleSeqs(seqs: Collection<Long>, first: Long? = seqs.minOrNull()) {
         val next = if (navigationLoadingState.value) emptySet() else seqs.toSet()
-        firstVisibleSeq = first.takeUnless { navigationLoadingState.value }
+        val nextFirst = first.takeUnless { navigationLoadingState.value }
+        if (next != visibleSeqs || nextFirst != firstVisibleSeq) visibleMoves.value += 1
+        firstVisibleSeq = nextFirst
         next.maxOrNull()?.let(::moveReaderTo)
         val removed = visibleSeqs - next
         val added = next - visibleSeqs
@@ -1051,6 +1112,7 @@ class FeedViewModel @Inject constructor(
         removed.forEach { seq -> tracker?.update(seq, onScreen = false) }
         added.forEach { seq -> tracker?.update(seq, onScreen = true) }
         refreshUnreadAbove()
+        checkVisibleLater()
     }
 
     /** The app's foreground state. Time in the background never counts toward the second. */
@@ -1253,11 +1315,23 @@ class FeedViewModel @Inject constructor(
             val first = shown.window.firstSeq
             val last = shown.window.endSeq
             if (first != null && last != null) {
-                rereads.launch { rereadRows(id, SeqRange(first, last), shown.removals, shown.identity) }
+                reread { rereadRows(id, SeqRange(first, last), shown.removals, it, shown.identity) }
             }
         }
         val removals = messages.removals(id)
-        rereads.launch { retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals) } }
+        reread { key -> retrying { messages.seqRange(id) }?.let { rereadRows(id, it, removals, key) } }
+    }
+
+    private fun reread(block: suspend (key: Any) -> Unit) {
+        rereads.launch {
+            val key = Any()
+            rereadsLeft.update { it + (key to null) }
+            try {
+                block(key)
+            } finally {
+                rereadsLeft.update { it - key }
+            }
+        }
     }
 
     /** A screen shows the feed, after [open]. What it was not read again for meanwhile is read now. */
@@ -1265,6 +1339,7 @@ class FeedViewModel @Inject constructor(
         screens += 1
         offScreen = false
         if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
+        checkVisibleLater()
     }
 
     /** The reader left the channel, or the screen is made anew: only the next one asks for more. */
@@ -1272,12 +1347,16 @@ class FeedViewModel @Inject constructor(
         screens -= 1
         if (screens > 0) return
         offScreen = true
-        if (rereads.coroutineContext.job.children.any { it.isActive }) rereadOwed = true
+        // The next screen says itself what it shows: a check of the rows on this one is not owed.
+        if (rereadsLeft.value.isNotEmpty()) rereadOwed = true
         rereads.coroutineContext.cancelChildren()
     }
 
-    /** Tries again after a growing pause until [block] gives an answer: the server or Room may fail. */
-    private suspend fun <T> retrying(block: suspend () -> T): T {
+    /**
+     * Tries again after a growing pause until [block] gives an answer: the server or Room may fail. A pause
+     * ends early, but never before the shortest one, once the answer is not [wanted] any more.
+     */
+    private suspend fun <T> retrying(wanted: () -> Boolean = { true }, block: suspend () -> T): T {
         var pause = RealtimeSync.FIRST_SETTLE_PAUSE_MS
         while (true) {
             try {
@@ -1285,7 +1364,12 @@ class FeedViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                delay(pause)
+                var left = pause
+                do {
+                    val step = minOf(left, RealtimeSync.FIRST_SETTLE_PAUSE_MS)
+                    delay(step)
+                    left -= step
+                } while (left > 0 && wanted())
                 pause = minOf(pause * 2, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
             }
         }
@@ -1298,14 +1382,18 @@ class FeedViewModel @Inject constructor(
      * are in Room or in the detached window [identity], wherever the reader jumps in the channel. Only rows
      * that are here already change, and one missing from an answer stays: a deletion comes as a deleted copy.
      */
-    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, identity: Any? = null) {
-        suspend fun held(): Boolean = channel.value == id && removals == messages.removals(id) &&
-            ((identity != null && detachedWindow()?.identity === identity) ||
-                messages.seqRange(id)?.let { it.first <= range.last && it.last >= range.first } == true)
+    private suspend fun rereadRows(id: String, range: SeqRange, removals: Int, key: Any, identity: Any? = null) {
+        suspend fun held(): Boolean = isHeld(id, range, removals, identity)
 
-        /** Null once nobody needs the rows any more. */
-        suspend fun read(request: suspend () -> WindowPage): WindowPage? = retrying {
-            if (held()) request().takeIf { storeReread(id, it.messages, removals, ::held) } else null
+        /** Null once nobody needs the rows any more. While [rows] keep failing, others need not wait for them. */
+        suspend fun read(rows: SeqRange, request: suspend () -> WindowPage): WindowPage? = retrying {
+            try {
+                (if (held()) request().takeIf { storeReread(id, it, removals, held = ::held) } else null)
+                    .also { rereadsLeft.update { it + (key to null) } }
+            } catch (failure: Exception) {
+                if (failure !is CancellationException) rereadsLeft.update { it + (key to rows) }
+                throw failure
+            }
         }
 
         val place = if (range.last - range.first < WINDOW_PAGE_LIMIT) {
@@ -1314,18 +1402,23 @@ class FeedViewModel @Inject constructor(
         } else {
             (firstVisibleSeq ?: jumpSeqState.value ?: range.last).coerceIn(range.first, range.last)
         }
-        val start = read { messages.readWindowAround(id, place, WINDOW_PAGE_LIMIT) } ?: return
+        val half = WINDOW_PAGE_LIMIT / 2
+        val start = read(SeqRange(place - half, place + half - 1)) { messages.readWindowAround(id, place, WINDOW_PAGE_LIMIT) } ?: return
         var above = start.messages.firstOrNull()?.seq?.takeIf { start.hasMoreBefore } ?: range.first
         var below = start.messages.lastOrNull()?.seq?.takeIf { start.hasMoreAfter } ?: range.last
         var pages = 1
-        while (pages < REREAD_PAGES && (below < range.last || above > range.first)) {
+        while (pages < REREAD_PAGES) {
+            // The rows on screen may have been read meanwhile, see [checkVisible].
+            while (below < range.last && messages.unverifiedAt(id, listOf(below + 1)) == null) below += 1
+            while (above > range.first && messages.unverifiedAt(id, listOf(above - 1)) == null) above -= 1
+            if (below >= range.last && above <= range.first) break
             if (below < range.last) {
-                val page = read { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
+                val page = read(SeqRange(below + 1, below + WINDOW_PAGE_LIMIT)) { messages.readWindowAfter(id, below, WINDOW_PAGE_LIMIT) } ?: return
                 below = page.messages.lastOrNull()?.seq ?: range.last
                 pages += 1
             }
             if (pages < REREAD_PAGES && above > range.first) {
-                val page = read { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
+                val page = read(SeqRange(above - WINDOW_PAGE_LIMIT, above - 1)) { messages.readWindowBefore(id, above, WINDOW_PAGE_LIMIT) } ?: return
                 above = page.messages.firstOrNull()?.seq ?: range.first
                 pages += 1
             }
@@ -1336,6 +1429,90 @@ class FeedViewModel @Inject constructor(
             .filter { row -> row.seq.let { it != null && it in range && (it < above || it > below) } }
         if (left.isNotEmpty()) {
             retrying { if (held()) storeReread(id, messages.readPendingAttachmentRows(id, left), removals, ::held) }
+        }
+    }
+
+    /** The rows of [range] are still in Room or in the detached window [identity] of the open channel. */
+    private suspend fun isHeld(id: String, range: SeqRange, removals: Int, identity: Any?): Boolean =
+        channel.value == id && removals == messages.removals(id) &&
+            ((identity != null && detachedWindow()?.identity === identity) ||
+                messages.seqRange(id)?.let { it.first <= range.last && it.last >= range.first } == true)
+
+    private fun onScreen(): Set<Long> = visibleSeqs + setOfNotNull(firstVisibleSeq)
+
+    /**
+     * Rows on screen that were stored before the connection came up, and that nothing has read since, may
+     * have been edited or deleted unheard (UL-833): their page is read again, unless a check is under way,
+     * which looks at what is on screen when its page has come.
+     */
+    private fun checkVisibleLater() {
+        val id = channel.value ?: return
+        if (offScreen || visibleCheck?.isActive == true || messages.unverifiedAt(id, onScreen()) == null) return
+        visibleCheck = rereads.launch { checkVisible(id) }
+    }
+
+    /**
+     * One page at a time, only where the reader has stopped, and in place like every re-read. A page that
+     * fails is asked for again after a growing pause while its row is on screen; nothing is shown for it.
+     */
+    private suspend fun checkVisible(id: String) {
+        while (true) {
+            val moves = visibleMoves.value
+            delay(VISIBLE_CHECK_PAUSE_MS)
+            if (moves != visibleMoves.value) continue
+            if (doubted) {
+                // One lost event is made up for at once; if Room fails for each, a busy channel is no request loop.
+                delay(doubtPause)
+                doubtPause = (doubtPause * 2).coerceIn(RealtimeSync.FIRST_SETTLE_PAUSE_MS, RealtimeSync.LONGEST_SETTLE_PAUSE_MS)
+                // The page read now is asked for after all that came during the pause.
+                doubted = false
+                if (moves != visibleMoves.value) continue
+            }
+            val seq = messages.unverifiedAt(id, onScreen()) ?: return
+            // The reconnect's re-read starts at the reader's place, and what it has read is not asked for twice.
+            // One that fails is waited for only by the rows it fails to get: it asks for those again itself.
+            fun waits(left: Map<Any, SeqRange?>) = left.values.any { it == null || seq in it }
+            if (waits(rereadsLeft.value)) {
+                combine(rereadsLeft, visibleMoves) { left, now -> now != moves || !waits(left) }.first { it }
+                continue
+            }
+            val removals = messages.removals(id)
+            val identity = detachedWindow()?.identity
+            suspend fun held(): Boolean = isHeld(id, SeqRange(seq, seq), removals, identity)
+            val kept = retrying(wanted = { seq in onScreen() }) {
+                when {
+                    // Read by someone else, or gone from the screen: on to what is there now.
+                    seq !in onScreen() || messages.unverifiedAt(id, listOf(seq)) == null -> true
+                    !held() -> false
+                    else -> storeReread(id, messages.readWindowAround(id, seq, WINDOW_PAGE_LIMIT), removals, asked = seq, held = ::held)
+                }
+            }
+            // The rows have gone and the screen has not said so yet: it will, and that starts the next check.
+            if (!kept && moves == visibleMoves.value) return
+        }
+    }
+
+    /** The same for a whole page, which counts as checked from then on. */
+    private suspend fun storeReread(id: String, page: WindowPage, removals: Int, asked: Long? = null, held: suspend () -> Boolean): Boolean {
+        val stored = storeReread(id, page.messages, removals, held)
+        if (stored) messages.noteRead(id, page, removals, asked)
+        return stored
+    }
+
+    /**
+     * The window on screen has taken [page]. Room may hold older copies of the same rows while the two are
+     * apart: they get the page as well, or it would not be true that its rows are checked.
+     */
+    private suspend fun noteWindowPage(id: String, page: WindowPage, removals: Int) {
+        val place = page.place() ?: return
+        try {
+            val run = if (windowState.value?.joined == true) null else messages.seqRange(id)
+            if (run != null && run.first <= place.last && run.last >= place.first) messages.storeReread(id, page.messages, removals)
+            messages.noteRead(id, page, removals)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Room failed: the rows are only asked for once more than needed.
         }
     }
 
@@ -1370,7 +1547,7 @@ class FeedViewModel @Inject constructor(
         }
         val window = detachedWindow()
         val removals = window?.removals ?: messages.removals(id)
-        rereads.launch { rereadRows(id, place, removals, window?.identity) }
+        reread { rereadRows(id, place, removals, it, window?.identity) }
     }
 
     private fun WindowPage.place(): SeqRange? {
@@ -1427,6 +1604,7 @@ class FeedViewModel @Inject constructor(
                     messages.joinWindow(id, rows, page.hasMoreBefore, removals)
                 }
             }
+            noteWindowPage(id, page, removals)
             rereadIfReadAcrossADrop(id, readAt, page.place())
         } finally {
             endWindowRead()
@@ -1448,6 +1626,7 @@ class FeedViewModel @Inject constructor(
             windowReads += 1
             val endReadAt = connectionDrops
             val readAt = connectionChanges
+            val removals = messages.removals(id)
             try {
                 val page = messages.readWindowAfter(id, end, WINDOW_PAGE_LIMIT)
                 joinMutex.withLock {
@@ -1462,6 +1641,7 @@ class FeedViewModel @Inject constructor(
                     windowState.value = current.copy(window = updated.copy(hasMoreAfter = hasMore), endReadAt = endReadAt)
                     joinShown(id)
                 }
+                noteWindowPage(id, page, removals)
                 rereadIfReadAcrossADrop(id, readAt, page.place())
                 // The join took a while: an error since then belongs to a newer navigation or page.
                 if (!isCurrent(id, navigation) || loadingNewerGeneration != generation) return@launch
@@ -1521,23 +1701,65 @@ class FeedViewModel @Inject constructor(
     /** False when [text] cannot be sent (blank or too long), so the composer keeps it. */
     fun send(text: String): Boolean {
         val id = channel.value ?: return false
-        if (!canSend(text)) return false
+        if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
+        // Before the files are taken: a removal from here on stops the message.
+        val removals = messages.removals(id)
+        val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
         writing {
-            val queued = try {
-                messages.send(id, text) == SendResult.Queued
+            var queued = false
+            try {
+                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, removals) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                false
+                // Not stored: the text and the files go back.
+            } finally {
+                if (queued) attachmentUploads?.sent(id, files) else attachmentUploads?.giveBack(id, files)
             }
+            if (queued) skippedUploadsState.value = null
             // Only back to the user who typed it: the refusal may come after a sign-out or the next sign-in.
-            if (!queued && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
+            if (!queued && text.isNotBlank() && tokens.session.value?.signIn == signIn) unsentTextState.update { listOfNotNull(it, text).joinToString("\n") }
             // A jump or another channel opened meanwhile keeps the feed.
             if (queued && isCurrent(id, navigation)) returnToEnd()
         }
         return true
+    }
+
+    /** What a system picker answered; what is past the limit of a message is left out and said so. */
+    fun attach(picked: List<Uri>) {
+        val id = channel.value ?: return
+        if (picked.isNotEmpty()) noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
+    }
+
+    /** Where the camera is to write a photo; null when there is no place for it. */
+    fun newPhoto(): File? = attachmentUploads?.newPhoto()
+
+    /** The camera is done with the file of [newPhoto]. */
+    fun attachPhoto(path: String, taken: Boolean) {
+        val id = channel.value ?: return
+        noteSkipped(attachmentUploads?.attachPhoto(id, path, taken) ?: 0)
+    }
+
+    /** "Attach" was pressed while the message is full. */
+    fun noteUploadsFull() {
+        skippedToken += 1
+        skippedUploadsState.value = SkippedUploads(skippedToken, 0)
+    }
+
+    private fun noteSkipped(count: Int) {
+        skippedToken += 1
+        skippedUploadsState.value = if (count > 0) SkippedUploads(skippedToken, count) else null
+    }
+
+    fun retryUpload(uploadId: String) {
+        attachmentUploads?.retry(channel.value ?: return, uploadId)
+    }
+
+    fun removeUpload(uploadId: String) {
+        attachmentUploads?.remove(channel.value ?: return, uploadId)
+        skippedUploadsState.value = null
     }
 
     /** The composer has taken [unsentText] back. */
@@ -1559,6 +1781,7 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
+        if (!item.canRetry) return
         writing {
             try {
                 messages.retry(item.authorId, item.clientMsgId)
@@ -1675,7 +1898,13 @@ class FeedViewModel @Inject constructor(
         /** Pages that one re-read asks for at most: a long run must not be read whole on every reconnect. */
         internal const val REREAD_PAGES = 10
 
-        fun canSend(text: String) = text.isNotBlank() && text.length <= MESSAGE_BODY_MAX_LENGTH
+        /** The rows on screen stay this long before their page is asked for: a fling asks for nothing on its way. */
+        internal const val VISIBLE_CHECK_PAUSE_MS = 300L
+
+        /** With files the text may be empty, but Send waits until every one of them is uploaded. */
+        fun canSend(text: String, uploads: List<UploadItem> = emptyList()) =
+            (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
+                uploads.all { it.state is UploadState.Ready && !it.sending }
 
         private fun MessageEntity.toItem(authors: Map<String, String>, me: String?) = FeedItem(
             authorId = authorId,
@@ -1690,6 +1919,7 @@ class FeedViewModel @Inject constructor(
             seq = seq,
             own = me != null && authorId == me,
             attachments = attachments(),
+            filesInvalid = hasInvalidFiles(),
         )
     }
 }

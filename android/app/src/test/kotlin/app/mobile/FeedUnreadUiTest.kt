@@ -1170,4 +1170,37 @@ class FeedUnreadUiTest {
         }
         assertTrue("some place leaves no row readable under the bar", hidden > 0)
     }
+
+    /** Rows read again (UL-833) grow, shrink or turn into deleted ones around the reader, who stays put. */
+    @Test
+    fun rowsThatChangeOutOfSightDoNotMoveTheOnesOnScreen() {
+        val tall = (1..12).joinToString("\n") { "line $it" }
+        for (index in listOf(20, 0)) {
+            val rows = (1L..60L).map(::message)
+            if (index == 20) show(rows, FeedUi(rows)) else compose.runOnIdle { items = rows }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(index)
+            compose.waitForIdle()
+            val onScreen = seen.sorted()
+            val before = onScreen.map { compose.onNodeWithText("msg $it").getBoundsInRoot() }
+            assertTrue(onScreen.size > 3)
+            assertEquals(index == 0, 60L in onScreen)
+
+            // Further away than the rows that only touch the edge.
+            compose.runOnIdle {
+                items = rows.map { row ->
+                    val seq = row.seq!!
+                    when {
+                        seq in onScreen.first() - 2..onScreen.last() + 2 -> row
+                        seq % 3 == 0L -> row.copy(body = "", deleted = true)
+                        else -> row.copy(body = tall, edited = true)
+                    }
+                }
+            }
+            compose.waitForIdle()
+
+            assertEquals(onScreen, seen.sorted())
+            assertEquals(before, onScreen.map { compose.onNodeWithText("msg $it").getBoundsInRoot() })
+            assertEquals("nor does the feed go to its end", 0, jumpLatestCalls)
+        }
+    }
 }

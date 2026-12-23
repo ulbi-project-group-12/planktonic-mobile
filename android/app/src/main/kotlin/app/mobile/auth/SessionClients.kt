@@ -1,11 +1,16 @@
 package app.mobile.auth
 
 import okhttp3.Dispatcher
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
 /** How long one refresh may take in all: every request that got a 401 waits for it. */
 private const val REFRESH_TIMEOUT_SECONDS = 20L
+
+/** `COMPLETE_TIMEOUT_MS` of the web's file-uploads.ts. */
+private const val COMPLETE_TIMEOUT_SECONDS = 60
 
 /**
  * The client the refresh call itself goes through: no session, so a 401 there never refreshes.
@@ -24,5 +29,13 @@ fun refreshClient(base: OkHttpClient): OkHttpClient =
 fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresher): OkHttpClient =
     base.newBuilder()
         .addInterceptor(BearerTokenInterceptor(store))
+        .addInterceptor(::waitForTheStorage)
         .authenticator(RefreshAuthenticator(refresher))
         .build()
+
+/** The api copies and checks an uploaded file before it answers `complete`, for up to 30 seconds (UL-615). */
+private fun waitForTheStorage(chain: Interceptor.Chain): Response {
+    val path = chain.request().url.encodedPath
+    val slow = path.contains("/files/") && path.endsWith("/complete")
+    return (if (slow) chain.withReadTimeout(COMPLETE_TIMEOUT_SECONDS, TimeUnit.SECONDS) else chain).proceed(chain.request())
+}
