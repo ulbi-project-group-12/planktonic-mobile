@@ -243,10 +243,17 @@ Versions without a path in their filter leave its links to the browser.
   once and keeps nothing for an absent client, so every connect, the first included, catches up
   through REST before the state says connected (`catchUp` of packages/contracts/src/feed-sync.ts:
   after the end of the gapless run, or the newest page when more than a page was missed). A seq
-  above a hole does the same. Live `message:*` events go into Room, an older copy never replaces a
+  above a hole marks the channel as behind, and `RealtimeSync` reads what it lacks beside the events. Live `message:*` events go into Room, an older copy never replaces a
   newer one, and `channel:removed` wipes the channel. A lost connection retries with exponential
   backoff and jitter, and a refused token is refreshed through the REST refresher. The state
   (connecting, catching up, reconnecting, offline) shows above the chat list and the feed.
+- **A feed that is behind** (UL-893): a read of the newest messages that fails is repeated while the
+  connection is up, after 2 seconds and then with a doubled pause of at most a minute, one read at a
+  time per channel and four in all; a refused channel (403, 404) every ten minutes, or once a list has it.
+  Until then the feed says "Could not load new messages." with Retry. When more than a page was missed, a
+  reader who had scrolled up keeps the old rows as a history window, and the way down closes the gap; they
+  go back to Room only once they are read again, since a text may have been deleted meanwhile. An event lost
+  on a live connection is noticed only by a later sign of it: the next message, the unread count or a reconnect.
 - **Edit and delete** (UL-519): a long press on one's own sent message opens a menu (TalkBack gets
   the same as custom actions). Edit puts the text in the composer; delete asks first. Both apply
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it

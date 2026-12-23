@@ -308,7 +308,46 @@ class MessageRepository @Inject constructor(
     private val verified = VerifiedRows()
 
     /** From the one owner of the connection, before a screen hears of the same state. */
-    fun noteConnection(state: ConnectionState) = verified.noteConnected(state == ConnectionState.CONNECTED)
+    fun noteConnection(state: ConnectionState) {
+        verified.noteConnected(state == ConnectionState.CONNECTED)
+        synchronized(connections) {
+            // Events are applied from the start of the catch-up on.
+            val up = state == ConnectionState.SYNCING || state == ConnectionState.CONNECTED
+            if (up == (connection != null)) return
+            connection = if (up) ++connectionCount else null
+            caughtUpState.value = emptyMap()
+        }
+    }
+
+    /** Guards [connection], [connectionCount], [endReads] and what is added to [caughtUpState]. */
+    private val connections = Any()
+    private var connectionCount = 0
+
+    /** The number of the connection that delivers events now, null without one. */
+    private var connection: Int? = null
+
+    private fun currentConnection(): Int? = synchronized(connections) { connection }
+
+    private var endReads = 0L
+    private val caughtUpState = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /**
+     * Channels whose run was read up to the live end on the connection that is up, where its events keep
+     * it. The number grows with every such read of any channel, so that a later one can be told.
+     */
+    val caughtUp: StateFlow<Map<String, Long>> = caughtUpState.asStateFlow()
+
+    /**
+     * The newest page, asked for on [askedOn], is stored. False when a connection came up since: what was
+     * sent between the answer and that connection is neither in the page nor among its events.
+     */
+    private fun noteCaughtUp(channelId: String, askedOn: Int?): Boolean = synchronized(connections) {
+        // Without a connection nothing more is known, and the next one catches up.
+        val now = connection ?: return true
+        if (askedOn != now) return false
+        caughtUpState.update { it + (channelId to ++endReads) }
+        true
+    }
 
     /** The oldest of [seqs] that may have changed unheard; null without a connection, which could not tell. */
     fun unverifiedAt(channelId: String, seqs: Collection<Long>): Long? = verified.firstUnverified(channelId, seqs)
@@ -350,13 +389,23 @@ class MessageRepository @Inject constructor(
     /** Under [runMutex]: the failed catch-ups of each channel. A read from before the last one settles nothing. */
     private val failedCatchUps = mutableMapOf<String, Int>()
 
-    /** Under [runMutex]: channels the server refuses to read (403, 404), see [retryRefused]. */
-    private val refused = mutableSetOf<String>()
+    private val failingState = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Channels whose last read of what they lack failed, also those in [refused]: their feed is known to be behind. */
+    val failing: StateFlow<Set<String>> = failingState.asStateFlow()
+
+    private val refusedState = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Channels the server refuses to read (403, 404), see [retryRefused] and [askRefusedAgain]. */
+    val refused: StateFlow<Set<String>> = refusedState.asStateFlow()
+
+    /** Under [runMutex]: channels that were opened and could not be loaded; [repair] loads them. */
+    private val unopened = mutableSetOf<String>()
 
     /** Under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
     private val accessProofs = mutableMapOf<String, Int>()
 
-    /** Loaded channels whose run may lack messages the server has; [repair] reads them. */
+    /** Channels whose run may lack messages the server has, or that could not be loaded; [repair] reads them. */
     val behind: StateFlow<Set<String>> = behindState.asStateFlow()
 
     private val ownChangesState = MutableStateFlow(OwnChanges())
@@ -406,14 +455,18 @@ class MessageRepository @Inject constructor(
      * runs afterwards, apart.
      */
     suspend fun refreshLatest(channelId: String): SeqRange? = signIns.bound {
+        notingFailure(channelId, opens = true) { readNewest(channelId) }
+    }
+
+    private suspend fun SignedIn.readNewest(channelId: String): SeqRange? {
         var read: SeqRange? = null
-        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, failures ->
+        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, asked ->
             val rows = page.messages.map(::entityFromWire)
             read = placeOf(rows)
-            storeNewest(channelId, rows, page.hasMore, failures)
+            storeNewest(channelId, rows, page.hasMore, asked)
         }
         schedulePendingAttachmentsRepair(channelId)
-        read
+        return read
     }
 
     private fun placeOf(rows: List<MessageEntity>): SeqRange? {
@@ -515,23 +568,26 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** From before a request: the channel's [failedCatchUps] and the [connection]. */
+    private class Asked(val failures: Int, val connection: Int?)
+
     /**
      * [request] runs outside the lock and [store] under it, unless the channel was removed meanwhile.
-     * Live copies are kept from before the one until after the other, and [store] gets the channel's
-     * [failedCatchUps] from before the request. [store] returns the place of the rows Room took: those are checked now.
+     * Live copies are kept from before the one until after the other.
+     * [store] returns the place of the rows Room took: those are checked now.
      */
-    private suspend fun <T> SignedIn.reading(channelId: String, request: suspend () -> T, store: suspend (T, Int) -> SeqRange?) {
+    private suspend fun <T> SignedIn.reading(channelId: String, request: suspend () -> T, store: suspend (T, Asked) -> SeqRange?) {
         val askedAt = verified.now
         val removals = removals(channelId)
-        val failures = runMutex.withLock {
+        val asked = runMutex.withLock {
             readsOut += 1
-            failedCatchUps[channelId] ?: 0
+            Asked(failedCatchUps[channelId] ?: 0, currentConnection())
         }
         try {
             val answer = request()
             write {
                 runMutex.withLock {
-                    if (removals == removals(channelId)) store(answer, failures)?.let { verified.note(channelId, it, askedAt) }
+                    if (removals == removals(channelId)) store(answer, asked)?.let { verified.note(channelId, it, askedAt) }
                 }
             }
         } finally {
@@ -561,7 +617,7 @@ class MessageRepository @Inject constructor(
      * because a window may have joined it or a later page replaced it meanwhile. Returns the page's
      * place, or null when Room did not take it.
      */
-    private suspend fun storeNewest(channelId: String, page: List<MessageEntity>, hasMoreBefore: Boolean, failures: Int): SeqRange? {
+    private suspend fun storeNewest(channelId: String, page: List<MessageEntity>, hasMoreBefore: Boolean, asked: Asked): SeqRange? {
         val rows = withLiveEnd(channelId, page)
         val stored = dao.seqs(channelId)
         val runFirst = stored.minOrNull()
@@ -593,10 +649,13 @@ class MessageRepository @Inject constructor(
         }
         accessProofs.merge(channelId, 1, Int::plus)
         // Only such a page can tell that nothing is missing any more.
-        if (!noteBehind(channelId) && failures == (failedCatchUps[channelId] ?: 0)) {
-            behindState.update { it - channelId }
-            refused -= channelId
+        if (!noteBehind(channelId) && asked.failures == (failedCatchUps[channelId] ?: 0)) {
+            val complete = noteCaughtUp(channelId, asked.connection)
+            behindState.update { if (complete) it - channelId else it + channelId }
+            refusedState.update { it - channelId }
+            failingState.update { it - channelId }
         }
+        unopened -= channelId
         return taken
     }
 
@@ -1069,14 +1128,15 @@ class MessageRepository @Inject constructor(
      * A live `message:new`, `message:updated` or `message:deleted` (UL-518). Only a feed loaded here
      * takes it (another one reads fresh when opened), and only next to its run or over a stored copy:
      * an older message is read with its page. One further on means that something was lost on the
-     * way: the feed catches up from below the hole, which brings this message too.
+     * way: the channel is [behind], and its [repair] brings this message too. Nothing is read here, since
+     * the next events of the connection wait for this one.
      */
-    suspend fun applyLive(message: MessagesList200ResponseMessagesInner) = signIns.bound {
+    suspend fun applyLive(message: MessagesList200ResponseMessagesInner): Unit = signIns.bound {
         val row = entityFromWire(message)
         val channelId = row.channelId
         val seq = message.seq.toLong()
         val heardAt = verified.now
-        val end = try {
+        try {
             write {
                 runMutex.withLock {
                     val id = message.id.toString()
@@ -1087,10 +1147,9 @@ class MessageRepository @Inject constructor(
                     if (known) storeSingle(row)
                     // As good as a page: without this, every new message on screen would be asked for again.
                     verified.note(channelId, SeqRange(seq, seq), heardAt)
-                    if (dao.history(channelId) == null) return@write null
-                    val end = syncedSeq(dao.seqs(channelId)) ?: 0
-                    if (!known && seq == end + 1) store(listOf(row))
-                    end
+                    if (dao.history(channelId) == null) return@write
+                    if (!known && seq == (syncedSeq(dao.seqs(channelId)) ?: 0) + 1) store(listOf(row))
+                    noteBehind(channelId)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -1099,7 +1158,6 @@ class MessageRepository @Inject constructor(
             doubt(channelId)
             throw error
         }
-        if (end != null && seq > end + 1) catchUp(channelId)
     }
 
     /**
@@ -1109,10 +1167,15 @@ class MessageRepository @Inject constructor(
      * request fails, and leaves the channel [behind], or aside when the server refuses it.
      */
     suspend fun catchUp(channelId: String) = signIns.bound {
+        notingFailure(channelId, opens = false) { readMissed(channelId) }
+    }
+
+    /** [opens]: a channel that is not loaded yet is to be loaded by [repair], should [read] fail. */
+    private suspend fun <T> SignedIn.notingFailure(channelId: String, opens: Boolean, read: suspend () -> T): T {
         val removals = removals(channelId)
         val proofs = runMutex.withLock { accessProofs[channelId] ?: 0 }
         try {
-            readMissed(channelId)
+            return read()
         } catch (cancelled: CancellationException) {
             // Says nothing about the channel. Nothing is lost either: a repair that is cancelled leaves
             // it in [behind] or was no longer needed, and the next connect catches up for a lost one.
@@ -1121,11 +1184,14 @@ class MessageRepository @Inject constructor(
             write {
                 runMutex.withLock {
                     // Removed meanwhile, even if it is here again: this read was about the old rows.
-                    if (removals == removals(channelId) && dao.history(channelId) != null) {
-                        // A refusal from before the channel could be read again is only a failed read.
-                        val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == (accessProofs[channelId] ?: 0)
-                        noteFailedCatchUp(channelId, refusal)
+                    if (removals != removals(channelId)) return@withLock
+                    if (dao.history(channelId) == null) {
+                        if (opens) unopened += channelId
+                        if (channelId !in unopened) return@withLock
                     }
+                    // A refusal from before the channel could be read again is only a failed read.
+                    val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == (accessProofs[channelId] ?: 0)
+                    noteFailedCatchUp(channelId, refusal)
                 }
             }
             throw error
@@ -1135,16 +1201,24 @@ class MessageRepository @Inject constructor(
     /** Under [runMutex]. */
     private fun noteFailedCatchUp(channelId: String, refusal: Boolean) {
         failedCatchUps.merge(channelId, 1, Int::plus)
-        if (refusal) refused += channelId
+        failingState.update { it + channelId }
+        if (refusal) refusedState.update { it + channelId }
         behindState.update { if (refusal) it - channelId else it + channelId }
     }
 
     /** The conversation list has these channels: one that was refused is worth another read. */
     suspend fun retryRefused(listed: Set<String>) = runMutex.withLock {
         listed.forEach { accessProofs.merge(it, 1, Int::plus) }
-        val again = refused.filterTo(mutableSetOf()) { it in listed }
-        refused -= again
-        behindState.update { it + again }
+        askAgain(refused.value.intersect(listed))
+    }
+
+    /** A refusal may have been a passing one: worth another read, though nothing says that access is back. */
+    suspend fun askRefusedAgain(channelId: String) = runMutex.withLock { askAgain(refused.value.intersect(setOf(channelId))) }
+
+    /** Under [runMutex]. */
+    private fun askAgain(channels: Set<String>) {
+        refusedState.update { it - channels }
+        behindState.update { it + channels }
     }
 
     /** Reads what a channel in [behind] lacks; false when it has to be asked for again, after a pause. */
@@ -1153,7 +1227,7 @@ class MessageRepository @Inject constructor(
             signIns.bound {
                 val loaded = runMutex.withLock {
                     // Looked up and taken out under one lock: the channel may be opened again right after.
-                    (dao.history(channelId) != null).also { loaded -> if (!loaded) behindState.update { it - channelId } }
+                    (dao.history(channelId) != null || channelId in unopened).also { loaded -> if (!loaded) behindState.update { it - channelId } }
                 }
                 if (loaded) catchUp(channelId)
             }
@@ -1167,7 +1241,7 @@ class MessageRepository @Inject constructor(
     private suspend fun SignedIn.readMissed(channelId: String) {
         val synced = syncedSeq(dao.seqs(channelId))
         if (synced == null) {
-            refreshLatest(channelId)
+            readNewest(channelId)
             return
         }
         val id = UUID.fromString(channelId)
@@ -1178,14 +1252,14 @@ class MessageRepository @Inject constructor(
                 // What follows a stored message always has older ones before it.
                 if (missed.hasMore) messagesApi { messagesList(id) } else missed.copy(hasMore = true)
             },
-        ) { page, failures -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, failures) }
+        ) { page, asked -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, asked) }
         schedulePendingAttachmentsRepair(channelId)
     }
 
-    /** Every feed loaded here catches up; one that fails does not stop the others. */
+    /** Every feed loaded here catches up, and those that could not be loaded; one that fails does not stop the others. */
     suspend fun catchUpAll() = signIns.bound {
         var failure: Exception? = null
-        for (channelId in dao.loadedChannels()) {
+        for (channelId in dao.loadedChannels() union runMutex.withLock { unopened.toSet() }) {
             try {
                 catchUp(channelId)
             } catch (cancelled: CancellationException) {
@@ -1211,14 +1285,18 @@ class MessageRepository @Inject constructor(
             dao.deleteChannel(id)
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
-            refused -= id.lowercase()
+            unopened -= id.lowercase()
             accessProofs -= id.lowercase()
         }
         verified.forget(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
-        behindState.update { channels -> channels.filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } } }
+        for (state in listOf(behindState, failingState, refusedState)) state.update { it.without(ids) }
+        synchronized(connections) { caughtUpState.update { it - (it.keys - it.keys.without(ids)) } }
         ownChangesState.update { it.without(ids) }
     }
+
+    private fun Set<String>.without(ids: List<String>): Set<String> =
+        filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } }
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
     private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
@@ -1276,10 +1354,11 @@ class MessageRepository @Inject constructor(
                 dao.clear()
                 newestLive.clear()
                 failedCatchUps.clear()
-                refused.clear()
+                unopened.clear()
                 accessProofs.clear()
                 liveDuringReads.clear()
-                behindState.value = emptySet()
+                for (state in listOf(behindState, failingState, refusedState)) state.value = emptySet()
+                synchronized(connections) { caughtUpState.value = emptyMap() }
                 ownChangesState.value = OwnChanges()
                 synchronized(settledFilesLock) { settledFiles.clear() }
                 fileSettlementsState.value = emptyMap()

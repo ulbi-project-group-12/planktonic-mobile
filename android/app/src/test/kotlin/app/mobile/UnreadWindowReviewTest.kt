@@ -448,6 +448,10 @@ class UnreadWindowReviewTest {
         advanceUntilIdle()
         assertEquals(300L, viewModel.jumpSeq.value)
         assertFalse(viewModel.windowActive.value)
+        // The newest page is still owed.
+        api.listFailureFor = null
+        assertTrue(messages.repair(channel))
+        runCurrent()
         assertFalse("the jump was placed", viewModel.syncFailed.value)
     }
 
@@ -489,6 +493,10 @@ class UnreadWindowReviewTest {
         viewModel.refresh()
         advanceUntilIdle()
         assertEquals(198L, viewModel.jumpSeq.value)
+        // Until then nobody has read what the server has after them.
+        api.listFailure = null
+        assertTrue(messages.repair(channel))
+        runCurrent()
         assertFalse(viewModel.syncFailed.value)
     }
 
@@ -1104,6 +1112,10 @@ class UnreadWindowReviewTest {
         latest.complete(Unit)
         advanceUntilIdle()
         assertEquals(300L, viewModel.jumpSeq.value)
+        // The newest page is still owed, whoever asked for it.
+        api.beforeList = null
+        assertTrue(messages.repair(channel))
+        runCurrent()
         assertFalse("the jump succeeded", viewModel.syncFailed.value)
     }
 
