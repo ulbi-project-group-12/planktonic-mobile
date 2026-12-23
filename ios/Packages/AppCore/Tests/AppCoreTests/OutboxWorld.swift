@@ -128,6 +128,7 @@ actor OutboxServer {
         let author: String
         let key: String
         let body: String
+        var files: [String] = []
     }
 
     enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused }
@@ -135,6 +136,12 @@ actor OutboxServer {
     private(set) var rows: [Row] = []
     /// Every message request that arrived.
     private(set) var posts: [(author: String, channel: String, key: String, body: String)] = []
+    /// `attachmentIds` of every message request (UL-614), nil when it named none.
+    private(set) var postedFiles: [[String]?] = []
+    /// Ids given out by `upload-url`, in order.
+    private(set) var issuedFiles: [String] = []
+    /// Files that no message may carry any more.
+    private var sweptFiles: Set<String> = []
     private(set) var mostAtOnce = 0
     private var atOnce = 0
     /// The most message requests of one channel out at once.
@@ -181,17 +188,25 @@ actor OutboxServer {
         for flag in held { await flag.raise() }
         held = []
     }
-    func post(_ body: String, in channel: String = World.general, by author: String = World.grace, key: String? = nil) {
+    func post(
+        _ body: String, in channel: String = World.general, by author: String = World.grace, key: String? = nil,
+        files: [String] = []
+    ) {
         let seq = rows.count { $0.channel == channel } + 1
-        rows.append(Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body))
+        rows.append(
+            Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body, files: files))
     }
+    func sweepFiles() { sweptFiles = Set(issuedFiles) }
     func rows(in channel: String) -> [Row] { rows.filter { $0.channel == channel } }
     func bodies(in channel: String = World.general) -> [String] { rows(in: channel).map(\.body) }
 
     static func wire(_ row: Row) -> String {
         let body = String(decoding: try! JSONEncoder().encode(row.body), as: UTF8.self)
         let id = row.channel.suffix(2) + String(format: "%010d", row.seq)
-        return #"{"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+        let files = row.files.map {
+            #"{"fileId":"\#($0)","name":"stored.txt","mime":"text/plain","size":5,"status":"READY","width":null,"height":null}"#
+        }.joined(separator: ",")
+        return #"{"attachments":[\#(files)],"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
     }
 
     private var limited: (Int, String) { (429, #"{"statusCode":429,"message":"Too many"\#(limitWait.body)}"#) }
@@ -218,6 +233,14 @@ actor OutboxServer {
         case "auth" where path.hasSuffix("/me"):
             if profileFails { return Self.unavailable }
             return (200, meBody.replacingOccurrences(of: World.ada, with: author))
+        case "files" where parts.last == "upload-url":
+            struct Request: Decodable { let name: String; let mime: String; let size: Int }
+            let request = try JSONDecoder().decode(Request.self, from: body)
+            let id = "0190f5c4-0000-7000-8000-" + String(format: "%012d", issuedFiles.count + 1)
+            issuedFiles.append(id)
+            return (201, UploadAnswers.issued(id, name: request.name, mime: request.mime, size: request.size))
+        case "files" where parts.last == "complete":
+            return (200, UploadAnswers.file(parts[2]))
         case "channels" where parts.last == "messages":
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
@@ -254,9 +277,10 @@ actor OutboxServer {
     }
 
     private func create(_ channel: String, _ author: String, _ body: Data) async throws -> (Int, String) {
-        struct Request: Decodable { let clientMsgId: String; let body: String }
+        struct Request: Decodable { let clientMsgId: String; let body: String; let attachmentIds: [String]? }
         let request = try JSONDecoder().decode(Request.self, from: body)
         posts.append((author, channel, request.clientMsgId, request.body))
+        postedFiles.append(request.attachmentIds)
         atOnce += 1
         mostAtOnce = max(mostAtOnce, atOnce)
         atOnceIn[channel, default: 0] += 1
@@ -288,8 +312,11 @@ actor OutboxServer {
         let known = rows.first { $0.key == request.clientMsgId && $0.author == author }
         if known == nil {
             guard allowance > 0 else { return limited }
+            if !sweptFiles.isDisjoint(with: request.attachmentIds ?? []) {
+                return (400, #"{"statusCode":400,"message":"Bad request","code":"message.attachment_invalid"}"#)
+            }
             allowance -= allowance == .max ? 0 : 1
-            post(request.body, in: channel, by: author, key: request.clientMsgId)
+            post(request.body, in: channel, by: author, key: request.clientMsgId, files: request.attachmentIds ?? [])
         }
         let row = known ?? rows[rows.count - 1]
         if holding, holdOnly == nil || holdOnly == channel {
@@ -341,9 +368,11 @@ final class Device {
             storage = DeviceStorage(device.directory, life: life)
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = client(LifeTransport(server: device.server, life: life), tokens)
-            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, clock: device.clock)
+            let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, uploadsRoot: device.uploadsRoot, clock: device.clock)
             self.session = session
-            directory = ChannelDirectory(client: api, outbox: { session.outbox }, clock: device.clock)
+            directory = ChannelDirectory(
+                client: api, outbox: { session.outbox },
+                uploads: UploadSupport(root: device.uploadsRoot, network: device.uploadNetwork), clock: device.clock)
             realtime = RealtimeStore(
                 apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
                 currentUserID: { session.user?.id }, loadUser: { await session.refreshProfile() },
@@ -378,11 +407,16 @@ final class Device {
     let clock = ManualClock()
     let keychain = DeviceTokens.Keychain()
     nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
+    nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
+    let uploadNetwork = FakeUploadNetwork()
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }
 
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.removeItem(at: uploadsRoot)
+    }
 
     /// Ada signed in, the workspace open.
     static func started(workspace: String = "team") async -> Device {

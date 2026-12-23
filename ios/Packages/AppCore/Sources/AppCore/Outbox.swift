@@ -65,6 +65,8 @@ public final class Outbox {
     /// once the message that met it is gone or given up (UL-824). Stored with `limitedUntil`.
     @ObservationIgnored private var serverUntil: [String: ContinuousClock.Instant] = [:]
 
+    /// The server's answer to files it no longer takes: removed after a week, or attached already.
+    private static let filesRefusedCode = "message.attachment_invalid"
     /// Answers about the message itself. After any other failure the next message may still go out.
     private static let refusals: Set<Int> = [400, 403, 404, 409, 413, 422]
     /// Attempts before the app gives up and leaves the retry to the user, as on Android (UL-822).
@@ -117,8 +119,10 @@ public final class Outbox {
                 channelID: record.channelId,
                 message: FeedMessage(
                     id: record.clientMsgId, clientMsgId: record.clientMsgId, seq: nil, authorId: accountID,
-                    body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending),
+                    body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
+                    attachments: record.files),
                 restored: true)
+            entry.message.filesRefused = record.filesRefused == true
             // From before UL-824, when only the records had it; before UL-823 as the whole `retryAt`.
             if limit?.channels == nil,
                 let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil)
@@ -167,9 +171,11 @@ public final class Outbox {
         if feeds[feed.channelID]?.feed === feed { feeds[feed.channelID] = nil }
     }
 
-    /// Stores [body] as "sending"; `startSending` then sends it. While its channel is paused and the
+    /// Stores [body] with its uploaded [files] as "sending"; `startSending` then sends it. While its channel is paused and the
     /// server's time is long, as failed until the pause ends, with Retry and Delete (UL-824).
-    func add(_ body: String, to channelID: String, evenIfNotStored: Bool) -> MessageFeed.SendOutcome {
+    func add(
+        _ body: String, files: [FeedAttachment] = [], to channelID: String, evenIfNotStored: Bool
+    ) -> MessageFeed.SendOutcome {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
         // The clock can stand still or go back between two messages.
@@ -178,7 +184,7 @@ public final class Outbox {
             channelID: channelID,
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
-                delivery: .sending),
+                delivery: .sending, attachments: files),
             restored: false)
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
@@ -205,7 +211,8 @@ public final class Outbox {
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
-                serverUntil: serverUntil.map(date), savedAt: savedAt))
+                serverUntil: serverUntil.map(date), savedAt: savedAt
+            ).withFiles(entry.message.attachments, refused: entry.message.filesRefused))
     }
 
     /// The channel's own server time, while it is ahead.
@@ -235,12 +242,13 @@ public final class Outbox {
     }
 
     /// Marks a failed message of [channelID] "sending" again; false when it is not failed (already
-    /// on its way) or not of that channel. The app's own pause ends; the server's time still holds,
+    /// on its way), not of that channel or can never go out with its files. The app's own pause ends; the server's time still holds,
     /// shown as "sending", also across a restart (UL-823).
     func prepareRetry(_ clientMsgId: String, in channelID: String) -> Bool {
         guard
             let index = entries.firstIndex(where: {
                 $0.channelID == channelID && $0.message.clientMsgId == clientMsgId && $0.message.delivery == .failed
+                    && !$0.message.filesRefused
             })
         else { return false }
         // The user's own try starts a new count, for the whole channel.
@@ -423,8 +431,12 @@ public final class Outbox {
                 continue
             }
             do {
+                let files = entry.message.attachments.map(\.fileId)
                 let stored = try await client.messagesCreate(
-                    path: .init(channelId: channelID), body: .json(.init(body: entry.message.body, clientMsgId: key))
+                    path: .init(channelId: channelID),
+                    body: .json(
+                        .init(
+                            attachmentIds: files.isEmpty ? nil : files, body: entry.message.body, clientMsgId: key))
                 ).created.body.json
                 guard !retired else { return }
                 // A retry may have been pressed, or the message confirmed or forgotten, meanwhile.
@@ -449,6 +461,11 @@ public final class Outbox {
                 guard entries.contains(where: { $0.message.clientMsgId == key && $0.message.delivery == .sending })
                 else { continue }
                 if refused {
+                    if error.apiError?.code == Self.filesRefusedCode,
+                        let index = entries.firstIndex(where: { $0.message.clientMsgId == key })
+                    {
+                        entries[index].message.filesRefused = !entry.message.attachments.isEmpty
+                    }
                     fail { $0.message.clientMsgId == key }
                     continue
                 }
@@ -559,8 +576,10 @@ public final class Outbox {
     }
 
     /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` wipes the storage.
+    /// The files in the composers end at once too, before their feeds do.
     func retire() {
         retired = true
+        for open in feeds.values { open.feed?.uploads.retire() }
         entries = []
         for sender in senders.values { sender.cancel() }
         senders = [:]
