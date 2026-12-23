@@ -13,6 +13,16 @@ public struct SessionTokens: Codable, Equatable, Sendable {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
     }
+
+    /// The user the access token names (its `sub`), not verified; nil when it cannot be read.
+    var userID: String? {
+        struct Claims: Decodable { let sub: String }
+        let parts = accessToken.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        return Data(base64Encoded: payload).flatMap { try? JSONDecoder().decode(Claims.self, from: $0).sub }
+    }
 }
 
 /// The stored pair and the sign-in it came from. Rotation keeps `signIn` and `key`, a new sign-in

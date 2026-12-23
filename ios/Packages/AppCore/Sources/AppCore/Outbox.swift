@@ -5,7 +5,8 @@ import OpenAPIRuntime
 
 /// The unsent messages of one sign-in, in all its workspaces (UL-809). It outlives the feeds, which
 /// show their channel's part of it, so a message goes out whatever is on screen. Like every store
-/// of one sign-in it is retired, never reused: `SessionStore` makes and ends it.
+/// of one sign-in it is retired, never reused: `SessionStore` makes and ends it. It takes over what the
+/// same person left unsent when the server ended an earlier sign-in, as not sent (UL-875).
 ///
 /// A message is on the device before its request goes out and until the server's copy has come, so
 /// the app may end at any point: the next start sends it again under the same `clientMsgId`, which
@@ -24,6 +25,9 @@ public final class Outbox {
         /// The failed attempts in a row of its channel's current run of retries, kept when the app
         /// sends it again by itself; 0 after a success or a Retry in the channel (UL-823).
         var attempts = 0
+        /// As in `StoredMessage`.
+        var afterSeq: Int64? = nil
+        var searchUntil: Date? = nil
     }
 
     /// A channel's pause before its automatic retry, or before the server's time after a Retry.
@@ -48,6 +52,9 @@ public final class Outbox {
     /// One per channel at most: its messages go out one after another, in order.
     @ObservationIgnored private var senders: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var retired = false
+    /// The server has a message of this sign-in after all: its answer came once the session was over.
+    @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
+    @ObservationIgnored private var search: Task<Void, Never>?
     /// Messages never to send (`RevokedMessages`), as stored.
     @ObservationIgnored private var revoked: Set<String> = []
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
@@ -64,6 +71,14 @@ public final class Outbox {
     /// `retryAt`. Nothing of the channel goes before it: not a Retry, not after a restart (UL-823), nor
     /// once the message that met it is gone or given up (UL-824). Stored with `limitedUntil`.
     @ObservationIgnored private var serverUntil: [String: ContinuousClock.Instant] = [:]
+
+    /// How long messages wait for their author once the server has ended the session (UL-875).
+    nonisolated static let keptFor: TimeInterval = 30 * 24 * 60 * 60
+    /// The server's clock may differ from the phone's, and a request may have been on its way at the end.
+    static let searchMargin: TimeInterval = 24 * 60 * 60
+    /// For one channel at a time; the next profile answer goes on from there.
+    static let searchPages = 20
+    static let searchPageSize = 100
 
     /// The server's answer to files it no longer takes: removed after a week, or attached already.
     private static let filesRefusedCode = "message.attachment_invalid"
@@ -91,15 +106,7 @@ public final class Outbox {
         self.signIn = signIn
         self.storage = storage
         self.clock = clock
-        var marks: RevokedMessages?
-        do { marks = try storage?.loadRevoked() } catch { marksUnreadable = true }
-        let revoked = marks?.signIn == signIn ? marks?.clientMsgIds ?? [] : []
-        // A mark goes only once its record is gone: deleted now, or not there at all. `load` does not
-        // name the records it could not read.
-        var kept: Set<String> = []
-        for id in revoked {
-            do { try storage?.delete(id) } catch { kept.insert(id) }
-        }
+        if let storage { (revoked, marksUnreadable) = storage.settle(signIn: signIn) }
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -109,20 +116,27 @@ public final class Outbox {
         }
         for record in (storage?.load() ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
             guard !revoked.contains(record.clientMsgId) else { continue }
-            guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame, (record.signIn ?? "") == signIn
-            else {
-                // Of another sign-in, whose end could not delete it.
-                try? storage?.delete(record.clientMsgId)
-                continue
-            }
+            // Another person's: it waits for them, unseen (UL-875).
+            guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame else { continue }
             var entry = Entry(
                 channelID: record.channelId,
                 message: FeedMessage(
                     id: record.clientMsgId, clientMsgId: record.clientMsgId, seq: nil, authorId: accountID,
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
-                restored: true)
+                restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil)
             entry.message.filesRefused = record.filesRefused == true
+            guard (record.signIn ?? "") == signIn else {
+                // The server ended the sign-in that wrote it: only the user sends it now. From here on it
+                // is of this sign-in; if that is not stored, the next start does it again.
+                entry.message.delivery = .failed
+                if entry.afterSeq != nil {
+                    entry.searchUntil = (record.endedAt ?? .now).addingTimeInterval(Self.searchMargin)
+                }
+                try? save(entry)
+                entries.append(entry)
+                continue
+            }
             // From before UL-824, when only the records had it; before UL-823 as the whole `retryAt`.
             if limit?.channels == nil,
                 let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil)
@@ -149,11 +163,10 @@ public final class Outbox {
         // With what is left now: a wait does not start over at each start, passed ones go, and those of
         // the records no longer need them.
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
-        self.revoked = kept
-        if !marksUnreadable, let marks, marks != RevokedMessages(signIn: signIn, clientMsgIds: kept) {
-            try? storage?.saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: kept))
-        }
     }
+
+    /// All of them, in every channel.
+    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -185,7 +198,7 @@ public final class Outbox {
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
                 delivery: .sending, attachments: files),
-            restored: false)
+            restored: false, afterSeq: knownSeq(in: channelID))
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
             (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
@@ -201,6 +214,12 @@ public final class Outbox {
         return .queued(id: key)
     }
 
+    /// The last position the channel is known to have: a message written now is stored after it.
+    private func knownSeq(in channelID: String) -> Int64? {
+        guard let feed = feeds[channelID]?.feed else { return nil }
+        return [feed.messages.last?.seq, feed.lastReadSeq].compactMap { $0 }.max()
+    }
+
     private func save(_ entry: Entry) throws {
         let serverUntil = serverTime(of: entry.channelID)
         let savedAt: Date? = entry.retryAt == nil && serverUntil == nil ? nil : .now
@@ -211,7 +230,8 @@ public final class Outbox {
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
-                serverUntil: serverUntil.map(date), savedAt: savedAt
+                serverUntil: serverUntil.map(date), savedAt: savedAt, afterSeq: entry.afterSeq,
+                searchUntil: entry.searchUntil
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused))
     }
 
@@ -438,7 +458,12 @@ public final class Outbox {
                         .init(
                             attachmentIds: files.isEmpty ? nil : files, body: entry.message.body, clientMsgId: key))
                 ).created.body.json
-                guard !retired else { return }
+                guard !retired else {
+                    // The session ended meanwhile, and the message must not wait as unsent.
+                    try? storage?.delete(key)
+                    onStoredLate?(key, channelID)
+                    return
+                }
                 // A retry may have been pressed, or the message confirmed or forgotten, meanwhile.
                 confirm([key], in: channelID)
                 resetCount(channelID)
@@ -496,6 +521,60 @@ public final class Outbox {
             }
         }
         senders[channelID] = nil
+    }
+
+    /// Messages of a session the server ended may be stored there with the answer lost: then they are not
+    /// unsent (UL-875). The newest page shows only a recent one, so the messages since each was written
+    /// are read, up to the end of that session. Sends nothing. Called with every profile answer, so what
+    /// failed or is not finished goes on then.
+    func findStored() {
+        guard !retired, search == nil, entries.contains(where: Self.sought) else { return }
+        search = Task {
+            var channels: [String] = []
+            for entry in entries where Self.sought(entry) && !channels.contains(entry.channelID) {
+                channels.append(entry.channelID)
+            }
+            for channelID in channels {
+                guard await findStored(in: channelID) else { break }
+            }
+            search = nil
+        }
+    }
+
+    private static func sought(_ entry: Entry) -> Bool { entry.searchUntil != nil && entry.afterSeq != nil }
+
+    /// False: no answer now, for the other channels neither.
+    private func findStored(in channelID: String) async -> Bool {
+        for _ in 0..<Self.searchPages {
+            let open = entries.filter { $0.channelID == channelID && Self.sought($0) }
+            guard let from = open.compactMap(\.afterSeq).min(), let until = open.compactMap(\.searchUntil).max()
+            else { return true }
+            do {
+                let page = try await client.messagesList(
+                    path: .init(channelId: channelID),
+                    query: .init(afterSeq: String(from), limit: String(Self.searchPageSize))
+                ).ok.body.json
+                guard !retired else { return false }
+                let own = page.messages.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
+                confirm(Set(own.map { $0.clientMsgId.lowercased() }), in: channelID)
+                let last = page.messages.last
+                let read = max(from, last.flatMap { Int64($0.seq) } ?? from)
+                let over = !page.hasMore || read == from || last.map { $0.createdAt > until } ?? true
+                let asked = Set(open.map(\.message.clientMsgId))
+                for index in entries.indices where asked.contains(entries[index].message.clientMsgId) {
+                    entries[index].afterSeq = max(read, entries[index].afterSeq ?? read)
+                    if over { entries[index].searchUntil = nil }
+                    // Not stored, it is looked for again after a restart.
+                    try? save(entries[index])
+                }
+                if over { return true }
+            } catch {
+                guard !retired else { return false }
+                // A channel the user has lost says nothing about the others.
+                return error.apiError.map { Self.refusals.contains($0.status) } ?? false
+            }
+        }
+        return true
     }
 
     /// How long to wait before attempt [attempt] + 1: the backoff, or what the server asked for if
@@ -575,13 +654,15 @@ public final class Outbox {
         }
     }
 
-    /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` wipes the storage.
-    /// The files in the composers end at once too, before their feeds do.
-    func retire() {
+    /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` sees to the records.
+    /// The files in the composers end at once too, before their feeds do. [awaitingAnswers]: a request on
+    /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
+    func retire(awaitingAnswers: Bool = false) {
         retired = true
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []
-        for sender in senders.values { sender.cancel() }
+        search?.cancel()
+        if !awaitingAnswers { for sender in senders.values { sender.cancel() } }
         senders = [:]
         for wait in waits.values { wait.task.cancel() }
         waits = [:]

@@ -47,6 +47,7 @@ final class DeviceStorage: OutboxStorage {
         /// The write reports a failure after the record is there.
         var saveLate = false
         var delete = false
+        /// The rest cannot be removed at the end of a session.
         var wipe = false
         /// The marks of messages never to send.
         var revoke = false
@@ -74,9 +75,9 @@ final class DeviceStorage: OutboxStorage {
         guard life.step(), !faults.withLock({ $0.delete }) else { throw Broken() }
         try files.delete(clientMsgId)
     }
-    func wipe() throws {
+    func tidy(locked: Bool) throws {
         guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
-        try files.wipe()
+        try files.tidy(locked: locked)
     }
     func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
     func loadLimit() -> SendLimit? { files.loadLimit() }
@@ -129,6 +130,7 @@ actor OutboxServer {
         let key: String
         let body: String
         var files: [String] = []
+        var createdAt = "2026-12-10T10:00:00.000Z"
     }
 
     enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused }
@@ -153,6 +155,12 @@ actor OutboxServer {
     /// Taken before `faults` by the requests of that channel only.
     private var channelFaults: [String: [Fault]] = [:]
     private var profileFails = false
+    /// Message pages asked for with `afterSeq`, and whether they fail.
+    private(set) var searches = 0
+    private var searchFails = false
+    private var logoutHeld = false
+    /// The access token the next sign-in gives instead of `a1` or `b1`.
+    private var accessToken: String?
     private var held: [Flag] = []
     private var holding = false
     /// nil: `hold` holds every channel.
@@ -177,6 +185,10 @@ actor OutboxServer {
     func limit(body: String, header: String?) { limitWait = (body, header) }
     func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
     func failProfile(_ fails: Bool) { profileFails = fails }
+    func failSearch(_ fails: Bool) { searchFails = fails }
+    /// Until `release`.
+    func holdLogout() { logoutHeld = true }
+    func give(accessToken: String) { self.accessToken = accessToken }
     func allow(_ count: Int) { allowance = count }
     func close(_ channel: String) { closed.insert(channel) }
     func open(_ channel: String) { closed.remove(channel) }
@@ -190,11 +202,12 @@ actor OutboxServer {
     }
     func post(
         _ body: String, in channel: String = World.general, by author: String = World.grace, key: String? = nil,
-        files: [String] = []
+        files: [String] = [], createdAt: String = "2026-12-10T10:00:00.000Z"
     ) {
         let seq = rows.count { $0.channel == channel } + 1
         rows.append(
-            Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body, files: files))
+            Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body, files: files,
+                createdAt: createdAt))
     }
     func sweepFiles() { sweptFiles = Set(issuedFiles) }
     func rows(in channel: String) -> [Row] { rows.filter { $0.channel == channel } }
@@ -206,7 +219,7 @@ actor OutboxServer {
         let files = row.files.map {
             #"{"fileId":"\#($0)","name":"stored.txt","mime":"text/plain","size":5,"status":"READY","width":null,"height":null}"#
         }.joined(separator: ",")
-        return #"{"attachments":[\#(files)],"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+        return #"{"attachments":[\#(files)],"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"\#(row.createdAt)","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
     }
 
     private var limited: (Int, String) { (429, #"{"statusCode":429,"message":"Too many"\#(limitWait.body)}"#) }
@@ -229,7 +242,11 @@ actor OutboxServer {
         switch parts.dropFirst().first {
         case "auth" where path.hasSuffix("/login"):
             let letter = String(decoding: body, as: UTF8.self).contains("grace") ? "b" : "a"
-            return (200, #"{"accessToken":"\#(letter)1","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
+            return (200, #"{"accessToken":"\#(accessToken ?? letter + "1")","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
+        case "auth" where path.hasSuffix("/logout") && logoutHeld:
+            logoutHeld = false
+            await wait()
+            return (200, "{}")
         case "auth" where path.hasSuffix("/me"):
             if profileFails { return Self.unavailable }
             return (200, meBody.replacingOccurrences(of: World.ada, with: author))
@@ -245,6 +262,10 @@ actor OutboxServer {
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
             if closed.contains(channel) { return Self.missing }
+            if path.contains("afterSeq=") {
+                searches += 1
+                if searchFails { return Self.unavailable }
+            }
             return (200, page(channel, path))
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)

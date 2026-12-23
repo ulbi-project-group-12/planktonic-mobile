@@ -36,6 +36,15 @@ public struct StoredMessage: Codable, Equatable, Sendable {
     var serverUntil: Date? = nil
     /// With a time above: when this was written, as in `SendLimit`. Nil from before UL-824.
     var savedAt: Date? = nil
+    /// The channel had messages up to here when this was written, so the server's copy comes later (UL-875).
+    /// Nil when nothing of the channel was known.
+    var afterSeq: Int64? = nil
+    /// The server ended the sign-in that wrote it, heard of at this time (UL-875): it waits for its author,
+    /// unseen, for `Outbox.keptFor`. Nil again once the author has signed in.
+    var endedAt: Date? = nil
+    /// From an ended sign-in, back with its author, and perhaps stored by the server with the answer lost:
+    /// `Outbox.findStored` looks for it among the messages after `afterSeq` and up to this time.
+    var searchUntil: Date? = nil
     /// Uploaded already, in the order picked; nil without any. Only through `withFiles`.
     private(set) var attachments: [StoredAttachment]? = nil
     /// The server will never take the message with these files (`message.attachment_invalid`).
@@ -86,17 +95,17 @@ public struct SendLimit: Codable, Equatable, Sendable {
     var savedAt: Date? = nil
 }
 
-/// Messages of one sign-in that must never be sent, whatever their records say (UL-822): removed by
-/// the user, or in a channel taken away. Kept apart from the records, so a record that the device
-/// could not delete still stays unsent.
+/// Messages that must never be sent or shown, whatever their records say (UL-822): removed by the
+/// user, by their sign-out, or in a channel taken away. Kept apart from the records, so a record that
+/// the device could not delete still stays unsent. They hold whoever is signed in (UL-875).
 public struct RevokedMessages: Codable, Equatable, Sendable {
-    /// `StoredSession.key`: the marks of another sign-in mean nothing.
+    /// `StoredSession.key` of the last sign-in that wrote here: an app of before UL-875 asks for it.
     let signIn: String
     let clientMsgIds: Set<String>
 }
 
-/// Where unsent messages are kept. Every call finishes before it returns: what comes next may rely
-/// on it, and nothing can be written after a sign-out has wiped the rest.
+/// Where unsent messages are kept, of every person who has some on this device. Every call finishes
+/// before it returns: what comes next may rely on it.
 public protocol OutboxStorage: Sendable {
     /// Every record that can be read. One that cannot never hides the others.
     func load() -> [StoredMessage]
@@ -109,14 +118,80 @@ public protocol OutboxStorage: Sendable {
     /// Nil when there is none or it cannot be read: the server answers 429 again then.
     func loadLimit() -> SendLimit?
     func saveLimit(_ limit: SendLimit) throws
-    /// Records, marks and the limit alike.
-    func wipe() throws
+    /// Nobody is signed in: removes everything but the records that can be read, and their marks. A
+    /// file the system does not open now (a device not unlocked since its start) stays as well, unless
+    /// [locked].
+    func tidy(locked: Bool) throws
 }
 
 extension OutboxStorage {
     /// A storage without the limit (tests): it holds only while the app runs.
     public func loadLimit() -> SendLimit? { nil }
     public func saveLimit(_ limit: SendLimit) throws {}
+}
+
+/// UL-875: whose a record is and whether it still counts is read from the record, so the end of a
+/// session has nothing to move, and the app may end at any point of it.
+extension OutboxStorage {
+    /// [accountID] signs out: their messages go, those of the sign-in [signIn] and any that waited for
+    /// them. First as marks, in one write: whatever ends the app or the session after that, none comes
+    /// back. [known]: messages in memory, whose records may not be readable now.
+    func forget(signIn: String, accountID: String?, known: Set<String> = []) {
+        let own = load().filter {
+            ($0.signIn ?? "") == signIn || accountID?.caseInsensitiveCompare($0.authorId) == .orderedSame
+        }
+        let ids = known.union(own.map(\.clientMsgId))
+        guard !ids.isEmpty else { return }
+        // Marks that cannot be read are not written over: the deletion has to do.
+        if let marks = try? loadRevoked()?.clientMsgIds ?? [], !ids.isSubset(of: marks) {
+            try? saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: marks.union(ids)))
+        }
+        for id in ids { try? delete(id) }
+    }
+
+    /// At every start, sign-in and end of a session. Deletes what is marked, and what has waited too long
+    /// for its author; notes the time on records whose sign-in is over. [signIn]: the current one, nil
+    /// when signed out. Returns the marks still needed, and whether there are some that cannot be read.
+    @discardableResult
+    func settle(signIn: String?, now: Date = .now, locked: Bool = false) -> (revoked: Set<String>, unreadable: Bool) {
+        var marks: RevokedMessages?
+        var unreadable = false
+        do {
+            marks = try loadRevoked()
+        } catch {
+            unreadable = true
+            // Damaged for good. Whatever is left now shows as not sent, for its author to decide.
+            if signIn == nil, error is DecodingError {
+                try? saveRevoked(RevokedMessages(signIn: "", clientMsgIds: []))
+            }
+        }
+        // A mark goes only once its record is gone: deleted now, or not there at all. `load` does not
+        // name the records it could not read.
+        var kept: Set<String> = []
+        for id in marks?.clientMsgIds ?? [] {
+            do { try delete(id) } catch { kept.insert(id) }
+        }
+        if let marks {
+            let left = RevokedMessages(signIn: signIn ?? marks.signIn, clientMsgIds: kept)
+            if left != marks { try? saveRevoked(left) }
+        }
+        for var record in load() where !kept.contains(record.clientMsgId) {
+            if (record.signIn ?? "") == signIn {
+                // The app could not read the session at some start, and took it for ended.
+                guard record.endedAt != nil else { continue }
+                record.endedAt = nil
+                try? save(record)
+            } else if let endedAt = record.endedAt, endedAt <= now {
+                if now.timeIntervalSince(endedAt) >= Outbox.keptFor { try? delete(record.clientMsgId) }
+            } else {
+                // Also when the clock has been set back since.
+                record.endedAt = now
+                try? save(record)
+            }
+        }
+        if signIn == nil { try? tidy(locked: locked) }
+        return (kept, unreadable)
+    }
 }
 
 /// One small JSON file per message, replaced atomically. Encrypted by the system until the first
@@ -135,15 +210,18 @@ public struct OutboxFiles: OutboxStorage {
 
     public func load() -> [StoredMessage] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }.compactMap { file in
-            guard let data = try? Data(contentsOf: file),
-                let message = try? JSONDecoder().decode(StoredMessage.self, from: data),
-                [StoredMessage.currentVersion, StoredMessage.versionWithFiles].contains(message.version),
-                // Under another name it could never be deleted.
-                message.clientMsgId == file.deletingPathExtension().lastPathComponent
-            else { return nil }
-            return message
-        }
+        return files.compactMap { file in (try? Data(contentsOf: file)).flatMap { Self.message($0, in: file) } }
+    }
+
+    /// Nil for a damaged record, one of another version, and any other file.
+    private static func message(_ data: Data, in file: URL) -> StoredMessage? {
+        guard file.pathExtension == "json",
+            let message = try? JSONDecoder().decode(StoredMessage.self, from: data),
+            [StoredMessage.currentVersion, StoredMessage.versionWithFiles].contains(message.version),
+            // Under another name it could never be deleted.
+            message.clientMsgId == file.deletingPathExtension().lastPathComponent
+        else { return nil }
+        return message
     }
 
     public func save(_ message: StoredMessage) throws {
@@ -193,8 +271,28 @@ public struct OutboxFiles: OutboxStorage {
         try write(JSONEncoder().encode(limit), to: limitFile)
     }
 
-    public func wipe() throws {
-        try remove(directory)
+    public func tidy(locked: Bool) throws {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        }
+        var left = false
+        var failure: (any Error)?
+        for file in files where file.lastPathComponent != revokedFile.lastPathComponent {
+            if file.pathExtension == "json" {
+                let data = try? Data(contentsOf: file)
+                if data.map({ Self.message($0, in: file) != nil }) ?? !locked {
+                    left = true
+                    continue
+                }
+            }
+            do { try remove(file) } catch { (left, failure) = (true, error) }
+        }
+        // The marks are of use only while a record is there.
+        if !left { try remove(directory) }
+        if let failure { throw failure }
     }
 
     private func remove(_ url: URL) throws {

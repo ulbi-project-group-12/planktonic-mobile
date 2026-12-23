@@ -281,10 +281,9 @@ struct StoredOutboxTests {
         #expect(await device.server.rows.map(\.body) == ["stays"])
     }
 
-    enum End: CaseIterable { case signOut, forced }
-
-    @Test(arguments: End.allCases, ["ada", "grace"])
-    func nothingOutlivesTheSignIn(end: End, next: String) async throws {
+    /// By the person. What the end by the server leaves is in `SessionEndTests`.
+    @Test(arguments: ["ada", "grace"])
+    func nothingOutlivesTheSignIn(next: String) async throws {
         let device = await Device.started()
         await device.server.fail(.offline)
         let failed = try #require(device.app.feed().send("failed").id)
@@ -295,7 +294,7 @@ struct StoredOutboxTests {
         #expect(await eventually { await device.server.isHolding })
         let old = device.app.feed()
 
-        await device.app.endSession(forced: end == .forced)
+        await device.app.endSession(forced: false)
         // The old screen is still there for a moment, also after the next sign-in.
         for signedIn in [false, true] {
             if signedIn { await device.app.signIn(next) }
@@ -317,12 +316,12 @@ struct StoredOutboxTests {
         #expect(await device.server.posts.allSatisfy { $0.author == World.ada })
     }
 
-    /// The app ended, or the disk failed, between the end of the session and the wipe.
+    /// The sign-out marked the message, and the disk failed to delete it.
     @Test(arguments: ["ada", "grace"]) func aSignInStartsWithoutTheLeftoversOfTheLastOne(next: String) async {
         let device = await Device.started()
         _ = device.app.feed().enqueue("left over")
-        device.app.storage.faults.withLock { $0.wipe = true }
-        await device.app.forceOut()
+        device.app.storage.faults.withLock { $0.wipe = true; $0.delete = true }
+        await device.app.signOut()
         #expect(device.files.count == 1)
         await device.restart()
         await device.app.signIn(next)
@@ -332,8 +331,8 @@ struct StoredOutboxTests {
         #expect(await device.server.posts.isEmpty)
     }
 
-    /// Even if no wipe ever worked.
-    @Test func aRecordOfAnotherAccountIsDeletedUnseen() async throws {
+    /// It waits for that person (UL-875).
+    @Test func aRecordOfAnotherAccountStaysUnseen() async throws {
         let device = await Device.started()
         try device.app.storage.save(
             StoredMessage(
@@ -342,7 +341,7 @@ struct StoredOutboxTests {
         await device.restart()
         await device.settle()
         #expect(device.app.unsent().isEmpty)
-        #expect(device.files.isEmpty)
+        #expect(device.files.map(\.body) == ["hers"])
         #expect(await device.server.posts.isEmpty)
     }
 
@@ -382,7 +381,7 @@ struct StoredOutboxTests {
             at: device.directory, includingPropertiesForKeys: nil).first)
         let fields = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(Set(fields.keys) == [
-            "version", "clientMsgId", "channelId", "authorId", "signIn", "body", "createdAt", "failed",
+            "version", "clientMsgId", "channelId", "authorId", "signIn", "body", "createdAt", "failed", "afterSeq",
         ])
         #expect(try device.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
