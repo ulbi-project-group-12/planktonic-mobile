@@ -103,31 +103,16 @@ public struct SendLimit: Codable, Equatable, Sendable {
 /// the device could not delete still stays unsent. They hold whoever is signed in (UL-875).
 public struct RevokedMessages: Codable, Equatable, Sendable {
     /// `StoredSession.key` of the last sign-in that wrote here: an app of before UL-875 asks for it.
-    let signIn: String
-    let clientMsgIds: Set<String>
-    /// Sign-outs whose messages may not all be gone; nil without any.
-    var erasures: [Erasure]? = nil
-}
+    var signIn: String
+    var clientMsgIds: Set<String>
+    /// Sign-ins that their person signed out of (UL-875): whatever was written in them goes, once it can be
+    /// read. Only ones that can never be the current one again; nil without any.
+    var signedOut: Set<String>? = nil
+    /// Whose each sign-in was that may have written records here, by its key: a sign-out names all of the
+    /// person's, also when a record cannot be read. Nil without any.
+    var signIns: [String: String]? = nil
 
-/// A person signed out: what they had written until then goes, also what cannot be read or deleted now
-/// (UL-875). Written before the request of the sign-out.
-struct Erasure: Codable, Equatable, Sendable {
-    let signIn: String
-    /// Nil when nobody knew who it was: then only the messages of that sign-in are known to be theirs.
-    let accountID: String?
-    /// Nothing written before is later than this, and `Outbox` gives later times to what comes after.
-    var until: Date
-
-    func covers(_ record: StoredMessage) -> Bool {
-        let theirs =
-            accountID.map { $0.caseInsensitiveCompare(record.authorId) == .orderedSame }
-            ?? ((record.signIn ?? "") == signIn)
-        return theirs && record.createdAt <= until
-    }
-
-    func sameScope(as other: Erasure) -> Bool {
-        accountID == nil && other.accountID == nil ? signIn == other.signIn : accountID == other.accountID
-    }
+    static let none = RevokedMessages(signIn: "", clientMsgIds: [])
 }
 
 /// Where unsent messages are kept, of every person who has some on this device. Every call finishes
@@ -160,48 +145,55 @@ extension OutboxStorage {
 /// nothing to move, and the app may end at any point of it.
 ///
 /// The one rule for deleting a record, whoever is signed in. It takes evidence about that record:
-/// - its id is marked: deleted by its author, in a channel taken away, or confirmed by the server;
-/// - its author signed out after writing it (`Erasure`);
+/// - its id is marked: deleted by its author, in a channel taken away, confirmed by the server, or there
+///   when its author signed out;
+/// - it can be read and names a sign-in that its person signed out of (`RevokedMessages.signedOut`);
 /// - it can be read and says that its sign-in ended 30 days ago (`Outbox.keptFor`).
-/// Something that cannot be read (a record, the marks, the session in the Keychain) is no evidence: the
-/// record stays, and the next start, sign-in or end of a session looks again.
+/// No time says what a sign-out covers: a record of any later sign-in names another key, whatever the
+/// clock says. Something that cannot be read (a record, the marks, the session in the Keychain) is no
+/// evidence: the record stays, and the next start, sign-in or end of a session looks again.
 extension OutboxStorage {
     func load() -> [StoredMessage] { scan().records }
 
     /// The person of [accountID], or of the sign-in [signIn] if nobody knows who it is, signs out: what
-    /// they have written goes. The intent is written first, in one write: whatever ends the app or the
-    /// session after that, nothing comes back. [known]: the messages in memory with their times, whose
-    /// records may not be readable now.
-    func forget(signIn: String, accountID: String?, known: [String: Date] = [:], now: Date = .now) {
-        let everything = Erasure(signIn: signIn, accountID: accountID, until: .distantFuture)
+    /// they have written goes. Marked first, in one write: whatever ends the app or the session after that,
+    /// nothing of it comes back. [known]: the messages in memory, whose records may not be readable now.
+    /// For others that cannot be read the person's sign-ins are named, as far as each [isOver] for good:
+    /// what is written after an interrupted sign-out is in the same sign-in, and must stay.
+    func forget(signIn: String, accountID: String?, known: Set<String> = [], isOver: (String) -> Bool) {
         let (records, complete) = scan()
-        let own = records.filter(everything.covers)
-        guard !own.isEmpty || !known.isEmpty || !complete else { return }
-        var erasure = everything
-        erasure.until = (own.map(\.createdAt) + known.values + [now]).max() ?? now
-        if let marks = try? marksToWriteOver() {
-            let others = (marks.erasures ?? []).filter { !$0.sameScope(as: erasure) }
-            try? saveRevoked(
-                RevokedMessages(
-                    signIn: signIn, clientMsgIds: marks.clientMsgIds, erasures: others + [erasure]))
+        let own = records.filter {
+            accountID?.caseInsensitiveCompare($0.authorId).isSame ?? (($0.signIn ?? "") == signIn)
         }
-        for id in Set(own.map(\.clientMsgId)).union(known.keys) { try? delete(id) }
+        let ids = known.union(own.map(\.clientMsgId))
+        guard !ids.isEmpty || !complete else { return }
+        if let stored = try? marksToWriteOver() {
+            let earlier = (stored.signIns ?? [:]).filter {
+                accountID?.caseInsensitiveCompare($0.value).isSame ?? false
+            }
+            // Without a key (from before UL-822) it could be anybody's.
+            let over = Set(earlier.keys).union([signIn]).filter { !$0.isEmpty && isOver($0) }
+            var marks = stored
+            marks.signIn = signIn
+            marks.clientMsgIds.formUnion(ids)
+            if !over.isEmpty { marks.signedOut = over.union(stored.signedOut ?? []) }
+            if marks != stored { try? saveRevoked(marks) }
+        }
+        for id in ids { try? delete(id) }
     }
 
     /// None also when they are damaged for good. Throws when they cannot be read now.
     private func marksToWriteOver() throws -> RevokedMessages {
-        let none = RevokedMessages(signIn: "", clientMsgIds: [])
-        do { return try loadRevoked() ?? none } catch is DecodingError { return none }
+        do { return try loadRevoked() ?? .none } catch is DecodingError { return .none }
     }
 
     /// Marks messages as never to send or show, beside the marks there are.
     func mark(_ clientMsgIds: Set<String>, signIn: String) throws {
-        let marks = try loadRevoked()
-        guard !clientMsgIds.isSubset(of: marks?.clientMsgIds ?? []) else { return }
-        try saveRevoked(
-            RevokedMessages(
-                signIn: signIn, clientMsgIds: clientMsgIds.union(marks?.clientMsgIds ?? []),
-                erasures: marks?.erasures))
+        var marks = try loadRevoked() ?? .none
+        guard !clientMsgIds.isSubset(of: marks.clientMsgIds) else { return }
+        marks.signIn = signIn
+        marks.clientMsgIds.formUnion(clientMsgIds)
+        try saveRevoked(marks)
     }
 
     /// The message is done with: deleted, or else marked.
@@ -211,62 +203,76 @@ extension OutboxStorage {
 
     /// At every start, sign-in and end of a session: applies the rule above, and notes the time on records
     /// whose sign-in is over. [signIn]: the current one, nil when signed out; never when that is not
-    /// known. Returns the messages that are over although their records are still there, whether there are
-    /// marks that cannot be read, and the time of the last sign-out that is not finished.
+    /// known. [accountID]: its person, once known. Returns the records that are left, from one reading, so
+    /// that none is shown that the rule has not seen, and whether there are marks that cannot be read.
     @discardableResult
     func settle(
-        signIn: String?, now: Date = .now
-    ) -> (over: Set<String>, marksUnreadable: Bool, erasedUntil: Date?) {
-        var marks: RevokedMessages?
+        signIn: String?, accountID: String? = nil, now: Date = .now
+    ) -> (records: [StoredMessage], marksUnreadable: Bool) {
+        var stored: RevokedMessages?
         var marksUnreadable = false
         do {
-            marks = try loadRevoked()
+            stored = try loadRevoked()
         } catch {
+            // Damaged for good, they are replaced once nobody is signed in. Whatever is left then shows as
+            // not sent, for its author to decide.
             marksUnreadable = true
-            // Damaged for good. Whatever is left now shows as not sent, for its author to decide.
             if signIn == nil, error is DecodingError {
-                try? saveRevoked(RevokedMessages(signIn: "", clientMsgIds: []))
+                stored = RevokedMessages.none
+                try? saveRevoked(.none)
             }
         }
-        // A mark goes only once its record is gone: deleted now, or not there at all. `load` does not
+        var marks = stored ?? .none
+        // A mark goes only once its record is gone: deleted now, or not there at all. A reading does not
         // name the records it could not read.
-        var marked: Set<String> = []
-        for id in marks?.clientMsgIds ?? [] {
-            do { try delete(id) } catch { marked.insert(id) }
-        }
-        var over = marked
+        marks.clientMsgIds = marks.clientMsgIds.filter { (try? delete($0)) == nil }
         let (records, complete) = scan()
-        let erasures = marks?.erasures ?? []
-        var unfinished = complete ? [] : erasures
-        for var record in records where !marked.contains(record.clientMsgId) {
-            let current = (record.signIn ?? "") == signIn
-            let erased = erasures.filter { $0.covers(record) }
+        var left: [StoredMessage] = []
+        /// By the sign-in that a record still on the device names.
+        var authors: [String: String] = [:]
+        for var record in records {
+            let key = record.signIn ?? ""
+            let current = key == signIn
             let age = current ? nil : record.endedAt.map(now.timeIntervalSince)
-            if !erased.isEmpty || age.map({ $0 >= Outbox.keptFor }) ?? false {
-                do {
-                    try delete(record.clientMsgId)
-                } catch {
-                    over.insert(record.clientMsgId)
-                    unfinished += erased.filter { !unfinished.contains($0) }
-                }
-            } else if current {
-                guard record.endedAt != nil else { continue }
+            let signedOut = !current && marks.signedOut?.contains(key) == true
+            let expired = age.map { $0 >= Outbox.keptFor } ?? false
+            if marks.clientMsgIds.contains(record.clientMsgId) || signedOut || expired {
+                // Out of sight even if it cannot be deleted now.
+                if (try? delete(record.clientMsgId)) == nil { authors[key] = record.authorId }
+                continue
+            }
+            authors[key] = record.authorId
+            if current, record.endedAt != nil {
                 record.endedAt = nil
                 try? save(record)
-            } else if age.map({ $0 < 0 }) ?? true {
+            } else if !current, age.map({ $0 < 0 }) ?? true {
                 // Also when the clock has been set back since.
                 record.endedAt = now
                 try? save(record)
             }
+            left.append(record)
         }
-        if let marks {
-            let left = RevokedMessages(
-                signIn: signIn ?? marks.signIn, clientMsgIds: marked, erasures: unfinished.isEmpty ? nil : unfinished)
-            if left != marks { try? saveRevoked(left) }
+        if stored != nil || !marksUnreadable {
+            if let signIn { marks.signIn = signIn }
+            var signIns = (marks.signIns ?? [:]).merging(authors) { known, _ in known }
+            if let signIn, let accountID { signIns[signIn] = accountID }
+            if complete {
+                // Of a sign-in without a record nothing more has to be known.
+                signIns = signIns.filter { $0.key == signIn || authors[$0.key] != nil }
+                marks.signedOut = marks.signedOut?.filter { authors[$0] != nil }
+            }
+            signIns[""] = nil
+            marks.signIns = signIns.isEmpty ? nil : signIns
+            if marks.signedOut?.isEmpty == true { marks.signedOut = nil }
+            if marks != stored ?? .none { try? saveRevoked(marks) }
         }
         if signIn == nil { try? tidy() }
-        return (over, marksUnreadable, unfinished.map(\.until).max())
+        return (left, marksUnreadable)
     }
+}
+
+extension ComparisonResult {
+    fileprivate var isSame: Bool { self == .orderedSame }
 }
 
 /// One small JSON file per message, replaced atomically. Encrypted by the system until the first

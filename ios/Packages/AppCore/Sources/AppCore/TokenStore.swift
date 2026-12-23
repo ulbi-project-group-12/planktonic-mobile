@@ -43,6 +43,8 @@ public protocol TokenStore: AnyObject, Sendable {
     /// There may be a session that cannot be read now (a device not unlocked since its start): `session` is
     /// nil then, which does not mean signed out.
     var isUnreadable: Bool { get }
+    /// The sign-in [key] can never be the current one again, in no later start either.
+    func isOver(_ key: String) -> Bool
     /// Starts a new sign-in with this pair; nil signs out.
     func save(_ tokens: SessionTokens?)
     /// The outcome of a refresh: replaces the pair within the same sign-in, or removes it with nil.
@@ -53,6 +55,7 @@ public protocol TokenStore: AnyObject, Sendable {
 extension TokenStore {
     public var tokens: SessionTokens? { session?.tokens }
     public var isUnreadable: Bool { false }
+    public func isOver(_ key: String) -> Bool { session?.key != key }
 }
 
 /// The pair, the number of its sign-in, which only has to differ within one launch, and its key,
@@ -137,6 +140,14 @@ public final class KeychainTokenStore: TokenStore {
 
     public var session: StoredSession? { slot.session }
     public var isUnreadable: Bool { slot.unreadable }
+
+    /// Read again: a change of the item may have failed, and the next start finds what is there.
+    public func isOver(_ key: String) -> Bool {
+        cache.withLock { cached in
+            let stored = read()
+            return !stored.unreadable && cached?.session?.key != key && stored.session?.key != key
+        }
+    }
 
     private var slot: SessionSlot {
         cache.withLock { cached in

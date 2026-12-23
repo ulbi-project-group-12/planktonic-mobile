@@ -353,7 +353,7 @@ struct StoredOutboxTests {
         let device = await Device.started()
         _ = device.app.feed().enqueue("good")
         let good = try #require(try FileManager.default.contentsOfDirectory(
-            at: device.directory, includingPropertiesForKeys: nil).first)
+            at: device.directory, includingPropertiesForKeys: nil).first { $0.pathExtension == "json" })
         let data = try Data(contentsOf: good)
         func put(_ name: String, _ data: Data) throws { try data.write(to: device.directory.appending(path: name)) }
         try put("cut.json", data.prefix(20))
@@ -369,7 +369,8 @@ struct StoredOutboxTests {
         await device.restart()
         await device.settle()
         #expect(await device.server.bodies() == ["good"])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()).count == 4)
+        // The three, the newer one and the marks.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()).count == 5)
         await device.app.signOut()
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: device.directory.path()))
             == ["\(newer).json", "revoked.marks"])
@@ -379,7 +380,7 @@ struct StoredOutboxTests {
         let device = await Device.started()
         _ = device.app.feed().enqueue("hi")
         let file = try #require(try FileManager.default.contentsOfDirectory(
-            at: device.directory, includingPropertiesForKeys: nil).first)
+            at: device.directory, includingPropertiesForKeys: nil).first { $0.pathExtension == "json" })
         let fields = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         #expect(Set(fields.keys) == [
             "version", "clientMsgId", "channelId", "authorId", "signIn", "body", "createdAt", "failed", "afterSeq",

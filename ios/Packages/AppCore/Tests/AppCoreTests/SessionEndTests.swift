@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Synchronization
 import Testing
 
 @testable import AppCore
@@ -646,7 +647,7 @@ struct SessionEndTests {
         try Data("text".utf8).write(to: url(".half-written"))
         try device.app.storage.saveLimit(SendLimit(signIn: "first", until: .now))
         await device.app.forceOut()
-        #expect(Set(names(on: device)) == all)
+        #expect(Set(names(on: device)) == all.union(["revoked.marks"]))
         #expect(try device.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         await signIn("ada", on: device)
         await device.app.signOut()
@@ -663,14 +664,16 @@ struct SessionEndTests {
     /// Another copy of the record [id], as if it had been written beside it.
     @discardableResult
     private func copy(
-        _ id: String, on device: Device, version: Int? = nil, author: String = World.ada, locked: Bool = false,
-        as name: String = ClientMessageID.make()
+        _ id: String, on device: Device, version: Int? = nil, author: String = World.ada, signIn: String? = nil,
+        createdAt: Double? = nil, locked: Bool = false, as name: String = ClientMessageID.make()
     ) throws -> String {
         var fields = try #require(
             try JSONSerialization.jsonObject(with: Data(contentsOf: device.directory.appending(path: "\(id).json")))
                 as? [String: Any])
         (fields["clientMsgId"], fields["authorId"]) = (name, author)
         if let version { fields["version"] = version }
+        if let signIn { fields["signIn"] = signIn }
+        if let createdAt { fields["createdAt"] = createdAt }
         let file = device.directory.appending(path: "\(name).json")
         try JSONSerialization.data(withJSONObject: fields).write(to: file)
         if locked { try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path()) }
@@ -705,20 +708,20 @@ struct SessionEndTests {
         await signIn("ada", on: device)
         #expect(shown(on: device).map(\.clientMsgId) == [id])
         // Nothing is left of the sign-outs.
-        #expect(try device.app.storage.loadRevoked()?.erasures == nil)
+        #expect(try device.app.storage.loadRevoked()?.signedOut == nil)
     }
 
     /// Ada signs out before her profile came, while her message from an earlier session cannot be read, and
-    /// the app may end during the request. Read again, it goes; what she writes after that stays, also
-    /// when the clock was set back, and so does what Grace wrote.
-    @Test(arguments: [false, true]) func aSignOutHoldsForWhatCouldNotBeRead(appEnds: Bool) async throws {
+    /// the app may end during the request. Read again, it goes; what she writes after that stays, whatever
+    /// the clock says and although the note could not be read, or not be taken away, in between.
+    @Test(arguments: [false, true], [false, true])
+    func aSignOutHoldsForWhatCouldNotBeRead(appEnds: Bool, marksFail: Bool) async throws {
         let device = await Device.started()
         let old = try #require(device.app.feed().enqueue("old"))
         await device.app.forceOut()
-        try copy(old, on: device, author: World.grace)
+        try copy(old, on: device, author: World.grace, signIn: "of Grace")
         let locked = try copy(old, on: device, locked: true)
-        let claims = Data(#"{"sub":"\#(World.ada)"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
-        await device.server.give(accessToken: "h.\(claims).s")
+        await device.server.give(accessToken: token(of: World.ada))
         await device.server.failProfile(true)
         await device.app.signIn("ada")
         await device.server.holdLogout()
@@ -728,28 +731,91 @@ struct SessionEndTests {
         await device.server.release()
         await leaving.value
         await device.server.failProfile(false)
-        await device.restart()
+        device.app.storage.faults.withLock { $0.hideMarks = marksFail; $0.revoke = marksFail }
+        if appEnds { await device.restart() } else { await signIn("ada", on: device) }
+        #expect(device.app.session.user != nil)
         #expect(names(on: device).contains("\(locked).json"))
-        if appEnds {
-            #expect(device.app.session.user != nil)
-        } else {
-            await signIn("ada", on: device)
-        }
-        // As if the sign-out had been an hour later by this phone's clock.
-        var marks = try #require(try device.app.storage.loadRevoked())
-        marks.erasures?[0].until += 3600
-        try device.app.storage.saveRevoked(marks)
-        await device.restart()
+        device.app.storage.faults.withLock { $0 = .init() }
         await device.server.fail([.refused], in: World.general)
         let new = try #require(device.app.feed().send("new").id)
         await device.settle()
+        // The clock has been set back since the sign-out.
+        var record = try #require(device.files.first { $0.clientMsgId == new })
+        record = StoredMessage(
+            clientMsgId: new, channelId: record.channelId, authorId: record.authorId, signIn: record.signIn,
+            body: "new", createdAt: .now.addingTimeInterval(-7200), failed: true)
+        try device.app.storage.save(record)
+        await device.restart()
         try unlock(locked, on: device)
         await device.restart()
         await device.settle()
         #expect(shown(on: device).map(\.clientMsgId) == [new])
         #expect(device.files.filter { $0.authorId == World.ada }.map(\.clientMsgId) == [new])
         #expect(device.files.filter { $0.authorId == World.grace }.map(\.body) == ["old"])
-        #expect(try device.app.storage.loadRevoked()?.erasures == nil)
+        #expect(try device.app.storage.loadRevoked()?.signedOut == nil)
+    }
+
+    /// The app ended during the sign-out, so the same sign-in goes on: nothing written in it then is lost,
+    /// also when that sign-in ends later.
+    @Test func aSignInThatGoesOnIsNotNamed() async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        let locked = try copy(old, on: device, locked: true)
+        await device.server.holdLogout()
+        let leaving = Task { await device.app.session.signOut() }
+        #expect(await until { await device.server.isHolding })
+        #expect(try device.app.storage.loadRevoked()?.signedOut == nil)
+        device.app.life.end()
+        await device.server.release()
+        await leaving.value
+        await device.restart()
+        await device.server.fail([.refused], in: World.general)
+        let new = try #require(device.app.feed().send("new").id)
+        await device.settle()
+        await device.app.forceOut()
+        try unlock(locked, on: device)
+        await signIn("ada", on: device)
+        #expect(shown(on: device).map(\.clientMsgId).contains(new))
+    }
+
+    /// Written while the clock was ahead and not readable at two sign-outs, the clock set back in between.
+    @Test func theClockDoesNotUndoASignOut() async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        let ahead = Date.now.addingTimeInterval(3600).timeIntervalSinceReferenceDate
+        let locked = try copy(old, on: device, createdAt: ahead, locked: true)
+        await device.app.signOut()
+        await signIn("ada", on: device)
+        await device.app.signOut()
+        try unlock(locked, on: device)
+        await signIn("ada", on: device)
+        #expect(shown(on: device).isEmpty && device.files.isEmpty)
+    }
+
+    /// The first reading of a sign-in fails and a second would not: nothing is shown that the rule has not
+    /// seen.
+    @Test func nothingIsShownUnchecked() async throws {
+        final class SecondReading: OutboxStorage {
+            let inner: OutboxFiles
+            let readings = Mutex(0)
+            init(_ inner: OutboxFiles) { self.inner = inner }
+            func scan() -> (records: [StoredMessage], complete: Bool) {
+                readings.withLock { $0 += 1; return $0 } == 1 ? ([], false) : inner.scan()
+            }
+            func save(_ message: StoredMessage) throws { try inner.save(message) }
+            func delete(_ clientMsgId: String) throws { try inner.delete(clientMsgId) }
+            func loadRevoked() throws -> RevokedMessages? { try inner.loadRevoked() }
+            func saveRevoked(_ revoked: RevokedMessages) throws { try inner.saveRevoked(revoked) }
+            func tidy() throws { try inner.tidy() }
+        }
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        let locked = try copy(old, on: device, locked: true)
+        await device.app.signOut()
+        try unlock(locked, on: device)
+        let storage = SecondReading(OutboxFiles(directory: device.directory))
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: "next", storage: storage)
+        #expect(outbox.messages(in: World.general).isEmpty)
     }
 
     /// A sign-out that is not finished outlives another person's sign-out and marks written since.
@@ -757,11 +823,14 @@ struct SessionEndTests {
         let device = await Device.started()
         let old = try #require(device.app.feed().enqueue("old"))
         let locked = try copy(old, on: device, locked: true)
-        let hers = try copy(old, on: device, author: World.grace, locked: true)
         await device.app.signOut()
         await signIn("grace", on: device)
+        let key = try #require(device.app.tokens.session?.key)
+        _ = device.app.feed().enqueue("hers")
+        let id = try #require(device.files.first?.clientMsgId)
+        let hers = try copy(id, on: device, locked: true)
         await device.app.signOut()
-        #expect(try device.app.storage.loadRevoked()?.erasures?.map(\.accountID) == [World.ada, World.grace])
+        #expect(try device.app.storage.loadRevoked()?.signedOut == ["first", key])
         await signIn("ada", on: device)
         await device.server.fail([.refused], in: World.general)
         let deleted = try #require(device.app.feed().send("deleted").id)
@@ -769,11 +838,51 @@ struct SessionEndTests {
         device.app.storage.faults.withLock { $0.delete = true }
         #expect(device.app.feed().discard(deleted))
         let marks = try #require(try device.app.storage.loadRevoked())
-        #expect(marks.clientMsgIds == [deleted] && marks.erasures?.count == 2)
+        #expect(marks.clientMsgIds == [deleted] && marks.signedOut?.count == 2)
         try unlock(locked, on: device)
         try unlock(hers, on: device)
         await device.restart()
         #expect(device.files.isEmpty)
+    }
+
+    /// The note alone: which sign-ins it names, and for how long.
+    @Test func theNoteNamesOnlySignInsThatAreOver() async throws {
+        let device = await Device.started()
+        let storage = device.app.storage
+        func record(_ signIn: String?) throws -> String {
+            let id = ClientMessageID.make()
+            try storage.save(StoredMessage(
+                clientMsgId: id, channelId: World.general, authorId: World.ada, signIn: signIn, body: "b",
+                createdAt: .now, failed: true))
+            return id
+        }
+        func lock(_ id: String) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: "\(id).json").path())
+        }
+        // Whose an earlier sign-in was comes from its record, while that can be read.
+        let earlier = try record("earlier")
+        let keyless = try record(nil)
+        storage.settle(signIn: nil)
+        #expect(try storage.loadRevoked()?.signIns == ["earlier": World.ada])
+        for id in [earlier, keyless] { try lock(id) }
+        // Without a key it could be anybody's.
+        storage.forget(signIn: "", accountID: World.ada) { _ in true }
+        #expect(try storage.loadRevoked()?.signedOut == ["earlier"])
+        // Read again but not deleted: the note stays.
+        for id in [earlier, keyless] { try unlock(id, on: device) }
+        storage.faults.withLock { $0.delete = true }
+        #expect(storage.settle(signIn: nil).records.map(\.clientMsgId) == [keyless])
+        #expect(try storage.loadRevoked()?.signedOut == ["earlier"])
+        // Never against the sign-in that is the current one after all.
+        storage.faults.withLock { $0.delete = false }
+        #expect(storage.settle(signIn: "earlier").records.count == 2)
+        #expect(storage.settle(signIn: nil).records.map(\.clientMsgId) == [keyless])
+    }
+
+    private func token(of user: String) -> String {
+        let claims = Data(#"{"sub":"\#(user)"}"#.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        return "h.\(claims).s"
     }
 
     /// The token was refused, and the person signs out before the app hears of it, with no profile yet.
@@ -827,6 +936,19 @@ struct SessionEndTests {
         let whole = store(errSecSuccess, Data(#"{"accessToken":"a","refreshToken":"r","signIn":"k"}"#.utf8))
         #expect(!whole.isUnreadable && whole.session?.key == "k")
         #expect(store(errSecInteractionNotAllowed).session == nil)
+        // A sign-in is over only if the next start cannot find it.
+        #expect(!whole.isOver("k") && whole.isOver("another"))
+        #expect(store(errSecItemNotFound).isOver("k"))
+        #expect(!store(errSecInteractionNotAllowed).isOver("k"))
+        // The item could not be replaced: the app goes on as "new", and the next start is "k" again.
+        let items = Mutex(["new"])
+        let stale = KeychainTokenStore(service: "test") { _, result in
+            let key = items.withLock { $0.popLast() } ?? "k"
+            result.pointee = Data(#"{"accessToken":"a","refreshToken":"r","signIn":"\#(key)"}"#.utf8) as CFData
+            return errSecSuccess
+        }
+        #expect(stale.session?.key == "new")
+        #expect(!stale.isOver("k") && !stale.isOver("new") && stale.isOver("another"))
     }
 
     // MARK: a deletion that fails

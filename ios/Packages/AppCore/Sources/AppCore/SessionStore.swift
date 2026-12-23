@@ -542,9 +542,10 @@ public final class SessionStore {
     /// The person who signs out loses their unsent messages, and writes no new ones.
     private func forgetUnsent() {
         guard let signInKey else { return }
-        let known = outbox?.written ?? [:]
+        let known = outbox?.clientMsgIds ?? []
         outbox?.retire()
-        outboxStorage?.forget(signIn: signInKey, accountID: outbox?.accountID ?? signInUser, known: known)
+        outboxStorage?.forget(
+            signIn: signInKey, accountID: outbox?.accountID ?? signInUser, known: known, isOver: tokens.isOver)
     }
 
     /// Nothing downloaded or decoded for one account may be there for the next. The files go even if

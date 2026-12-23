@@ -51,6 +51,7 @@ final class DeviceStorage: OutboxStorage {
         var wipe = false
         /// The marks of messages never to send.
         var revoke = false
+        var hideMarks = false
         /// No record can be read for now.
         var hide = false
     }
@@ -58,35 +59,54 @@ final class DeviceStorage: OutboxStorage {
     let files: OutboxFiles
     let life: Life
     let faults = Mutex(Faults())
+    /// Every access fails now and then, at [level] percent; those of the marks only if [marks].
+    struct Chaos: Sendable {
+        var random: SeededRandom
+        let level: Int
+        let marks: Bool
+    }
+    let chaos: Mutex<Chaos?>
+    private func fails(marks: Bool = false) -> Bool {
+        chaos.withLock { chaos in
+            guard let level = chaos?.level, !marks || chaos?.marks == true else { return false }
+            return Int.random(in: 0..<100, using: &chaos!.random) < level
+        }
+    }
 
-    init(_ directory: URL, life: Life) {
+    init(_ directory: URL, life: Life, chaos: Chaos? = nil) {
+        self.chaos = Mutex(chaos)
         files = OutboxFiles(directory: directory)
         self.life = life
     }
 
-    func scan() -> (records: [StoredMessage], complete: Bool) { faults.withLock { $0.hide } ? ([], false) : files.scan() }
+    func scan() -> (records: [StoredMessage], complete: Bool) {
+        faults.withLock { $0.hide } || fails() ? ([], false) : files.scan()
+    }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
-        guard life.step(), !faults.save else { throw Broken() }
+        guard life.step(), !faults.save, !fails() else { throw Broken() }
         try files.save(message)
         if faults.saveLate { throw Broken() }
     }
     func delete(_ clientMsgId: String) throws {
-        guard life.step(), !faults.withLock({ $0.delete }) else { throw Broken() }
+        guard life.step(), !faults.withLock({ $0.delete }), !fails() else { throw Broken() }
         try files.delete(clientMsgId)
     }
     func tidy() throws {
-        guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
+        guard life.step(), !faults.withLock({ $0.wipe }), !fails() else { throw Broken() }
         try files.tidy()
     }
-    func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
+    func loadRevoked() throws -> RevokedMessages? {
+        guard !faults.withLock({ $0.hideMarks }), !fails(marks: true) else { throw Broken() }
+        return try files.loadRevoked()
+    }
     func loadLimit() -> SendLimit? { files.loadLimit() }
     func saveLimit(_ limit: SendLimit) throws {
         guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
         try files.saveLimit(limit)
     }
     func saveRevoked(_ revoked: RevokedMessages) throws {
-        guard life.step(), !faults.withLock({ $0.revoke }) else { throw Broken() }
+        guard life.step(), !faults.withLock({ $0.revoke }), !fails(marks: true) else { throw Broken() }
         try files.saveRevoked(revoked)
     }
 }
@@ -114,6 +134,9 @@ final class DeviceTokens: TokenStore {
     }
 
     var session: StoredSession? { inner.session }
+    func isOver(_ key: String) -> Bool {
+        inner.session?.key != key && keychain.item.withLock { $0.pair == nil || $0.key != key }
+    }
     func save(_ tokens: SessionTokens?) {
         inner.save(tokens)
         if life.step() { keychain.item.withLock { $0 = (tokens, inner.session?.key ?? "") } }
@@ -393,7 +416,7 @@ final class Device {
 
         fileprivate init(_ device: Device, stepsLeft: Int?) {
             life = Life(stepsLeft: stepsLeft)
-            storage = DeviceStorage(device.directory, life: life)
+            storage = DeviceStorage(device.directory, life: life, chaos: device.chaos)
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
             self.api = api
@@ -438,6 +461,8 @@ final class Device {
     nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
     nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
     let uploadNetwork = FakeUploadNetwork()
+    /// Of the storage of the next runs, from its first access.
+    var chaos: DeviceStorage.Chaos?
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }

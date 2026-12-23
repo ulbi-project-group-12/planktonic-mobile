@@ -56,8 +56,6 @@ public final class Outbox {
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
-    /// Of a sign-out that is not finished: what is written now is later, so it is not taken for a part of it.
-    @ObservationIgnored private var erasedUntil: Date?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
     @ObservationIgnored private var marksUnreadable = false
@@ -107,9 +105,8 @@ public final class Outbox {
         self.signIn = signIn
         self.storage = storage
         self.clock = clock
-        // Never to show or send, though their records are still there.
-        var over: Set<String> = []
-        if let storage { (over, marksUnreadable, erasedUntil) = storage.settle(signIn: signIn) }
+        var records: [StoredMessage] = []
+        if let storage { (records, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -117,8 +114,7 @@ public final class Outbox {
                 restoreServerTime(until, savedAt: limit.savedAt, of: channelID)
             }
         }
-        for record in (storage?.load() ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
-            guard !over.contains(record.clientMsgId) else { continue }
+        for record in records.sorted(by: { $0.createdAt < $1.createdAt }) {
             // Another person's: it waits for them, unseen (UL-875).
             guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame else { continue }
             var entry = Entry(
@@ -169,10 +165,8 @@ public final class Outbox {
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
     }
 
-    /// All of them, in every channel, with the time each was written.
-    var written: [String: Date] {
-        Dictionary(entries.map { ($0.message.clientMsgId, $0.message.createdAt) }, uniquingKeysWith: max)
-    }
+    /// All of them, in every channel.
+    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -198,8 +192,7 @@ public final class Outbox {
         guard !retired else { return .refused }
         let key = ClientMessageID.make()
         // The clock can stand still or go back between two messages.
-        let createdAt = [entries.last?.message.createdAt, erasedUntil].compactMap { $0?.addingTimeInterval(0.001) }
-            .reduce(.now, max)
+        let createdAt = entries.last.map { max(.now, $0.message.createdAt.addingTimeInterval(0.001)) } ?? .now
         var entry = Entry(
             channelID: channelID,
             message: FeedMessage(
