@@ -226,7 +226,8 @@ Versions without a path in their filter leave its links to the browser.
   If the server has a kept message after all (its answer was lost), the pages after the place it was written
   at show it, and it leaves the unsent ones. Its files live on the server for 7 days without a message; after
   that Retry is refused and the message can only be deleted. An open edit, the draft, files still in the
-  composer and unsent read marks end with the session.
+  composer and unsent read marks end with the session. No stored data leaves the device in a backup or a
+  transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask
