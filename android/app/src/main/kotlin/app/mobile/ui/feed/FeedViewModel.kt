@@ -1872,7 +1872,7 @@ class FeedViewModel @Inject constructor(
 
     /** [body] is what was in the field at the press; more may have been typed since. */
     private fun save(edit: MessageEdit, body: String) {
-        val asked = edit.copy(saving = true, sent = edit.sent - body + body, problem = null, retryAt = null, latest = null)
+        val asked = edit.copy(saving = true, sent = (edit.sent - body + body).takeLast(SENT_KEPT), problem = null, retryAt = null, latest = null)
         setEdit(asked)
         changes.launch {
             var result: ChangeResult
@@ -1951,10 +1951,11 @@ class FeedViewModel @Inject constructor(
             }
             copy.version <= edit.version -> Unit
             // The answer was lost, not the save.
-            copy.body in edit.sent -> {
+            copy.body in edit.sent && (copy.body == edit.sent.last() || copy.body == edit.text) -> editSaved(edit, copy.body, copy.version)
+            // An earlier save of the user's own, so no conflict: the last one goes out over it. Only as the
+            // very next version: a later one has a text between that the user has not seen.
+            copy.body in edit.sent && copy.version == edit.version + 1 -> {
                 val last = edit.sent.last()
-                if (copy.body == last || copy.body == edit.text) return editSaved(edit, copy.body, copy.version)
-                // An earlier save of the user's own, so no conflict: the last one goes out over it.
                 val based = edit.copy(original = copy.body, version = copy.version, sent = emptyList(), latest = null)
                 if (edit.problem == EditProblem.CONFLICT) save(based, last) else setEdit(based)
             }
@@ -2122,6 +2123,9 @@ class FeedViewModel @Inject constructor(
         internal const val SEND_PAUSE_MS = 500L
         internal const val WINDOW_PAGE_LIMIT = 100
         internal const val SAVED_EDIT = "edit"
+
+        /** Unanswered saves an edit remembers; one forgotten only shows as a conflict. */
+        internal const val SENT_KEPT = 10
 
         /** Tells the sign-in numbers of this process from those of an earlier one. */
         private val PROCESS = UUID.randomUUID().toString()

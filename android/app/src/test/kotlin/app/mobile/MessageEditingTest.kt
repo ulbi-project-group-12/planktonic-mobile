@@ -509,6 +509,39 @@ class MessageEditingTest {
         assertEquals(EditProblem.OFFLINE, model.edit.problem)
         assertEquals("second", model.edit.text)
         assertEquals(2, model.edit.version)
+        assertEquals("nothing goes out without a press", 2, api.updates.size)
+    }
+
+    @Test
+    fun onesOwnTextAfterAnUnseenOneIsAConflict() = runTest {
+        for (live in listOf(false, true)) {
+            val model = editing("first $live")
+            api.changeFailure = { IOException("offline") }
+            saveNow(model)
+            val opened = model.edit.version
+            changeElsewhere("tablet")
+            val latest = changeElsewhere("first $live")
+            if (live) {
+                saveNow(model, "second")
+                live(latest)
+                assertEquals("not moved past the unseen text", opened, model.edit.version)
+            }
+            api.changeFailure = null
+            saveNow(model, "second")
+            assertEquals(EditProblem.CONFLICT, model.edit.problem)
+            assertEquals(LatestText(latest.version, latest.body), model.edit.latest)
+            assertEquals("first $live", api.server[0].body)
+            model.cancelEdit()
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun onlyTheLastUnansweredSavesAreRemembered() = runTest {
+        val model = editing()
+        api.changeFailure = { IOException("offline") }
+        repeat(15) { saveNow(model, "text $it") }
+        assertEquals((5..14).map { "text $it" }, model.edit.sent)
     }
 
     private fun TestScope.gone(): FeedViewModel = editing().also {
