@@ -347,6 +347,7 @@ public final class ChannelDirectory {
                 feeds[id]?.noteServerCounts()
                 publishUnread(id)
             }
+            for feed in feeds.values { feed.noteListsLoaded() }
             loadedSlug = slug
             loadFailure = nil
             return true
@@ -394,7 +395,8 @@ public final class ChannelDirectory {
                 self?.applyRead(
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount, requestedAt: requestedAt)
-            })
+            },
+            onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
         if disconnected { feed.noteDisconnected() }
@@ -481,8 +483,17 @@ public final class ChannelDirectory {
     /// Sends the draft of [feed], unless its composer is closed. The draft itself stays: the caller
     /// clears it once the message is queued.
     public func sendDraft(of feed: MessageFeed, evenIfNotStored: Bool = false) -> MessageFeed.SendOutcome {
-        guard composerBlock(for: feed) == nil else { return .refused }
+        guard composerBlock(for: feed) == nil, feed.changes.edit == nil else { return .refused }
         return feed.send(feed.prepareDraftForSend(), evenIfNotStored: evenIfNotStored)
+    }
+
+    /// Saves the open edit of [feed], unless its composer is closed: the text then waits, as the
+    /// draft does.
+    public func saveEdit(
+        of feed: MessageFeed, token: Int, over reviewed: Int? = nil
+    ) async -> MessageChanges.SaveOutcome {
+        guard composerBlock(for: feed) == nil else { return .refused }
+        return await feed.changes.save(token: token, over: reviewed)
     }
 
     /// Every unread badge of the workspace together, for the app icon badge.
