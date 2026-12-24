@@ -207,7 +207,8 @@ private struct NewPasswordForm: View {
     }
 }
 
-private struct ResetNote: View {
+/// A paragraph of explanation on the signed-out screens.
+struct ResetNote: View {
     let text: LocalizedStringKey
 
     init(_ text: LocalizedStringKey) { self.text = text }

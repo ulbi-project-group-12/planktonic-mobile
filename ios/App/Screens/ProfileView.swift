@@ -223,9 +223,8 @@ private struct EditProfileView: View {
 
 /// The address is not confirmed yet: paste the link (or its token) from the letter, or ask again.
 private struct ConfirmEmailCard: View {
-    let session: SessionStore
+    @Bindable var session: SessionStore
     let email: String
-    @State private var link = ""
     @State private var busy = false
     @State private var failure: AuthFailure?
     @State private var sent = false
@@ -235,7 +234,7 @@ private struct ConfirmEmailCard: View {
             Text("Confirm your email").font(.headline)
             Text("We sent a link to \(email). Open it, or paste it here.")
                 .font(.callout)
-            TextField("Link from the letter", text: $link)
+            TextField("Link from the letter", text: $session.confirmationLink)
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -244,12 +243,12 @@ private struct ConfirmEmailCard: View {
                 Text("A new letter is on its way.").font(.callout).foregroundStyle(.tint)
             }
             Button {
-                run { await session.confirmEmail(link) }
+                run { await session.confirmEmail(session.confirmationLink) }
             } label: {
                 Text("Confirm").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(busy || link.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabled(busy || session.confirmationLink.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Send the letter again") {
                 run {
                     let result = await session.resendConfirmation()

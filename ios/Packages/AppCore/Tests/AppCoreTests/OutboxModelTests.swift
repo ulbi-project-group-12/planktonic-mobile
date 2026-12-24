@@ -4,7 +4,8 @@ import Testing
 @testable import AppCore
 
 /// Any order of events against one rule: every message the user sent and did not remove is either on
-/// the server exactly once or visible to its author, and to nobody else (UL-809).
+/// the server exactly once or visible to its author once they are signed in, and to nobody else
+/// (UL-809), also after the server has ended a session (UL-875).
 @MainActor
 struct OutboxModelTests {
     /// More with `OUTBOX_SEEDS=2000 swift test --filter OutboxModel`.
@@ -120,22 +121,37 @@ private final class Model {
     private func end() async {
         let wipeFails = chance(30)
         app.storage.faults.withLock { $0.wipe = wipeFails }
-        if chance(50) { await app.signOut() } else { await app.forceOut() }
+        let byPerson = chance(50)
+        log.append(byPerson ? "sign-out" : "ended")
+        let author = app.session.user!.id
+        let faults = app.storage.faults.withLock { $0 }
+        let own = Set(written.filter { $0.author == author }.map(\.key))
+        loseUnstored()
+        if byPerson {
+            // Neither deleted nor marked, a message may come back.
+            if faults.delete && faults.revoke { unsure.formUnion(own) }
+            await app.signOut()
+        } else {
+            await app.forceOut()
+        }
         #expect(allUnsent().isEmpty)
         // The app may have ended on the way out, or may end now.
         if app.life.over || chance(30) {
             await device.restart(workspace: workspace)
-            // It ended before the sign-out did: nothing has happened.
-            if app.session.user != nil { return }
+            // It ended before the session did. The messages may be gone already: that comes first.
+            if app.session.user != nil {
+                if byPerson { unsure.formUnion(own) }
+                return
+            }
         }
         app.storage.faults.withLock { $0.wipe = false }
-        gone.formUnion(written.filter { $0.signIn == signIn }.map(\.key))
+        if byPerson { gone.formUnion(own.subtracting(unsure)) }
         signIn += 1
         await enter()
     }
 
-    private func enter() async {
-        await app.signIn(chance(50) ? "ada" : "grace")
+    private func enter(_ name: String? = nil) async {
+        await app.signIn(name ?? (chance(50) ? "ada" : "grace"))
         await app.directory.load(workspace: workspace)
     }
 
@@ -147,7 +163,7 @@ private final class Model {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
             // A record that stayed is never sent if its mark was written (UL-822).
             let marks = try? app.storage.loadRevoked()
-            let marked = marks?.signIn == app.tokens.session?.key ? marks?.clientMsgIds ?? [] : []
+            let marked = marks?.clientMsgIds ?? []
             let left = Set(device.files.map(\.clientMsgId)).subtracting(marked)
             gone.formUnion(there.subtracting(left))
             unsure.formUnion(there.intersection(left))
@@ -178,11 +194,11 @@ private final class Model {
             let message = byKey[post.key]
             #expect(message?.author == post.author && message?.channel == post.channel && message?.body == post.body, context)
         }
-        // In sight once, where it was written, and only within its sign-in.
+        // In sight once, where it was written, and only by its author.
         #expect(inSight.count == unsent.count, context)
         for (channel, message) in unsent {
             let known = byKey[message.clientMsgId]
-            #expect(known?.signIn == signIn && known?.channel == channel && known?.body == message.body, context)
+            #expect(known?.author == app.session.user?.id && known?.channel == channel && known?.body == message.body, context)
         }
         #expect(inSight.isDisjoint(with: gone), context)
         if app.session.user != nil {
@@ -190,7 +206,14 @@ private final class Model {
                 let shown = app.feed(channel).timeline.map(\.clientMsgId)
                 #expect(Set(shown).count == shown.count, context)
             }
-            let expected = written.map(\.key).filter { !gone.contains($0) && !unsure.contains($0) }
+            let author = app.session.user?.id
+            let expected = written.filter { $0.author == author }.map(\.key)
+                .filter { !gone.contains($0) && !unsure.contains($0) }
+            // The others' wait on the device.
+            let waiting = written.filter { $0.author != author }.map(\.key)
+                .filter { !gone.contains($0) && !unsure.contains($0) }
+            let files = Set(device.files.map(\.clientMsgId))
+            #expect(waiting.allSatisfy { stored.contains($0) || files.contains($0) }, context)
             #expect(expected.allSatisfy { stored.contains($0) || inSight.contains($0) }, context)
         }
         // In the order written, unless the user was told that it had failed.
@@ -213,6 +236,16 @@ private final class Model {
         await device.restart(workspace: workspace)
         await device.settle()
         await check()
+        await sendAll()
+        let next = app.session.user?.id == World.ada ? "grace" : "ada"
+        await app.forceOut()
+        signIn += 1
+        await enter(next)
+        await sendAll()
+        #expect(device.files.isEmpty, "seed \(seed)")
+    }
+
+    private func sendAll() async {
         for _ in 0..<2 {
             workspace = workspace == "team" ? "side" : "team"
             await app.directory.load(workspace: workspace)
@@ -220,6 +253,7 @@ private final class Model {
             await device.settle()
         }
         await check()
-        #expect(allUnsent().isEmpty && device.files.isEmpty, "seed \(seed)")
+        let author = app.session.user?.id
+        #expect(allUnsent().isEmpty && !device.files.contains { $0.authorId == author }, "seed \(seed)")
     }
 }

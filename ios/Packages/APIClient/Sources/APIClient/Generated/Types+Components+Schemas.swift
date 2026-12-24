@@ -873,6 +873,7 @@ extension Components {
             case workspace_memberRemoveForbidden = "workspace.member_remove_forbidden"
             case workspace_roleChangeForbidden = "workspace.role_change_forbidden"
             case workspace_memberChanged = "workspace.member_changed"
+            case workspace_transferForbidden = "workspace.transfer_forbidden"
             case project_notFound = "project.not_found"
             case project_keyInvalid = "project.key_invalid"
             case project_keyTaken = "project.key_taken"

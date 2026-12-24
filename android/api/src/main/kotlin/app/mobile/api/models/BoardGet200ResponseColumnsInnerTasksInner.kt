@@ -31,6 +31,7 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param assignee
+ * @param blockedReason
  * @param dueAt
  * @param id
  * @param key
@@ -46,6 +47,9 @@ data class BoardGet200ResponseColumnsInnerTasksInner (
 
     @SerialName(value = "assignee")
     val assignee: NotificationList200ResponseItemsInnerActor?,
+
+    @SerialName(value = "blockedReason")
+    val blockedReason: kotlin.String?,
 
     @Contextual @SerialName(value = "dueAt")
     val dueAt: java.time.OffsetDateTime?,

@@ -24,12 +24,19 @@ struct AuthFlowView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     BrandHeader(markSize: 64)
-                    if let twoFactorTicket = session.twoFactorTicket {
-                        TwoFactorForm(session: session, ticket: twoFactorTicket) { expired in
-                            guard session.leaveTwoFactor(ticket: twoFactorTicket) else { return }
-                            signInFailure = expired ? .twoFactorExpired : nil
-                            screen = .signIn
-                        }
+                    if let twoFactorTicket = session.twoFactorTicket, let recovery = session.twoFactorRecovery {
+                        TwoFactorForm(
+                            session: session, ticket: twoFactorTicket, accessRecovery: recovery,
+                            onRestart: { expired in
+                                guard session.leaveTwoFactor(ticket: twoFactorTicket) else { return }
+                                signInFailure = expired ? .twoFactorExpired : nil
+                                screen = .signIn
+                            },
+                            // The recovery has left the code step already.
+                            onRecoveryExpired: {
+                                signInFailure = .twoFactorExpired
+                                screen = .signIn
+                            })
                     } else {
                         switch screen {
                         case .register:
@@ -323,12 +330,15 @@ private struct EmailLinkForm: View {
 
 /// The second factor (UL-500): one field for the 6-digit authenticator code or a recovery code,
 /// with the keyboard to match. Too many attempts lock the form for the server's Retry-After
-/// (at most a minute, as on the web); a spent ticket sends the user back to the password.
+/// (at most a minute, as on the web); a spent ticket sends the user back to the password. Without
+/// either code, `TwoFactorRecoveryView` takes the place of the field (UL-722).
 private struct TwoFactorForm: View {
     let session: SessionStore
     let ticket: String
+    let accessRecovery: TwoFactorRecovery
     /// Back to the password; `true` when the ticket was spent or expired.
     let onRestart: (Bool) -> Void
+    let onRecoveryExpired: () -> Void
     @State private var code = ""
     @State private var recovery = false
     @State private var busy = false
@@ -337,6 +347,25 @@ private struct TwoFactorForm: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        VStack {
+            if accessRecovery.isOpen {
+                TwoFactorRecoveryView(recovery: accessRecovery, onExpired: onRecoveryExpired)
+            } else {
+                codeEntry
+            }
+        }
+        // Outside the code entry: its lockout runs on while the recovery is open.
+        .task(id: retryAt) {
+            guard let retryAt else { return }
+            try? await Task.sleep(for: .seconds(max(0, retryAt.timeIntervalSinceNow)))
+            if !Task.isCancelled {
+                self.retryAt = nil
+                failure = nil
+            }
+        }
+    }
+
+    private var codeEntry: some View {
         VStack(spacing: 12) {
             Text("Two-factor authentication").font(.title2.bold())
             Text(recovery ? "Enter one of your recovery codes." : "Enter the 6-digit code from your authenticator app.")
@@ -382,19 +411,13 @@ private struct TwoFactorForm: View {
                 }
             }
             .disabled(busy)
+            Button("No access to the app or recovery codes?") { accessRecovery.open() }
+                .disabled(busy)
             Button("Back to sign-in") { onRestart(false) }
                 .disabled(busy)
         }
         .textFieldStyle(.roundedBorder)
         .onAppear { focused = true }
-        .task(id: retryAt) {
-            guard let retryAt else { return }
-            try? await Task.sleep(for: .seconds(max(0, retryAt.timeIntervalSinceNow)))
-            if !Task.isCancelled {
-                self.retryAt = nil
-                failure = nil
-            }
-        }
     }
 
     private func submit() {
@@ -507,6 +530,14 @@ struct FailureText: View {
             return "Wrong code. Check it and try again."
         case .twoFactorExpired:
             return "This sign-in attempt has expired. Sign in again."
+        case .recoveryUnavailable:
+            return "Account recovery is not available for this account. Contact support."
+        case .recoveryMailUnavailable:
+            return "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid."
+        case .recoveryUnconfirmed:
+            return "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again."
+        case .recoveryFailed:
+            return "Couldn’t request recovery. Try again a little later."
         case .emailLinkInvalid:
             return "This link or code is invalid or has expired. Request a new letter."
         case .rateLimited(let seconds):
