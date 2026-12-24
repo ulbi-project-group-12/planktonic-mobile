@@ -239,7 +239,11 @@ extension OutboxStorage {
             let expired = age.map { $0 >= Outbox.keptFor } ?? false
             if marks.clientMsgIds.contains(record.clientMsgId) || signedOut || expired {
                 // Out of sight even if it cannot be deleted now.
-                if (try? delete(record.clientMsgId)) == nil { authors[key] = record.authorId }
+                if (try? delete(record.clientMsgId)) == nil {
+                    authors[key] = record.authorId
+                    // Decided, whatever the clock says next time.
+                    if expired { marks.clientMsgIds.insert(record.clientMsgId) }
+                }
                 continue
             }
             authors[key] = record.authorId

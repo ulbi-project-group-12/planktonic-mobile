@@ -29,6 +29,8 @@ public final class Outbox {
         var afterSeq: Int64? = nil
         var searchUntil: Date? = nil
         var keptSince: Date? = nil
+        /// The ended sign-in that wrote it, while the marks that may name it cannot be read; nil: this one.
+        var writtenIn: String? = nil
     }
 
     /// A channel's pause before its automatic retry, or before the server's time after a Retry.
@@ -128,7 +130,9 @@ public final class Outbox {
             entry.message.filesRefused = record.filesRefused == true
             guard (record.signIn ?? "") == signIn else {
                 // The server ended the sign-in that wrote it: only the user sends it now. From here on it
-                // is of this sign-in; if that is not stored, the next start does it again.
+                // is of this sign-in; if that is not stored, the next start does it again. While the marks
+                // cannot be read it stays of its own, which they may name, unless the user retries it.
+                if marksUnreadable { entry.writtenIn = record.signIn ?? "" }
                 entry.message.delivery = .failed
                 let endedAt = record.endedAt ?? .now
                 // Another end of the session does not start its days over.
@@ -234,7 +238,7 @@ public final class Outbox {
         try storage?.save(
             StoredMessage(
                 clientMsgId: entry.message.clientMsgId, channelId: entry.channelID, authorId: accountID,
-                signIn: signIn, body: entry.message.body, createdAt: entry.message.createdAt,
+                signIn: entry.writtenIn ?? signIn, body: entry.message.body, createdAt: entry.message.createdAt,
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
@@ -284,6 +288,7 @@ public final class Outbox {
         waits.removeValue(forKey: channelID)?.task.cancel()
         entries[index].message.delivery = .sending
         entries[index].restored = false
+        entries[index].writtenIn = nil
         entries[index].retryAt = nil
         // Those the app was to send again by itself go with it, in their place.
         rearm(channelID)
@@ -541,8 +546,8 @@ public final class Outbox {
             for entry in entries where Self.sought(entry) && !channels.contains(entry.channelID) {
                 channels.append(entry.channelID)
             }
-            var answered = true
-            for channelID in channels where answered { answered = await findStored(in: channelID) }
+            var connected = true
+            for channelID in channels where connected { connected = await findStored(in: channelID) }
             if !retired { await dropLost() }
             search = nil
         }
@@ -571,7 +576,7 @@ public final class Outbox {
 
     private static func sought(_ entry: Entry) -> Bool { entry.searchUntil != nil && entry.afterSeq != nil }
 
-    /// False: no answer now, for the other channels neither.
+    /// False: no connection now, for the other channels neither, or the sign-in is over.
     private func findStored(in channelID: String) async -> Bool {
         for _ in 0..<Self.searchPages {
             let open = entries.filter { $0.channelID == channelID && Self.sought($0) }
@@ -597,10 +602,8 @@ public final class Outbox {
                 }
                 if over { return true }
             } catch {
-                guard !retired else { return false }
-                guard let status = error.apiError?.status, Self.refusals.contains(status) else { return false }
-                // A channel the user has lost says nothing about the others.
-                return true
+                // A refusal or a server error in this channel says nothing about the others.
+                return !retired && error.apiError?.status != nil
             }
         }
         return true

@@ -439,18 +439,35 @@ struct SessionEndTests {
         #expect(shown(on: device).map(\.clientMsgId) == [id])
     }
 
-    /// A channel the user has lost does not hold up the others.
-    @Test func theSearchGoesOnPastALostChannel() async throws {
+    /// A channel the user has lost, or one the server is in trouble with, does not hold up the others.
+    @Test(arguments: [true, false]) func theSearchGoesOnPastAChannelThatIsRefused(lost: Bool) async throws {
         let device = await Device.started()
         _ = try #require(device.app.feed().enqueue("no channel"))
         await device.server.fail(.answerLost)
         let stored = try #require(device.app.feed(World.random).send("stored").id)
         #expect(await until { device.app.unsent(World.random).map(\.delivery) == [.failed] })
-        await device.server.close(World.general)
+        if lost {
+            await device.server.close(World.general)
+        } else {
+            await device.server.failSearch(true, only: World.general)
+        }
         await device.app.forceOut()
         await signIn("ada", on: device)
         #expect(await until { !device.files.contains { $0.clientMsgId == stored } })
         #expect(shown(on: device).map(\.body) == ["no channel"])
+    }
+
+    /// Without a connection one request is enough: the next answer of the profile starts again.
+    @Test func theSearchStopsWithoutAConnection() async throws {
+        let device = await Device.started()
+        _ = try #require(device.app.feed().enqueue("first"))
+        _ = try #require(device.app.feed(World.random).enqueue("second"))
+        await device.server.cutOff(World.general)
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        await quiet()
+        #expect(await device.server.searches == 0)
+        #expect(device.files.allSatisfy { $0.searchUntil != nil })
     }
 
     /// Nobody can see it there: it goes thirty days after the end, and only then. Whether the search is over,
@@ -1066,8 +1083,40 @@ struct SessionEndTests {
         device.app.storage.faults.withLock { $0.delete = true }
         await signIn("ada", on: device)
         #expect(shown(on: device).isEmpty && device.files.count == 2)
+        // The clock was wrong, and is set right.
+        for var record in device.files {
+            record.endedAt = .now
+            try device.app.storage.save(record)
+        }
         await device.restart()
         #expect(shown(on: device).isEmpty && device.files.isEmpty)
+    }
+
+    /// Signed out of, but the marks that say so cannot be read at the next sign-in: only its author sees it,
+    /// and it goes once they can be read, unless the author has pressed Retry since.
+    @Test(arguments: [false, true]) func unreadableMarksHoldLater(retried: Bool) async throws {
+        let device = await Device.started()
+        let old = try #require(device.app.feed().enqueue("old"))
+        let locked = try copy(old, on: device, locked: true)
+        await device.app.signOut()
+        try unlock(locked, on: device)
+        device.app.storage.faults.withLock { $0.hideMarks = true }
+        await signIn("grace", on: device)
+        #expect(shown(on: device).isEmpty)
+        await device.app.forceOut()
+        await signIn("ada", on: device)
+        #expect(shown(on: device).map(\.clientMsgId) == [locked])
+        #expect(await until { device.files.map(\.searchUntil) == [nil] })
+        #expect(device.files.map(\.signIn) == ["first"])
+        #expect(await device.server.posts.isEmpty)
+        if retried {
+            await device.server.fail([.refused], in: World.general)
+            device.app.feed().retry(locked)
+            await device.settle()
+        }
+        await device.restart()
+        #expect(shown(on: device).map(\.clientMsgId) == (retried ? [locked] : []))
+        #expect(device.files.count == (retried ? 1 : 0))
     }
 
     /// Marks damaged for good: the messages wait, and the next sign-in works with marks again.

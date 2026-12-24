@@ -185,6 +185,8 @@ actor OutboxServer {
     /// Message pages asked for with `afterSeq`, and whether they fail.
     private(set) var searches = 0
     private var searchFails = false
+    /// nil: in every channel.
+    private var searchFailsOnly: String?
     /// No page of this channel arrives.
     private var unreachable: String?
     private var logoutHeld = false
@@ -214,7 +216,7 @@ actor OutboxServer {
     func limit(body: String, header: String?) { limitWait = (body, header) }
     func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
     func failProfile(_ fails: Bool) { profileFails = fails }
-    func failSearch(_ fails: Bool) { searchFails = fails }
+    func failSearch(_ fails: Bool, only channel: String? = nil) { (searchFails, searchFailsOnly) = (fails, channel) }
     func cutOff(_ channel: String) { unreachable = channel }
     /// Until `release`.
     func holdLogout() { logoutHeld = true }
@@ -295,7 +297,7 @@ actor OutboxServer {
             if closed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1
-                if searchFails { return Self.unavailable }
+                if searchFails, searchFailsOnly ?? channel == channel { return Self.unavailable }
             }
             if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
