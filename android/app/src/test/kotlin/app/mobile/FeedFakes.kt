@@ -392,6 +392,10 @@ class FakeMessageDao : MessageDao() {
         messages.value = messages.value.map { if (it.status != MessageStatus.SENT && it.signInId == null) it.copy(signInId = signIn) else it }
     }
 
+    override suspend fun deleteUnsentOfOthers(signIn: String) {
+        messages.value = messages.value.filterNot { it.status != MessageStatus.SENT && it.signInId != null && it.signInId != signIn }
+    }
+
     override suspend fun deleteUnsent(authorId: String, clientMsgId: String) {
         messages.value = messages.value.filterNot { it.isKey(authorId, clientMsgId) && it.status != MessageStatus.SENT }
     }

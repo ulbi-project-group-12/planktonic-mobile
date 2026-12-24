@@ -217,6 +217,9 @@ abstract class MessageDao {
     @Query("UPDATE messages SET signInId = :signIn WHERE status != 'SENT' AND signInId IS NULL")
     abstract suspend fun claimUnsent(signIn: String)
 
+    @Query("DELETE FROM messages WHERE status != 'SENT' AND signInId != :signIn")
+    abstract suspend fun deleteUnsentOfOthers(signIn: String)
+
     @Query("DELETE FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT'")
     abstract suspend fun deleteUnsent(authorId: String, clientMsgId: String)
 
@@ -256,6 +259,18 @@ abstract class MessageDao {
     open suspend fun eraseSignedOut(signIns: Set<String>) {
         deleteUnsentIn(signIns)
         deleteKeptIn(signIns)
+    }
+
+    /**
+     * [signIn] is the stored session's, but the unsent messages may be of a later one that never reached the disk:
+     * those wait for their author as the ones of an ended session do.
+     */
+    @Transaction
+    open suspend fun putAsideOthers(signIn: String, now: Long) {
+        claimUnsent(signIn)
+        val others = unsent().filter { it.signInId != signIn }
+        upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+        deleteUnsentOfOthers(signIn)
     }
 
     /**

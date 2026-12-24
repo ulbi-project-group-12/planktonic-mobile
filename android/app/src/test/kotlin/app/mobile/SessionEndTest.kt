@@ -722,6 +722,109 @@ class SessionEndTest {
         assertEquals(0, rows("messages") + rows("kept_messages"))
     }
 
+    /** Pressed before the first start could claim it, or after Room failed at that start. */
+    @Test
+    fun aMessageFromBeforeTheUpdateIsNotSentAfterASignOutWasAskedFor() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        scope.launch { runCatching { auth.signOut() } }
+        settle()
+        messages.drain(channel)
+        assertEquals(emptyList<Any>(), server.createRequests)
+    }
+
+    /** The queue may run before the first start has claimed it. */
+    @Test
+    fun aMessageFromBeforeTheUpdateIsSent() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        start(cleanUp = false)
+        messages.drain(channel)
+        assertEquals(listOf("old"), server.createRequests.map { it.body })
+    }
+
+    /** Neither the end of the first session nor the next sign-in reached the disk: the process starts as the first user. */
+    private suspend fun Phone.anOldSessionComesBackOver(who: UUID, body: String) {
+        signIn(accessToken = token(ME))
+        preferences.fails = true
+        serverEndsTheSession()
+        signIn(who, token(who))
+        assertEquals(SendResult.Queued, messages.send(channel, body))
+        preferences.fails = false
+        user = ME
+    }
+
+    @Test
+    fun anOldSessionThatComesBackShowsAndSendsNothingOfTheNextUser() = onPhone {
+        anOldSessionComesBackOver(bob, "of Bob")
+        profileFailure = IOException("offline")
+        start()
+        messages.drain(channel)
+        assertEquals(emptyList<Any>() to listOf("of Bob"), unsent() to waiting(bob))
+        profileFailure = null
+        auth.refreshProfile()
+        settle()
+        messages.drain(channel)
+        assertEquals(emptyList<Any>() to listOf("of Bob"), unsent() to waiting(bob))
+        assertEquals(emptyList<Any>(), server.createRequests)
+
+        auth.signOut()
+        signIn(bob, token(bob))
+        assertEquals(failed("of Bob"), unsent())
+    }
+
+    /** Room failed at that start. */
+    @Test
+    fun theQueueSendsOnlyWhatIsOfTheCurrentSignIn() = onPhone {
+        anOldSessionComesBackOver(bob, "of Bob")
+        start(cleanUp = false)
+        messages.drain(channel)
+        assertEquals(emptyList<Any>(), server.createRequests)
+    }
+
+    @Test
+    fun whatTheStartCouldNotPutAsideGoesOnceTheProfileIsThere() = onPhone {
+        anOldSessionComesBackOver(bob, "of Bob")
+        profileFailure = IOException("offline")
+        disk(fails = true)
+        start()
+        assertEquals(1, rows("messages"))
+        disk(fails = false)
+        profileFailure = null
+        auth.refreshProfile()
+        settle()
+        assertEquals(emptyList<Any>() to listOf("of Bob"), unsent() to waiting(bob))
+    }
+
+    @Test
+    fun anOldSessionOfTheSameUserThatComesBackShowsTheirMessages() = onPhone {
+        anOldSessionComesBackOver(ME, "mine")
+        start()
+        assertEquals(failed("mine") to emptyList<String>(), unsent() to waiting())
+    }
+
+    /** The pair and the message are from the last version: neither has an id. Then a refresh, and one more start. */
+    @Test
+    fun theOwnMessagesStayInTheQueueAfterAnUpdateAndARefresh() = onPhone {
+        signIn(accessToken = token(ME))
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        val pair = """{"accessToken":"${token(ME)}","refreshToken":"r"}"""
+        preferences.file("tokens").write(FakeCipher().encrypt(pair.toByteArray()))
+        start()
+        assertEquals("", store.session.value?.signInId)
+        messages.send(channel, "new")
+        store.rotate("r", Tokens(token(ME), "r2"))
+        start()
+        assertEquals(listOf("old", "new").map { it to MessageStatus.PENDING }.toSet(), unsent().toSet())
+        messages.drain(channel)
+        assertEquals(setOf("old", "new"), server.createRequests.map { it.body }.toSet())
+    }
+
     /** The author's messages were given back before this one reached the lock: it joins them. */
     @Test
     fun aMessageThatComesAfterItsAuthorIsBackIsShown() = onPhone {

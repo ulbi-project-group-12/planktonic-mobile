@@ -85,10 +85,11 @@ class UnsentRandomTest {
         var over = Int.MAX_VALUE
 
         /**
-         * With Room failing only the note is left, and it names one sign-in: a message of an earlier one, never
-         * given back because Room failed all the time, still waits for its author.
+         * With Room failing only the note is left, and it names one sign-in: a message of another one, or given
+         * back to another one since ([signIns]), still waits for its author.
          */
-        fun covers(message: Sent) = who == message.author && at > message.at && (erased || noted && message.signIn == id)
+        fun covers(message: Sent, signIns: List<Int>) = who == message.author && at > message.at &&
+            (erased || noted && message.signIn == id && signIns.none { it in message.at..at })
     }
 
     private inner class Run(seed: Int) {
@@ -106,6 +107,7 @@ class UnsentRandomTest {
         var last: UUID = ME
         val sent = mutableListOf<Sent>()
         val signOuts = mutableListOf<SignOut>()
+        val signIns = mutableListOf<Int>()
         val deleted = mutableSetOf<String>()
         val delivered = mutableListOf<MessagesList200ResponseMessagesInner>()
         val problems = mutableListOf<String>()
@@ -222,11 +224,10 @@ class UnsentRandomTest {
                     }
                 }
                 8, 9 -> if (session == null) {
-                    // A sign-in that does not reach the disk is lost with the process, as before.
-                    preferences.fails = false
                     val who = if (random.nextBoolean()) ME else bob
                     log += "$step ${if (who == ME) "A" else "B"} signs in"
                     val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who"}""".toByteArray())
+                    signIns += step
                     go { auth.beginSession(Tokens("h.$claims.s", "r$step")) }
                     turns.run()
                 }
@@ -258,6 +259,20 @@ class UnsentRandomTest {
             generateSequence { if (cursor.moveToNext()) Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2)) else null }.toList()
         }
 
+        /** The last version stored neither the pair nor its messages with an id. */
+        fun update() {
+            val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$ME"}""".toByteArray())
+            preferences.file("tokens").write(FakeCipher().encrypt("""{"accessToken":"h.$claims.s","refreshToken":"r0"}""".toByteArray()))
+            val message = Sent("$ME#0", ME, 0, "").apply { result = SendResult.Queued }
+            sent += message
+            db.openHelper.writableDatabase.execSQL(
+                "INSERT INTO messages (authorId, clientMsgId, channelId, body, createdAt, deleted, deletedByModerator, version, status) " +
+                    "VALUES ('$ME', '${UUID(7, 1)}', '$channel', '${message.body}', 1, 0, 0, 1, 'PENDING')",
+            )
+        }
+
+        private fun profile() = db.query("SELECT id FROM current_user", null).use { if (it.moveToNext()) it.getString(0) else null }
+
         fun check(): List<String> {
             room(fails = false)
             turns.run()
@@ -267,13 +282,14 @@ class UnsentRandomTest {
             val kept = rows("kept_messages")
             for ((author, body) in feed + kept) if (!body.startsWith(author)) problems += "$body is $author's"
             for ((author, body) in feed) if (author != "${person()}") problems += "$body is shown to ${person()}"
+            for ((author, body) in kept) if (author == "${person()}" && author == profile()) problems += "$body is hidden from its author"
             for (message in sent) {
                 val here = (feed + kept).count { it.second == message.body }
                 val there = delivered.count { it.body == message.body }
                 if (here > 1 || there > 1) problems += "${message.at} is there twice"
                 val own = signOuts.filter { it.who == message.author && it.id != null }
                 if (message.result == SendResult.Queued && here + there == 0 && message.body !in deleted && own.none { it.over >= message.at }) problems += "${message.at} is lost"
-                if (here > 0 && own.any { it.covers(message) }) problems += "${message.at} is back after the sign-out"
+                if (here > 0 && own.any { it.covers(message, signIns) }) problems += "${message.at} is back after the sign-out"
                 if (here > 0 && message.body in deleted) problems += "${message.at} is back after it was deleted"
             }
             return problems
@@ -293,8 +309,9 @@ class UnsentRandomTest {
         for (seed in 0 until SEEDS) {
             val run = Run(seed)
             try {
+                if (seed % 4 == 0) run.update()
                 run.start()
-                run.act(8)
+                if (seed % 4 != 0) run.act(8)
                 repeat(30) {
                     run.act()
                     run.turns.run(run.random.nextInt(40))

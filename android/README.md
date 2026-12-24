@@ -227,7 +227,9 @@ Versions without a path in their filter leave its links to the browser.
   back, it belongs to the new one), and one of a noted sign-in is not stored, sent, kept or given back, but
   erased at the end of the session, or at the next start if Room failed. An id is never used again, so a note
   that is still there covers nothing written later. A start that finds the session still stored for a noted
-  sign-in finishes the sign-out. A sign-out that is
+  sign-in finishes the sign-out. The queue sends only messages of the stored sign-in, and a start puts those of
+  another one aside for their author: if the preferences could not be written, an older session comes back over
+  rows that the next user wrote. A sign-out that is
   over only after somebody else signed in deletes nothing. A message has the author of the sign-in in which
   Send was pressed, also when the session ends meanwhile.
   If the server has a kept message after all (its answer was lost), the pages after the place it was written

@@ -1054,8 +1054,11 @@ class MessageRepository @Inject constructor(
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
         for (message in dao.pending(channelId)) {
-            // A sign-out is on its way: nothing more goes out.
-            if (message.signInId in signIns.signedOut) continue
+            // A sign-out is on its way, or it is of another sign-in, see [MessageDao.putAsideOthers]: it does not go
+            // out. A row from before version 8 is of this one.
+            val current = signIns.currentId
+            val of = message.signInId ?: current
+            if (of != current || of in signIns.signedOut) continue
             var delivered = false
             var stored = false
             try {
@@ -1449,9 +1452,10 @@ class MessageRepository @Inject constructor(
     /** Without waiting for a profile, which may not come for long. */
     override suspend fun onStart() = runMutex.withLock {
         withContext(NonCancellable) {
+            val now = clock.now()
             dao.eraseSignedOut(signIns.signedOut)
-            signIns.currentId?.let { dao.claimUnsent(it) }
-            dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
+            signIns.currentId?.let { dao.putAsideOthers(it, now) }
+            dao.deleteKeptUntil(now - KEPT_FOR_MS)
             signIns.forgetEarlierSignOuts()
         }
     }
@@ -1459,9 +1463,14 @@ class MessageRepository @Inject constructor(
     /** What waited for this user is in the feeds again, as not sent. The server's copy of one, if it is here, stays. */
     override suspend fun onSignedIn(userId: String) {
         val signIn = signIns.currentId ?: return
+        // The cached profile may be of a later sign-in than the stored session, see [MessageDao.putAsideOthers].
+        if (signIns.last?.userId.let { it != null && it != userId }) return
         val restored = runMutex.withLock {
             withContext(NonCancellable) {
-                dao.deleteKeptUntil(clock.now() - KEPT_FOR_MS)
+                val now = clock.now()
+                // Again: this may come before [onStart], or Room failed there.
+                dao.putAsideOthers(signIn, now)
+                dao.deleteKeptUntil(now - KEPT_FOR_MS)
                 dao.restoreKept(userId, signIn, signIns.signedOut).also { signedInAs = signIn to userId }
             }
         }
