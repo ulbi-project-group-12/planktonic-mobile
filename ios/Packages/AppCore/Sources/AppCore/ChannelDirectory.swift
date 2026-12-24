@@ -797,8 +797,10 @@ public final class ChannelDirectory {
         groupCreations[GroupCreationKey(ticket)]?.pending == true
     }
 
-    func mayHaveCreatedGroup(_ ticket: RequestTicket) -> Bool {
-        groupCreations[GroupCreationKey(ticket)].map { !$0.pending && !$0.doubts.isEmpty } == true
+    func mayHaveCreatedGroup(_ ticket: RequestTicket, of userIDs: Set<String>) -> Bool {
+        guard let creation = groupCreations[GroupCreationKey(ticket)], !creation.pending else { return false }
+        let people = Set(userIDs.map { $0.lowercased() })
+        return creation.doubts.contains { $0.userIDs == people }
     }
 
     /// The lists of the workspace on screen have loaded: a new group in them can be told from the old.

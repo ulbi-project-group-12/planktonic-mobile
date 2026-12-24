@@ -23,6 +23,9 @@ public final class GroupAbout: Identifiable {
         public let draft: Bool
 
         public var isEmpty: Bool { messages == 0 && !draft }
+
+        /// Whether [told] named all of it.
+        func isCovered(by told: Unsent) -> Bool { messages <= told.messages && (!draft || told.draft) }
     }
 
     public let channelID: String
@@ -31,6 +34,8 @@ public final class GroupAbout: Identifiable {
     public private(set) var loadFailed = false
     public private(set) var leaving = false
     public private(set) var leaveFailed = false
+    /// Nothing was asked for: this came to be unsent after the question had opened without it.
+    public private(set) var unsentSince: Unsent?
     /// The reader is out: the screen closes.
     public private(set) var left = false
 
@@ -68,6 +73,19 @@ public final class GroupAbout: Identifiable {
         }
     }
 
+    /// The reader's "Leave" under a question that named [told]. With more unsent by now nothing is
+    /// asked for: `leaveFailed` with `unsentSince`, and the next question names it.
+    public func leave(closing navigation: AppNavigation, told: Unsent) async {
+        guard !leaving, !left else { return }
+        let now = unsent()
+        guard now.isCovered(by: told) else {
+            unsentSince = now
+            leaveFailed = true
+            return
+        }
+        await leave(closing: navigation)
+    }
+
     /// One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs
     /// the server's word about this group; a list that lacks it is not enough. That word counts only for
     /// the `ChannelDirectory.Membership` it was asked about: the reader can be back since, and have written.
@@ -87,11 +105,12 @@ public final class GroupAbout: Identifiable {
     /// | otherwise | failed, for another try |
     ///
     /// An answer that a change overtook decides nothing.
-    public func leave(closing navigation: AppNavigation) async {
+    func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
+        unsentSince = nil
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup

@@ -17,12 +17,12 @@ struct GroupAboutSheet: View {
                     participants
                 }
                 Section {
-                    if model.leaveFailed {
-                        Text("Couldn\u{2019}t leave the group conversation. Try again.")
+                    if let failure {
+                        Text(verbatim: failure)
                             .foregroundStyle(.red)
                         // What was written since the first question has had no word about it.
                         Button("Retry") {
-                            if model.unsent().isEmpty { leave() } else { ask() }
+                            if model.unsent().isEmpty { leave(told: model.unsent()) } else { ask() }
                         }
                     }
                     Button(model.leaving ? "Leaving\u{2026}" : "Leave group", role: .destructive) {
@@ -33,7 +33,9 @@ struct GroupAboutSheet: View {
                         "Are you sure you want to leave this group conversation?", isPresented: $confirming,
                         titleVisibility: .visible
                     ) {
-                        Button("Leave", role: .destructive) { leave() }
+                        Button("Leave", role: .destructive) {
+                            if let unsent { leave(told: unsent) }
+                        }
                     } message: {
                         // One text: the dialog shows and reads only one.
                         Text(verbatim: question)
@@ -53,12 +55,8 @@ struct GroupAboutSheet: View {
         .onChange(of: model.left || model.isGone, initial: true) { _, over in
             if over { dismiss() }
         }
-        .onChange(of: model.leaveFailed) { _, failed in
-            if failed {
-                AccessibilityNotification.Announcement(
-                    String(localized: "Couldn\u{2019}t leave the group conversation. Try again.")
-                ).post()
-            }
+        .onChange(of: failure) { _, failure in
+            if let failure { AccessibilityNotification.Announcement(failure).post() }
         }
     }
 
@@ -97,20 +95,29 @@ struct GroupAboutSheet: View {
                 "You\u{2019}ll lose access to the conversation and its message history. Only a new group conversation can bring you back."
         )
         guard let unsent, !unsent.isEmpty else { return access }
-        let lost =
-            if unsent.messages == 0 {
-                String(localized: "Your unsent draft in this group will be deleted.")
-            } else if unsent.draft {
-                String(localized: "Your draft and \(unsent.messages) unsent messages in this group will be deleted.")
-            } else {
-                String(localized: "\(unsent.messages) unsent messages in this group will be deleted.")
-            }
-        return "\(lost) \(access)"
+        return "\(lost(unsent)) \(access)"
     }
 
-    private func leave() {
+    /// Said here and not in a second dialog: one opened by the button that closes the first may not show.
+    private var failure: String? {
+        guard model.leaveFailed else { return nil }
+        let failed = String(localized: "Couldn\u{2019}t leave the group conversation. Try again.")
+        return model.unsentSince.map { "\(failed) \(lost($0))" } ?? failed
+    }
+
+    private func lost(_ unsent: GroupAbout.Unsent) -> String {
+        if unsent.messages == 0 {
+            String(localized: "Your unsent draft in this group will be deleted.")
+        } else if unsent.draft {
+            String(localized: "Your draft and \(unsent.messages) unsent messages in this group will be deleted.")
+        } else {
+            String(localized: "\(unsent.messages) unsent messages in this group will be deleted.")
+        }
+    }
+
+    private func leave(told: GroupAbout.Unsent) {
         // Not the view's task: a request that is out ends also when the sheet closes.
-        Task { await model.leave(closing: navigation) }
+        Task { await model.leave(closing: navigation, told: told) }
     }
 }
 

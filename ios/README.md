@@ -107,14 +107,15 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   workspace, that a group is being created or may exist: the next sheet makes no second group meanwhile
   and repeats the warning, until a group of the same people is made or the list has a new one: one that
   was known before, also if a list left it out, is not new. Each set of people has its own warning (the
-  last ten are kept). A
+  last ten are kept), shown only while exactly those people are ticked. A
   restart of the app forgets it. The warning stays beside a later error and stops nobody: the request
   may never have arrived, so another press makes a group on purpose. A group is asked for only once the
   workspace's lists have loaded, or a new group could not be told from the old ones.
 - **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
   "Leave group", asked for confirmation. The question names the unsent messages and the draft (text,
-  files, an open edit) that go with the group, as they are when it opens (UL-939); Retry asks again if
-  there are any. A 404 `channel.not_found` means the reader is out already;
+  files, an open edit) that go with the group, as they are when it opens (UL-939). If more is unsent
+  by the time "Leave" is pressed, nothing is sent and the screen says what would be deleted; Retry asks again
+  if there is any. A 404 `channel.not_found` means the reader is out already;
   after a lost answer or any other 404 the group itself is asked for (`GET …/channels/:id`), and the POST
   is not repeated. Only `channel.not_found` or `channel:removed` counts as out: a list that lacks the group
   is no reason to delete what was written there. An answer counts only for the

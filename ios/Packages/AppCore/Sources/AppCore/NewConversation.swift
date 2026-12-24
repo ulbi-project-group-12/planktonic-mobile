@@ -91,12 +91,13 @@ public final class NewConversation: Identifiable {
     /// a workspace switch.
     public var isCreating: Bool { creatingGroup || (isGroup && directory.isCreatingGroup(ticket)) }
 
-    /// What the sheet says: that a group may exist, here or from an earlier sheet of this workspace,
-    /// and its own failure. The first warns and forbids nothing: the request may never have arrived,
-    /// and only the reader can tell, from the list. Another press then makes a group on purpose.
+    /// What the sheet says: that a group of exactly the people ticked may exist, from this sheet or an
+    /// earlier one of this workspace, and its own other failure. The first warns and forbids nothing: the
+    /// request may never have arrived, and only the reader can tell, from the list. Another press then
+    /// makes a group on purpose.
     public var notices: [Failure] {
-        let doubt = failure != .mayHaveBeenCreated && directory.mayHaveCreatedGroup(ticket)
-        return (doubt ? [.mayHaveBeenCreated] : []) + (failure.map { [$0] } ?? [])
+        let doubt = isGroup && directory.mayHaveCreatedGroup(ticket, of: picked)
+        return (doubt ? [.mayHaveBeenCreated] : []) + (failure.map { $0 == .mayHaveBeenCreated ? [] : [$0] } ?? [])
     }
 
     public func toggle(_ id: String) {
