@@ -8,6 +8,7 @@ import app.mobile.api.models.ChannelOpenDirectMessageRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignedIn
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
@@ -333,6 +334,37 @@ class ConversationRepository @Inject constructor(
         }
     }
 
+    /**
+     * Whether the user may delete other people's messages in a channel shown in [slug] (UL-613), as the server
+     * decides it: who may manage a channel, or an owner or admin of the workspace in a direct message or a
+     * group, which have no admins of their own. Null when it cannot be read, or the channel is of another workspace.
+     */
+    suspend fun moderates(slug: String, channelId: String): Boolean? = signIns.boundOr(null) {
+        try {
+            val rows = dao.channelRows(channelId)
+            val row = rows.firstOrNull { it.workspaceSlug == slug }
+            when {
+                row == null && rows.isNotEmpty() -> null
+                row != null && row.kind != ConversationKind.CHANNEL -> isWorkspaceAdmin(slug)
+                else -> {
+                    val channel = channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+                    // Opened before the list said what it is.
+                    if (channel.type in CONVERSATION_TYPES) isWorkspaceAdmin(slug) else channel.canManageChannel
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: HttpException) {
+            if (error.code() == 404) false else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** A role this app does not know is none of these. */
+    private suspend fun SignedIn.isWorkspaceAdmin(slug: String): Boolean =
+        workspaceApi { workspaceGetBySlug(slug) }.role in WORKSPACE_ADMINS
+
     /** The workspace's people the user can write to: everyone but the user, by name. */
     suspend fun members(slug: String): List<Member> = signIns.bound {
         val self = currentUserDao.observe().first()?.id
@@ -424,6 +456,8 @@ class ConversationRepository @Inject constructor(
 
         /** DMs and groups come from their own lists, never from a project's. */
         val CHANNEL_TYPES = setOf("PUBLIC", PRIVATE_CHANNEL)
+        val CONVERSATION_TYPES = setOf("DM", "GROUP")
+        val WORKSPACE_ADMINS = setOf("OWNER", "ADMIN")
 
         fun readSeq(value: String): Long = value.toLongOrNull() ?: 0
 

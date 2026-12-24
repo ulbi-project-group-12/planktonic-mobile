@@ -139,6 +139,9 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         return stored
     }
 
+    /** Whether the server lets the user delete other people's messages. */
+    var moderator = false
+
     /** Runs before an edit or a delete; a returned error is thrown instead. */
     var changeFailure: (suspend () -> Throwable?)? = null
     val updates = mutableListOf<MessagesUpdateRequest>()
@@ -148,7 +151,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         changeFailure?.invoke()?.let { throw it }
         val index = server.indexOfFirst { it.id == messageId }
         if (index < 0) throw httpError(404)
-        if (server[index].authorId != ME) throw httpError(403)
+        if (server[index].authorId != ME && !moderator) throw httpError(403)
         return apply(server[index]).also { server[index] = it }
     }
 
@@ -160,7 +163,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
 
     override suspend fun messagesDelete(channelId: UUID, messageId: UUID): MessagesList200ResponseMessagesInner {
         deletes += messageId
-        return change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1) }
+        return change(messageId) { it.copy(body = "", deletedAt = EPOCH.plusDays(1), version = it.version + 1, deletedByModerator = it.authorId != ME) }
     }
 
     override suspend fun messagesUpdate(

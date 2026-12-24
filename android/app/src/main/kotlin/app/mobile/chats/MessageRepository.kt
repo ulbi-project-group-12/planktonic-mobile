@@ -10,6 +10,7 @@ import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.LastSignIn
 import app.mobile.auth.NotSentException
 import app.mobile.auth.SessionApi
+import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
@@ -161,8 +162,11 @@ sealed interface WindowChangeResult {
     }
 }
 
-/** A change of the user's own without an answer yet: a new text, or a deletion when [body] is null. */
-internal class PendingChange(val version: Int, val body: String?, val editedAt: Long) {
+/**
+ * A change by the user without an answer yet: a new text, or a deletion when [body] is null, of somebody
+ * else's message if [byModerator] (UL-613).
+ */
+internal class PendingChange(val version: Int, val body: String?, val editedAt: Long, val byModerator: Boolean = false) {
     /** How it ended; null when it was given up before the server's answer. */
     val result = CompletableDeferred<WindowChangeResult?>()
 }
@@ -187,7 +191,7 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
         if (keyOf(row) !in byMessage) return row
         val confirmed = confirmed(row).copy(seq = row.seq)
         val change = showing(row) ?: return confirmed
-        if (change.body == null) return confirmed.copy(body = "", deleted = true)
+        if (change.body == null) return confirmed.copy(body = "", deleted = true, deletedByModerator = change.byModerator)
         return confirmed.copy(body = change.body, editedAt = change.editedAt)
     }
 
@@ -1060,7 +1064,30 @@ class MessageRepository @Inject constructor(
         if (deleteUnsent(authorId, clientMsgId)) return ChangeResult.Done
         return signIns.boundOr(ChangeResult.SignInEnded) {
             val stored = dao.find(authorId, clientMsgId) ?: return@boundOr ChangeResult.Done
-            stored(deleteWindow(stored))
+            deleteStored(stored, byModerator = false)
+        }
+    }
+
+    /**
+     * Deletes somebody else's message as a moderator (UL-613). Only the server's copy: what its author has not
+     * sent, or may still be waiting here for them under the same key (UL-876), is not the moderator's.
+     */
+    suspend fun deleteAsModerator(authorId: String, clientMsgId: String): ChangeResult = signIns.boundOr(ChangeResult.SignInEnded) {
+        val stored = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.SENT } ?: return@boundOr ChangeResult.Gone
+        deleteStored(stored, byModerator = true)
+    }
+
+    private suspend fun SignedIn.deleteStored(row: MessageEntity, byModerator: Boolean): ChangeResult {
+        val result = deleteWindow(row, byModerator)
+        return try {
+            stored(result)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (_: Exception) {
+            // Room failed after the server's answer: [ownChanges] shows that until Room has it.
+            result.withoutCopy()
         }
     }
 
@@ -1206,8 +1233,8 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    /** Deletes a message shown from [before]; the answer is the caller's to store. */
-    suspend fun deleteWindow(before: MessageEntity): WindowChangeResult = signIns.boundOr(WindowChangeResult.SignInEnded) {
+    /** Deletes a message shown from [before], somebody else's if [byModerator]; the answer is the caller's to store. */
+    suspend fun deleteWindow(before: MessageEntity, byModerator: Boolean = false): WindowChangeResult = signIns.boundOr(WindowChangeResult.SignInEnded) {
         while (true) {
             val out = ownChanges.value.showing(before)
             if (out == null && ownChanges.value.confirmed(before).deleted) return@boundOr WindowChangeResult.Done(null)
@@ -1215,7 +1242,7 @@ class MessageRepository @Inject constructor(
             out.result.await()?.let { return@boundOr it }
         }
         val id = before.id ?: return@boundOr WindowChangeResult.Invalid
-        change(before, PendingChange(before.version, body = null, editedAt = clock.now())) {
+        change(before, PendingChange(before.version, body = null, editedAt = clock.now(), byModerator = byModerator)) {
             messagesApi { messagesDelete(UUID.fromString(before.channelId), UUID.fromString(id)) }
         }
     }

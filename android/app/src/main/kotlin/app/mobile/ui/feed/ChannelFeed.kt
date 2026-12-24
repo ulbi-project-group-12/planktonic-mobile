@@ -140,7 +140,7 @@ data class FeedUi(
     val skippedUploads: SkippedUploads? = null,
 )
 
-/** What the user can do to their own messages (UL-519). */
+/** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
 data class MessageActions(
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
@@ -993,6 +993,8 @@ private fun MessageView(
                 MessageStatus.SENT -> Unit
             }
         }
+        // The right to moderate may go while the menu is open: no empty one stays, or comes back with the right.
+        LaunchedEffect(hasMenu) { if (!hasMenu) menu = false }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (item.canRetry) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.feed_action_retry)) }, onClick = {
