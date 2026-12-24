@@ -950,6 +950,50 @@ struct GroupAboutTests {
         #expect(await world.transport.count(detailPath) == (status == 403 || status == 429 ? 0 : 1))
     }
 
+    private enum Late: CaseIterable { case leave, check }
+
+    /// Removed and added again while the answer was out: "not found" is about the time between.
+    @Test(arguments: Late.allCases)
+    private func aLateNotFoundDeletesNothingWrittenSinceTheReturn(late: Late) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        await world.server.update {
+            $0.leave = late == .leave ? notFound : (timeout, "")
+            if late == .check { $0.detail = notFound }
+        }
+        let gate = await world.server.hold(late == .leave ? "leave" : detailPath)
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        await world.load()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("written since"))
+        await gate.release.raise()
+        await leave.value
+
+        #expect(!about.left)
+        #expect(about.leaveFailed)
+        #expect(world.directory.feed(for: oldGroup, authorID: me) === feed)
+        #expect(feed.outbox.map(\.body) == ["written since"])
+    }
+
+    /// An old removal says nothing once a list has the group again.
+    @Test func aRefusedLeaveOfAGroupThatCameBackKeepsItsMessages() async throws {
+        let world = GroupWorld()
+        await world.load()
+        world.directory.forget(channels: [oldGroup])
+        let about = try await world.about()
+        #expect(!about.isGone)
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("not sent"))
+        await world.server.update { $0.leave = refusal(403) }
+        await about.leave(closing: world.navigation)
+        #expect(!about.left)
+        #expect(about.leaveFailed)
+        #expect(feed.canSend)
+        #expect(feed.outbox.map(\.body) == ["not sent"])
+    }
+
     /// A list can lack the group for a moment: what was written there waits, whatever the leave says.
     @Test(arguments: [403, timeout, 500, 404], [false, true])
     func aListWithoutTheGroupDeletesNothing(status: Int, during: Bool) async throws {

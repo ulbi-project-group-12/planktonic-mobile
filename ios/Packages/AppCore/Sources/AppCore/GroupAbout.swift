@@ -68,13 +68,14 @@ public final class GroupAbout: Identifiable {
         defer { leaving = false }
         leaveFailed = false
         var out: Bool
+        let removals = directory.removalCount
         do {
             _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
             out = true
         } catch {
             let api = error.apiError
             switch api?.status {
-            case 404? where api?.code == "channel.not_found": out = true
+            case 404? where api?.code == "channel.not_found" && directory.removalCount == removals: out = true
             // 408 is a proxy giving up on the answer, not a refusal.
             case let status? where ![404, 408].contains(status) && (400..<500).contains(status): out = false
             default: out = await isRefusedTheGroup()
@@ -95,14 +96,16 @@ public final class GroupAbout: Identifiable {
     }
 
     /// The server says that the reader has no such channel. False without a clear answer: a Retry
-    /// then asks again.
+    /// then asks again. No clear answer either when a removal came meanwhile: the reader can be back
+    /// since, with new messages, and the answer be about the time between.
     private func isRefusedTheGroup() async -> Bool {
+        let removals = directory.removalCount
         do {
             _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
             return false
         } catch {
             let api = error.apiError
-            return api?.status == 404 && api?.code == "channel.not_found"
+            return api?.status == 404 && api?.code == "channel.not_found" && directory.removalCount == removals
         }
     }
 }
