@@ -8,6 +8,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
 import app.mobile.data.local.ChannelUnread
+import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import kotlinx.coroutines.CompletableDeferred
@@ -400,6 +401,17 @@ class ConversationRepositoryTest {
 
         dao.beforeDelete = {}
         repository.removeChannels(listOf(CHANNEL.toString()))
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
+    /** Stored by an earlier process and not met in this one. The rows are gone by then: a failure would tell of a removal that did not happen. */
+    @Test
+    fun aRemovalReadsNothingAfterItsDeletion() = runTest {
+        dao.insert(listOf(ConversationEntity("team", CHANNEL.toString(), ConversationKind.CHANNEL, "general", isPrivate = false, active = true, null, null, position = 0, lastReadSeq = 1, unreadCount = 0, mentionCount = 0)))
+        dao.beforeChannelRows = { throw IOException("disk") }
+
+        repository.removeChannels(listOf(CHANNEL.toString()))
+
         assertTrue(dao.rows.value.isEmpty())
     }
 }

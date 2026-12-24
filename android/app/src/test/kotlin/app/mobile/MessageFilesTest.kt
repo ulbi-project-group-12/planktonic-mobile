@@ -33,6 +33,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -408,7 +409,7 @@ class MessageFilesTest {
     @Test
     fun whatIsAddedDuringTheDeletionGoesWithTheChat() = runTest {
         val conversationDao = FakeConversationDao()
-        val dao = FakeMessageDao()
+        val dao = FakeMessageDao(conversationDao)
         val composer = composer(dao)
         val sync = leaving(composer, conversationDao)
         conversationDao.beforeDelete = {
@@ -473,6 +474,51 @@ class MessageFilesTest {
             write()
             assertFalse(sync.removeMembership(channel, asked))
         }
+    }
+
+    /** A tap counts at once, also when its work still waits for the lock that the leave gets first. */
+    @Test
+    fun aTapBeforeTheComparisonStopsTheLeave() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        val sync = leaving(composer)
+        composer.messages.send(channel, "failed")
+        dao.messages.value.single().let { dao.setStatus(it.authorId, it.clientMsgId, MessageStatus.FAILED) }
+        advanceUntilIdle()
+        val failed = composer.viewModel.items.value.orEmpty().single()
+        val taps = mapOf<String, () -> Unit>(
+            "send" to { assertTrue(composer.viewModel.send("just now")) },
+            "retry" to { composer.viewModel.retry(failed) },
+            "attach and remove" to {
+                composer.viewModel.attach(listOf(picked("1.txt")))
+                composer.uploads.of(channel).forEach { composer.viewModel.removeUpload(it.id) }
+            },
+            "photo and remove" to {
+                composer.viewModel.attachPhoto(composer.viewModel.newPhoto()!!.apply { writeText("photo") }.path, taken = true)
+                composer.uploads.of(channel).forEach { composer.viewModel.removeUpload(it.id) }
+            },
+        )
+        for ((name, tap) in taps) {
+            // Another message is being stored.
+            val storing = CompletableDeferred<Unit>()
+            dao.afterUpsert = { storing.await() }
+            val other = launch { composer.messages.send(channel, "slow") }
+            runCurrent()
+            val asked = sync.membership(channel)
+            val leave = async { sync.removeMembership(channel, asked) }
+            runCurrent()
+            assertFalse(leave.isCompleted)
+
+            tap()
+            dao.afterUpsert = {}
+            storing.complete(Unit)
+
+            assertFalse(name, leave.await())
+            other.join()
+            advanceUntilIdle()
+            assertTrue(name, "failed" in dao.messages.value.map { it.body })
+        }
+        assertTrue("just now" in dao.messages.value.map { it.body })
     }
 
     @Test

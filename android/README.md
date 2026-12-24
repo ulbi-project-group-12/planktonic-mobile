@@ -159,8 +159,9 @@ Versions without a path in their filter leave its links to the browser.
   membership it was asked about (`RealtimeSync.Membership`: removals, listings, and what was typed, sent or attached here): once
   that has changed, the group is asked for again, since the user can be back (UL-938; the cases are in a table at
   `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step under the lock that Send takes
-  (`MessageRepository.leaveChannel`): a Send waits and gets its text back, a file attached meanwhile goes with the chat, and
-  when a deletion fails the chat stays open. The draft goes only with a chat that closes.
+  (`MessageRepository.leaveChannel`). A tap before the comparison counts at once and stops the leave; what is typed, sent or
+  attached after it goes with the chat that closes. Messages, history and the list row are deleted in one transaction: when it
+  fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.

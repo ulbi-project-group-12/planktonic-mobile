@@ -345,7 +345,7 @@ class RealtimeSync @Inject constructor(
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
      * only for the membership that this was about: false, and nothing is deleted, once it is not [asked]
      * any more. See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The
-     * uploads end first, whatever becomes of the rest. Throws when something could not be deleted.
+     * uploads end first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then.
      */
     suspend fun removeMembership(channelId: String, asked: Membership): Boolean = signIns.bound {
         var removed = false
@@ -353,13 +353,13 @@ class RealtimeSync @Inject constructor(
             removed = messages.leaveChannel(
                 channelId,
                 confirm = { membership(channelId) == asked && uploads?.removeAllIf(channelId, asked.uploads) != false },
-                deleteRest = {
-                    conversations.removeChannels(listOf(channelId))
-                    forgetWaiting(listOf(channelId))
-                },
+                removeRow = { delete -> conversations.removeChannels(listOf(channelId), delete) },
             )
-            // Attached during the deletion; from here on nothing is.
-            if (removed) uploads?.removeChannels(listOf(channelId))
+            if (removed) {
+                forgetWaiting(listOf(channelId))
+                // Attached during the deletion; from here on nothing is.
+                uploads?.removeChannels(listOf(channelId))
+            }
         }
         if (removed) askForList()
         removed

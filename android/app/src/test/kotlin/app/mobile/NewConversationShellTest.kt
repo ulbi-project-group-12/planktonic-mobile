@@ -109,7 +109,7 @@ class NewConversationShellTest {
 
     private fun leaveWith(open: String): GroupMembership {
         val viewModel = shell()
-        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns, departed)
+        val messages = MessageRepository(FakeMessageDao(conversationDao), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns, departed)
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(TestCoroutineScheduler())))
         compose.runOnIdle { viewModel.startNewMessage() }
         compose.runOnIdle {

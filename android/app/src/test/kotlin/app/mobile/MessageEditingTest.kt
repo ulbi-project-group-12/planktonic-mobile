@@ -225,7 +225,10 @@ class MessageEditingTest {
         model.setEditText("first")
         assertEquals(before, messages.writings("$CHANNEL"))
         model.setEditText("first and more")
-        assertTrue(messages.writings("$CHANNEL") > before)
+        val typed = messages.writings("$CHANNEL")
+        assertTrue(typed > before)
+        assertTrue(model.saveEdit("first and more"))
+        assertTrue(messages.writings("$CHANNEL") > typed)
     }
 
     @Test

@@ -335,8 +335,11 @@ class MessageRepository @Inject constructor(
         written.merge(channelId.lowercase(), 1, Int::plus)
     }
 
-    /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. */
-    fun press(channelId: String) = SendPress(signIns.last, channelRemovalsOf(channelId), left = channelId in departed)
+    /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
+    fun press(channelId: String): SendPress {
+        noteWriting(channelId)
+        return SendPress(signIns.last, channelRemovalsOf(channelId), left = channelId in departed)
+    }
 
     /** What was read since the connection came up. Noted only once the rows are where they are kept. */
     private val verified = VerifiedRows()
@@ -1002,7 +1005,7 @@ class MessageRepository @Inject constructor(
         return runMutex.withLock {
             if (signIns.isSignedOut(author, signIn.id)) return SendResult.SignedOut
             // Not [removals]: the end of a session is no removal, its message waits below.
-            if (pressed.left || pressed.removals != press(channelId).removals) return SendResult.ChannelRemoved
+            if (pressed.left || pressed.removals != channelRemovalsOf(channelId)) return SendResult.ChannelRemoved
             val current = signIns.currentId
             if (signIn.id == ended || signIn.id != current) {
                 // Stored as usual, it would go out as the next user. The session ended without a sign-out after
@@ -1016,7 +1019,6 @@ class MessageRepository @Inject constructor(
             }
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
-            noteWriting(channelId)
             withContext(NonCancellable) {
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
@@ -1041,7 +1043,6 @@ class MessageRepository @Inject constructor(
     suspend fun retry(authorId: String, clientMsgId: String) {
         runMutex.withLock {
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
-            noteWriting(failed.channelId)
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
                 scheduler.schedule(failed.channelId)
@@ -1483,20 +1484,21 @@ class MessageRepository @Inject constructor(
 
     /**
      * The one gate of a leave (UL-938): [confirm] whether it is still the membership that was left, delete
-     * the channel here and what [deleteRest] does, and close its chat. No message is stored in between: a
-     * Send waits, and gets its text back when the user is out. Nothing is closed when a deletion throws.
+     * the channel, and close its chat. [removeRow] gets the deletion of messages, history and list row, which
+     * is one transaction: when it throws, all of it is still there, and nothing is counted or closed. After
+     * it nothing can fail. No message is stored in between: a Send waits, and is refused when the user is out.
      */
-    suspend fun leaveChannel(channelId: String, confirm: () -> Boolean, deleteRest: suspend () -> Unit): Boolean = runMutex.withLock {
-        if (!confirm()) return false
-        withContext(NonCancellable) {
-            forget(listOf(channelId))
-            deleteRest()
-            departed.add(channelId)
-            // Also for a Send pressed during the deletion.
-            countRemoval(channelId)
+    suspend fun leaveChannel(channelId: String, confirm: () -> Boolean, removeRow: suspend (delete: suspend () -> Unit) -> Unit): Boolean =
+        runMutex.withLock {
+            if (!confirm()) return false
+            withContext(NonCancellable) {
+                removeRow { dao.deleteChannelAndRow(channelId) }
+                departed.add(channelId)
+                countRemoval(channelId)
+                forgetState(listOf(channelId))
+            }
+            true
         }
-        true
-    }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
@@ -1508,6 +1510,13 @@ class MessageRepository @Inject constructor(
         ids.forEach { id ->
             countRemoval(id)
             dao.deleteChannel(id)
+        }
+        forgetState(ids)
+    }
+
+    /** Under [runMutex]: what is known of these channels beside their rows. */
+    private fun forgetState(ids: List<String>) {
+        ids.forEach { id ->
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
             unopened -= id.lowercase()

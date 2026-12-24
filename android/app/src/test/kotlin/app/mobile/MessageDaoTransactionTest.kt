@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ChannelHistoryEntity
+import app.mobile.data.local.ConversationEntity
+import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.runBlocking
@@ -40,5 +42,26 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
         assertThrows(SQLiteException::class.java) { runBlocking { dao.replaceSentUpTo(1, listOf(row(2)), history) } }
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
+    }
+
+    /** A leave that could not delete everything keeps the unsent messages (UL-938). */
+    @Test
+    fun aChannelWhoseRowCannotBeDeletedKeepsItsMessages() {
+        val conversations = db.conversationDao()
+        suspend fun left() = Triple(dao.seqs("general"), dao.loadedChannels(), conversations.workspaceRows("team").map { it.id })
+        runBlocking {
+            dao.upsertWithHistory(listOf(row(1)), ChannelHistoryEntity("general", hasMoreBefore = true))
+            conversations.insert(listOf(ConversationEntity("team", "general", ConversationKind.GROUP, "general", isPrivate = false, active = true, null, null, position = 0, lastReadSeq = 1, unreadCount = 0, mentionCount = 0)))
+        }
+        val everything = Triple(listOf(1L), listOf("general"), listOf("general"))
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'refused'); END")
+
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general") } }
+        assertEquals(everything, runBlocking { left() })
+
+        sql.execSQL("DROP TRIGGER refuse")
+        runBlocking { dao.deleteChannelAndRow("general") }
+        assertEquals(Triple(emptyList<Long>(), emptyList<String>(), emptyList<String>()), runBlocking { left() })
     }
 }

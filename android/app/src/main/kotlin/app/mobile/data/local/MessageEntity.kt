@@ -192,6 +192,16 @@ abstract class MessageDao {
         clearChannelHistory(channelId)
     }
 
+    @Query("DELETE FROM conversations WHERE id = :channelId")
+    abstract suspend fun clearConversationRow(channelId: String)
+
+    /** [deleteChannel] and its row in the lists, all or nothing: a leave that fails keeps the unsent messages (UL-938). */
+    @Transaction
+    open suspend fun deleteChannelAndRow(channelId: String) {
+        deleteChannel(channelId)
+        clearConversationRow(channelId)
+    }
+
     @Upsert
     abstract suspend fun upsertHistory(history: ChannelHistoryEntity)
 

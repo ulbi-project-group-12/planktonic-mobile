@@ -80,7 +80,7 @@ class GroupConversationsTest {
     }
     private val conversationDao = FakeConversationDao()
     private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
-    private val messageDao = FakeMessageDao()
+    private val messageDao = FakeMessageDao(conversationDao)
     private val messagesApi = FakeMessagesApi()
     private val departed = DepartedChats()
     private val messages = MessageRepository(messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns, departed)
@@ -982,6 +982,7 @@ class GroupConversationsTest {
         {
             val unsent = messageDao.messages.value.first()
             messageDao.setStatus(unsent.authorId, unsent.clientMsgId, MessageStatus.FAILED)
+            messages.noteWriting(groupId) // As the feed does at the tap.
             messages.retry(unsent.authorId, unsent.clientMsgId)
         },
     )
@@ -1259,7 +1260,7 @@ class GroupConversationsTest {
 
     /** While the messages are deleted, and while the row is. */
     @Test
-    fun aSendDuringTheDeletionGetsItsTextBackAndLeavesNoRow() = runTest {
+    fun aSendDuringTheDeletionIsRefusedAndLeavesNoRow() = runTest {
         for (step in 0..1) {
             inTheGroup()
             lateinit var sending: Deferred<SendResult>
@@ -1303,6 +1304,7 @@ class GroupConversationsTest {
 
         assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
         assertEquals(listOf(groupId), listed())
+        assertEquals("all or nothing", listOf("unsent"), bodies())
         assertTrue(departed.ids.value.isEmpty())
         // The chat is open, so its composer works.
         assertEquals(SendResult.Queued, messages.send(groupId, "still here"))
@@ -1311,6 +1313,34 @@ class GroupConversationsTest {
         channelsApi.leave = { throw notFound() }
         assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
         assertGone()
+    }
+
+    /** Nothing of the group is on the device any more, but no `channel:removed` came: the way to try again stays. */
+    @Test
+    fun aDeletionThatFailsIsNotTakenForARemoval() = runTest {
+        workspaces.refresh()
+        channelsApi.groups = { listOf(group) }
+        conversations.refresh("team")
+        groupAnswers()
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        channelsApi.leave = {
+            channelsApi.groups = { emptyList() }
+            conversations.refresh("team")
+        }
+        conversationDao.beforeDelete = { throw IllegalStateException("disk") }
+
+        viewModel.leave()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.leaveFailed)
+        assertFalse(viewModel.state.value.closed)
+
+        conversationDao.beforeDelete = {}
+        channelsApi.leave = { throw notFound() }
+        viewModel.leave()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.left)
     }
 
     @Test

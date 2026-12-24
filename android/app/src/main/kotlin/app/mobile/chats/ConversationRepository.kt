@@ -419,17 +419,22 @@ class ConversationRepository @Inject constructor(
         }
     }
 
-    /** `channel:removed`: the user lost these channels; they leave every workspace's list. */
-    suspend fun removeChannels(ids: List<String>) {
+    /**
+     * `channel:removed`: the user lost these channels; they leave every workspace's list. [deleteRows]
+     * deletes their rows; after it nothing here can fail.
+     */
+    suspend fun removeChannels(ids: List<String>, deleteRows: suspend () -> Unit = { dao.deleteIds(ids) }) {
         if (ids.isEmpty()) return
         unreadLock.withLock {
             withContext(NonCancellable) {
                 // First the rows: a deletion that fails leaves the channels listed and counted.
-                dao.deleteIds(ids)
+                deleteRows()
                 val at = ++eventClock
                 ids.forEach {
                     removedAt[it] = at
                     createdAt -= it
+                    // Its row is gone: not read for a ledger.
+                    ledgers.getOrPut(it) { UnreadLedger.empty() }
                     unlist(it)
                 }
             }

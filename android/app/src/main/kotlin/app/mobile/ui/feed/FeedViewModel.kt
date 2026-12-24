@@ -1946,6 +1946,7 @@ class FeedViewModel @Inject constructor(
     /** What a system picker answered; what is past the limit of a message is left out and said so. */
     fun attach(picked: List<Uri>) {
         val id = channel.value ?: return
+        messages.noteWriting(id)
         if (picked.isNotEmpty()) noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
     }
 
@@ -1955,6 +1956,7 @@ class FeedViewModel @Inject constructor(
     /** The camera is done with the file of [newPhoto]. */
     fun attachPhoto(path: String, taken: Boolean) {
         val id = channel.value ?: return
+        messages.noteWriting(id)
         noteSkipped(attachmentUploads?.attachPhoto(id, path, taken) ?: 0)
     }
 
@@ -2005,6 +2007,7 @@ class FeedViewModel @Inject constructor(
 
     fun retry(item: FeedItem) {
         if (!item.canRetry) return
+        channel.value?.let(messages::noteWriting)
         writing {
             try {
                 messages.retry(item.authorId, item.clientMsgId)
@@ -2060,6 +2063,7 @@ class FeedViewModel @Inject constructor(
             return true
         }
         if (!canSend(text)) return false
+        messages.noteWriting(edit.channelId)
         save(edit.copy(text = text), text)
         return true
     }
