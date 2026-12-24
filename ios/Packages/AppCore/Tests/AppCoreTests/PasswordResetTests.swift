@@ -50,15 +50,15 @@ private final class App {
     @MainActor private final class Reference { weak var session: SessionStore? }
 }
 
-/// Stands in for the files of unsent messages: only their wipe matters here.
+/// Stands in for the files of unsent messages: only the clean-up after a session matters here.
 private final class CountingStorage: OutboxStorage, @unchecked Sendable {
-    private(set) var wipes = 0
-    func load() -> [StoredMessage] { [] }
+    private(set) var cleanups = 0
+    func scan() -> (records: [StoredMessage], complete: Bool) { ([], true) }
     func save(_ message: StoredMessage) throws {}
     func delete(_ clientMsgId: String) throws {}
     func loadRevoked() throws -> RevokedMessages? { nil }
     func saveRevoked(_ revoked: RevokedMessages) throws {}
-    func wipe() throws { wipes += 1 }
+    func tidy() throws { cleanups += 1 }
 }
 
 struct NewPasswordTests {
@@ -275,7 +275,7 @@ struct PasswordResetSignedInTests {
         #expect(app.tokens.tokens == nil)
         #expect(await app.ended.raised == 1)
         #expect(app.session.outbox == nil)
-        #expect(app.storage.wipes == 1)
+        #expect(app.storage.cleanups == 1)
         // The result stays on screen over the sign-out.
         #expect(app.session.passwordReset === screen)
         #expect(screen.step == .done(signedInAs: nil))
@@ -293,7 +293,7 @@ struct PasswordResetSignedInTests {
         #expect(app.tokens.tokens == first)
         #expect(app.session.user?.email == "ada@example.com")
         #expect(app.session.outbox === outbox)
-        #expect(app.storage.wipes == 0)
+        #expect(app.storage.cleanups == 0)
         #expect(await !app.transport.sent.contains { $0.path == "/api/auth/logout" })
     }
 
