@@ -22,6 +22,18 @@ private func until(_ condition: () -> Bool, _ location: SourceLocation = #_sourc
     #expect(condition(), sourceLocation: location)
 }
 
+private func screen() throws -> String {
+    let ios = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+    return try String(contentsOf: ios.appending(path: "App/Screens/TwoFactorRecoveryView.swift"), encoding: .utf8)
+}
+
+/// One answer after another.
+private actor Answers {
+    private var left: [(Int, String)]
+    init(_ answers: [(Int, String)]) { left = answers }
+    func next() -> (Int, String) { left.isEmpty ? (500, "{}") : left.removeFirst() }
+}
+
 private struct BrokenTransport: ClientTransport {
     let code: URLError.Code
     func send(
@@ -81,7 +93,7 @@ struct TwoFactorRecoveryTests {
         #expect(app.store.twoFactorRecovery == nil)
     }
 
-    @Test(arguments: [(200, accepted), (401, expired), (409, "{}"), (429, limited(30))])
+    @Test(arguments: [(200, accepted), (401, expired), (409, "{}"), (429, limited(30)), (500, "{}")])
     func recoveryAnswerForAnOlderTicketDoesNotTouchANewerSignIn(_ status: Int, _ body: String) async throws {
         let (asked, answered) = (Flag(), Flag())
         let app = App { _, _, _ in
@@ -101,7 +113,7 @@ struct TwoFactorRecoveryTests {
         #expect(new !== old)
         #expect(!new.isOpen)
         #expect(new.request == .notSent)
-        #expect(new.failure == nil)
+        #expect(new.failure == nil && new.warning == nil)
         #expect(!new.isWaiting)
         // The older one asks nothing any more.
         let count = await app.transport.count(path)
@@ -133,7 +145,7 @@ struct TwoFactorRecoveryTests {
         let app = App { _, _, _ in (status, body) }
         let recovery = try app.recovery()
         #expect(await !recovery.send())
-        #expect(recovery.failure == expected)
+        #expect((recovery.failure ?? recovery.warning) == expected)
         #expect(recovery.request == .notSent)
         #expect(app.store.twoFactorTicket == "t1")
         // It can be tried again.
@@ -176,14 +188,62 @@ struct TwoFactorRecoveryTests {
         #expect(recovery.failure == nil)
     }
 
-    /// Longer than any limit of the api: `APIError` gives no time then.
-    @Test func anUnbelievableWaitShowsNoCountdownEither() async throws {
-        let app = App { _, _, _ in (429, limited(10 * 24 * 3600)) }
+    /// Longer than any time the app shows: the wait is the server's all the same.
+    @Test(arguments: [24 * 3600 + 1, 10 * 24 * 3600, Int.max])
+    func aWaitOfMoreThanADayIsKept(_ seconds: Int) async throws {
+        let app = App { _, _, _ in (429, limited(seconds)) }
         let recovery = try app.recovery()
         _ = await recovery.send()
         #expect(recovery.countdown == nil)
         #expect(recovery.failure == .rateLimited(retryAfterSeconds: nil))
+        await until { app.clock.waiting == 1 }
+        app.clock.advance(by: .seconds(24 * 3600))
+        for _ in 0..<100 { await Task.yield() }
+        #expect(recovery.isWaiting)
+        _ = await recovery.send()
+        #expect(await app.transport.count(path) == 1)
+    }
+
+    @Test func aLimitWithoutATimeHoldsNothing() async throws {
+        let app = App { _, _, _ in (429, "{}") }
+        let recovery = try app.recovery()
+        _ = await recovery.send()
+        #expect(recovery.failure == .rateLimited(retryAfterSeconds: nil))
         #expect(!recovery.isWaiting)
+    }
+
+    /// "A letter may be out" stays for the ticket, whatever comes after it, until one is known to be sent.
+    @Test(arguments: [(500, AuthFailure.recoveryUnconfirmed), (503, .recoveryMailUnavailable)])
+    func theWarningOfALetterStaysForTheTicket(_ status: Int, _ warning: AuthFailure) async throws {
+        // The screen shows it beside the refusal: the app target has no tests, so its source is read.
+        #expect(try screen().contains("problem\n                        FailureText(failure: recovery.warning)"))
+        let answers = Answers([(status, "{}"), (409, "{}"), (429, limited(30)), (200, accepted)])
+        let app = App { _, _, _ in await answers.next() }
+        let recovery = try app.recovery()
+        _ = await recovery.send()
+        #expect(recovery.warning == warning)
+        recovery.close()
+        recovery.open()
+        #expect(recovery.warning == warning)
+
+        // Beside a refusal of the next request, which goes with the screen.
+        _ = await recovery.send()
+        #expect(recovery.failure == .recoveryUnavailable)
+        #expect(recovery.warning == warning)
+        recovery.close()
+        recovery.open()
+        #expect(recovery.warning == warning)
+        _ = await recovery.send()
+        #expect(recovery.countdown == 30)
+        #expect(recovery.warning == warning)
+        await until { app.clock.waiting == 1 }
+        app.clock.advance(by: .seconds(30))
+        await until { !recovery.isWaiting }
+        #expect(recovery.warning == warning)
+
+        _ = await recovery.send()
+        #expect(recovery.request == .sent(executeAt: executeAt))
+        #expect(recovery.warning == nil)
     }
 
     @Test func aSecondTapSendsNoSecondRequest() async throws {
@@ -227,7 +287,7 @@ struct TwoFactorRecoveryTests {
     }
 
     /// A stalled request does not hold the user, and its answer leaves the code entry alone.
-    @Test(arguments: [(200, accepted), (401, expired), (409, "{}"), (500, "{}")])
+    @Test(arguments: [(200, accepted), (401, expired), (409, "{}"), (500, "{}"), (503, "{}")])
     func theCodeEntryIsBackWhileARequestIsOut(_ status: Int, _ body: String) async throws {
         let (asked, answered) = (Flag(), Flag())
         let app = App { _, _, _ in
@@ -246,7 +306,9 @@ struct TwoFactorRecoveryTests {
         #expect(app.store.twoFactorTicket == "t1")
         recovery.open()
         // A letter that may be out matters before another request; a plain refusal does not.
-        #expect(recovery.failure == (status == 500 ? .recoveryUnconfirmed : nil))
+        let warnings: [Int: AuthFailure] = [500: .recoveryUnconfirmed, 503: .recoveryMailUnavailable]
+        #expect(recovery.failure == nil)
+        #expect(recovery.warning == warnings[status])
         #expect(recovery.request == (status == 200 ? .sent(executeAt: executeAt) : .notSent))
     }
 
@@ -268,10 +330,7 @@ struct TwoFactorRecoveryTests {
         #expect(!recovery.busy)
         #expect(recovery.request == .sent(executeAt: executeAt))
         // The app target has no tests: the sign of it is read from the screen's source.
-        let ios = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
-        let screen = try String(
-            contentsOf: ios.appending(path: "App/Screens/TwoFactorRecoveryView.swift"), encoding: .utf8)
-        #expect(screen.contains("if recovery.busy {\n                    ProgressView("))
+        #expect(try screen().contains("if recovery.busy {\n                    ProgressView("))
     }
 
     /// 20 seconds in all, whatever the transport still waits for.
@@ -291,7 +350,7 @@ struct TwoFactorRecoveryTests {
         app.clock.advance(by: .seconds(1))
         await until { !recovery.busy }
         #expect(await !send.value)
-        #expect(recovery.failure == .recoveryUnconfirmed)
+        #expect(recovery.warning == .recoveryUnconfirmed)
         #expect(recovery.request == .notSent)
     }
 

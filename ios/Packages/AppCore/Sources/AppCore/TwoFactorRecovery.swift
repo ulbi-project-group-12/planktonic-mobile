@@ -24,7 +24,12 @@ public final class TwoFactorRecovery {
     public private(set) var isOpen = false
     public private(set) var request = Request.notSent
     public private(set) var busy = false
+    /// Why the last request was refused; it goes with the screen.
     public private(set) var failure: AuthFailure?
+    /// A letter may be out although no request was accepted: `.recoveryUnconfirmed`, or
+    /// `.recoveryMailUnavailable`, which the server also answers after sending one. It stays for the ticket,
+    /// beside a later refusal, until a letter is known to be sent.
+    public private(set) var warning: AuthFailure?
     /// The server's Retry-After is running: nothing is sent until it is over.
     public var isWaiting: Bool { waitUntil != nil }
 
@@ -43,7 +48,7 @@ public final class TwoFactorRecovery {
     public func open() { isOpen = true }
 
     /// Back to the code entry, also while a request is out: a stalled one must not hold the user here.
-    /// A failure goes with the screen; the server's wait stays.
+    /// A refusal goes with the screen; the server's wait and the warning stay.
     public func close() {
         isOpen = false
         if !isWaiting { failure = nil }
@@ -68,6 +73,7 @@ public final class TwoFactorRecovery {
         switch result {
         case .success(let executeAt):
             request = .sent(executeAt: executeAt)
+            warning = nil
         case .failure(.twoFactorExpired):
             // Back at the code entry, a code on its way may be what spent the ticket: that sign-in goes on,
             // and an expired ticket shows with the next code or request.
@@ -76,18 +82,19 @@ public final class TwoFactorRecovery {
             return session.leaveTwoFactor(ticket: ticket)
         case .failure(.rateLimited(let seconds)):
             wait(seconds)
+        case .failure(let possiblySent) where [.recoveryUnconfirmed, .recoveryMailUnavailable].contains(possiblySent):
+            warning = possiblySent
         case .failure(let other):
-            failure = other
+            // Nobody is there to read it once the recovery is closed.
+            failure = isOpen ? other : nil
         }
-        // Only what matters before another request waits for the recovery to be opened again.
-        if !isOpen, !isWaiting, failure != .recoveryUnconfirmed { failure = nil }
         return false
     }
 
     private func wait(_ seconds: Int?) {
         showsCountdown = seconds.map { $0 <= Self.maxCountdownSeconds } ?? false
-        failure = showsCountdown ? nil : .rateLimited(retryAfterSeconds: nil)
-        // Without a believable time there is nothing to wait for: the user decides when.
+        failure = showsCountdown || (seconds == nil && !isOpen) ? nil : .rateLimited(retryAfterSeconds: nil)
+        // Without a time there is nothing to wait for: the user decides when.
         guard let seconds else { return }
         let deadline = clock.now + .seconds(seconds)
         waitUntil = deadline

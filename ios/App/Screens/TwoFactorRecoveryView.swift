@@ -22,8 +22,14 @@ struct TwoFactorRecoveryView: View {
             case .notSent:
                 ResetNote(
                     "We will email you a recovery request. If it is not cancelled, two-factor authentication will be disabled after a safety delay and every session of the account will end.")
-                problem
+                if hasProblem {
+                    VStack(spacing: 12) {
+                        problem
+                        FailureText(failure: recovery.warning)
+                    }
+                    .accessibilityElement(children: .combine)
                     .accessibilityFocused($failureFocused)
+                }
                 Button(action: send) {
                     Text("Send recovery email").frame(maxWidth: .infinity)
                 }
@@ -44,6 +50,10 @@ struct TwoFactorRecoveryView: View {
             Button("Back to the code", action: recovery.close)
         }
         .onAppear { titleFocused = true }
+    }
+
+    private var hasProblem: Bool {
+        recovery.failure != nil || recovery.warning != nil || recovery.isWaiting
     }
 
     @ViewBuilder private var problem: some View {
@@ -67,7 +77,7 @@ struct TwoFactorRecoveryView: View {
                 onExpired()
             } else if recovery.request != .notSent {
                 titleFocused = true
-            } else if recovery.failure != nil || recovery.isWaiting {
+            } else if hasProblem {
                 failureFocused = true
             }
         }

@@ -312,7 +312,11 @@ public final class SessionStore {
             switch error.apiError?.status {
             case 401?: return .failure(.twoFactorExpired)
             case 409?: return .failure(.recoveryUnavailable)
-            case 429?: return .failure(AuthFailure(error))
+            case 429?:
+                // The server's whole wait, not only one short enough to be shown (`retryAfterSeconds`). The
+                // cap of about 30 years only keeps the number in range.
+                let wait = error.apiError?.retryAfter.map { Int(min($0.rounded(.up), 1e9)) }
+                return .failure(.rateLimited(retryAfterSeconds: wait))
             case 503?: return .failure(.recoveryMailUnavailable)
             case let status? where status < 500: return .failure(.recoveryFailed)
             default: return .failure(error.neverLeft ? .offline : .recoveryUnconfirmed)
@@ -533,7 +537,8 @@ public final class SessionStore {
             _ = try await self.client.authConfirmEmailVerification(
                 body: .json(.init(token: Self.verificationToken(tokenOrLink)))
             ).ok
-            if self.sessionGeneration == session { self.confirmationLink = "" }
+            // Another one may have been pasted meanwhile.
+            if self.sessionGeneration == session, self.confirmationLink == tokenOrLink { self.confirmationLink = "" }
             if self.tokens.tokens != nil { await self.refreshProfile() }
         }
     }

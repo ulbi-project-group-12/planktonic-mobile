@@ -529,29 +529,38 @@ struct PasswordResetTwoFactorTests {
     }
 
     /// The reset finishes while another request of the sign-in is out: its late answer opens nothing.
-    @Test(arguments: ["/api/auth/login", "/api/auth/login/two-factor"])
+    @Test(arguments: ["/api/auth/login", "/api/auth/login/two-factor", "/api/auth/github/native/complete"])
     func aFinishedResetEndsTheSignInUnderWay(_ slow: String) async throws {
         let (asked, answered) = (Flag(), Flag())
         let app = App { path, _, _ in
+            if path == "/api/auth/github/native/start" {
+                return (200, #"{"authorizeUrl":"https://github.com/login/oauth/authorize?state=st","redirectUri":"app:/oauth/github","state":"st"}"#)
+            }
             guard path == slow else { return (200, confirmed) }
             await asked.raise()
             await answered.untilRaised()
-            return path == "/api/auth/login"
-                ? (401, #"{"statusCode":401,"code":"auth.two_factor_required","message":"x","twoFactorTicket":"t2"}"#)
-                : (401, #"{"statusCode":401,"code":"auth.two_factor_invalid","message":"x"}"#)
+            return path == "/api/auth/login/two-factor"
+                ? (401, #"{"statusCode":401,"code":"auth.two_factor_invalid","message":"x"}"#)
+                : (401, #"{"statusCode":401,"code":"auth.two_factor_required","message":"x","twoFactorTicket":"t2"}"#)
         }
         let session = app.session!
-        if slow != "/api/auth/login" { session.waitForTwoFactor(ticket: "t1") }
+        let checksCode = slow == "/api/auth/login/two-factor"
+        if checksCode { session.waitForTwoFactor(ticket: "t1") }
+        let gitHub = try await session.startGitHubSignIn().get()
         let late = Task {
-            slow == "/api/auth/login"
-                ? await session.signIn(email: "ada@example.com", password: "old")
-                : await session.completeTwoFactor(ticket: "t1", code: "123456")
+            switch slow {
+            case "/api/auth/login": return await session.signIn(email: "ada@example.com", password: "old")
+            case "/api/auth/login/two-factor": return await session.completeTwoFactor(ticket: "t1", code: "123456")
+            default:
+                return await session.completeGitHubSignIn(
+                    gitHub, callback: URL(string: "app:/oauth/github?code=c&state=st")!)
+            }
         }
         await asked.untilRaised()
         try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
         #expect(session.twoFactorTicket == nil)
         await answered.raise()
-        #expect(await late.value == (slow == "/api/auth/login" ? .twoFactorExpired : .twoFactorInvalid))
+        #expect(await late.value == (checksCode ? .twoFactorInvalid : .twoFactorExpired))
         #expect(session.twoFactorTicket == nil)
     }
 
@@ -593,6 +602,37 @@ struct ConfirmationLinkTests {
         app.session.confirmationLink = "pasted"
         app.session.sessionEnded()
         #expect(app.session.confirmationLink == "")
+    }
+
+    /// A success is about what was sent, in the sign-in that sent it.
+    @Test(arguments: [false, true])
+    func aLateSuccessLeavesWhatWasPastedMeanwhile(byAnotherSignIn: Bool) async {
+        let (asked, answered) = (Flag(), Flag())
+        let app = App(first) { path, _, _ in
+            switch path {
+            case "/api/auth/me": return (200, meBody)
+            case "/api/auth/login": return (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+            default:
+                await asked.raise()
+                await answered.untilRaised()
+                return (200, #"{"status":"verified"}"#)
+            }
+        }
+        let session = app.session!
+        session.confirmationLink = "pasted"
+        let confirm = Task { await session.confirmEmail("pasted") }
+        await asked.untilRaised()
+        if byAnotherSignIn {
+            app.tokens.save(nil)
+            session.sessionEnded()
+            #expect(await session.signIn(email: "grace@example.com", password: "pw") == nil)
+            session.confirmationLink = "pasted"
+        } else {
+            session.confirmationLink = "another"
+        }
+        await answered.raise()
+        #expect(await confirm.value == nil)
+        #expect(session.confirmationLink == (byAnotherSignIn ? "pasted" : "another"))
     }
 
     @Test func aRefusedOneStaysToBeCorrected() async {
