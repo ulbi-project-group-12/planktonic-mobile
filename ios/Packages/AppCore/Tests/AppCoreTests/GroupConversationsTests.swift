@@ -1338,6 +1338,47 @@ struct GroupAboutTests {
         #expect(world.navigation.channelID == oldGroup)
     }
 
+    private enum Written: CaseIterable { case nothing, message, draft, file, edit }
+
+    /// A workspace switch opens the group's composer before any list has the group again.
+    @Test(arguments: Written.allCases)
+    private func whatIsWrittenAfterARemovalAndASwitchIsKept(written: Written) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        _ = try #require(world.directory.feed(for: oldGroup, authorID: me)?.enqueue("unsent"))
+        await world.server.update { $0.detail = refusal(500) }
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        await world.server.update { $0.groupsStatus = 500 }
+        await world.directory.load(workspace: "other")
+        await world.load()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        #expect(feed.canSend)
+        switch written {
+        case .nothing: break
+        case .message: _ = try #require(feed.enqueue("written since"))
+        case .draft: feed.setComposerText("typed since", editing: nil)
+        case .file: feed.uploads.attach([.bytes("a.txt")])
+        case .edit:
+            await feed.loadLatest()
+            feed.changes.beginEdit(sentMessage)
+            try #require(feed.changes.edit != nil)
+        }
+        await gate.release.raise()
+        await leave.value
+
+        #expect(about.left == (written == .nothing))
+        #expect(world.navigation.channelID == (written == .nothing ? nil : oldGroup))
+        guard written != .nothing else { return }
+        #expect(world.directory.feed(for: oldGroup, authorID: me) === feed)
+        #expect(feed.outbox.map(\.body) == (written == .message ? ["written since"] : []))
+        #expect(feed.draft == (written == .draft ? "typed since" : ""))
+        #expect(feed.uploads.items.count == (written == .file ? 1 : 0))
+        #expect((feed.changes.edit != nil) == (written == .edit))
+    }
+
     private enum Between: CaseIterable { case nothing, removed, listed, sent, typed }
 
     private func happens(_ what: Between, _ world: GroupWorld) async throws {

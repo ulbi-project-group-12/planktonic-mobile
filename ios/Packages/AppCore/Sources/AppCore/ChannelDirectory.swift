@@ -859,10 +859,13 @@ public final class ChannelDirectory {
         fileprivate let editToken: Int?
         fileprivate let editText: String?
 
-        /// Nothing happened since [earlier], or a removal and no return. The removal took away what was
-        /// written, and nothing can be written until a list has the channel again.
+        /// Nothing happened since [earlier], or a removal and no return. The removal took away all that
+        /// was written, so what is here now is newer: after a workspace switch a feed takes text before a
+        /// list has the channel again.
         func isOnlyRemoved(since earlier: Membership) -> Bool {
-            self == earlier || (removal > earlier.removal && listings == earlier.listings)
+            self == earlier
+                || (removal > earlier.removal && listings == earlier.listings
+                    && unsent.isEmpty && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
 
