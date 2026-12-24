@@ -1970,12 +1970,19 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retryUpload(uploadId: String) {
-        attachmentUploads?.retry(channel.value ?: return, uploadId)
+        val id = channel.value ?: return
+        messages.noteWriting(id)
+        attachmentUploads?.retry(id, uploadId)
     }
 
     fun removeUpload(uploadId: String) {
         attachmentUploads?.remove(channel.value ?: return, uploadId)
         skippedUploadsState.value = null
+    }
+
+    /** The user typed in the composer, whose text only the screen has: a leave asked for before is not about it (UL-938). */
+    fun noteDraft() {
+        channel.value?.let(messages::noteWriting)
     }
 
     /** The composer has taken [unsentText] back. */
@@ -2022,7 +2029,9 @@ class FeedViewModel @Inject constructor(
 
     fun setEditText(text: String) {
         val edit = editState.value ?: return
-        if (edit.text != text) setEdit(edit.copy(text = text))
+        if (edit.text == text) return
+        messages.noteWriting(edit.channelId)
+        setEdit(edit.copy(text = text))
     }
 
     /** Not while a save is out: it can no longer be taken back. */

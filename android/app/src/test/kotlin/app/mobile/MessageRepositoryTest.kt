@@ -319,19 +319,6 @@ class MessageRepositoryTest {
     }
 
     @Test
-    fun aChannelWrittenInSinceIsNotRemoved() = runTest {
-        repository.send(channel, "before")
-        val expected = repository.changes(channel)
-        repository.send(channel, "since")
-
-        assertFalse(repository.removeChannelIf(channel, expected))
-        assertTrue(repository.hasStored(channel))
-
-        assertTrue(repository.removeChannelIf(channel, repository.changes(channel)))
-        assertFalse(repository.hasStored(channel))
-    }
-
-    @Test
     fun aWindowPageCountsOnlyOnceItIsNoted() = runTest {
         api.seed(7)
         repository.noteConnection(ConnectionState.CONNECTED)

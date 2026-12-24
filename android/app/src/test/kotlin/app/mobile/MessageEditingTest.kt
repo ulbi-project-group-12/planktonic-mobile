@@ -216,6 +216,18 @@ class MessageEditingTest {
         assertTrue(api.updates.isEmpty())
     }
 
+    /** A leave of the channel that was asked for before is not about it (UL-938). */
+    @Test
+    fun typingInAnEditCountsAsWritingInTheChannel() = runTest {
+        val model = editing("first")
+        val before = messages.writings("$CHANNEL")
+
+        model.setEditText("first")
+        assertEquals(before, messages.writings("$CHANNEL"))
+        model.setEditText("first and more")
+        assertTrue(messages.writings("$CHANNEL") > before)
+    }
+
     @Test
     fun whatIsTypedDuringTheSaveIsAFurtherEdit() = runTest {
         val model = editing("first")

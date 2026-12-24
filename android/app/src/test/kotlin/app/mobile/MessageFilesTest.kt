@@ -10,6 +10,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ATTACHMENT_INVALID
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
 import app.mobile.chats.DrainResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
@@ -32,6 +33,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -83,8 +85,10 @@ class MessageFilesTest {
     private val fileIds = List(2) { UUID(0x4000, 10L + it) }
     private val files = fileIds.mapIndexed { n, id -> MessageAttachment(id.toString(), "image/png", "$n.png", 10, "PENDING") }
 
+    private val departed = DepartedChats()
+
     private fun repository(dao: MessageDao) =
-        MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, clock, tokens.signIns)
+        MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, clock, tokens.signIns, departed)
 
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -226,7 +230,7 @@ class MessageFilesTest {
         val scope = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
         val messages = repository(dao)
         val uploads = AttachmentUploads(
-            SessionApi(filesApi), tokens.signIns, UploadFiles(context, UnconfinedTestDispatcher(testScheduler)), storage, clock, scope,
+            SessionApi(filesApi), tokens.signIns, UploadFiles(context, UnconfinedTestDispatcher(testScheduler)), storage, clock, scope, departed,
         )
         return Composer(viewModel(messages, uploads, scope), uploads, messages)
     }
@@ -366,33 +370,109 @@ class MessageFilesTest {
         assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
-    /** Leaving a group: a file attached after the server was asked is of the next membership. */
-    @Test
-    fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
-        val composer = composer()
-        composer.viewModel.attach(listOf(picked("1.txt")))
-        advanceUntilIdle()
+    private suspend fun TestScope.leaving(composer: Composer, conversationDao: FakeConversationDao = FakeConversationDao()): RealtimeSync {
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
         )
         val conversations = ConversationRepository(
-            FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+            conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
         )
-        val sync = RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+        return RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+    }
+
+    /** Leaving a group: a file attached after the server was asked shows that the user is in it. */
+    @Test
+    fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
+        val composer = composer()
+        val sync = leaving(composer)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        assertFalse("a file alone is something left", sync.isEmptied(channel))
+        composer.messages.send(channel, "unsent")
         val asked = sync.membership(channel)
         composer.viewModel.attach(listOf(picked("2.txt")))
         advanceUntilIdle()
 
         assertFalse(sync.removeMembership(channel, asked))
+        // Attached at the last moment, after the rest was compared.
+        assertFalse(composer.uploads.removeAllIf(channel, asked.uploads))
         assertEquals(2, composer.uploads.of(channel).size)
+        assertTrue(composer.messages.hasStored(channel))
         assertFalse(sync.isEmptied(channel))
-
-        // One attached at the very moment of the deletion stays too.
-        composer.uploads.removeAll(channel, asked.uploads)
-        assertEquals(1, composer.uploads.of(channel).size)
 
         assertTrue(sync.removeMembership(channel, sync.membership(channel)))
         assertTrue(sync.isEmptied(channel))
+    }
+
+    /** The chat closes, so its composer keeps nothing, whenever it was added. */
+    @Test
+    fun whatIsAddedDuringTheDeletionGoesWithTheChat() = runTest {
+        val conversationDao = FakeConversationDao()
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        val sync = leaving(composer, conversationDao)
+        conversationDao.beforeDelete = {
+            composer.viewModel.attach(listOf(picked("1.txt")))
+        }
+
+        assertTrue(sync.removeMembership(channel, sync.membership(channel)))
+        advanceUntilIdle()
+        assertTrue(sync.isEmptied(channel))
+
+        // The shell has not closed it yet.
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        composer.viewModel.send("too late")
+        advanceUntilIdle()
+        assertTrue(sync.isEmptied(channel))
+        assertEquals("too late", composer.viewModel.unsentText.value)
+
+        departed.closed(setOf(channel))
+        composer.viewModel.attach(listOf(picked("3.txt")))
+        advanceUntilIdle()
+        assertEquals(1, composer.uploads.of(channel).size)
+    }
+
+    /** The user is out for certain: no byte more goes to the server, whatever Room does. */
+    @Test
+    fun aConfirmedLeaveEndsItsUploadsAlsoWhenRoomFails() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        val sync = leaving(composer)
+        var ended = false
+        storage.answer = { _, _ ->
+            try {
+                awaitCancellation()
+            } finally {
+                ended = true
+            }
+        }
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        assertFalse(ended)
+        dao.deleteChannelFailure = IllegalStateException("disk")
+
+        assertTrue(runCatching { sync.removeMembership(channel, sync.membership(channel)) }.isFailure)
+        advanceUntilIdle()
+
+        assertTrue(ended)
+        assertTrue(composer.uploads.of(channel).isEmpty())
+        assertTrue(channel !in departed)
+        storage.answer = { _, _ -> }
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        advanceUntilIdle()
+        assertEquals("the chat stays open, so its composer works", 1, composer.uploads.of(channel).size)
+    }
+
+    /** What only the screen or an edit has counts as written, too. */
+    @Test
+    fun aDraftAndARetriedUploadShowThatTheUserIsInTheChannel() = runTest {
+        val composer = composer()
+        val sync = leaving(composer)
+        for (write in listOf({ composer.viewModel.noteDraft() }, { composer.viewModel.retryUpload("any") })) {
+            val asked = sync.membership(channel)
+            write()
+            assertFalse(sync.removeMembership(channel, asked))
+        }
     }
 
     @Test

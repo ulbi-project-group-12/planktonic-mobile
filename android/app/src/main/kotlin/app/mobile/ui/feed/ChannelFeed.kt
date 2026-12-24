@@ -153,6 +153,8 @@ data class MessageActions(
     val onCancelEdit: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
     val onUnsentTextTaken: () -> Unit = {},
+    /** Something was typed that is not an edit. */
+    val onDraft: () -> Unit = {},
 )
 
 /** The feed of [channelId] wired to its [FeedViewModel]. */
@@ -233,6 +235,7 @@ fun ChannelFeedRoute(channelId: String) {
             onCancelEdit = viewModel::cancelEdit,
             onDismissNotice = viewModel::consumeNotice,
             onUnsentTextTaken = viewModel::consumeUnsentText,
+            onDraft = viewModel::noteDraft,
         ),
         attachmentActions = AttachmentActions(
             requestLink = viewModel::requestAttachmentLink,
@@ -1070,6 +1073,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
                         actions.onEditText(it)
                     } else {
                         draft = it
+                        actions.onDraft()
                     }
                 },
                 placeholder = { Text(stringResource(R.string.feed_composer_hint)) },

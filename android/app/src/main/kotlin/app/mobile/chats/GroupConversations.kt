@@ -73,7 +73,6 @@ class GroupMembership @Inject constructor(
     @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
     private val messages: MessageRepository,
-    private val departed: DepartedChats,
     private val signIns: SignIns,
 ) {
     /** Throws when they cannot be read. */
@@ -97,33 +96,33 @@ class GroupMembership @Inject constructor(
      * | In the group? | Then |
      * |---|---|
      * | yes | FAILED, everything stays |
-     * | no, and the membership is the same when the device deletes | the group goes, LEFT |
-     * | no at some point, and `channel:removed` has emptied the device | LEFT, nothing more is deleted |
+     * | no, and the membership is still the same | the group goes, LEFT |
+     * | unclear, but the POST said 204 and only removals came since: its own event | the group goes, LEFT |
      * | otherwise, also when the device could not delete | FAILED, for another try |
      *
-     * LEFT closes the chat, and the draft goes with it. [slug] must be the group's own workspace. The group
-     * goes from the device whichever workspace is shown by then: channel ids are global.
+     * An answer that a change overtook decides nothing. The last comparison, the deletion and LEFT are one
+     * step, see [RealtimeSync.removeMembership]. LEFT closes the chat, and the draft goes with it. [slug]
+     * must be the group's own workspace. The group goes from the device whichever workspace is shown by
+     * then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
-        val removals = messages.removals(channelId)
-        var asked = sync.membership(channelId)
-        var inGroup = isInGroupAfter { leaveApi { channelLeave(slug, UUID.fromString(channelId)) } }
-        var wasOut = inGroup == false
+        val before = sync.membership(channelId)
+        var asked = before
+        var accepted = false
+        var inGroup = isInGroupAfter {
+            leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
+            accepted = true
+        }
         // Once for an answer that is not clear, and once more for one that a change overtook.
         var checks = 0
         while (checks < 2 && (sync.membership(channelId) != asked || (checks == 0 && inGroup == null))) {
             checks++
             asked = sync.membership(channelId)
             inGroup = isInGroup(slug, channelId)
-            wasOut = wasOut || inGroup == false
         }
-        val left = when {
-            inGroup == true -> false
-            inGroup == false && removeFromDevice(channelId, asked) -> true
-            else -> wasOut && isRemoved(channelId, since = removals)
-        }
-        if (left) departed.add(channelId)
-        if (left) LeaveResult.LEFT else LeaveResult.FAILED
+        val now = sync.membership(channelId)
+        val isOut = inGroup == false && now == asked || inGroup != true && accepted && now.isOnlyRemovedSince(before)
+        if (isOut && removeFromDevice(channelId, now)) LeaveResult.LEFT else LeaveResult.FAILED
     }
 
     /** The `channel:removed` of the group as they are counted, the count of now first. */

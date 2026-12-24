@@ -328,28 +328,38 @@ class RealtimeSync @Inject constructor(
      * What tells one membership of a channel from the next on this device: a removal, a list that has the
      * channel again, and what the user wrote or attached. The server sends no event for a return.
      */
-    data class Membership(val messages: Int, val listings: Int, val uploads: Set<String>)
+    data class Membership(val removals: Int, val listings: Int, val writings: Int, val uploads: Set<String>) {
+        /** Whether removals are all that happened since [earlier]: no sign of a return. */
+        fun isOnlyRemovedSince(earlier: Membership): Boolean =
+            listings == earlier.listings && writings == earlier.writings && earlier.uploads.containsAll(uploads)
+    }
 
     fun membership(channelId: String) = Membership(
-        messages.changes(channelId),
+        messages.removals(channelId),
         conversations.listings(channelId),
+        messages.writings(channelId),
         uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
     )
 
     /**
-     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and only to the
-     * membership that this was about: false, and nothing is deleted, once it is not [asked] any more. The
-     * lists and the events wait meanwhile, and a message being written waits for the messages' own lock.
-     * Throws when something could not be deleted.
+     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
+     * only for the membership that this was about: false, and nothing is deleted, once it is not [asked]
+     * any more. See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The
+     * uploads end first, whatever becomes of the rest. Throws when something could not be deleted.
      */
     suspend fun removeMembership(channelId: String, asked: Membership): Boolean = signIns.bound {
         var removed = false
         counting {
-            if (membership(channelId) != asked || !messages.removeChannelIf(channelId, asked.messages)) return@counting
-            uploads?.removeAll(channelId, asked.uploads)
-            conversations.removeChannels(listOf(channelId))
-            forgetWaiting(listOf(channelId))
-            removed = true
+            removed = messages.leaveChannel(
+                channelId,
+                confirm = { membership(channelId) == asked && uploads?.removeAllIf(channelId, asked.uploads) != false },
+                deleteRest = {
+                    conversations.removeChannels(listOf(channelId))
+                    forgetWaiting(listOf(channelId))
+                },
+            )
+            // Attached during the deletion; from here on nothing is.
+            if (removed) uploads?.removeChannels(listOf(channelId))
         }
         if (removed) askForList()
         removed

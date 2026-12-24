@@ -24,6 +24,8 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -81,6 +83,7 @@ class ComposerUploadsUiTest {
     private val deleted = mutableListOf<FeedItem>()
     private val links = mutableListOf<String>()
     private var full = 0
+    private var typed = 0
 
     private val file = MessageAttachment("00000000-0000-4000-8000-0000000000f1", "image/png", "pic.png", 10, "READY", 200, 150)
 
@@ -100,7 +103,7 @@ class ComposerUploadsUiTest {
                     onRefresh = {},
                     onSend = { sent += it; true },
                     onRetry = { resent += it },
-                    actions = MessageActions(onDelete = { deleted += it }),
+                    actions = MessageActions(onDelete = { deleted += it }, onDraft = { typed += 1 }),
                     attachmentActions = AttachmentActions(requestLink = { links += it }),
                     uploadActions = UploadActions(full = { full += 1 }, retry = { retried += it }, remove = { removed += it }),
                 )
@@ -111,6 +114,15 @@ class ComposerUploadsUiTest {
 
     private fun stateOfSend() =
         compose.onNodeWithContentDescription("Send").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+
+    @Test
+    fun typingADraftIsTold() {
+        show(FeedUi(emptyList()))
+
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+
+        assertTrue(typed > 0)
+    }
 
     @Test
     fun sendWaitsAndSaysWhy() {
