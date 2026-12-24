@@ -31,8 +31,8 @@ struct NewMessageSheet: View {
         .task { await model.load() }
         // However the sheet goes, its late answer opens nothing.
         .onDisappear { model.close() }
-        .onChange(of: model.failure) { _, failure in
-            if let failure { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
+        .onChange(of: model.notice, initial: true) { _, notice in
+            if let failure = notice { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
         }
     }
 
@@ -82,7 +82,7 @@ struct NewMessageSheet: View {
     private var footer: some View {
         VStack(spacing: 8) {
             // One of the two, so the list keeps its room.
-            if let failure = model.failure {
+            if let failure = model.notice {
                 Text(text(failure))
                     .foregroundStyle(.red)
             } else {
@@ -96,7 +96,7 @@ struct NewMessageSheet: View {
                 }
             } label: {
                 Group {
-                    if model.creatingGroup {
+                    if model.isCreating {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text("Creating\u{2026}")
@@ -113,7 +113,7 @@ struct NewMessageSheet: View {
             .controlSize(.large)
             .disabled(!model.canSubmit)
             .accessibilityLabel(
-                Text(model.creatingGroup ? "Creating\u{2026}" : model.isGroup ? "Create group" : "newMessage.send"))
+                Text(model.isCreating ? "Creating\u{2026}" : model.isGroup ? "Create group" : "newMessage.send"))
         }
         .font(.callout)
         .multilineTextAlignment(.center)

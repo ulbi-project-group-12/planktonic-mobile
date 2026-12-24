@@ -63,6 +63,7 @@ public final class NewConversation: Identifiable {
         self.currentSlug = currentSlug
         self.currentUserID = currentUserID
         self.loadUser = loadUser
+        directory.settleGroupDoubt(ticket)
     }
 
     /// The people the search leaves on screen.
@@ -83,7 +84,18 @@ public final class NewConversation: Identifiable {
     /// The longest the sheet is held by a group's POST.
     private static let groupDeadline: Duration = .seconds(30)
 
-    public var canSubmit: Bool { !submitting && (1...Self.maxOthers).contains(picked.count) }
+    /// No second group while one is being created, also by an earlier sheet of this workspace.
+    public var canSubmit: Bool { !submitting && !isCreating && (1...Self.maxOthers).contains(picked.count) }
+
+    /// What the button waits for: a group being created, here or by an earlier sheet that went with
+    /// a workspace switch.
+    public var isCreating: Bool { creatingGroup || (isGroup && directory.isCreatingGroup(ticket)) }
+
+    /// What the sheet says: its own failure, or that an earlier sheet of this workspace may have
+    /// created a group.
+    public var notice: Failure? {
+        failure ?? (directory.mayHaveCreatedGroup(ticket) ? .mayHaveBeenCreated : nil)
+    }
 
     public func toggle(_ id: String) {
         guard !submitting else { return }
@@ -147,16 +159,26 @@ public final class NewConversation: Identifiable {
         defer { submitting = false }
         failure = nil
         let moves = navigation.moves
+        let removals = directory.removalCount
+        if isGroup { directory.groupPostBegan(ticket) }
         let channelID: String
         do {
             if isGroup {
                 channelID = try await createGroup(chosen.map(\.id))
+                // With the sheet gone nobody is told: the next one says it.
+                directory.groupPostEnded(ticket, isLive ? .shown : .unclear(userIDs: chosen.map(\.id)))
             } else {
                 channelID = try await ticket.client.channelOpenDirectMessage(
                     path: .init(slug: ticket.slug), body: .json(.init(userId: first.id))
                 ).ok.body.json.channelId
             }
         } catch {
+            if isGroup {
+                directory.groupPostEnded(
+                    ticket,
+                    Self.groupFailure(error) == .mayHaveBeenCreated
+                        ? .unclear(userIDs: chosen.map(\.id)) : .notMade)
+            }
             await failed(error, isGroup: isGroup)
             return false
         }
@@ -169,16 +191,15 @@ public final class NewConversation: Identifiable {
         await directory.load(workspace: ticket.slug)
         // A direct message keeps its sheet until it opens, so closing that one still counts.
         guard !takenAway, isShown, isGroup || !closed else { return false }
-        // Removed before its own answer was handled: nothing to open.
-        if directory.isLost(channelID) {
+        // Removed before its own answer was handled: nothing to open. What was missing or removed
+        // before the request is open again: the answer says so.
+        if directory.isRemoved(channelID, after: removals) {
             if !isGroup { closing() }
             return true
         }
-        if directory.conversation(for: channelID) == nil {
-            directory.noteOpened(
-                Conversation(id: channelID, people: chosen.map(\.name), isGroup: isGroup, active: true),
-                members: chosen.map { MentionCandidate(userId: $0.id, name: $0.name) })
-        }
+        directory.noteOpened(
+            Conversation(id: channelID, people: chosen.map(\.name), isGroup: isGroup, active: true),
+            members: chosen.map { MentionCandidate(userId: $0.id, name: $0.name) })
         if navigation.moves == moves { navigation.open(channel: channelID) }
         if !isGroup { closing() }
         return true
@@ -214,20 +235,20 @@ public final class NewConversation: Identifiable {
         throw URLError(.timedOut)
     }
 
+    private static func groupFailure(_ error: any Error) -> Failure {
+        // A 408 is a proxy giving up on the answer, as a 502 or a 504: no refusal.
+        if let status = error.apiError?.status, status != 408, (400..<500).contains(status) { return .groupRefused }
+        return error.neverLeft ? .offline : .mayHaveBeenCreated
+    }
+
     private func failed(_ error: any Error, isGroup: Bool) async {
         guard isShown else { return }
         let status = error.apiError?.status
         if isGroup {
-            // A 408 is a proxy giving up on the answer, as a 502 or a 504: no refusal.
-            if let status, status != 408, (400..<500).contains(status) {
-                failure = .groupRefused
-                await readPeople()
-            } else if error.neverLeft {
-                failure = .offline
-            } else {
-                failure = .mayHaveBeenCreated
-                await directory.load(workspace: ticket.slug)
-            }
+            let group = Self.groupFailure(error)
+            failure = group
+            if group == .groupRefused { await readPeople() }
+            if group == .mayHaveBeenCreated { await directory.load(workspace: ticket.slug) }
         } else if status == 400 || status == 403 || status == 404 {
             failure = .forbidden
             await readPeople()

@@ -106,7 +106,14 @@ public final class ChannelDirectory {
     @ObservationIgnored private var disconnected = false
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
-    private var unavailable: Set<String> = []
+    @ObservationIgnored private var unavailable: Set<String> = []
+    /// Of those, the ones removed for certain (`forget`), by the number of the removal: a list that
+    /// only lacks a channel may name it again.
+    private var removals: [String: Int] = [:]
+    /// The number of the last removal.
+    @ObservationIgnored private(set) var removalCount = 0
+    /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
+    private var groupCreations: [GroupCreationKey: GroupCreation] = [:]
     /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
     /// "Saved" list may still show its rows, and that request's answer says when it was lost.
     @ObservationIgnored private var listSources: [String: ListSource] = [:]
@@ -341,8 +348,7 @@ public final class ChannelDirectory {
                 feeds[id]?.suspend()
             }
             for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
-                unavailable.remove(id)
-                feeds[id]?.resume()
+                makeAvailable(id)
             }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
@@ -677,6 +683,8 @@ public final class ChannelDirectory {
             feeds.removeValue(forKey: id)?.retire()
             ledgers[id] = nil
             archivedChannels.remove(id)
+            removalCount += 1
+            removals[id] = removalCount
         }
     }
 
@@ -707,17 +715,102 @@ public final class ChannelDirectory {
         loadedSlug != workspaceSlug || isEmpty ? loadFailure : nil
     }
 
-    /// `channel:removed` came for the channel, or a list that named it no longer does.
-    func isLost(_ channelID: String) -> Bool { unavailable.contains(channelID.lowercased()) }
+    /// `channel:removed` came for the channel, or the reader left it. A channel that a list only lacks
+    /// is not removed: its unsent messages wait for it.
+    func isRemoved(_ channelID: String) -> Bool { removals[channelID.lowercased()] != nil }
+
+    /// The same, after the removal numbered [count]: an older one says nothing about a new answer.
+    func isRemoved(_ channelID: String, after count: Int) -> Bool {
+        removals[channelID.lowercased()].map { $0 > count } == true
+    }
+
+    private func makeAvailable(_ id: String) {
+        removals[id] = nil
+        if unavailable.remove(id) != nil { feeds[id]?.resume() }
+    }
+
+    private struct GroupCreationKey: Hashable {
+        let signIn: Int
+        let slug: String
+
+        init(_ ticket: RequestTicket) { (signIn, slug) = (ticket.signIn, ticket.slug) }
+    }
+
+    /// The group POSTs of one sign-in in one workspace, one at a time.
+    private struct GroupCreation {
+        var pending = false
+        /// The conversations listed when the POST went out; nil when the lists had not loaded.
+        var listed: Set<String>?
+        var doubt: Doubt?
+
+        /// A group that may exist without the reader knowing.
+        struct Doubt {
+            let userIDs: Set<String>
+            let listed: Set<String>?
+        }
+    }
+
+    enum GroupPostEnd {
+        /// Made, and the reader sees it.
+        case shown
+        case notMade
+        /// No clear answer, or an answer with its sheet gone.
+        case unclear(userIDs: [String])
+    }
+
+    func isCreatingGroup(_ ticket: RequestTicket) -> Bool {
+        groupCreations[GroupCreationKey(ticket)]?.pending == true
+    }
+
+    func mayHaveCreatedGroup(_ ticket: RequestTicket) -> Bool {
+        groupCreations[GroupCreationKey(ticket)].map { !$0.pending && $0.doubt != nil } == true
+    }
+
+    func groupPostBegan(_ ticket: RequestTicket) {
+        groupCreations = groupCreations.filter { $0.key.signIn == ticket.signIn }
+        let listed = isCurrent(ticket) && loadedSlug == ticket.slug
+        groupCreations[GroupCreationKey(ticket), default: GroupCreation()].pending = true
+        groupCreations[GroupCreationKey(ticket)]?.listed =
+            listed ? Set(conversations.map { $0.id.lowercased() }) : nil
+    }
+
+    func groupPostEnded(_ ticket: RequestTicket, _ end: GroupPostEnd) {
+        let key = GroupCreationKey(ticket)
+        guard var creation = groupCreations[key] else { return }
+        creation.pending = false
+        switch end {
+        case .shown: creation.doubt = nil
+        // An earlier attempt may still have made one.
+        case .notMade: break
+        case .unclear(let userIDs):
+            creation.doubt = .init(userIDs: Set(userIDs.map { $0.lowercased() }), listed: creation.listed)
+        }
+        groupCreations[key] = creation
+    }
+
+    /// The doubt is over once the list has a new group of exactly those people. Asked when a sheet
+    /// opens, so a warning on screen does not go away by itself.
+    func settleGroupDoubt(_ ticket: RequestTicket) {
+        let key = GroupCreationKey(ticket)
+        guard isCurrent(ticket), let doubt = groupCreations[key]?.doubt, let listed = doubt.listed else { return }
+        let found = conversations.contains { conversation in
+            let id = conversation.id.lowercased()
+            return conversation.isGroup && !listed.contains(id)
+                && Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }) == doubt.userIDs
+        }
+        if found { groupCreations[key]?.doubt = nil }
+    }
 
     public func conversation(for channelID: String) -> Conversation? {
         conversations.first { $0.id.lowercased() == channelID.lowercased() }
     }
 
-    /// A conversation the server just opened, when the reload after it did not bring it (UL-624):
-    /// without its people the feed would take it for a project channel.
+    /// A conversation the server just opened (UL-624). It can be written in, whatever a list lacked
+    /// before. When the reload after it did not bring it, it is added with its people: without them
+    /// the feed would take it for a project channel.
     func noteOpened(_ opened: Conversation, members: [MentionCandidate]) {
         let id = opened.id.lowercased()
+        makeAvailable(id)
         guard conversation(for: id) == nil else { return }
         let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         conversations.append(opened)
@@ -762,6 +855,7 @@ public final class ChannelDirectory {
         for feed in feeds.values { feed.retire() }
         feeds = [:]
         unavailable = []
+        removals = [:]
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

@@ -9,6 +9,7 @@ import Testing
 private let me = "00000000-0000-4000-8000-00000000000a"
 private let grace = "00000000-0000-4000-8000-000000000002"
 private let linus = "00000000-0000-4000-8000-000000000003"
+private let mary = "00000000-0000-4000-8000-000000000004"
 private let oldGroup = "0190f5c4-0000-7000-8000-0000000000e1"
 private let newGroup = "0190f5c4-0000-7000-8000-0000000000e2"
 private let newDirect = "0190f5c4-0000-7000-8000-0000000000d2"
@@ -37,12 +38,15 @@ private func group(_ id: String) -> String {
 
 private func opened(_ id: String) -> String { #"{"channelId":"\#(id)"}"# }
 
+private let notFound = (404, #"{"statusCode":404,"code":"channel.not_found","message":"No"}"#)
+
 private func refusal(_ status: Int) -> (Int, String) { (status, #"{"statusCode":\#(status),"message":"No"}"#) }
 
 /// What the server says next; a held request waits until the test lets it go.
 private actor GroupServer {
     var members = everyone
     var groups = "[\(group(oldGroup))]"
+    var directs = "[]"
     var groupsStatus = 200
     var membersStatus = 200
     var createGroup = (201, opened(newGroup))
@@ -87,7 +91,8 @@ private actor GroupServer {
         case detailPath: answer = detail
         case refreshPath: answer = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
         case groupsPath, "/api/workspaces/other/group-conversations": answer = (groupsStatus, groups)
-        case directPath, "/api/workspaces/other/direct-messages",
+        case directPath: answer = (200, directs)
+        case "/api/workspaces/other/direct-messages",
             "/api/workspaces/team/projects", "/api/workspaces/other/projects":
             answer = (200, "[]")
         default: answer = refusal(404)
@@ -430,21 +435,24 @@ struct NewConversationTests {
     }
 
     private enum Move: CaseIterable {
-        case anotherChat, thereAndBack, anotherSection
+        case anotherChat, thereAndBack, anotherSection, messageHere, sameChatAgain
     }
 
     @Test(arguments: Move.allCases)
     private func whoWentElsewhereIsNotPulledAway(move: Move) async throws {
         let world = GroupWorld()
         let model = try await world.sheet([grace, linus])
+        world.navigation.open(channel: oldGroup)
         let list = await world.server.hold(groupsPath)
         let submit = Task { await model.submit(opening: world.navigation) }
         await list.arrived.untilRaised()
         switch move {
-        case .anotherChat: world.navigation.open(channel: oldGroup)
+        case .anotherChat: world.navigation.open(channel: newDirect)
         case .thereAndBack:
-            world.navigation.open(channel: oldGroup)
             world.navigation.channelID = nil
+            world.navigation.open(channel: oldGroup)
+        case .messageHere: world.navigation.open(channel: oldGroup, message: "m1", seq: 1)
+        case .sameChatAgain: world.navigation.open(channel: oldGroup)
         case .anotherSection: world.navigation.section = .profile
         }
         let place = (world.navigation.section, world.navigation.channelID)
@@ -467,6 +475,131 @@ struct NewConversationTests {
         #expect(await submit.value)
         #expect(world.navigation.channelID == nil)
         #expect(world.directory.conversation(for: newGroup) == nil)
+    }
+
+    private enum Before: CaseIterable { case missingFromAList, removed }
+
+    /// The direct message was lost before the request: its answer says that it is open again.
+    @Test(arguments: Before.allCases, [false, true])
+    private func aLossBeforeTheRequestIsNoRemovalDuringIt(before: Before, listFails: Bool) async throws {
+        let world = GroupWorld()
+        let direct =
+            #"[{"channelId":"\#(newDirect)","peer":{"userId":"\#(grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+        await world.server.update { $0.directs = direct }
+        await world.load()
+        #expect(world.directory.conversation(for: newDirect) != nil)
+        await world.server.update { $0.directs = "[]" }
+        if before == .removed { world.directory.forget(channels: [newDirect]) }
+        let model = try await world.sheet([grace])
+        if listFails { await world.server.update { $0.groupsStatus = 500 } }
+
+        var closings = 0
+        #expect(await model.submit(opening: world.navigation) { closings += 1 })
+        #expect(closings == 1)
+        #expect(world.navigation.channelID == newDirect)
+        #expect(world.directory.conversation(for: newDirect)?.people == ["Grace"])
+        #expect(world.directory.feed(for: newDirect, authorID: me)?.canSend == true)
+    }
+
+    private func thereAndBack(_ world: GroupWorld, _ model: NewConversation) async {
+        model.close()
+        await GroupInterruption.thereAndBack.happen(world, nil)
+    }
+
+    /// The sheet goes with its workspace; the request does not.
+    @Test(arguments: [201, 500, 400, offline])
+    func aNewSheetKnowsOfTheGroupStillBeingCreated(status: Int) async throws {
+        let world = GroupWorld()
+        let first = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (status, status == 201 ? opened(newGroup) : "{}") }
+        let gate = await world.server.hold("createGroup")
+        let submit = Task { await first.submit(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        await thereAndBack(world, first)
+
+        let second = try await world.sheet([grace, linus])
+        #expect(second.isCreating)
+        #expect(!second.canSubmit)
+        #expect(second.canClose)
+        #expect(await second.submit(opening: world.navigation) == false)
+        #expect(await world.posts(groupsPath).count == 1)
+        // One person is no second group.
+        second.toggle(linus)
+        #expect(second.canSubmit)
+        second.toggle(linus)
+
+        await gate.release.raise()
+        _ = await submit.value
+        #expect(second.canSubmit)
+        // Made without a word to the reader counts as unclear.
+        #expect(second.notice == (status == 201 || status == 500 ? .mayHaveBeenCreated : nil))
+    }
+
+    @Test func theWarningIsRepeatedUntilAGroupIsMade() async throws {
+        let world = GroupWorld()
+        await world.server.update { $0.members = "[\(person(linus, "Linus")),\(person(grace, "Grace")),\(person(mary, "Mary"))]" }
+        // Of other people than the group made at the end: its row does not settle this one.
+        let first = try await world.sheet([grace, linus, mary])
+        await world.server.update { $0.createGroup = (500, "") }
+        _ = await first.submit(opening: world.navigation)
+        first.close()
+
+        let second = try await world.sheet([grace, linus])
+        #expect(second.notice == .mayHaveBeenCreated)
+        // A refusal makes nothing, and says nothing about the first group.
+        await world.server.update { $0.createGroup = refusal(400) }
+        _ = await second.submit(opening: world.navigation)
+        #expect(second.notice == .groupRefused)
+        let third = try await world.sheet([grace, linus])
+        #expect(third.notice == .mayHaveBeenCreated)
+
+        await world.server.update { $0.createGroup = (201, opened(newGroup)) }
+        #expect(await third.submit(opening: world.navigation))
+        #expect(try world.newConversation().notice == nil)
+    }
+
+    /// Only a group that was not there before, of the same people, is the one in doubt.
+    @Test func theWarningEndsOnceTheListHasTheGroup() async throws {
+        let world = GroupWorld()
+        func listed(_ id: String, _ people: [String]) -> String {
+            let people = people.map { #"{"userId":"\#($0)","name":"P","active":true}"# }.joined(separator: ",")
+            return #"{"channelId":"\#(id)","participants":[\#(people)],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+        }
+        let both = listed(oldGroup, [grace, linus])
+        await world.server.update { $0.groups = "[\(both)]" }
+        let first = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (timeout, "") }
+        _ = await first.submit(opening: world.navigation)
+        #expect(try world.newConversation().notice == .mayHaveBeenCreated)
+
+        let other = listed(newGroup, [grace])
+        await world.server.update { $0.groups = "[\(both),\(other)]" }
+        await world.load()
+        let open = try world.newConversation()
+        #expect(open.notice == .mayHaveBeenCreated)
+
+        let made = listed(newGroup, [linus.uppercased(), grace])
+        await world.server.update { $0.groups = "[\(both),\(made)]" }
+        await world.load()
+        // Not under the reader's eyes.
+        #expect(open.notice == .mayHaveBeenCreated)
+        #expect(try world.newConversation().notice == nil)
+    }
+
+    @Test func theWarningIsOfOneWorkspaceAndOneSignIn() async throws {
+        let world = GroupWorld()
+        let first = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (500, "") }
+        _ = await first.submit(opening: world.navigation)
+        #expect(try world.newConversation().notice == .mayHaveBeenCreated)
+
+        await GroupInterruption.otherWorkspaceListed.happen(world, nil)
+        #expect(try world.newConversation().notice == nil)
+        world.screen.slug = "team"
+        await world.load()
+        #expect(try world.newConversation().notice == .mayHaveBeenCreated)
+        await GroupInterruption.anotherSignIn.happen(world, nil)
+        #expect(try world.newConversation().notice == nil)
     }
 
     @Test func aSecondTapWhileOneIsOutSendsNothing() async throws {
@@ -711,10 +844,15 @@ struct GroupAboutTests {
         #expect(!about.loadFailed)
     }
 
-    /// The server no longer lists the group once the reader is out.
+    /// The server no longer knows the group for the reader who is out.
     private func leaving(_ world: GroupWorld, _ status: Int, listed: Bool = false) async {
         await world.server.update { $0.leave = (status, status == 204 ? "" : #"{"statusCode":\#(status),"code":"channel.not_found","message":"No"}"#) }
-        if !listed { await world.server.update { $0.groups = "[]" } }
+        if !listed {
+            await world.server.update {
+                $0.groups = "[]"
+                $0.detail = notFound
+            }
+        }
     }
 
     private func expectOut(_ world: GroupWorld, _ about: GroupAbout, _ feed: MessageFeed) async {
@@ -768,14 +906,14 @@ struct GroupAboutTests {
         #expect(saved.items?.isEmpty == true)
     }
 
-    /// A 404 that does not name the channel may be a proxy's: the list decides.
+    /// A 404 that does not name the channel may be a proxy's: the group itself is asked for.
     @Test(arguments: [true, false])
-    func anUnnamedNotFoundReadsTheList(listed: Bool) async throws {
+    func anUnnamedNotFoundAsksForTheGroup(listed: Bool) async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         await world.server.update { $0.leave = refusal(404) }
-        if !listed { await world.server.update { $0.groups = "[]" } }
+        if !listed { await world.server.update { $0.detail = notFound } }
         await about.leave(closing: world.navigation)
         #expect(about.left == !listed)
         #expect(about.leaveFailed == listed)
@@ -784,7 +922,7 @@ struct GroupAboutTests {
     }
 
     @Test(arguments: [408, 502, 504])
-    func aProxysTimeOutOnALeaveReadsTheList(status: Int) async throws {
+    func aProxysTimeOutOnALeaveAsksForTheGroup(status: Int) async throws {
         let world = GroupWorld()
         let about = try await world.about()
         await leaving(world, status)
@@ -793,14 +931,13 @@ struct GroupAboutTests {
     }
 
     @Test(arguments: [(403, false), (429, false), (timeout, false), (500, false), (timeout, true), (offline, true)])
-    func aLeaveThatDidNotWorkKeepsBoth(status: Int, listFails: Bool) async throws {
+    func aLeaveThatDidNotWorkKeepsBoth(status: Int, checkFails: Bool) async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
-        // A refusal is believed even when the list would lack the group.
-        await leaving(world, status, listed: status != 403 && status != 429 && !listFails)
-        if listFails { await world.server.update { $0.groupsStatus = 500 } }
-        let reads = await world.listReads()
+        // A refusal is believed: nothing more is asked.
+        await leaving(world, status, listed: status != 403 && status != 429)
+        if checkFails { await world.server.update { $0.detail = refusal(404) } }
 
         await about.leave(closing: world.navigation)
         #expect(about.leaveFailed)
@@ -810,7 +947,39 @@ struct GroupAboutTests {
         #expect(world.navigation.channelID == oldGroup)
         #expect(feed.canSend)
         #expect(await world.transport.count(leavePath) == 1)
-        if status == 403 || status == 429 { #expect(await world.listReads() == reads) }
+        #expect(await world.transport.count(detailPath) == (status == 403 || status == 429 ? 0 : 1))
+    }
+
+    /// A list can lack the group for a moment: what was written there waits, whatever the leave says.
+    @Test(arguments: [403, timeout, 500, 404], [false, true])
+    func aListWithoutTheGroupDeletesNothing(status: Int, during: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("not sent"))
+        feed.draft = "half a thought"
+        await world.server.update {
+            $0.leave = refusal(status)
+            $0.groups = "[]"
+        }
+        let gate = await world.server.hold("leave")
+        if !during { await world.load() }
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        if during { await world.load() }
+        #expect(!feed.canSend)
+        await gate.release.raise()
+        await leave.value
+
+        #expect(about.leaveFailed)
+        #expect(!about.left && !about.isGone)
+        #expect(world.navigation.channelID == oldGroup)
+        await world.server.update { $0.groups = "[\(group(oldGroup))]" }
+        await world.load()
+        #expect(world.directory.feed(for: oldGroup, authorID: me) === feed)
+        #expect(feed.canSend)
+        #expect(feed.outbox.map(\.body) == ["not sent"])
+        #expect(feed.draft == "half a thought")
     }
 
     @Test(arguments: [204, 404, timeout, 403])
@@ -875,11 +1044,11 @@ struct GroupAboutTests {
     }
 
     @Test(arguments: GroupInterruption.signIns)
-    private func theListReadAfterALostAnswerCanBeOvertaken(interruption: GroupInterruption) async throws {
+    private func theCheckAfterALostAnswerCanBeOvertaken(interruption: GroupInterruption) async throws {
         let world = GroupWorld()
         let about = try await world.about()
         await leaving(world, timeout)
-        let gate = await world.server.hold(groupsPath)
+        let gate = await world.server.hold(detailPath)
         let leave = Task { await about.leave(closing: world.navigation) }
         await gate.arrived.untilRaised()
         await interruption.happen(world, nil)
@@ -916,7 +1085,7 @@ struct GroupAboutTests {
         #expect(about.left)
         #expect(await world.transport.count(leavePath) == 1)
         #expect(world.directory.workspaceSlug == "other")
-        #expect(world.directory.isLost(oldGroup))
+        #expect(world.directory.isRemoved(oldGroup))
         // Another channel on screen stays there.
         #expect(world.navigation.channelID == newDirect)
     }

@@ -103,10 +103,16 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   says that the group may exist. While it is out the sheet cannot be closed, as on the web, so that
   nobody makes the group twice; after 30 seconds without an answer it counts as unclear. Once the group
   is made the sheet closes, then the list is read and the group opens, unless the reader went elsewhere.
+- A workspace switch takes the sheet away, not the request. `ChannelDirectory` keeps, per sign-in and
+  workspace, that a group is being created or may exist: the next sheet makes no second group meanwhile
+  and repeats the warning, until a group is made or the list has a new one of the same people. A
+  restart of the app forgets it.
 - **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
   "Leave group", asked for confirmation. A 404 `channel.not_found` means the reader is out already;
-  after a lost answer or any other 404 the group list decides, and the POST is not repeated. What leaves the device is what `channel:removed`
-  removes, plus the row. A direct message has no such screen.
+  after a lost answer or any other 404 the group itself is asked for (`GET …/channels/:id`), and the POST
+  is not repeated. Only `channel.not_found` or `channel:removed` counts as out: a list that lacks the group
+  is no reason to delete what was written there. What leaves the device is what `channel:removed`
+  removes (the draft and the unsent messages too), plus the row. A direct message has no such screen.
 - Both belong to the sign-in they were opened under: after a sign-out, a session end or another sign-in
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
   workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
