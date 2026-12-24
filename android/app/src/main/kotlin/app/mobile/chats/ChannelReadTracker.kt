@@ -13,6 +13,11 @@ import kotlinx.coroutines.launch
  * foreign-read or passable, so rows seen after a jump are remembered for the visit but are not
  * sent before the stretch reaches them.
  *
+ * After a mark fails nothing is sent for a pause that each further failure doubles, from
+ * [MARK_RETRY_MS] to [LONGEST_MARK_RETRY_MS] (UL-838); then the furthest position read by that time
+ * goes out. [retryFailed] ends the pause. A position refused for good (not [canRetry]) is not sent
+ * again by the pause alone, only by [retryFailed] or as part of a further one.
+ *
  * Calls are expected on the view-model's dispatcher, as the rest of the feed's read state is.
  */
 class ChannelReadTracker(
@@ -25,6 +30,8 @@ class ChannelReadTracker(
     private val onReadThrough: (Long) -> Unit = {},
     /** A scope that outlives the visit, used only for the one owed mark disposal may send. */
     private val exitSend: ((Long) -> Unit)? = null,
+    /** Whether the same mark can get through later, after it failed with this. */
+    private val canRetry: (Exception) -> Boolean = { true },
 ) {
     var readThrough: Long = readThroughSeq ?: 0
         private set
@@ -46,8 +53,25 @@ class ChannelReadTracker(
     private var active = active
     private var confirmed = readThroughSeq ?: 0
     private var attempted = readThroughSeq ?: 0
-    private var failedThrough: Long? = null
-    private var retryRequested = false
+
+    /** Running after a failed mark; nothing is sent meanwhile. */
+    private var retryJob: Job? = null
+    private var nextRetryPause = MARK_RETRY_MS
+
+    /** The position of the last mark that started a pause. */
+    private var failed = 0L
+
+    /** The position of a mark that cannot get through. */
+    private var refused: Long? = null
+
+    /** Grows with [retryFailed]: a mark sent before one says nothing about the time after it. */
+    private var round = 0
+
+    /**
+     * What was read before the reader left during a pause: it still has its one attempt when the pause
+     * ends, unless the server has it by then. 0 when nothing waits so.
+     */
+    private var leftThrough = 0L
     private var coolingDown = false
     private var cooldownJob: Job? = null
     private var disposed = false
@@ -84,14 +108,16 @@ class ChannelReadTracker(
     fun setActive(next: Boolean) {
         if (disposed || active == next) return
         // What was read before leaving goes out now: the app may freeze before the cooldown ends.
-        if (!next && readThrough > attempted && failedThrough != readThrough) sendFrontier()
+        // Only the pause after a failure holds it back.
+        leftThrough = if (!next && isOwed() && retryJob != null) readThrough else 0
+        if (!next && isOwed() && leftThrough == 0L) sendFrontier()
         active = next
         if (next) {
             rows.forEach { (seq, row) -> startDwell(seq, row) }
         } else {
             rows.values.forEach { it.job?.cancel(); it.job = null }
         }
-        if (next) retryFailed()
+        if (next) flush()
     }
 
     /** The stored read pointer moved forward. Never backwards. */
@@ -112,8 +138,12 @@ class ChannelReadTracker(
         // failed here needs no second try, and a later failure does not go back below it.
         confirmed = maxOf(confirmed, seq)
         attempted = maxOf(attempted, seq)
-        if (failedThrough?.let { it <= seq } == true) failedThrough = null
-        if (seq <= readThrough) return
+        if (seq >= failed) endPause()
+        if (seq <= readThrough) {
+            // Something further may have waited for the end of that pause.
+            flush()
+            return
+        }
         readThrough = seq
         seenForeign.removeAll { it <= seq }
         passable.removeAll { it <= seq }
@@ -122,10 +152,12 @@ class ChannelReadTracker(
         advance()
     }
 
-    /** Sends a failed frontier again now: event-driven, never a timer loop. */
+    /** The connection or the reader is back: a failed frontier goes out now, and pauses start short again. */
     fun retryFailed() {
-        if (disposed || !active) return
-        retryRequested = true
+        if (disposed) return
+        round += 1
+        refused = null
+        endPause()
         flush()
     }
 
@@ -146,6 +178,7 @@ class ChannelReadTracker(
         rows.values.forEach { it.job?.cancel() }
         rows.clear()
         cooldownJob?.cancel()
+        retryJob?.cancel()
         disposed = true
         if (sending && readThrough > confirmed) {
             // An in-flight mark is not proof either: the visit's scope may be cancelled right after
@@ -181,17 +214,19 @@ class ChannelReadTracker(
             moved = true
         }
         if (moved) {
-            retryRequested = false
             onReadThrough(readThrough)
             flush()
         }
     }
 
-    /** Sends the owed frontier, at most once per cooldown. */
+    /** Something was read that the server does not have, is not being told and has not refused for good. */
+    private fun isOwed(): Boolean = readThrough > attempted && refused.let { it == null || readThrough > it }
+
+    /** Sends the owed frontier, at most once per cooldown and never during the pause after a failure. */
     private fun flush() {
-        if (disposed || !ready || !active || coolingDown || readThrough <= attempted) return
-        if (failedThrough == readThrough && !retryRequested) return
-        retryRequested = false
+        if (disposed || !ready || coolingDown || retryJob != null || !isOwed()) return
+        if (!active && leftThrough <= confirmed) return
+        leftThrough = 0
         coolingDown = true
         sendFrontier()
         cooldownJob = scope.launch {
@@ -203,22 +238,57 @@ class ChannelReadTracker(
 
     private fun sendFrontier() {
         val value = readThrough
+        val sentIn = round
         attempted = value
         scope.launch {
             try {
                 send(value)
                 confirmed = maxOf(confirmed, value)
-                if (failedThrough == value) failedThrough = null
+                // A late answer to an older mark does not say that the failed one gets through now.
+                if (value >= failed) endPause()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                if (attempted == value) {
-                    attempted = confirmed
-                    failedThrough = value
-                    // A reconnect while this one was out asked for the retry.
-                    if (retryRequested) flush()
-                }
+            } catch (error: Exception) {
+                if (!disposed && attempted == value) onFailure(value, error, sentIn)
             }
         }
+    }
+
+    private fun onFailure(value: Long, error: Exception, sentIn: Int) {
+        attempted = confirmed
+        when {
+            // The server has it after all: another device made the mark, or only the answer was lost.
+            value <= confirmed -> flush()
+            // A reconnect or a return while this one was out asked for the retry.
+            sentIn != round -> flush()
+            else -> {
+                failed = value
+                if (!canRetry(error)) refused = value
+                pauseThenRetry()
+            }
+        }
+    }
+
+    private fun pauseThenRetry() {
+        val pause = nextRetryPause
+        nextRetryPause = minOf(LONGEST_MARK_RETRY_MS, pause * 2)
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(pause)
+            retryJob = null
+            flush()
+        }
+    }
+
+    private fun endPause() {
+        retryJob?.cancel()
+        retryJob = null
+        nextRetryPause = MARK_RETRY_MS
+    }
+
+    companion object {
+        /** The pause after a first failure, and the longest one: the web's numbers. */
+        internal const val MARK_RETRY_MS = 2_000L
+        internal const val LONGEST_MARK_RETRY_MS = 30_000L
     }
 }
