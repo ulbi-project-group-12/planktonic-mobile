@@ -72,6 +72,7 @@ project: product-config
 build: project
 	$(IOS_XCODEBUILD) build -configuration "$(CONFIGURATION)" -destination "generic/platform=iOS Simulator"
 	@sh scripts/check-ats.sh "$(IOS_APP)" "$(CONFIGURATION)"
+	@sh scripts/check-privacy.sh "$(IOS_APP)"
 
 # One command from a clean checkout to the app on screen: build, boot a simulator, install, launch.
 run: build

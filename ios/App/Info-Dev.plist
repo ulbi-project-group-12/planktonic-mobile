@@ -10,6 +10,9 @@
 	<string>$(APP_DOMAIN)</string>
 	<key>APIBaseURL</key>
 	<string>$(API_BASE_URL)</string>
+	<!-- Export compliance (UL-509): only the system's HTTPS/TLS, so App Store Connect asks nothing. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
