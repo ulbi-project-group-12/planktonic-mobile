@@ -148,11 +148,12 @@ Versions without a path in their filter leave its links to the browser.
   too, never polling.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
-  make a new group (`POST …/group-conversations`). That route makes a group every time, so it goes
+  make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed
+  (it ends within 30 seconds at the latest). That route makes a group every time, so it goes
   through a client that never resends by itself (`singleShotClient`), and after an unclear answer the
   list is read and the sheet says the group may exist. "About channel" of a group
   (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
-  (`POST …/channels/:id/leave`, asked for confirmation). A 404 means the user is out already; after a
+  (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 5xx or a
   timeout the group list decides, and the POST is not repeated. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.

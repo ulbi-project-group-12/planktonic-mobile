@@ -134,6 +134,7 @@
     <string name="new_message_forbidden">You cannot write to this person.</string>
     <string name="new_message_send">Message</string>
     <string name="new_message_create_group">Create group</string>
+    <string name="new_message_creating">Creating…</string>
     <string name="new_message_search">Search people</string>
     <string name="new_message_not_found">No one found.</string>
     <string name="new_message_group_hint">Choose two to %1$d people from this workspace.</string>

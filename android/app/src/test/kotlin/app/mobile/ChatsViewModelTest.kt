@@ -41,7 +41,7 @@ class ChatsViewModelTest {
     private val channelsApi = FakeChannelsApi()
     private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns)
 
-    private fun newGroups() = NewGroups(SessionApi(channelsApi), conversations, signedInStore().signIns)
+    private fun newGroups() = NewGroups(SessionApi(channelsApi), signedInStore().signIns)
 
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -176,7 +176,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
         assertEquals(NewMessageState.Ready(emptyList()), viewModel.newMessage.value)
 
-        viewModel.cancelNewMessage()
+        viewModel.dismissNewMessage()
         assertNull(viewModel.newMessage.value)
     }
 

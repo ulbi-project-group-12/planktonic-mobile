@@ -57,6 +57,9 @@ sealed interface NewMessageState {
         val isGroup: Boolean get() = picked.size > 1
 
         val canSubmit: Boolean get() = !opening && picked.size in 1..GROUP_MAX_OTHERS
+
+        /** A group's POST is out: the sheet stays, or a second one could be sent beside it. */
+        val creating: Boolean get() = opening && isGroup
     }
 
     data object Failed : NewMessageState
@@ -164,6 +167,7 @@ class ChatsViewModel @Inject constructor(
 
     fun startNewMessage() {
         val current = slug.value ?: return
+        if (creating()) return
         newMessageJob?.cancel()
         newMessageState.value = NewMessageState.Loading
         newMessageJob = viewModelScope.launch {
@@ -179,7 +183,15 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
-    fun cancelNewMessage() {
+    /** The user closes the sheet: not while a group's POST is out. */
+    fun dismissNewMessage() {
+        if (!creating()) cancelNewMessage()
+    }
+
+    private fun creating(): Boolean = (newMessageState.value as? NewMessageState.Ready)?.creating == true
+
+    /** Closes the sheet whatever it does: another account or workspace. */
+    private fun cancelNewMessage() {
         newMessageJob?.cancel()
         newMessageState.value = null
     }
@@ -208,19 +220,39 @@ class ChatsViewModel @Inject constructor(
             }
             when (result) {
                 is OpenResult.Opened -> {
+                    // The POST is over: the sheet goes now, not after the list is read.
                     newMessageState.value = null
+                    // A direct message's list is read by the repository already.
+                    if (ready.isGroup && !reloadList(current)) return@launch
                     openedState.value = result.channelId
                 }
                 OpenResult.SignInEnded -> newMessageState.value = null
                 else -> {
-                    val refused = result == OpenResult.Forbidden || result == OpenResult.GroupRefused
-                    val members = if (refused) reloadedMembers(current) ?: ready.members else ready.members
-                    val there = members.mapTo(mutableSetOf()) { it.userId }
-                    newMessageState.value =
-                        ready.copy(members = members, picked = ready.picked.filterTo(mutableSetOf()) { it in there }, opening = false, failed = result)
+                    // Released at once; what is read next must not hold the sheet.
+                    newMessageState.value = ready.copy(opening = false, failed = result)
+                    if (result == OpenResult.MayHaveBeenCreated) {
+                        // Not this job: closing the sheet must not stop the list from being read.
+                        viewModelScope.launch { reloadList(current) }
+                    } else if (result == OpenResult.Forbidden || result == OpenResult.GroupRefused) {
+                        val members = reloadedMembers(current) ?: return@launch
+                        val there = members.mapTo(mutableSetOf()) { it.userId }
+                        updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
+                    }
                 }
             }
         }
+    }
+
+    /** False when the sign-in is over; a list that cannot be read is caught up on the next refresh. */
+    private suspend fun reloadList(slug: String): Boolean = try {
+        conversations.refresh(slug)
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: SignInChangedException) {
+        false
+    } catch (_: Exception) {
+        true
     }
 
     /** Null when they cannot be read: the list on screen stays. */

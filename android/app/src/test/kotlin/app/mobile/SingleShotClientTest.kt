@@ -96,4 +96,10 @@ class SingleShotClientTest {
         assertEquals(503, code)
         assertEquals(listOf("POST"), server.requests.toList())
     }
+
+    /** The "New message" sheet cannot be closed while this request is out, so it has to end. */
+    @Test
+    fun aSingleShotRequestEndsInHalfAMinute() {
+        assertEquals(30_000, singleShotClient(OkHttpClient()).callTimeoutMillis)
+    }
 }

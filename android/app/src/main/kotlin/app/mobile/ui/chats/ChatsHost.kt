@@ -58,7 +58,7 @@ fun NewMessageHost(viewModel: ChatsViewModel) {
             onSearch = viewModel::searchPeople,
             onSubmit = viewModel::submitNewMessage,
             onRetry = viewModel::startNewMessage,
-            onDismiss = viewModel::cancelNewMessage,
+            onDismiss = viewModel::dismissNewMessage,
         )
     }
 }

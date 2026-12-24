@@ -95,7 +95,7 @@ class GroupConversationsTest {
 
     private suspend fun TestScope.picker(vararg picked: String): ChatsViewModel {
         workspaces.refresh()
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), conversations, tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
         advanceUntilIdle()
         viewModel.startNewMessage()
         advanceUntilIdle()
@@ -220,6 +220,103 @@ class GroupConversationsTest {
         assertEquals(1, channelsApi.created.size)
         assertEquals(setOf(id("Ada"), id("Alan")), viewModel.ready.picked)
         release.complete(Unit)
+    }
+
+    @Test
+    fun closingTheSheetWhileAGroupIsAskedForDoesNotLetASecondOneBeSent() = runTest {
+        val release = CompletableDeferred<Unit>()
+        channelsApi.create = {
+            release.await()
+            throw SocketTimeoutException()
+        }
+        val viewModel = picker("Ada", "Alan")
+        viewModel.submitNewMessage()
+
+        viewModel.dismissNewMessage()
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        viewModel.togglePerson(id("Ada"))
+        viewModel.togglePerson(id("Alan"))
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(1, channelsApi.created.size)
+        release.complete(Unit)
+        advanceUntilIdle()
+        // The warning is there to be seen, and the sheet can be closed again.
+        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        viewModel.dismissNewMessage()
+        assertNull(viewModel.newMessage.value)
+    }
+
+    @Test
+    fun theSheetIsReleasedWhenThePostEndsNotWhenTheListIsRead() = runTest {
+        val held = CompletableDeferred<Unit>()
+        channelsApi.create = { throw SocketTimeoutException() }
+        val viewModel = picker("Ada", "Alan")
+        workspaceApi.projects = { emptyList() }
+        channelsApi.channels = { emptyList() }
+        conversationDao.beforeReplace = { held.await() }
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.ready.creating)
+        viewModel.dismissNewMessage()
+        assertNull(viewModel.newMessage.value)
+        held.complete(Unit)
+    }
+
+    @Test
+    fun aCreatedGroupClosesTheSheetBeforeTheListIsReadAndOpensAfter() = runTest {
+        val held = CompletableDeferred<Unit>()
+        val viewModel = picker("Ada", "Alan")
+        conversationDao.beforeReplace = { held.await() }
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertNull(viewModel.newMessage.value)
+        assertNull(viewModel.opened.value)
+        held.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+    }
+
+    @Test
+    fun aWorkspaceSwitchAndASignOutCloseTheSheetWhileAGroupIsAskedFor() = runTest {
+        channelsApi.create = {
+            CompletableDeferred<Unit>().await()
+            error("never")
+        }
+        val viewModel = picker("Ada", "Alan")
+        viewModel.submitNewMessage()
+
+        currentWorkspace.set("other")
+        advanceUntilIdle()
+        assertNull(viewModel.newMessage.value)
+
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        viewModel.togglePerson(id("Ada"))
+        viewModel.togglePerson(id("Alan"))
+        viewModel.submitNewMessage()
+        tokens.save(null)
+        advanceUntilIdle()
+        assertNull(viewModel.newMessage.value)
+    }
+
+    /** As on a device whose lists never loaded: no row is made up to stand for the new group. */
+    @Test
+    fun aListThatNeverLoadedKeepsItsErrorAfterACreate() = runTest {
+        workspaceApi.projects = { throw IOException("offline") }
+        val viewModel = picker("Ada", "Alan")
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.syncFailed.value)
+        assertEquals(emptyList<String>(), listed())
     }
 
     @Test
@@ -367,7 +464,29 @@ class GroupConversationsTest {
     @Test
     fun aNotFoundMeansTheUserIsOutAlready() = runTest {
         inTheGroup()
+        channelsApi.leave = { throw httpError(404, """{"code":"channel.not_found"}""") }
+        // Not asked about the list: the code says it.
+
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+        assertGone()
+    }
+
+    @Test
+    fun aNotFoundOfAProxyAsksTheListAndKeepsAGroupStillThere() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw httpError(404, "<html>no route</html>") }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+    }
+
+    @Test
+    fun aNotFoundOfAProxyWithTheGroupGoneIsALeave() = runTest {
+        inTheGroup()
         channelsApi.leave = { throw httpError(404) }
+        channelsApi.groups = { emptyList() }
 
         assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
 

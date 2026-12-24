@@ -17,10 +17,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -50,7 +55,15 @@ fun NewMessageSheet(
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    // While a group's POST is out the sheet cannot be closed: no swipe, back or tap beside it.
+    val locked by rememberUpdatedState((state as? NewMessageState.Ready)?.creating == true)
+    val sheet = rememberBottomSheetState(SheetValue.Hidden, confirmValueChange = { !(locked && it == SheetValue.Hidden) })
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheet,
+        sheetGesturesEnabled = !locked,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !locked, shouldDismissOnClickOutside = !locked),
+    ) {
         NewMessageContent(state, onToggle, onSearch, onSubmit, onRetry)
     }
 }
@@ -123,7 +136,12 @@ private fun ColumnScope.People(state: NewMessageState.Ready, onToggle: (String) 
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
     )
     Button(onClick = onSubmit, enabled = state.canSubmit, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        Text(stringResource(if (state.isGroup) R.string.new_message_create_group else R.string.new_message_send))
+        val label = when {
+            state.creating -> R.string.new_message_creating
+            state.isGroup -> R.string.new_message_create_group
+            else -> R.string.new_message_send
+        }
+        Text(stringResource(label))
     }
 }
 

@@ -136,6 +136,7 @@
     <string name="new_message_forbidden">Этому человеку нельзя написать.</string>
     <string name="new_message_send">Написать</string>
     <string name="new_message_create_group">Создать группу</string>
+    <string name="new_message_creating">Создаём…</string>
     <string name="new_message_search">Поиск людей</string>
     <string name="new_message_not_found">Никого не найдено.</string>
     <string name="new_message_group_hint">Выберите от двух до %1$d участников пространства.</string>

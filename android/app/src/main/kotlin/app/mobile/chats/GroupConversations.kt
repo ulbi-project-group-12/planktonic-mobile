@@ -2,6 +2,7 @@ package app.mobile.chats
 
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
+import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
@@ -21,15 +22,14 @@ import javax.inject.Inject
 /** A new group conversation (UL-625). */
 class NewGroups @Inject constructor(
     @param:SingleShot private val channelsApi: SessionApi<ChannelsApi>,
-    private val conversations: ConversationRepository,
     private val signIns: SignIns,
 ) {
     /**
      * One POST, never repeated: the route makes a new group every time and takes no idempotency key.
-     * Without a clear answer the list is read once, for the user to look before trying again.
+     * Returns as soon as it ends; the caller reads the list.
      */
     suspend fun create(slug: String, userIds: List<String>): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
-        val result = try {
+        try {
             val request = ChannelCreateGroupConversationRequest(userIds.map(UUID::fromString))
             OpenResult.Opened(channelsApi { channelCreateGroupConversation(slug, request) }.channelId.toString())
         } catch (cancelled: CancellationException) {
@@ -46,16 +46,6 @@ class NewGroups @Inject constructor(
         } catch (_: Exception) {
             OpenResult.MayHaveBeenCreated
         }
-        if (result is OpenResult.Opened || result == OpenResult.MayHaveBeenCreated) {
-            try {
-                conversations.refresh(slug)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // The list catches up on the next refresh.
-            }
-        }
-        result
     }
 }
 
@@ -83,8 +73,8 @@ class GroupMembership @Inject constructor(
     }
 
     /**
-     * One POST. The route is not idempotent: a 404 means the user is out already, and without a clear
-     * answer the server's list says whether it worked. [slug] must be the group's own workspace. The
+     * One POST. The route is not idempotent: a `channel.not_found` means the user is out already, and
+     * without a clear answer (another 404 may be a proxy's) the server's list says whether it worked. [slug] must be the group's own workspace. The
      * group goes from the device whichever workspace is shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
@@ -96,7 +86,8 @@ class GroupMembership @Inject constructor(
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            error.code() == 404 || (error.code() >= 500 && goneFromList(slug, channelId))
+            val notFound = error.code() == 404 && GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "channel.not_found"
+            notFound || ((error.code() == 404 || error.code() >= 500) && goneFromList(slug, channelId))
         } catch (_: Exception) {
             goneFromList(slug, channelId)
         }

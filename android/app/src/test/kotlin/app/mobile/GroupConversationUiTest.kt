@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
+import androidx.test.espresso.Espresso
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
@@ -43,6 +44,7 @@ import app.mobile.ui.chats.ChannelSection
 import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.NewMessageContent
+import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState
 import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.chats.closeChannel
@@ -53,6 +55,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,6 +93,34 @@ class GroupConversationUiTest {
         compose.onNodeWithText("Alan").performClick()
         compose.onNodeWithText("Create group").assertIsEnabled()
         compose.onNodeWithText("Choose two to 49 people from this workspace.").assertExists()
+    }
+
+    @Test
+    fun theSheetCannotBeClosedWhileAGroupIsAskedFor() {
+        val state = mutableStateOf(NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), opening = true, picked = setOf("a", "b")))
+        var closed = 0
+        compose.setContent { NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = { closed++ }) }
+        compose.onNodeWithText("Creating…").assertIsNotEnabled()
+
+        closeEveryWay()
+
+        assertEquals(0, closed)
+        compose.onNodeWithText("Creating…").assertExists()
+        state.value = state.value.copy(opening = false)
+        compose.waitForIdle()
+        closeEveryWay()
+        assertTrue(closed > 0)
+    }
+
+    /** Back, then whatever offers to dismiss: the scrim and the drag handle. */
+    private fun closeEveryWay() {
+        Espresso.pressBack()
+        compose.waitForIdle()
+        val dismissible = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+        for (index in 0 until dismissible.fetchSemanticsNodes().size) {
+            if (index < dismissible.fetchSemanticsNodes().size) dismissible[index].performSemanticsAction(SemanticsActions.Dismiss)
+            compose.waitForIdle()
+        }
     }
 
     @Test

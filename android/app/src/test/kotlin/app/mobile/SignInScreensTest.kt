@@ -94,7 +94,7 @@ class SignInScreensTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
         workspaceApi.projects = { throw IOException("offline") }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(FakeChannelsApi()), conversations, tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(FakeChannelsApi()), tokens.signIns))
         advanceUntilIdle()
         viewModel.startNewMessage()
         advanceUntilIdle()
