@@ -644,8 +644,9 @@ public final class MessageFeed {
                     ).ok.body.json
                 }
                 guard started == historyGeneration, !retired else { return nil }
-                merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
-                if !toEnd { endFailedJump(reaching: messages.compactMap(\.seq)) }
+                let rows = page.messages.compactMap(Self.message)
+                merge(rows, askedAt: returnsAtRequest)
+                if !toEnd { endFailedJump(reaching: rows.compactMap(\.seq)) }
                 let end = messages.last?.seq ?? 0
                 if !toEnd, end != last {
                     // History the reader asked for, not arrivals: they stay where they are.
@@ -1559,8 +1560,9 @@ public final class MessageFeed {
             guard started == historyGeneration else { return }
             let basis = lastReadSeq ?? messages.last?.seq ?? 0
             let foreign = foreignRows(after: basis)
-            merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
-            endFailedJump(reaching: messages.compactMap(\.seq))
+            let rows = page.messages.compactMap(Self.message)
+            merge(rows, askedAt: returnsAtRequest)
+            endFailedJump(reaching: rows.compactMap(\.seq))
             // These rows explain a part of the settled count, and nothing that was lost since.
             answeredQuestion?.unexplained -= foreignRows(after: basis) - foreign
             hasOlder = page.hasMore

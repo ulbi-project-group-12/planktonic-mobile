@@ -2399,6 +2399,29 @@ struct FeedCompletenessTests {
         #expect(feed.failedTarget == 201 && feed.loadFailure != nil)
     }
 
+    /// The feed loaded the message at the end, unseen, and the reader pages the other way.
+    @Test func pagingAwayFromATargetTheFeedLoadedKeepsIt() async {
+        let feed = await open(200)
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 201) == .failed)
+        await arrive(server.post())
+        #expect(feed.messages.last?.seq == 201)
+        await feed.loadOlder()
+        #expect(seqs(feed) == Array(101...201))
+        #expect(feed.failedTarget == 201 && feed.loadFailure != nil)
+    }
+
+    /// "OK" on a feed without a page: the failure stays, or the screen would wait for ever.
+    @Test func givingUpWithoutAPageKeepsTheFailure() async throws {
+        let (feed, opening, release) = try await openAtATarget(cached: false, failing: true)
+        await release.raise()
+        await opening.value
+        feed.giveUpJump(to: 75)
+        #expect(feed.failedTarget == nil && !feed.loadedOnce && feed.loadFailure != nil)
+        #expect(await feed.retryOpen())
+        #expect(feed.jumpSeq == nil && feed.messages.last?.seq == 200 && feed.loadFailure == nil)
+    }
+
     enum Followed: CaseIterable { case window, notOpenYet, event }
 
     /// The jump starts between the stored message and the load it asked for.
