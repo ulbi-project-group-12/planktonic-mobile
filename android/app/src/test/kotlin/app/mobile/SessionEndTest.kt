@@ -625,6 +625,24 @@ class SessionEndTest {
         assertEquals(0, rows("messages"))
     }
 
+    /** The start forgets the notes it found, and not the one that came while it was at work. */
+    @Test
+    fun aSignOutPressedDuringTheStartKeepsItsNote() = onPhone {
+        signIn(accessToken = token(ME))
+        auth.signOut()
+        signIn(accessToken = token(ME))
+        start(cleanUp = false)
+        val found = store.signedOut.single()
+        val ending = checkNotNull(store.session.value).signInId
+        atClock = { store.noteSignOut() }
+        signIns.change { messages.onStart() }
+        assertNull("pressed in the middle of it", atClock)
+        assertEquals(listOf(ending), store.signedOut.map { it.id })
+        assertTrue(found !in store.signedOut)
+        start()
+        assertNull("the next process finishes it", store.session.value)
+    }
+
     /** As the first builds with notes wrote it. */
     @Test
     fun aNoteWithoutAnAuthorStillErasesItsSignIn() = onPhone {
