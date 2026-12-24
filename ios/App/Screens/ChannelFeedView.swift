@@ -107,6 +107,8 @@ private struct FeedContent: View {
     @State private var unreadBarHeight: CGFloat = 0
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
+    /// This screen among those that show the feed.
+    @State private var screen: MessageFeed.ReadingScreen?
     /// The visit has begun: only then may this screen end it.
     @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
@@ -116,6 +118,9 @@ private struct FeedContent: View {
     @State private var downloadFailed = false
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
+
+    /// A sheet over the feed hides it as much as leaving the app does.
+    private var isRead: Bool { scenePhase == .active && !navigation.feedIsCovered }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -275,16 +280,19 @@ private struct FeedContent: View {
         }
         .onChange(of: feed.messages) { _, _ in closeEndedViewer() }
         .onChange(of: feed.canSend, initial: true) { _, _ in closeEndedViewer() }
-        // A sheet over the feed hides it as much as leaving the app does.
-        .onChange(of: [scenePhase == .active, navigation.feedIsCovered], initial: true) { _, now in
-            feed.setReadingActive(now[0], covered: now[1])
+        .onChange(of: isRead) { _, reading in
+            if onScreen, let screen { feed.setReadingActive(reading, on: screen) }
         }
         .onAppear {
             onScreen = true
+            let screen = screen ?? MessageFeed.ReadingScreen(window: navigation.windowID)
+            self.screen = screen
+            feed.setReadingActive(isRead, on: screen)
             attachments?.channelOpened(feed.channelID, window: navigation.windowID)
         }
         .onDisappear {
             onScreen = false
+            if let screen { feed.readingEnded(on: screen) }
             // Under a cover or in a rotation this view may go while the channel stays open.
             let leaving = navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame

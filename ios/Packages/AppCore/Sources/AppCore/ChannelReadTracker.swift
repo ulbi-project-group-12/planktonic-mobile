@@ -203,6 +203,13 @@ public final class ChannelReadTracker {
         flush()
     }
 
+    /// The app is back in front. As `retryFailed`, but a feed that is still covered or not shown sends
+    /// nothing before the reader sees it.
+    public func noteAppReturned() {
+        lastTry = false
+        retryFailed()
+    }
+
     /// The pause of [seq] finished. Internal rather than private so a test can decide the exact
     /// order of simultaneous pauses.
     func completeDwell(_ seq: Int64) {

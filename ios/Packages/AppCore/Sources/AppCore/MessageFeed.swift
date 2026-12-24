@@ -194,8 +194,9 @@ public final class MessageFeed {
     /// the events, so a long history cannot push out one whose message is still on its way.
     private var pageSettlements = AttachmentSettlementMemory(limit: 1000)
     private var readTracker: ChannelReadTracker?
-    /// The app is in front, whether or not a sheet covers the feed.
-    private var appActive = true
+    /// The screens that show this feed, in one window or several, and whether the reader sees it there.
+    private var readingScreens: [ReadingScreen: Bool] = [:]
+    /// The reader sees the feed on one of them. Until the first one says so, it counts as seen.
     private var readingActive = true
     private var highestArrivalSeq: Int64?
     private var missedArrivalSeq: Int64?
@@ -1036,17 +1037,42 @@ public final class MessageFeed {
         readTracker?.update(seq: seq, onScreen: false)
     }
 
-    /// Whether the app is in front and whether something [covered] the feed. Time in the background or
-    /// under a sheet does not count toward the second.
-    public func setReadingActive(_ active: Bool, covered: Bool = false) {
-        let returned = active && !appActive
-        appActive = active
-        if readingActive != (active && !covered) {
-            readingActive.toggle()
-            readTracker?.setActive(readingActive)
-        }
-        // Only the return to the app ends the pause after a failed mark, not a closed sheet.
-        if returned { retryVisibleReads() }
+    /// One screen of a feed. A rotation shows two in one window for a moment, so the window is not enough.
+    public struct ReadingScreen: Hashable, Sendable {
+        let window: UUID
+        private let id = UUID()
+
+        public init(window: UUID) { self.window = window }
+    }
+
+    /// Whether the reader sees the feed on [screen]: its window is in front and nothing covers it. Time
+    /// in the background or under a sheet does not count toward the second.
+    public func setReadingActive(_ active: Bool, on screen: ReadingScreen) {
+        readingScreens[screen] = active
+        updateReading()
+    }
+
+    /// [screen] is gone; the others decide.
+    public func readingEnded(on screen: ReadingScreen) {
+        guard readingScreens.removeValue(forKey: screen) != nil else { return }
+        updateReading()
+    }
+
+    func readingEnded(inWindow window: UUID) {
+        for screen in readingScreens.keys where screen.window == window { readingEnded(on: screen) }
+    }
+
+    private func updateReading() {
+        let active = readingScreens.values.contains(true)
+        guard readingActive != active else { return }
+        readingActive = active
+        readTracker?.setActive(active)
+    }
+
+    /// The app as a whole is in front again. Only this ends the pause after a failed mark: a closed
+    /// sheet or another window that comes to the front does not.
+    func noteAppReturned() {
+        if visits > 0 { readTracker?.noteAppReturned() }
     }
 
     /// The reader left the channel, and no other screen shows it: a mark that failed gets one more
@@ -1175,7 +1201,7 @@ public final class MessageFeed {
         readTracker?.completeDwell(seq)
     }
 
-    /// After a reconnect or the return to the app a failed mark goes out at once.
+    /// After a reconnect a failed mark goes out at once.
     public func retryVisibleReads() {
         readTracker?.retryFailed()
     }

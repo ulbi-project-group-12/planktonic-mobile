@@ -43,7 +43,10 @@ struct MainShell: View {
             }
         }
         .background {
-            WindowEnd { [weak session, id = navigation.windowID] in session?.attachments?.windowClosed(id) }
+            WindowEnd { [weak session, weak directory, id = navigation.windowID] in
+                session?.attachments?.windowClosed(id)
+                directory?.windowClosed(id)
+            }
         }
         // ⌘N and ⌘K are menu commands of the scene (MobileApp `.commands`).
         .focusedSceneValue(\.appNavigation, navigation)

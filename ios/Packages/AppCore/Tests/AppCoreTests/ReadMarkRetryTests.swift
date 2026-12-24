@@ -456,6 +456,13 @@ struct ReadMarkRetryTests {
     }
 }
 
+private let window = MessageFeed.ReadingScreen(window: UUID())
+
+extension MessageFeed {
+    /// The feed on its only screen.
+    func setReadingActive(_ active: Bool) { setReadingActive(active, on: window) }
+}
+
 /// The same through the feed, the directory and the socket, with one server for all of them.
 @MainActor
 struct ReadMarkRetryFeedTests {
@@ -594,12 +601,16 @@ struct ReadMarkRetryFeedTests {
         #expect(await network.asked == 2)
     }
 
-    @Test func comingBackToTheAppSendsAtOnceAndStartsFromTwoSeconds() async throws {
+    @Test(arguments: [false, true])
+    func comingBackToTheAppSendsAtOnceAndStartsFromTwoSeconds(windowFirst: Bool) async throws {
         let feed = try await failedMark()
         await pass(7)
         #expect(await server.count == 3)
         feed.setReadingActive(false)
-        feed.setReadingActive(true)
+        // The app and its window say it in either order.
+        if windowFirst { feed.setReadingActive(true) }
+        directory.noteAppReturned()
+        if !windowFirst { feed.setReadingActive(true) }
         await pass(0)
         #expect(await server.count == 4)
         await pass(1)
@@ -611,8 +622,8 @@ struct ReadMarkRetryFeedTests {
     @Test func aClosedSheetDoesNotEndThePause() async throws {
         let feed = try await failedMark()
         await pass(1)
-        feed.setReadingActive(true, covered: true)
-        feed.setReadingActive(true, covered: false)
+        feed.setReadingActive(false)
+        feed.setReadingActive(true)
         await quiet(rounds: 10)
         #expect(await server.count == 1)
         await pass(1)
@@ -624,13 +635,81 @@ struct ReadMarkRetryFeedTests {
         let feed = try await failedMark()
         await pass(3)
         #expect(await server.count == 2)
-        feed.setReadingActive(true, covered: true)
-        feed.setReadingActive(false, covered: true)
-        feed.setReadingActive(true, covered: true)
-        await quiet(rounds: 10)
-        feed.setReadingActive(true, covered: false)
+        feed.setReadingActive(false)
+        directory.noteAppReturned()
+        await pass(10)
+        #expect(await server.count == 2)
+        feed.setReadingActive(true)
         await quiet(rounds: 10)
         #expect(await server.count == 3)
+    }
+
+    /// The channel is open in two windows. One of them goes to the back and returns: the app never left.
+    @Test func anotherWindowsReturnDoesNotEndThePause() async throws {
+        let feed = try await failedMark()
+        let second = MessageFeed.ReadingScreen(window: UUID())
+        feed.setReadingActive(true)
+        feed.setReadingActive(true, on: second)
+        await pass(1)
+        feed.setReadingActive(false, on: second)
+        feed.setReadingActive(true, on: second)
+        await quiet(rounds: 10)
+        #expect(await server.count == 1)
+        await pass(1)
+        #expect(await server.count == 2)
+    }
+
+    /// A second window in the back does not stop the one in front.
+    @Test func aWindowInTheBackLeavesTheOtherRetrying() async throws {
+        let feed = try await failedMark()
+        feed.setReadingActive(true)
+        feed.setReadingActive(false, on: MessageFeed.ReadingScreen(window: UUID()))
+        await pass(14)
+        #expect(await server.count == 4)
+    }
+
+    enum WindowGone: CaseIterable { case screen, scene }
+
+    /// The second window went to the back before it closed: the first one still shows the channel.
+    @Test(arguments: WindowGone.allCases) func aWindowThatClosedInTheBackLeavesTheOtherRetrying(gone: WindowGone) async throws {
+        let feed = try await failedMark()
+        let id = UUID()
+        let second = MessageFeed.ReadingScreen(window: id)
+        feed.setReadingActive(true)
+        feed.setReadingActive(true, on: second)
+        feed.setReadingActive(false, on: second)
+        switch gone {
+        case .screen: feed.readingEnded(on: second)
+        case .scene: directory.windowClosed(id)
+        }
+        await pass(14)
+        #expect(await server.count == 4)
+    }
+
+    /// The window in front closes, and the one left is in the back: one attempt, no loop.
+    @Test(arguments: WindowGone.allCases) func theLastWindowInFrontThatClosesEndsTheReading(gone: WindowGone) async throws {
+        let feed = try await failedMark()
+        let id = UUID()
+        let front = MessageFeed.ReadingScreen(window: id)
+        feed.setReadingActive(true, on: front)
+        feed.setReadingActive(false)
+        switch gone {
+        case .screen: feed.readingEnded(on: front)
+        case .scene: directory.windowClosed(id)
+        }
+        await pass(40)
+        #expect(await server.count == 2)
+    }
+
+    /// A channel left earlier is nobody's return.
+    @Test func theReturnToTheAppDoesNotAskForAChannelThatWasLeft() async throws {
+        let feed = try await failedMark()
+        feed.endVisit()
+        await pass(5)
+        #expect(await server.count == 2)
+        directory.noteAppReturned()
+        await pass(5)
+        #expect(await server.count == 2)
     }
 
     /// Two windows show the channel: one of them closing is not the reader leaving it.
