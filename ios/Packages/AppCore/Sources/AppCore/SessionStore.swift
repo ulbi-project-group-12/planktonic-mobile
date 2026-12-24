@@ -63,6 +63,16 @@ public enum AuthFailure: Error, Equatable, Sendable {
     case twoFactorInvalid
     /// The ticket is used, expired or unknown: the sign-in starts again from the first factor.
     case twoFactorExpired
+    /// The account cannot be recovered by a letter (409): its address is not confirmed, it is a
+    /// platform admin's, or two-factor authentication is off already.
+    case recoveryUnavailable
+    /// The server sends no recovery letters now (503).
+    case recoveryMailUnavailable
+    /// No clear answer to the request for the recovery letter: the server sends it before it answers, so
+    /// it may be out.
+    case recoveryUnconfirmed
+    /// The server refused to send the recovery letter, for any other reason.
+    case recoveryFailed
     case rateLimited(retryAfterSeconds: Int?)
     case emailTaken
     /// The server rejected a field: [code] is its error code, e.g. `auth.password_too_short`.
@@ -143,11 +153,19 @@ public final class SessionStore {
     /// The new-password screen a reset link opened (UL-812), signed in or not; it stays over a
     /// sign-out, until `closePasswordReset`.
     public private(set) var passwordReset: PasswordReset?
+    /// The confirmation link or token pasted in the profile. In memory only, since it is a secret, and here
+    /// because a reset link replaces the screen for a while; it goes with the sign-in.
+    public var confirmationLink = ""
+    /// Counts the finished password resets: each ends the unfinished sign-ins of its account.
+    private var finishedResets = 0
     /// Counts the reset links opened, the same one again included.
     private var resetLinksOpened = 0
     /// The ticket of a sign-in that waits for its second factor, in memory only. Here and not in the
     /// sign-in screen, which a reset link replaces.
-    public private(set) var twoFactorTicket: String?
+    public var twoFactorTicket: String? { twoFactorRecovery?.ticket }
+    /// Recovering access without the second factor, for the sign-in of [twoFactorTicket]: they come and
+    /// go together, so clearing this ends the code step.
+    public private(set) var twoFactorRecovery: TwoFactorRecovery?
 
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
@@ -224,14 +242,14 @@ public final class SessionStore {
     /// A sign-in answered `.twoFactorRequired`: its code step opens. Not once another sign-in has
     /// succeeded: the step would come up after the next sign-out.
     public func waitForTwoFactor(ticket: String) {
-        guard tokens.tokens == nil else { return }
-        twoFactorTicket = ticket
+        guard tokens.tokens == nil, twoFactorTicket != ticket else { return }
+        twoFactorRecovery = TwoFactorRecovery(ticket: ticket, session: self, clock: clock)
     }
 
     /// Leaves the code step of [ticket]; false when a newer sign-in has taken its place, which stays.
     public func leaveTwoFactor(ticket: String) -> Bool {
         guard twoFactorTicket == ticket else { return false }
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         return true
     }
 
@@ -253,6 +271,56 @@ public final class SessionStore {
         // can never succeed, so the sign-in starts again from the password.
         case .invalidCredentials?, .linkUsed?: return .twoFactorExpired
         default: return failure
+        }
+    }
+
+    /// Asks for the recovery letter of a sign-in that waits for its second factor (UL-722). The value is
+    /// when two-factor authentication goes off, nil when the server's time cannot be read. The ticket
+    /// is not spent. After 20 seconds in all there is no answer any more: the transport's own limit starts
+    /// again with every byte.
+    func requestTwoFactorRecovery(ticket: String) async -> Result<Date?, AuthFailure> {
+        let (client, clock) = (client, clock)
+        let deadline = clock.now + Self.recoveryTimeout
+        return await withTaskGroup(of: Result<Date?, AuthFailure>.self) { group in
+            group.addTask { await Self.recoveryAnswer(client, ticket: ticket) }
+            group.addTask {
+                await clock.pause(until: deadline)
+                return .failure(.recoveryUnconfirmed)
+            }
+            let first = await group.next() ?? .failure(.recoveryUnconfirmed)
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static let recoveryTimeout: Duration = .seconds(20)
+
+    private nonisolated static func recoveryAnswer(_ client: Client, ticket: String) async -> Result<Date?, AuthFailure> {
+        do {
+            let answer = try await client.authTwoFactorRecoveryRequest(body: .json(.init(ticket: ticket)))
+                .ok.body.json
+            return .success(answer.executeAt)
+        } catch {
+            // The server said yes and only its time is unreadable: the letter is out.
+            if let error = error as? ClientError, error.response?.status.code == 200,
+                case .dataCorrupted(let context)? = error.underlyingError as? DecodingError,
+                context.underlyingError is ServerDateTranscoder.UnreadableDate
+            {
+                return .success(nil)
+            }
+            // By status: on this route the general mapping would name a wrong password or a used link.
+            switch error.apiError?.status {
+            case 401?: return .failure(.twoFactorExpired)
+            case 409?: return .failure(.recoveryUnavailable)
+            case 429?:
+                // The server's whole wait, not only one short enough to be shown (`retryAfterSeconds`). The
+                // cap of about 30 years only keeps the number in range.
+                let wait = error.apiError?.retryAfter.map { Int(min($0.rounded(.up), 1e9)) }
+                return .failure(.rateLimited(retryAfterSeconds: wait))
+            case 503?: return .failure(.recoveryMailUnavailable)
+            case let status? where status < 500: return .failure(.recoveryFailed)
+            default: return .failure(error.neverLeft ? .offline : .recoveryUnconfirmed)
+            }
         }
     }
 
@@ -280,6 +348,7 @@ public final class SessionStore {
     /// Finishes a GitHub sign-in with the address the authentication session came back to.
     public func completeGitHubSignIn(_ authorization: GitHubAuthorization, callback: URL) async -> AuthFailure? {
         let asked = sessionGeneration
+        let resets = finishedResets
         switch GitHubRedirect(callback, redirectURI: authorization.redirectURI) {
         case .error(let error, _)?:
             return error == "access_denied" ? .githubDeclined : .githubUpstream
@@ -292,7 +361,7 @@ public final class SessionStore {
                     askedIn: asked, accessToken: answer.accessToken, refreshToken: answer.refreshToken)
                 return nil
             } catch {
-                return Self.githubFailure(error)
+                return unlessReset(since: resets, Self.githubFailure(error))
             }
         default:
             // Not this flow's redirect, or another flow's state: never sent to the api.
@@ -391,8 +460,9 @@ public final class SessionStore {
             _ = try await self.client.authConfirmPasswordReset(
                 body: .json(.init(confirmPassword: confirmation, password: password, token: token))
             ).ok
-            // The server has ended the account's unfinished sign-ins.
-            self.twoFactorTicket = nil
+            // The server has ended the account's unfinished sign-ins. Whose the link was is not known.
+            self.finishedResets += 1
+            self.twoFactorRecovery = nil
         }
     }
 
@@ -462,10 +532,13 @@ public final class SessionStore {
 
     /// Confirms the address with the token from the letter, or the whole link pasted from it.
     public func confirmEmail(_ tokenOrLink: String) async -> AuthFailure? {
-        await perform {
+        let session = sessionGeneration
+        return await perform {
             _ = try await self.client.authConfirmEmailVerification(
                 body: .json(.init(token: Self.verificationToken(tokenOrLink)))
             ).ok
+            // Another one may have been pasted meanwhile.
+            if self.sessionGeneration == session, self.confirmationLink == tokenOrLink { self.confirmationLink = "" }
             if self.tokens.tokens != nil { await self.refreshProfile() }
         }
     }
@@ -619,11 +692,12 @@ public final class SessionStore {
         // Once more while the session is still stored: without it, what is left would look kept.
         forgetUnsent()
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         tokens.save(nil)
         endOutbox()
         endAttachments()
@@ -668,11 +742,12 @@ public final class SessionStore {
         // A pair in the store belongs to a sign-in newer than the one that ended.
         guard tokens.tokens == nil else { return }
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
         linkedAccounts = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         endOutbox()
         endAttachments()
         state = .signedOut
@@ -692,6 +767,7 @@ public final class SessionStore {
             return
         }
         sessionGeneration += 1
+        confirmationLink = ""
         deviceSessions?.retire()
         deviceSessions = nil
         linkedAccounts?.retire()
@@ -702,19 +778,26 @@ public final class SessionStore {
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
         noteSignIn()
         incomingLinkToken = nil
-        twoFactorTicket = nil
+        twoFactorRecovery = nil
         destination = next.map { AppDestination(next: $0) }
         state = .signedIn(nil)
         await refreshProfile()
     }
 
     private func perform(_ action: @MainActor () async throws -> Void) async -> AuthFailure? {
+        let resets = finishedResets
         do {
             try await action()
             return nil
         } catch {
-            return AuthFailure(error)
+            return unlessReset(since: resets, AuthFailure(error))
         }
+    }
+
+    /// A password reset that finished while a first factor was being checked has ended its ticket too.
+    private func unlessReset(since resets: Int, _ failure: AuthFailure) -> AuthFailure {
+        if case .twoFactorRequired = failure, finishedResets != resets { return .twoFactorExpired }
+        return failure
     }
 
     private static func trimmed(_ email: String) -> String {
