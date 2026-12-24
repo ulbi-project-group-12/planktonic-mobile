@@ -155,6 +155,12 @@ public final class SessionStore {
     private let tokens: any TokenStore
     /// nil: unsent messages stay in memory (tests, previews).
     private let outboxStorage: (any OutboxStorage)?
+    /// `StoredSession.key` of the current sign-in, or of the last one once it is over.
+    private var signInKey: String?
+    /// The user its token names, kept beside the token: a rejected refresh removes that first.
+    private var signInUser: String?
+    /// "Sign out" was pressed: however the sign-in ends now, the person ended it (UL-875).
+    private var signingOut = false
     /// Where attachment downloads go; wiped with every sign-in and sign-out.
     private let attachmentsRoot: URL
     /// The files being uploaded from the composers (UL-614); wiped at the same moments and at every start.
@@ -180,10 +186,20 @@ public final class SessionStore {
         self.uploadsRoot = uploadsRoot
         self.clock = clock
         state = tokens.tokens == nil ? .signedOut : .signedIn(nil)
-        // A sign-out that could not remove its downloads, or ended with the app, is made good here.
-        if tokens.tokens == nil { AttachmentStore.removeFiles(at: attachmentsRoot) }
+        noteSignIn()
+        // A session that cannot be read now may still stand: nothing of it is touched.
+        if !tokens.isUnreadable {
+            // The app may have ended before it had dealt with the last end of a session.
+            outboxStorage?.settle(signIn: signInKey)
+            // A sign-out that could not remove its downloads, or ended with the app, is made good here.
+            if tokens.tokens == nil { AttachmentStore.removeFiles(at: attachmentsRoot) }
+        }
         // No list of attached files outlives the app, so whatever an earlier run left is of no use.
         AttachmentStore.removeFiles(at: uploadsRoot)
+    }
+
+    private func noteSignIn() {
+        (signInKey, signInUser) = (tokens.session?.key, tokens.tokens?.userID)
     }
 
     public var user: CurrentUser? {
@@ -498,8 +514,11 @@ public final class SessionStore {
             outbox = Outbox(
                 client: client, accountID: user.id, signIn: tokens.session?.key ?? "", storage: outboxStorage,
                 clock: clock)
-            outbox?.resume()
+            outbox?.onStoredLate = { [weak self] in self?.outbox?.confirm([$0], in: $1) }
+            // "Sign out" was pressed before the profile came: nothing is sent or shown any more.
+            if signingOut { forgetUnsent() } else { outbox?.resume() }
         }
+        outbox?.findStored()
         if attachments?.accountID != user.id {
             attachments?.retire()
             attachments = AttachmentStore(
@@ -509,11 +528,24 @@ public final class SessionStore {
         state = .signedIn(user)
     }
 
-    /// Nothing unsent outlives its sign-in. The storage is wiped even if no profile was ever loaded.
+    /// Nothing unsent is shown or sent after its sign-in. A sign-out by the person deletes their messages,
+    /// even if no profile was ever loaded. If the server ended the session, they wait for the same person
+    /// (UL-875). Another person's stay either way.
     private func endOutbox() {
-        outbox?.retire()
+        if signingOut { forgetUnsent() }
+        outbox?.retire(awaitingAnswers: !signingOut)
         outbox = nil
-        try? outboxStorage?.wipe()
+        signingOut = false
+        outboxStorage?.settle(signIn: nil)
+    }
+
+    /// The person who signs out loses their unsent messages, and writes no new ones.
+    private func forgetUnsent() {
+        guard let signInKey else { return }
+        let known = outbox?.clientMsgIds ?? []
+        outbox?.retire()
+        outboxStorage?.forget(
+            signIn: signInKey, accountID: outbox?.accountID ?? signInUser, known: known, isOver: tokens.isOver)
     }
 
     /// Nothing downloaded or decoded for one account may be there for the next. The files go even if
@@ -576,11 +608,16 @@ public final class SessionStore {
     /// server one expires with its token.
     public func signOut() async {
         let session = sessionGeneration
+        // Before the request: its 401, or the end of the app, looks like a session the server ended.
+        signingOut = true
+        forgetUnsent()
         if let refreshToken = tokens.tokens?.refreshToken {
             await endOnServer(refreshToken)
         }
         // The session ended while the logout was out, and maybe a new one started: that one stays.
         guard sessionGeneration == session else { return }
+        // Once more while the session is still stored: without it, what is left would look kept.
+        forgetUnsent()
         sessionGeneration += 1
         deviceSessions?.retire()
         deviceSessions = nil
@@ -663,6 +700,7 @@ public final class SessionStore {
         endOutbox()
         endAttachments()
         tokens.save(SessionTokens(accessToken: accessToken, refreshToken: refreshToken))
+        noteSignIn()
         incomingLinkToken = nil
         twoFactorTicket = nil
         destination = next.map { AppDestination(next: $0) }
