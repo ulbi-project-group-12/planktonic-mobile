@@ -307,6 +307,17 @@ struct NewConversationTests {
         #expect(model.failure == .offline)
     }
 
+    /// A proxy gave up waiting: the api may have made the group all the same.
+    @Test(arguments: [408, 502, 504])
+    func aProxysTimeOutIsNoRefusal(status: Int) async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([linus, grace])
+        await world.server.update { $0.createGroup = refusal(status) }
+        #expect(await model.submit(opening: world.navigation) == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(await world.posts(groupsPath).count == 1)
+    }
+
     @Test(arguments: [400, 403, 404])
     func aRefusalReadsThePeopleAgain(status: Int) async throws {
         for picked in [[grace, linus], [linus]] {
@@ -770,6 +781,15 @@ struct GroupAboutTests {
         #expect(about.leaveFailed == listed)
         #expect(feed.canSend == listed)
         #expect(await world.transport.count(leavePath) == 1)
+    }
+
+    @Test(arguments: [408, 502, 504])
+    func aProxysTimeOutOnALeaveReadsTheList(status: Int) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        await leaving(world, status)
+        await about.leave(closing: world.navigation)
+        #expect(about.left)
     }
 
     @Test(arguments: [(403, false), (429, false), (timeout, false), (500, false), (timeout, true), (offline, true)])

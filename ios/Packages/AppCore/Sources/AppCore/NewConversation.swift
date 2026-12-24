@@ -218,7 +218,8 @@ public final class NewConversation: Identifiable {
         guard isShown else { return }
         let status = error.apiError?.status
         if isGroup {
-            if let status, (400..<500).contains(status) {
+            // A 408 is a proxy giving up on the answer, as a 502 or a 504: no refusal.
+            if let status, status != 408, (400..<500).contains(status) {
                 failure = .groupRefused
                 await readPeople()
             } else if error.neverLeft {

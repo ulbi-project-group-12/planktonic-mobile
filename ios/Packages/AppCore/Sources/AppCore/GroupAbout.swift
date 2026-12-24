@@ -73,7 +73,8 @@ public final class GroupAbout: Identifiable {
             let api = error.apiError
             switch api?.status {
             case 404? where api?.code == "channel.not_found": out = true
-            case let status? where status != 404 && (400..<500).contains(status): out = false
+            // 408 is a proxy giving up on the answer, not a refusal.
+            case let status? where ![404, 408].contains(status) && (400..<500).contains(status): out = false
             default: out = await goneFromList()
             }
         }
