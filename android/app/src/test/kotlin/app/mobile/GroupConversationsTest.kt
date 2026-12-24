@@ -508,6 +508,51 @@ class GroupConversationsTest {
         assertGone()
     }
 
+    private suspend fun TestScope.failedLeave(): ChannelInfoViewModel {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        channelsApi.byId = { throw IOException("offline") }
+        viewModel.leave()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.leaveFailed)
+        return viewModel
+    }
+
+    @Test
+    fun aRemovalAfterAFailedLeaveClosesTheScreen() = runTest {
+        channelsApi.leave = { throw SocketTimeoutException() }
+        val viewModel = failedLeave()
+        assertFalse(viewModel.state.value.closed)
+
+        removedByTheServer()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.closed)
+    }
+
+    /** That removal is part of the failure: what it could not delete waits for another try. */
+    @Test
+    fun aRemovalBeforeTheLeaveFailedKeepsTheScreenForAnotherTry() = runTest {
+        channelsApi.leave = {
+            messageDao.deleteChannelFailure = IllegalStateException("disk")
+            assertTrue(runCatching { removedByTheServer() }.isFailure)
+            messageDao.deleteChannelFailure = null
+            channelsApi.groups = { emptyList() }
+            conversations.refresh("team")
+        }
+        val viewModel = failedLeave()
+
+        viewModel.load(groupId)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.state.value.closed)
+        assertTrue(viewModel.state.value.leaveFailed)
+    }
+
     @Test
     fun aFailedLeaveDoesNotKeepTheScreenInAnotherWorkspace() = runTest {
         inTheGroup()

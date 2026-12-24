@@ -119,6 +119,9 @@ class GroupMembership @Inject constructor(
         LeaveResult.LEFT
     }
 
+    /** Grows with each `channel:removed` of the group. */
+    fun removals(channelId: String): Int = messages.removals(channelId)
+
     /** What the answer to the [leave] request says; null when it is not clear. */
     private suspend fun isInGroupAfter(leave: suspend () -> Unit): Boolean? = try {
         leave()
