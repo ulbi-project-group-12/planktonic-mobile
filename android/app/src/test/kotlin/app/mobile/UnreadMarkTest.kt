@@ -12,8 +12,10 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -57,7 +59,9 @@ class UnreadMarkTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "10", unreadCount = 5)) }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
+        // The last mark of a visit goes out in the application's scope: in virtual time as well.
+        val application = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }, application).also { it.open(channel) }
     }
 
     private fun marks() = readStateApi.marks.map { it.second }
@@ -482,6 +486,21 @@ class UnreadMarkTest {
         advanceTimeBy(60_000)
         runCurrent()
         assertEquals(2, marks().size)
+    }
+
+    @Test
+    fun anAccountChangeBeforeTheLastMarkOfAVisitGoesOutDropsIt() = runFailingTest {
+        val viewModel = failedMark { IOException("offline") }
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(1_000)
+        runCurrent()
+
+        readStateApi.answer = { id, seq -> ChannelMarkRead200Response(channelId = id, lastReadSeq = seq, mentionCount = 0, unreadCount = 0) }
+        // Leaving asks for the mark of 12; the account is another one before that work has started.
+        viewModel.open(idOf("elsewhere").toString())
+        tokens.save(Tokens("other-access", "other-refresh"))
+        runCurrent()
+        assertEquals(listOf("11"), marks())
     }
 
     @Test
