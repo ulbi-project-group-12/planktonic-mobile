@@ -73,7 +73,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import retrofit2.HttpException
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 
@@ -113,6 +115,9 @@ data class FeedItem(
     /** Delete also takes back a message that never went out. */
     val canDelete: Boolean get() = !deleted && if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
+
+/** The read mark's sign-in is over, or its answer says no position. */
+private class MarkNotTaken : Exception()
 
 /** Why the last delete did not go through (UL-519), or an edit ended by itself; shown once, then cleared. */
 enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE }
@@ -625,7 +630,8 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             slug.collect { current ->
                 if (watchedSlug != null && current != watchedSlug) {
-                    clearNavigationState()
+                    // Another workspace of the same user: what was read here still goes out. None is a sign-out.
+                    clearNavigationState(sendRead = current != null)
                     // A notification may open the channel before its workspace is the current one.
                     if (!offScreen && channel.value != null) moderation.ask()
                 }
@@ -1234,7 +1240,8 @@ class FeedViewModel @Inject constructor(
     private fun isCurrent(id: String, generation: Int): Boolean =
         generation == navigationGeneration && channel.value == id
 
-    private fun clearNavigationState() {
+    /** [sendRead]: what was read and not sent goes out, for the channel and the sign-in it was read in. */
+    private fun clearNavigationState(sendRead: Boolean = false) {
         activeVisitId = null
         placeChanges += 1
         moderation.forget()
@@ -1264,7 +1271,7 @@ class FeedViewModel @Inject constructor(
         currentUnread = null
         lastReadSeq = null
         unreadAboveState.value = null
-        readTracker?.dispose(sending = false)
+        readTracker?.dispose(sending = sendRead)
         readTracker = null
         trackerChannelId = null
         trackerSignIn = null
@@ -1296,6 +1303,8 @@ class FeedViewModel @Inject constructor(
     fun setReadingActive(active: Boolean) {
         if (readingActive == active) return
         readingActive = active
+        // Only the return to the app ends the pause after a failed mark, not a closed dialog or a jump.
+        if (active) retryVisibleReads()
         updateReadingActivity()
     }
 
@@ -1323,7 +1332,7 @@ class FeedViewModel @Inject constructor(
         val pinnedSend: suspend (Long) -> Unit = { seq ->
             // The mark belongs to this channel and sign-in, whatever is open when it goes out: the
             // last one of a visit may leave after the next channel has opened.
-            if (!conversations.markRead(id, seq, signIn)) throw IllegalStateException("stale account")
+            if (!conversations.markRead(id, seq, signIn)) throw MarkNotTaken()
         }
         val tracker = ChannelReadTracker(
             active = canRead(),
@@ -1334,6 +1343,7 @@ class FeedViewModel @Inject constructor(
             send = pinnedSend,
             onReadThrough = { refreshUnreadAbove() },
             exitSend = { seq -> applicationScope.launch { runCatching { pinnedSend(seq) } } },
+            canRetry = ::canRetryMark,
         )
         readTracker = tracker
         trackerChannelId = id
@@ -2372,6 +2382,15 @@ class FeedViewModel @Inject constructor(
 
         /** The rows on screen stay this long before their page is asked for: a fling asks for nothing on its way. */
         internal const val VISIBLE_CHECK_PAUSE_MS = 300L
+
+        /**
+         * A refusal of a read mark stays one: no access, no channel, a sign-in that is over. So does an answer
+         * that cannot be read. An outage, a full queue or a timeout passes, and a 401 whose session is still here.
+         */
+        private fun canRetryMark(error: Exception): Boolean = when (error) {
+            is HttpException -> error.code() >= 500 || error.code() in setOf(401, 408, 429)
+            else -> error is IOException
+        }
 
         /** With files the text may be empty, but Send waits until every one of them is uploaded. */
         fun canSend(text: String, uploads: List<UploadItem> = emptyList()) =
