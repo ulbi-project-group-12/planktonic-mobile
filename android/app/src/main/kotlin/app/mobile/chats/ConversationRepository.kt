@@ -50,6 +50,9 @@ data class Conversation(
     val mentionCount: Int? = null,
 )
 
+/** A conversation that is in a stored list; [unread] is null while its counts are not known. */
+data class Listed(val unread: ChannelUnread?)
+
 /** Someone a direct message can be opened with. */
 data class Member(val userId: String, val name: String)
 
@@ -147,6 +150,10 @@ class ConversationRepository @Inject constructor(
     /** The read state of one conversation, null while its list row has not reached the device. */
     fun observeUnread(channelId: String): Flow<ChannelUnread?> =
         dao.observeChannel(channelId).map { it?.unread }.distinctUntilChanged()
+
+    /** Null while no stored list has the conversation, whatever is known of its counts. */
+    fun observeListed(channelId: String): Flow<Listed?> =
+        dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread) } }.distinctUntilChanged()
 
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)

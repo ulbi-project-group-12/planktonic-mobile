@@ -334,6 +334,31 @@ class ModeratorDeleteTest {
         assertFalse(model.hers.canDelete)
     }
 
+    @Test
+    fun theRightGoesWithARowThatHasNoCounts() = runTest {
+        role = "OWNER"
+        conversationDao.insert(
+            listOf(ConversationEntity("team", channel, ConversationKind.DIRECT, "Ada", false, true, null, null, 0, null, null, null)),
+        )
+        val model = opened()
+        assertTrue(model.hers.canDelete)
+        conversations.removeChannels(listOf(channel))
+        advanceUntilIdle()
+        assertFalse(model.hers.canDelete)
+    }
+
+    @Test
+    fun theRightOfAnotherVisitGoesWithTheRowToo() = runTest {
+        listed()
+        val model = opened()
+        model.open(channel, "next visit")
+        advanceUntilIdle()
+        assertTrue(model.hers.canDelete)
+        conversations.removeChannels(listOf(channel))
+        advanceUntilIdle()
+        assertFalse(model.hers.canDelete)
+    }
+
     // The deletion.
 
     @Test
@@ -515,9 +540,51 @@ class ModeratorDeleteTest {
         assertEquals(FeedNotice.FORBIDDEN, model.notice.value)
     }
 
+    @Test
+    fun afterARefusalOnlyASuccessfulCheckBringsTheRightBack() = runTest {
+        val model = opened()
+        api.changeFailure = { httpError(403) }
+        channelsApi.byId = { throw httpError(503) }
+        model.delete(model.hers)
+        advanceUntilIdle()
+        assertFalse(model.hers.canDelete)
+
+        channelsApi.byId = { throw httpError(404) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        channelsApi.byId = { throw httpError(503) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        assertFalse(model.hers.canDelete)
+
+        channelsApi.byId = { channelDetails(canManage = true) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        assertTrue(model.hers.canDelete)
+    }
+
+    @Test
+    fun aRefusalFromAnEarlierVisitLeavesTheNewOneAlone() = runTest {
+        val model = opened()
+        val answer = holdChange(httpError(403))
+        model.delete(model.hers)
+        advanceUntilIdle()
+        model.open(channel, "next visit")
+        advanceUntilIdle()
+        channelsApi.byId = { throw httpError(503) }
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("hers", model.hers.body)
+        assertTrue(model.hers.canDelete)
+        assertNull(model.notice.value)
+        assertEquals(2, channelsApi.read.size)
+    }
+
     // The deletion's place is gone.
 
-    private suspend fun TestScope.lateRefusal(change: suspend (FeedViewModel) -> Unit): FeedViewModel {
+    /** [told]: a press on what was still on screen is refused aloud. */
+    private suspend fun TestScope.lateRefusal(told: Boolean = true, change: suspend (FeedViewModel) -> Unit): FeedViewModel {
         listed()
         val model = opened()
         val answer = holdChange(httpError(403))
@@ -531,10 +598,9 @@ class ModeratorDeleteTest {
         advanceUntilIdle()
         assertNull(model.notice.value)
         assertEquals(reads, channelsApi.read.size)
-        // Nor does a press on what was still on screen.
         model.delete(pressed)
         advanceUntilIdle()
-        assertNull(model.notice.value)
+        assertEquals(if (told) FeedNotice.FORBIDDEN else null, model.notice.value)
         assertEquals(1, api.deletes.size)
         return model
     }
@@ -554,8 +620,32 @@ class ModeratorDeleteTest {
     }
 
     @Test
+    fun anotherFailureAfterAWorkspaceSwitchShowsNothingEither() = runTest {
+        listed()
+        val model = opened()
+        val answer = holdChange(IOException("offline"))
+        model.delete(model.hers)
+        advanceUntilIdle()
+        workspaces.switchTo("other")
+        advanceUntilIdle()
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertNull(model.notice.value)
+    }
+
+    @Test
+    fun aVisitRightAfterTheChannelWasRemovedIsNotTakenForTheOldOne() = runTest {
+        listed()
+        val model = opened()
+        conversations.removeChannels(listOf(channel))
+        model.open(channel, "next visit")
+        advanceUntilIdle()
+        assertTrue(model.hers.canDelete)
+    }
+
+    @Test
     fun aRefusalAfterTheNextSignInShowsNothing() = runTest {
-        lateRefusal {
+        lateRefusal(told = false) {
             tokens.save(null)
             advanceUntilIdle()
             tokens.save(Tokens("next", "next"))

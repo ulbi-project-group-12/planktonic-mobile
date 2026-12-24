@@ -532,7 +532,13 @@ class FeedViewModel @Inject constructor(
     private var retryJumpSeq: Long? = null
     private var retryJumpToFirstUnread = false
     private var conversationSeen = false
+
+    /** The open channel, new with every visit: each one hears anew whether the channel is listed. */
+    private val visits = MutableStateFlow<Pair<String, Any>?>(null)
     private var activeVisitId: String? = null
+
+    /** The sign-in that opened the channel last. */
+    private var visitSignIn: Int? = null
 
     /** Grows when the sign-in or the workspace changes, or the channel leaves the list. */
     private var placeChanges = 0
@@ -541,14 +547,14 @@ class FeedViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            channel.flatMapLatest { id -> id?.let(conversations::observeUnread) ?: flowOf(null) }.collect { state ->
-                if (state != null) {
+            visits.flatMapLatest { visit -> visit?.let { conversations.observeListed(it.first) } ?: flowOf(null) }.collect { listed ->
+                if (listed != null) {
                     conversationSeen = true
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
                 }
-                updateReadState(state)
+                updateReadState(listed?.unread)
             }
         }
         viewModelScope.launch {
@@ -777,7 +783,9 @@ class FeedViewModel @Inject constructor(
         noteSync(failed = false)
         retryJumpSeq = null
         conversationSeen = false
+        visitSignIn = tokens.session.value?.signIn
         channel.value = channelId
+        visits.value = channelId to Any()
         doubtRun()
         moderation.forget()
         // Beside the feed, which does not wait for it.
@@ -2253,12 +2261,13 @@ class FeedViewModel @Inject constructor(
         if (editState.value?.key == item.key) return
         val byModerator = !item.own
         if (byModerator && !moderation.held.value) {
-            // The right went while the menu or the question was open. After a change of place nobody is told.
-            if (activeVisitId != null) noticeState.value = FeedNotice.FORBIDDEN
+            // The right went while the menu or the question was open. Another person did not ask.
+            if (tokens.session.value?.signIn == visitSignIn) noticeState.value = FeedNotice.FORBIDDEN
             return
         }
         val inWindow = windowEntity(item.key)
         val asked = place()
+        val visit = activeVisitId
         changes.launch {
             var result: ChangeResult = ChangeResult.Unavailable
             try {
@@ -2278,11 +2287,13 @@ class FeedViewModel @Inject constructor(
                 // An answer that could not be read, or Room failed. What the server said before that stays.
             }
             if (asked != place()) return@launch
-            report(result)
             if (byModerator && result == ChangeResult.Forbidden) {
+                // The next visit has asked about the right itself.
+                if (visit != activeVisitId) return@launch
                 moderation.forget()
                 moderation.ask()
             }
+            report(result)
         }
     }
 
