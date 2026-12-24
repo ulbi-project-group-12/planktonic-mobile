@@ -330,7 +330,7 @@ class ConversationRepository @Inject constructor(
             .sortedBy { it.name.lowercase() }
     }
 
-    /** Opens (or finds) the direct message with [userId]; it joins the stored list when online. */
+    /** Opens (or finds) the direct message with [userId]; the caller reads the list after. */
     suspend fun openDirectMessage(slug: String, userId: String): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
         val channelId = try {
             channelsApi { channelOpenDirectMessage(slug, ChannelOpenDirectMessageRequest(UUID.fromString(userId))) }.channelId.toString()
@@ -340,13 +340,6 @@ class ConversationRepository @Inject constructor(
             return@boundOr if (error.code() == 403 || error.code() == 404) OpenResult.Forbidden else OpenResult.Unavailable
         } catch (_: IOException) {
             return@boundOr OpenResult.Offline
-        }
-        try {
-            refresh(slug)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // The conversation exists on the server; the list catches up on the next refresh.
         }
         OpenResult.Opened(channelId)
     }

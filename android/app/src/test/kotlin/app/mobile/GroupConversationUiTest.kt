@@ -48,6 +48,7 @@ import app.mobile.ui.chats.NewMessageSheet
 import app.mobile.ui.chats.NewMessageState
 import app.mobile.ui.chats.SectionTitle
 import app.mobile.ui.chats.closeChannel
+import app.mobile.ui.chats.openChannel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CoroutineScope
@@ -199,6 +200,35 @@ class GroupConversationUiTest {
 
         compose.waitUntil { closed > 0 }
         job.cancel()
+    }
+
+    /** The answer to a leave may come when another conversation is open. */
+    @Test
+    fun aLateLeaveClosesNoOtherConversation() {
+        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("g"), ChannelInfoKey("g"))
+        var left: (() -> Unit)? = null
+        compose.setContent {
+            ChatsListDetail(backStack, ChatsUi(emptyList()), currentWindowAdaptiveInfo(), info = { _, _, _, onLeft -> left = onLeft })
+        }
+        compose.waitForIdle()
+
+        compose.runOnIdle {
+            backStack.openChannel("other")
+            checkNotNull(left)()
+        }
+
+        assertEquals(listOf<NavKey>(ChannelListKey, ChannelKey("other")), backStack.toList())
+    }
+
+    @Test
+    fun aConversationNotListedYetIsNotCalledMissingWhileTheListIsRead() {
+        val loading = mutableStateOf(true)
+        compose.setContent { ChannelPane(null, showBack = false, onBack = {}, loading = loading.value) }
+        compose.onNodeWithText("Conversation not found").assertDoesNotExist()
+
+        loading.value = false
+
+        compose.onNodeWithText("Conversation not found").assertExists()
     }
 
     @Test

@@ -142,6 +142,8 @@ fun ChatsListDetail(
             entry<ChannelKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 ChannelPane(
                     channel = chats.rows.firstOrNull { it.id == key.id },
+                    // A conversation just created is open before the list has it (UL-625).
+                    loading = chats.refreshing,
                     showBack = !twoPane,
                     onBack = { backStack.removeLastOrNull() },
                     content = conversation?.let { feed -> @Composable { feed(key.id) } },
@@ -293,10 +295,11 @@ fun ChannelPane(
     onBack: () -> Unit,
     content: (@Composable () -> Unit)? = null,
     onInfo: (() -> Unit)? = null,
+    loading: Boolean = false,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
-            title = { Text(channel?.name ?: stringResource(R.string.chats_not_found), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = {
                 if (showBack) {
                     IconButton(onClick = onBack) {

@@ -13,6 +13,7 @@ import app.mobile.chats.Participant
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.push.PendingPushOpen
+import app.mobile.push.PushTarget
 import app.mobile.ui.chats.ChannelInfoState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.chats.ChannelInfoViewModel
@@ -135,7 +136,7 @@ class GroupConversationsTest {
     }
 
     @Test
-    fun twoPeopleAreAGroupThatIsOpenedAfterTheListIsRead() = runTest {
+    fun twoPeopleAreAGroupThatIsOpenedAndListed() = runTest {
         var reads = 0
         channelsApi.groups = {
             reads++
@@ -273,7 +274,7 @@ class GroupConversationsTest {
     }
 
     @Test
-    fun aCreatedGroupClosesTheSheetBeforeTheListIsReadAndOpensAfter() = runTest {
+    fun aCreatedGroupIsOpenedBeforeTheListIsRead() = runTest {
         val held = CompletableDeferred<Unit>()
         val viewModel = picker("Ada", "Alan")
         conversationDao.beforeReplace = { held.await() }
@@ -282,10 +283,57 @@ class GroupConversationsTest {
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
-        assertNull(viewModel.opened.value)
-        held.complete(Unit)
-        advanceUntilIdle()
         assertEquals(idOf("group:new").toString(), viewModel.opened.value)
+        held.complete(Unit)
+    }
+
+    /** The sheet is locked then, but a tapped notification opens its conversation under it. */
+    @Test
+    fun aNotificationTappedWhileTheGroupIsAskedForIsNotReplacedByIt() = runTest {
+        val release = CompletableDeferred<Unit>()
+        channelsApi.create = {
+            release.await()
+            ChannelOpenDirectMessage200Response(group.channelId)
+        }
+        val pushOpen = PendingPushOpen()
+        workspaces.refresh()
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
+        advanceUntilIdle()
+        viewModel.startNewMessage()
+        runCurrent()
+        viewModel.togglePerson(id("Ada"))
+        viewModel.togglePerson(id("Alan"))
+        viewModel.submitNewMessage()
+
+        pushOpen.set(PushTarget(workspace("team").id.toString(), "tapped"))
+        runCurrent()
+        assertEquals("tapped", viewModel.opened.value)
+        viewModel.consumeOpened()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.opened.value)
+        assertNull(viewModel.newMessage.value)
+    }
+
+    @Test
+    fun aProxyThatGaveUpOnTheGroupPostMayHaveLeftItCreated() = runTest {
+        val viewModel = picker("Ada", "Alan")
+        for (code in listOf(408, 500, 504)) {
+            channelsApi.create = { throw httpError(code) }
+            viewModel.submitNewMessage()
+            advanceUntilIdle()
+            assertEquals("$code", OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        }
+    }
+
+    @Test
+    fun aProxyThatGaveUpOnTheLeaveAsksTheList() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw httpError(408) }
+        channelsApi.groups = { emptyList() }
+
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
     }
 
     @Test

@@ -114,6 +114,9 @@ class ChatsViewModel @Inject constructor(
     /** Grows when the picker opens, submits or closes: an answer asked before that has no place in it. */
     private var pickerGeneration = 0
 
+    /** Grows with each tapped notification: what the user asked to open before it is not opened any more. */
+    private var pushTaps = 0
+
     /** Whose picker a request was made for. */
     private data class Asked(val slug: String, val generation: Int)
 
@@ -146,6 +149,7 @@ class ChatsViewModel @Inject constructor(
 
     private suspend fun openFromPush() = signIns.boundOr(Unit) {
         val target = pushOpen.take() ?: return@boundOr
+        pushTaps++
         val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
             // A workspace joined since the list was stored.
             try {
@@ -229,6 +233,7 @@ class ChatsViewModel @Inject constructor(
         if (!ready.canSubmit) return
         val asked = nextRequest(current)
         newMessageState.value = ready.copy(opening = true, failed = null)
+        val tapsBefore = pushTaps
         newMessageJob = viewModelScope.launch {
             val result = if (ready.isGroup) {
                 groups.create(current, ready.picked.toList())
@@ -238,19 +243,18 @@ class ChatsViewModel @Inject constructor(
             if (!asked.stillCurrent) return@launch
             when (result) {
                 is OpenResult.Opened -> {
-                    // The POST is over: the sheet goes now, not after the list is read.
                     newMessageState.value = null
-                    // A direct message's list is read by the repository already.
-                    if (ready.isGroup && !(reloadList(current) && asked.stillCurrent)) return@launch
-                    openedState.value = result.channelId
+                    // At once: an opening that waited for the list could take the user away from
+                    // wherever they went meanwhile, with a draft there. The list catches up behind.
+                    if (tapsBefore == pushTaps) openedState.value = result.channelId
+                    refresh()
                 }
                 OpenResult.SignInEnded -> newMessageState.value = null
                 else -> {
                     // Released at once; what is read next must not hold the sheet.
                     newMessageState.value = ready.copy(opening = false, failed = result)
                     if (result == OpenResult.MayHaveBeenCreated) {
-                        // Not this job: closing the sheet must not stop the list from being read.
-                        viewModelScope.launch { reloadList(current) }
+                        refresh()
                     } else if (result == OpenResult.Forbidden || result == OpenResult.GroupRefused) {
                         val members = reloadedMembers(current) ?: return@launch
                         if (!asked.stillCurrent) return@launch
@@ -260,18 +264,6 @@ class ChatsViewModel @Inject constructor(
                 }
             }
         }
-    }
-
-    /** False when the sign-in is over; a list that cannot be read is caught up on the next refresh. */
-    private suspend fun reloadList(slug: String): Boolean = try {
-        conversations.refresh(slug)
-        true
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: SignInChangedException) {
-        false
-    } catch (_: Exception) {
-        true
     }
 
     /** Null when they cannot be read: the list on screen stays. */

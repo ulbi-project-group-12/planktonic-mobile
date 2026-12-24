@@ -46,7 +46,8 @@ class NewGroups @Inject constructor(
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            if (error.code() in 400..499) OpenResult.GroupRefused else OpenResult.MayHaveBeenCreated
+            // A 408 is a proxy giving up, maybe after the api had the request.
+            if (error.code() in 400..499 && error.code() != 408) OpenResult.GroupRefused else OpenResult.MayHaveBeenCreated
         } catch (_: UnknownHostException) {
             // Never reached the server, like the refused connection below.
             OpenResult.Offline
@@ -83,8 +84,9 @@ class GroupMembership @Inject constructor(
 
     /**
      * One POST. The route is not idempotent: a `channel.not_found` means the user is out already, and
-     * without a clear answer (another 404 may be a proxy's) the server's list says whether it worked. [slug] must be the group's own workspace. The
-     * group goes from the device whichever workspace is shown by then: channel ids are global.
+     * without a clear answer (another 404 may be a proxy's) the server's list says whether it worked.
+     * [slug] must be the group's own workspace. The group goes from the device whichever workspace is
+     * shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val left = try {
@@ -96,7 +98,7 @@ class GroupMembership @Inject constructor(
             throw ended
         } catch (error: HttpException) {
             val notFound = error.code() == 404 && GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "channel.not_found"
-            notFound || ((error.code() == 404 || error.code() >= 500) && goneFromList(slug, channelId))
+            notFound || ((error.code() == 404 || error.code() == 408 || error.code() >= 500) && goneFromList(slug, channelId))
         } catch (_: Exception) {
             goneFromList(slug, channelId)
         }
