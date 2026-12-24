@@ -117,6 +117,9 @@ public final class ChannelDirectory {
     @ObservationIgnored private var listings: [String: Int] = [:]
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
+    /// Every conversation listed so far, in any workspace: one that a list left out is no new one when
+    /// it is back.
+    @ObservationIgnored private var knownConversations: Set<String> = []
     /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
     private var groupCreations: [GroupCreationKey: GroupCreation] = [:]
     /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
@@ -324,6 +327,7 @@ public final class ChannelDirectory {
             filterChannels = channelsForFilter
             projects = loadedProjects
             conversations = loadedConversations
+            knownConversations.formUnion(loadedConversations.map { $0.id.lowercased() })
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             for (projectID, named) in channelsForFilter {
@@ -764,20 +768,26 @@ public final class ChannelDirectory {
     /// The group POSTs of one sign-in in one workspace, one at a time.
     private struct GroupCreation {
         var pending = false
-        /// The conversations listed when the POST went out.
-        var listed: Set<String> = []
-        var doubt: Doubt?
+        /// The conversations known when the POST went out.
+        var known: Set<String> = []
+        /// One for each set of people, the newest last.
+        var doubts: [Doubt] = []
 
         /// A group that may exist without the reader knowing.
         struct Doubt {
             let userIDs: Set<String>
-            let listed: Set<String>
+            let known: Set<String>
         }
+
+        /// The most that are remembered.
+        static let maxDoubts = 10
+
+        mutating func settle(_ userIDs: Set<String>) { doubts.removeAll { $0.userIDs == userIDs } }
     }
 
     enum GroupPostEnd {
         /// Made, and the reader sees it.
-        case shown
+        case shown(userIDs: [String])
         case notMade
         /// No clear answer, or an answer with its sheet gone.
         case unclear(userIDs: [String])
@@ -788,7 +798,7 @@ public final class ChannelDirectory {
     }
 
     func mayHaveCreatedGroup(_ ticket: RequestTicket) -> Bool {
-        groupCreations[GroupCreationKey(ticket)].map { !$0.pending && $0.doubt != nil } == true
+        groupCreations[GroupCreationKey(ticket)].map { !$0.pending && !$0.doubts.isEmpty } == true
     }
 
     /// The lists of the workspace on screen have loaded: a new group in them can be told from the old.
@@ -798,7 +808,7 @@ public final class ChannelDirectory {
     func groupPostBegan(_ ticket: RequestTicket) {
         groupCreations = groupCreations.filter { $0.key.signIn == ticket.signIn }
         groupCreations[GroupCreationKey(ticket), default: GroupCreation()].pending = true
-        groupCreations[GroupCreationKey(ticket)]?.listed = Set(conversations.map { $0.id.lowercased() })
+        groupCreations[GroupCreationKey(ticket)]?.known = knownConversations
     }
 
     func groupPostEnded(_ ticket: RequestTicket, _ end: GroupPostEnd) {
@@ -806,26 +816,30 @@ public final class ChannelDirectory {
         guard var creation = groupCreations[key] else { return }
         creation.pending = false
         switch end {
-        case .shown: creation.doubt = nil
+        case .shown(let userIDs): creation.settle(Set(userIDs.map { $0.lowercased() }))
         // An earlier attempt may still have made one.
         case .notMade: break
         case .unclear(let userIDs):
-            creation.doubt = .init(userIDs: Set(userIDs.map { $0.lowercased() }), listed: creation.listed)
+            let people = Set(userIDs.map { $0.lowercased() })
+            creation.settle(people)
+            creation.doubts.append(.init(userIDs: people, known: creation.known))
+            creation.doubts = creation.doubts.suffix(GroupCreation.maxDoubts)
         }
         groupCreations[key] = creation
     }
 
-    /// The doubt is over once the list has a new group of exactly those people. Asked when a sheet
+    /// A doubt is over once the list has a new group of exactly those people. Asked when a sheet
     /// opens, so a warning on screen does not go away by itself.
     func settleGroupDoubt(_ ticket: RequestTicket) {
         let key = GroupCreationKey(ticket)
-        guard isCurrent(ticket), let doubt = groupCreations[key]?.doubt else { return }
-        let found = conversations.contains { conversation in
+        guard isCurrent(ticket), let doubts = groupCreations[key]?.doubts, !doubts.isEmpty else { return }
+        let groups = conversations.filter(\.isGroup).map { conversation in
             let id = conversation.id.lowercased()
-            return conversation.isGroup && !doubt.listed.contains(id)
-                && Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }) == doubt.userIDs
+            return (id: id, userIDs: Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }))
         }
-        if found { groupCreations[key]?.doubt = nil }
+        groupCreations[key]?.doubts = doubts.filter { doubt in
+            !groups.contains { !doubt.known.contains($0.id) && $0.userIDs == doubt.userIDs }
+        }
     }
 
     public func conversation(for channelID: String) -> Conversation? {
@@ -841,21 +855,22 @@ public final class ChannelDirectory {
         guard conversation(for: id) == nil else { return }
         let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
         conversations.append(opened)
+        knownConversations.insert(id)
         conversationNames[id] = names
         conversationMembers[id] = members
         listSources[id] = opened.isGroup ? .groups : .directMessages
     }
 
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
-    /// the channel again, and what the reader wrote, retried or attached. The server sends no event for a return.
+    /// the channel again, and what the reader wrote, sent, retried or attached. The server sends no event for a return.
     struct Membership: Equatable {
         fileprivate let removal: Int
         fileprivate let listings: Int
         fileprivate let unsent: Set<String>
         fileprivate let draft: String
         fileprivate let files: [UUID]
-        /// Presses, not the state of a message: that one also changes by itself.
-        fileprivate let retries: Int
+        /// Presses of Send and Retry, not the state of a message: that one also changes by itself.
+        fileprivate let writings: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
 
@@ -864,8 +879,8 @@ public final class ChannelDirectory {
         /// list has the channel again.
         func isOnlyRemoved(since earlier: Membership) -> Bool {
             self == earlier
-                || (removal > earlier.removal && listings == earlier.listings
-                    && unsent.isEmpty && draft.isEmpty && files.isEmpty && editToken == nil)
+                || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
+                    && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
 
@@ -879,7 +894,17 @@ public final class ChannelDirectory {
         return Membership(
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
             draft: draft?.body ?? "", files: draft?.files ?? [],
-            retries: queue?.retries[id] ?? 0, editToken: edit?.token, editText: edit?.text)
+            writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text)
+    }
+
+    /// What a leave would delete from this device. A message being sent counts as unsent.
+    func unsent(in channelID: String) -> GroupAbout.Unsent {
+        let id = channelID.lowercased()
+        let feed = feeds[id]
+        let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return GroupAbout.Unsent(
+            messages: (outbox?() ?? feed?.unsent)?.messages(in: id).count ?? 0,
+            draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil)
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.

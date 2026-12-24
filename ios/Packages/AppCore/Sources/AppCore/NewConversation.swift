@@ -158,7 +158,9 @@ public final class NewConversation: Identifiable {
         guard let first = chosen.first else { return false }
         let isGroup = chosen.count > 1
         submitting = true
-        defer { submitting = false }
+        // Once let go, `submitting` may be of the next press.
+        var held = true
+        defer { if held { submitting = false } }
         failure = nil
         let moves = navigation.moves
         let removals = directory.removalCount
@@ -171,7 +173,7 @@ public final class NewConversation: Identifiable {
             if isGroup {
                 channelID = try await createGroup(chosen.map(\.id))
                 // With the sheet gone nobody is told: the next one says it.
-                directory.groupPostEnded(ticket, isLive ? .shown : .unclear(userIDs: chosen.map(\.id)))
+                directory.groupPostEnded(ticket, isLive ? .shown(userIDs: chosen.map(\.id)) : .unclear(userIDs: chosen.map(\.id)))
             } else {
                 channelID = try await ticket.client.channelOpenDirectMessage(
                     path: .init(slug: ticket.slug), body: .json(.init(userId: first.id))
@@ -184,7 +186,10 @@ public final class NewConversation: Identifiable {
                     Self.groupFailure(error) == .mayHaveBeenCreated
                         ? .unclear(userIDs: chosen.map(\.id)) : .notMade)
             }
-            await failed(error, isGroup: isGroup)
+            await failed(error, isGroup: isGroup) {
+                held = false
+                submitting = false
+            }
             return false
         }
         guard isShown else { return false }
@@ -259,14 +264,19 @@ public final class NewConversation: Identifiable {
         return error.neverLeft ? .offline : .mayHaveBeenCreated
     }
 
-    private func failed(_ error: any Error, isGroup: Bool) async {
+    /// [letGo] frees the sheet for another press.
+    private func failed(_ error: any Error, isGroup: Bool, letGo: () -> Void) async {
         guard isShown else { return }
         let status = error.apiError?.status
         if isGroup {
             let group = Self.groupFailure(error)
             failure = group
             if group == .groupRefused { await readPeople() }
-            if group == .mayHaveBeenCreated { await directory.load(workspace: ticket.slug) }
+            if group == .mayHaveBeenCreated {
+                // The answer is recorded, and nothing is out: the list's read holds nobody.
+                letGo()
+                await directory.load(workspace: ticket.slug)
+            }
         } else if status == 400 || status == 403 || status == 404 {
             failure = .forbidden
             await readPeople()

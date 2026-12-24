@@ -100,21 +100,25 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   owns the sheet.
 - That group route makes a new group on every call and takes no idempotency key, so the POST is sent
   once. Without a clear answer (a time-out, a 5xx, an unreadable one) the list is read and the sheet
-  says that the group may exist. While it is out the sheet cannot be closed, as on the web, so that
+  says that the group may exist; the sheet is free for another press meanwhile. While it is out the sheet cannot be closed, as on the web, so that
   nobody makes the group twice; after 30 seconds without an answer it counts as unclear. Once the group
   is made the sheet closes, then the list is read and the group opens, unless the reader went elsewhere.
 - A workspace switch takes the sheet away, not the request. `ChannelDirectory` keeps, per sign-in and
   workspace, that a group is being created or may exist: the next sheet makes no second group meanwhile
-  and repeats the warning, until a group is made or the list has a new one of the same people. A
+  and repeats the warning, until a group of the same people is made or the list has a new one: one that
+  was known before, also if a list left it out, is not new. Each set of people has its own warning (the
+  last ten are kept). A
   restart of the app forgets it. The warning stays beside a later error and stops nobody: the request
   may never have arrived, so another press makes a group on purpose. A group is asked for only once the
   workspace's lists have loaded, or a new group could not be told from the old ones.
 - **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
-  "Leave group", asked for confirmation. A 404 `channel.not_found` means the reader is out already;
+  "Leave group", asked for confirmation. The question names the unsent messages and the draft (text,
+  files, an open edit) that go with the group, as they are when it opens (UL-939); Retry asks again if
+  there are any. A 404 `channel.not_found` means the reader is out already;
   after a lost answer or any other 404 the group itself is asked for (`GET …/channels/:id`), and the POST
   is not repeated. Only `channel.not_found` or `channel:removed` counts as out: a list that lacks the group
   is no reason to delete what was written there. An answer counts only for the
-  membership it was asked about (`ChannelDirectory.Membership`: removals, listings, and what was written, retried,
+  membership it was asked about (`ChannelDirectory.Membership`: removals, listings, and what was written, sent, retried,
   edited or attached here). Once that has changed, the group is asked for again after any answer, a 204 too, and the
   deletion compares it once more: the reader can be back since, and no event says so (the cases are in a
   table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`

@@ -7,6 +7,8 @@ struct GroupAboutSheet: View {
     let navigation: AppNavigation
     @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
+    /// As the question opened.
+    @State private var unsent: GroupAbout.Unsent?
 
     var body: some View {
         NavigationStack {
@@ -18,10 +20,13 @@ struct GroupAboutSheet: View {
                     if model.leaveFailed {
                         Text("Couldn\u{2019}t leave the group conversation. Try again.")
                             .foregroundStyle(.red)
-                        Button("Retry") { leave() }
+                        // What was written since the first question has had no word about it.
+                        Button("Retry") {
+                            if model.unsent().isEmpty { leave() } else { ask() }
+                        }
                     }
                     Button(model.leaving ? "Leaving\u{2026}" : "Leave group", role: .destructive) {
-                        confirming = true
+                        ask()
                     }
                     .disabled(model.leaving)
                     .confirmationDialog(
@@ -30,9 +35,8 @@ struct GroupAboutSheet: View {
                     ) {
                         Button("Leave", role: .destructive) { leave() }
                     } message: {
-                        Text(
-                            "You\u{2019}ll lose access to the conversation and its message history. Only a new group conversation can bring you back."
-                        )
+                        // One text: the dialog shows and reads only one.
+                        Text(verbatim: question)
                     }
                 }
             }
@@ -80,6 +84,28 @@ struct GroupAboutSheet: View {
         } else {
             ProgressView()
         }
+    }
+
+    private func ask() {
+        unsent = model.unsent()
+        confirming = true
+    }
+
+    private var question: String {
+        let access = String(
+            localized:
+                "You\u{2019}ll lose access to the conversation and its message history. Only a new group conversation can bring you back."
+        )
+        guard let unsent, !unsent.isEmpty else { return access }
+        let lost =
+            if unsent.messages == 0 {
+                String(localized: "Your unsent draft in this group will be deleted.")
+            } else if unsent.draft {
+                String(localized: "Your draft and \(unsent.messages) unsent messages in this group will be deleted.")
+            } else {
+                String(localized: "\(unsent.messages) unsent messages in this group will be deleted.")
+            }
+        return "\(lost) \(access)"
     }
 
     private func leave() {

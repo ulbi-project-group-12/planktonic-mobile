@@ -16,6 +16,15 @@ public final class GroupAbout: Identifiable {
         public let active: Bool
     }
 
+    /// What the reader has not sent in the group. Leaving deletes it, so the question says so (UL-939).
+    public struct Unsent: Equatable, Sendable {
+        public let messages: Int
+        /// Text or files in the composer, or a message being edited.
+        public let draft: Bool
+
+        public var isEmpty: Bool { messages == 0 && !draft }
+    }
+
     public let channelID: String
     /// Nil until they are read.
     public private(set) var participants: [Participant]?
@@ -40,6 +49,9 @@ public final class GroupAbout: Identifiable {
     /// The group went without this screen asking for it (`channel:removed`, another device). A list
     /// that lacks the group is no such word: it may be back in the next one.
     public var isGone: Bool { !leaving && directory.isRemoved(channelID) }
+
+    /// As of now: read when the question is asked.
+    public func unsent() -> Unsent { directory.unsent(in: channelID) }
 
     public func load() async {
         loadFailed = false

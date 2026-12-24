@@ -12,6 +12,7 @@ private let linus = "00000000-0000-4000-8000-000000000003"
 private let mary = "00000000-0000-4000-8000-000000000004"
 private let oldGroup = "0190f5c4-0000-7000-8000-0000000000e1"
 private let newGroup = "0190f5c4-0000-7000-8000-0000000000e2"
+private let oldDoubt = "0190f5c4-0000-7000-8000-0000000000e3"
 private let newDirect = "0190f5c4-0000-7000-8000-0000000000d2"
 private let directPath = "/api/workspaces/team/direct-messages"
 private let groupsPath = "/api/workspaces/team/group-conversations"
@@ -54,6 +55,8 @@ private actor GroupServer {
     var createGroup = (201, opened(newGroup))
     var openDirect = (200, opened(newDirect))
     var leave = (204, "")
+    /// Whether a message sent to the group is taken.
+    var stores = false
     var detail = (
         200,
         #"{"id":"\#(oldGroup)","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[{"userId":"\#(grace)","name":"Grace","active":true},{"userId":"\#(linus)","name":"Linus","active":false}]}"#
@@ -102,6 +105,13 @@ private actor GroupServer {
                 200,
                 #"{"messages":[{"id":"\#(sentMessage)","seq":"1","channelId":"\#(oldGroup)","authorId":"\#(me)","clientMsgId":"\#(sentMessage)","body":"sent","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":false}"#
             )
+        case messagesPath:
+            let key = body.firstMatch(of: /"clientMsgId":"([^"]+)"/).map { String($0.1) } ?? ""
+            answer = stores
+                ? (
+                    201,
+                    #"{"id":"0190f5c4-0000-7000-9000-000000000002","seq":"2","channelId":"\#(oldGroup)","authorId":"\#(me)","clientMsgId":"\#(key)","body":"stored","createdAt":"2026-12-10T10:00:01.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+                ) : refusal(404)
         default: answer = refusal(404)
         }
         if let gate = held.removeValue(forKey: key) {
@@ -140,6 +150,7 @@ private struct GroupWorld {
     let transport: ScriptedTransport
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
     let directory: ChannelDirectory
+    let outbox: Outbox
     let navigation = AppNavigation()
     let screen = ShownScreen()
     /// Of the sheet's requests only.
@@ -151,7 +162,10 @@ private struct GroupWorld {
             let (status, answer) = await server.answer(path, body)
             return (status == timeout ? 599 : status == offline ? 598 : status, answer)
         }
-        directory = ChannelDirectory(client: client(FaultyTransport(base: transport), tokens), clock: ManualClock())
+        let session: SessionClient = client(FaultyTransport(base: transport), tokens)
+        let outbox = Outbox(client: session.current, accountID: me, clock: ManualClock())
+        self.outbox = outbox
+        directory = ChannelDirectory(client: session, outbox: { outbox }, clock: ManualClock())
         navigation.canCompose = true
     }
 
@@ -545,8 +559,7 @@ struct NewConversationTests {
     @Test func theWarningIsRepeatedUntilAGroupIsMade() async throws {
         let world = GroupWorld()
         await world.server.update { $0.members = "[\(person(linus, "Linus")),\(person(grace, "Grace")),\(person(mary, "Mary"))]" }
-        // Of other people than the group made at the end: its row does not settle this one.
-        let first = try await world.sheet([grace, linus, mary])
+        let first = try await world.sheet([grace, linus])
         await world.server.update { $0.createGroup = (500, "") }
         _ = await first.submit(opening: world.navigation)
         first.close()
@@ -561,6 +574,7 @@ struct NewConversationTests {
         #expect(third.notices == [.mayHaveBeenCreated])
 
         await world.server.update { $0.createGroup = (201, opened(newGroup)) }
+        // The list does not have it yet: the answer is enough.
         #expect(await third.submit(opening: world.navigation))
         #expect(try world.newConversation().notices == [])
     }
@@ -568,10 +582,6 @@ struct NewConversationTests {
     /// Only a group that was not there before, of the same people, is the one in doubt.
     @Test func theWarningEndsOnceTheListHasTheGroup() async throws {
         let world = GroupWorld()
-        func listed(_ id: String, _ people: [String]) -> String {
-            let people = people.map { #"{"userId":"\#($0)","name":"P","active":true}"# }.joined(separator: ",")
-            return #"{"channelId":"\#(id)","participants":[\#(people)],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
-        }
         let both = listed(oldGroup, [grace, linus])
         await world.server.update { $0.groups = "[\(both)]" }
         let first = try await world.sheet([grace, linus])
@@ -591,6 +601,129 @@ struct NewConversationTests {
         // Not under the reader's eyes.
         #expect(open.notices == [.mayHaveBeenCreated])
         #expect(try world.newConversation().notices == [])
+    }
+
+    private func listed(_ id: String, _ people: [String]) -> String {
+        let people = people.map { #"{"userId":"\#($0)","name":"P","active":true}"# }.joined(separator: ",")
+        return #"{"channelId":"\#(id)","participants":[\#(people)],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+    }
+
+    /// Each group in doubt has its own warning: what becomes of one says nothing about the other.
+    @Test(arguments: [201, 500])
+    func aLaterGroupDoesNotEndTheWarningOfAnother(status: Int) async throws {
+        let world = GroupWorld()
+        await world.server.update {
+            $0.members = "[\(person(linus, "Linus")),\(person(grace, "Grace")),\(person(mary, "Mary"))]"
+            $0.createGroup = (500, "")
+        }
+        let first = try await world.sheet([grace, linus])
+        _ = await first.submit(opening: world.navigation)
+        let second = try await world.sheet([grace, mary])
+        await world.server.update { $0.createGroup = (status, status == 201 ? opened(newGroup) : "") }
+        _ = await second.submit(opening: world.navigation)
+
+        let theirs = listed(newGroup, [grace, mary])
+        await world.server.update { $0.groups = "[\(theirs)]" }
+        await world.load()
+        #expect(try world.newConversation().notices == [.mayHaveBeenCreated])
+
+        let both = "[\(theirs),\(listed(oldDoubt, [grace, linus]))]"
+        await world.server.update { $0.groups = both }
+        await world.load()
+        #expect(try world.newConversation().notices == [])
+    }
+
+    /// Only so many are remembered: the oldest go first.
+    @Test func theWarningsAreCapped() async throws {
+        let world = GroupWorld()
+        let ids = (0..<12).map { String(format: "00000000-0000-4000-8000-%012d", $0 + 100) }
+        await world.server.update {
+            $0.members = "[\(([grace] + ids).map { person($0, "P") }.joined(separator: ","))]"
+            $0.createGroup = (500, "")
+        }
+        for id in ids.prefix(11) {
+            _ = await (try await world.sheet([grace, id])).submit(opening: world.navigation)
+        }
+        // All but the first turn up: nothing is left to warn of.
+        let rows = ids[1..<11].enumerated().map { listed("0190f5c4-0000-7000-8000-0000000001\($0 + 10)", [grace, $1]) }
+        await world.server.update { $0.groups = "[\(rows.joined(separator: ","))]" }
+        await world.load()
+        #expect(try world.newConversation().notices == [])
+    }
+
+    private enum Missing: CaseIterable { case fromTheLastList, overAWorkspaceSwitch }
+
+    /// An old group of the same people that a list left out is not the new one when it is back.
+    @Test(arguments: Missing.allCases)
+    private func anOldGroupThatWasMissingIsNotTheNewOne(missing: Missing) async throws {
+        let world = GroupWorld()
+        let old = listed(oldGroup, [grace, linus])
+        await world.server.update {
+            $0.groups = "[\(old)]"
+            $0.createGroup = (500, "")
+        }
+        await world.load()
+        if missing == .overAWorkspaceSwitch {
+            await world.server.update { $0.groups = "[]" }
+            await world.directory.load(workspace: "other")
+        }
+        await world.server.update { $0.groups = "[]" }
+        let model = try await world.sheet([grace, linus])
+        _ = await model.submit(opening: world.navigation)
+
+        await world.server.update { $0.groups = "[\(old)]" }
+        await world.load()
+        #expect(try world.newConversation().notices == [.mayHaveBeenCreated])
+        let made = listed(newGroup, [grace, linus])
+        await world.server.update { $0.groups = "[\(old),\(made)]" }
+        await world.load()
+        #expect(try world.newConversation().notices == [])
+    }
+
+    /// Nor is one made here that no list has brought yet.
+    @Test func aGroupMadeBeforeTheUnclearOneIsNotTheNewOne() async throws {
+        let world = GroupWorld()
+        let first = try await world.sheet([grace, linus])
+        await world.server.update { $0.groupsStatus = 500 }
+        #expect(await first.submit(opening: world.navigation))
+        let second = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (500, "") }
+        _ = await second.submit(opening: world.navigation)
+
+        let made = listed(newGroup, [grace, linus])
+        await world.server.update {
+            $0.groupsStatus = 200
+            $0.groups = "[\(made)]"
+        }
+        await world.load()
+        #expect(try world.newConversation().notices == [.mayHaveBeenCreated])
+    }
+
+    /// Nothing is out any more while the list is read: the reader can change the people and press again.
+    @Test func theSheetIsFreeWhileTheListIsReadAfterAnUnclearAnswer() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (500, "") }
+        let list = await world.server.hold(groupsPath)
+        let first = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        #expect(model.notices == [.mayHaveBeenCreated])
+        #expect(!model.submitting)
+        #expect(model.canSubmit)
+        model.toggle(linus)
+        #expect(model.picked == [grace])
+
+        // The first press has no say over the second one's request.
+        let direct = await world.server.hold("openDirect")
+        let second = Task { await model.submit(opening: world.navigation) }
+        await direct.arrived.untilRaised()
+        await list.release.raise()
+        _ = await first.value
+        #expect(model.submitting)
+        #expect(!model.canSubmit)
+        await direct.release.raise()
+        #expect(await second.value)
+        #expect(world.navigation.channelID == newDirect)
     }
 
     /// The warning stays beside what goes wrong after it, and stops nobody.
@@ -938,6 +1071,43 @@ struct GroupAboutTests {
         #expect(!about.loadFailed)
     }
 
+    private enum Here: CaseIterable { case nothing, blank, queued, failed, draft, file, edit, all }
+
+    /// What the question before a leave has to name, as it is when the question opens (UL-939).
+    @Test(arguments: Here.allCases)
+    private func theQuestionKnowsWhatIsUnsent(here: Here) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        #expect(about.unsent().isEmpty)
+        switch here {
+        case .nothing: break
+        case .blank: feed.draft = " \n"
+        case .queued: _ = try #require(feed.enqueue("on its way"))
+        case .failed: await feed.deliver(try #require(feed.enqueue("refused")))
+        case .draft: feed.draft = "half a thought"
+        case .file: feed.uploads.attach([.bytes("a.txt")])
+        case .edit:
+            await feed.loadLatest()
+            feed.changes.beginEdit(sentMessage)
+        case .all:
+            _ = try #require(feed.enqueue("one"))
+            _ = try #require(feed.enqueue("two"))
+            feed.draft = "three"
+        }
+        let messages = here == .all ? 2 : here == .queued || here == .failed ? 1 : 0
+        #expect(about.unsent() == .init(messages: messages, draft: [.draft, .file, .edit, .all].contains(here)))
+        #expect(about.unsent().isEmpty == (here == .nothing || here == .blank))
+    }
+
+    /// Also what an earlier run left, before its feed is open.
+    @Test func theQuestionKnowsOfMessagesWithoutAFeed() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        _ = world.outbox.add("from before", to: oldGroup, evenIfNotStored: true)
+        #expect(about.unsent() == .init(messages: 1, draft: false))
+    }
+
     /// The server no longer knows the group for the reader who is out.
     private func leaving(_ world: GroupWorld, _ status: Int, listed: Bool = false) async {
         await world.server.update { $0.leave = (status, status == 204 ? "" : #"{"statusCode":\#(status),"code":"channel.not_found","message":"No"}"#) }
@@ -1090,7 +1260,7 @@ struct GroupAboutTests {
     }
 
     /// What shows here that the reader is out and back: no event comes for a return.
-    private enum Sign: CaseIterable { case lists, message, draft, file, retry, editor, editText }
+    private enum Sign: CaseIterable { case lists, message, sent, oldSent, draft, file, retry, editor, editText }
     private enum LateAnswer: CaseIterable { case left, notFound, checkNotFound }
 
     /// Removed elsewhere and added again, with no removal heard here: the late answer is about before.
@@ -1106,12 +1276,14 @@ struct GroupAboutTests {
             await feed.deliver(key)
             #expect(feed.outbox.map(\.delivery) == [.failed])
         }
+        let waiting = sign == .oldSent ? try #require(feed.enqueue("written before")) : ""
         if sign == .editor || sign == .editText {
             await feed.loadLatest()
             feed.changes.beginEdit(sentMessage)
             #expect(feed.changes.edit != nil)
         }
         await world.server.update {
+            $0.stores = true
             switch answer {
             case .left: $0.leave = (204, "")
             case .notFound: $0.leave = notFound
@@ -1130,6 +1302,9 @@ struct GroupAboutTests {
             await world.server.update { $0.groups = "[\(group(oldGroup))]" }
             await world.load()
         case .message: _ = try #require(feed.enqueue("written since"))
+        // Taken by the server before the late answer: nothing is left of it in the queue.
+        case .sent: await feed.deliver(try #require(feed.enqueue("written since")))
+        case .oldSent: await feed.deliver(waiting)
         case .draft: feed.draft = "half a thought"
         case .file: feed.uploads.attach([.bytes("a.txt")])
         case .retry: #expect(feed.prepareRetry(try #require(feed.outbox.first).clientMsgId))

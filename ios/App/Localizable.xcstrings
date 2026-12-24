@@ -2821,6 +2821,120 @@
         }
       }
     },
+    "%lld unsent messages in this group will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent message in this group will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent messages in this group will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленное сообщение в этой группе."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены %lld неотправленных сообщения в этой группе."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленных сообщений в этой группе."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленного сообщения в этой группе."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your draft and %lld unsent messages in this group will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent message in this group will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent messages in this group will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленное сообщение в этой группе."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщения в этой группе."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщений в этой группе."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленного сообщения в этой группе."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your unsent draft in this group will be deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неотправленный черновик в этой группе будет удалён."
+          }
+        }
+      }
+    },
     "“%@” will be signed out. You can sign in on it again at any time.": {
       "localizations": {
         "ru": {

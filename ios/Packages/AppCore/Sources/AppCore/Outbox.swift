@@ -63,8 +63,9 @@ public final class Outbox {
     @ObservationIgnored private var marksUnreadable = false
     /// Per channel: the failed attempts in a row, since its last message went out or the user retried.
     @ObservationIgnored private var attempts: [String: Int] = [:]
-    /// Per channel: how often the user pressed Retry. A leave tells by it that they are back (UL-624).
-    @ObservationIgnored private(set) var retries: [String: Int] = [:]
+    /// Per channel: how often the user sent a message or pressed Retry, also once those are delivered.
+    /// A leave tells by it that they are back (UL-624).
+    @ObservationIgnored private(set) var writings: [String: Int] = [:]
     /// Per channel: the pending automatic retry.
     @ObservationIgnored private var waits: [String: Wait] = [:]
     /// The send limit is per user: after a 429 no channel sends before this, at most `sharedHold`
@@ -223,6 +224,7 @@ public final class Outbox {
             if !evenIfNotStored { return .notStored }
         }
         entries.append(entry)
+        writings[channelID, default: 0] += 1
         return .queued(id: key)
     }
 
@@ -285,7 +287,7 @@ public final class Outbox {
                     && !$0.message.filesRefused
             })
         else { return false }
-        retries[channelID, default: 0] += 1
+        writings[channelID, default: 0] += 1
         // The user's own try starts a new count, for the whole channel.
         resetCount(channelID)
         waits.removeValue(forKey: channelID)?.task.cancel()
