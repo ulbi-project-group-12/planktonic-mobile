@@ -86,7 +86,8 @@ class GroupConversationsTest {
         messages, conversations, workspaces, tokens.signIns,
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
-    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, DepartedChats(), tokens.signIns)
+    private val departed = DepartedChats()
+    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, conversations, departed, tokens.signIns)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -331,15 +332,6 @@ class GroupConversationsTest {
     }
 
     @Test
-    fun aProxyThatGaveUpOnTheLeaveAsksTheList() = runTest {
-        inTheGroup()
-        channelsApi.leave = { throw httpError(408) }
-        channelsApi.groups = { emptyList() }
-
-        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
-    }
-
-    @Test
     fun aWorkspaceSwitchAndASignOutCloseTheSheetWhileAGroupIsAskedFor() = runTest {
         channelsApi.create = {
             CompletableDeferred<Unit>().await()
@@ -471,7 +463,7 @@ class GroupConversationsTest {
         inTheGroup()
         val once = FakeChannelsApi()
 
-        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, DepartedChats(), tokens.signIns).leave("team", groupId)
+        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, messages, conversations, DepartedChats(), tokens.signIns).leave("team", groupId)
 
         assertEquals(1, once.leftChannels.size)
         assertTrue(channelsApi.leftChannels.isEmpty())
@@ -701,67 +693,155 @@ class GroupConversationsTest {
     @Test
     fun aNotFoundMeansTheUserIsOutAlready() = runTest {
         inTheGroup()
-        channelsApi.leave = { throw httpError(404, """{"code":"channel.not_found"}""") }
-        // Not asked about the list: the code says it.
+        channelsApi.leave = { throw notFound() }
+        // Not asked about the group: the code says it.
+        channelsApi.byId = { throw AssertionError("asked") }
 
         assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
 
         assertGone()
     }
 
+    private fun notFound() = httpError(404, """{"code":"channel.not_found"}""")
+
+    /** Answers that say nothing about the leave. */
+    private val unclear: List<() -> Exception> = listOf(
+        { httpError(404, "<html>no route</html>") }, { httpError(404) }, { httpError(408) }, { httpError(502) },
+        { SocketTimeoutException() }, { IOException("offline") },
+    )
+
     @Test
-    fun aNotFoundOfAProxyAsksTheListAndKeepsAGroupStillThere() = runTest {
+    fun afterARefusalOrAnUnclearAnswerAGroupThatAListLacksForAMomentKeepsItsUnsentMessages() = runTest {
         inTheGroup()
-        channelsApi.leave = { throw httpError(404, "<html>no route</html>") }
+        groupAnswers()
+        for (answer in unclear + { httpError(403) }) {
+            channelsApi.leave = { throw answer() }
+            channelsApi.groups = { emptyList() }
 
-        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+            assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+            conversations.refresh("team")
+            assertEquals(emptyList<String>(), listed())
+            assertEquals(listOf("unsent"), bodies())
 
-        assertKept()
+            channelsApi.groups = { listOf(group) }
+            conversations.refresh("team")
+            assertKept()
+        }
+        assertTrue(departed.ids.value.isEmpty())
+        assertEquals(unclear.size + 1, channelsApi.leftChannels.size)
     }
 
     @Test
-    fun aNotFoundOfAProxyWithTheGroupGoneIsALeave() = runTest {
-        inTheGroup()
-        channelsApi.leave = { throw httpError(404) }
-        channelsApi.groups = { emptyList() }
+    fun afterAnUnclearAnswerAGroupThatIsNotFoundIsALeaveWithoutASecondPost() = runTest {
+        // Still in the list: the group's own answer counts.
+        for ((index, answer) in unclear.withIndex()) {
+            inTheGroup()
+            channelsApi.leave = { throw answer() }
+            channelsApi.byId = { throw notFound() }
 
-        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+            assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
 
-        assertGone()
+            assertGone()
+            assertEquals(index + 1, channelsApi.leftChannels.size)
+        }
     }
 
     @Test
-    fun aTimeoutWithTheGroupGoneFromTheListIsALeaveWithoutASecondPost() = runTest {
+    fun aGroupThatCannotBeReadAfterAnUnclearAnswerIsKept() = runTest {
         inTheGroup()
         channelsApi.leave = { throw SocketTimeoutException() }
         channelsApi.groups = { emptyList() }
+        for (answer in unclear) {
+            channelsApi.byId = { throw answer() }
+
+            assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+            assertKept()
+        }
+    }
+
+    private suspend fun removedByTheServer() =
+        sync.onEvent(RealtimeSync.CHANNEL_REMOVED, buildJsonObject { put("channelIds", buildJsonArray { add(groupId) }) })
+
+    /** Removed, added again, and a new message waits there. */
+    private suspend fun removedAndBack() {
+        removedByTheServer()
+        assertGone()
+        conversations.refresh("team")
+        messages.send(groupId, "after the return")
+    }
+
+    private fun bodies() = messageDao.messages.value.map { it.body }
+
+    @Test
+    fun aLateNotFoundOfTheLeaveKeepsWhatWasWrittenAfterTheReturn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        channelsApi.leave = {
+            removedAndBack()
+            throw notFound()
+        }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+        assertEquals(listOf("after the return"), bodies())
+        assertTrue(departed.ids.value.isEmpty())
+    }
+
+    @Test
+    fun aLateNotFoundOfTheGroupKeepsWhatWasWrittenAfterTheReturn() = runTest {
+        inTheGroup()
+        channelsApi.leave = { throw SocketTimeoutException() }
+        channelsApi.byId = {
+            removedAndBack()
+            throw notFound()
+        }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertKept()
+        assertEquals(listOf("after the return"), bodies())
+        assertTrue(departed.ids.value.isEmpty())
+    }
+
+    /** The list does not have the group again yet, but the server already lets the user into it. */
+    @Test
+    fun aGroupTheServerShowsAfterARemovalIsNotLeft() = runTest {
+        inTheGroup()
+        groupAnswers()
+        channelsApi.leave = {
+            removedByTheServer()
+            throw SocketTimeoutException()
+        }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertTrue(departed.ids.value.isEmpty())
+    }
+
+    @Test
+    fun aRemovalBySomebodyElseConfirmsALeaveWhoseAnswerIsLost() = runTest {
+        inTheGroup()
+        channelsApi.leave = {
+            removedByTheServer()
+            throw SocketTimeoutException()
+        }
+        channelsApi.byId = { throw IOException("offline") }
 
         assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
 
         assertGone()
-        assertEquals(1, channelsApi.leftChannels.size)
+        assertEquals(setOf(groupId), departed.ids.value)
     }
 
     @Test
-    fun aTimeoutWithTheGroupStillListedFails() = runTest {
+    fun aRemovalBySomebodyElseTakesTheUnsentMessages() = runTest {
         inTheGroup()
-        channelsApi.leave = { throw SocketTimeoutException() }
 
-        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+        removedByTheServer()
 
-        assertKept()
-        assertEquals(1, channelsApi.leftChannels.size)
-    }
-
-    @Test
-    fun aListThatCannotBeReadAfterATimeoutFails() = runTest {
-        inTheGroup()
-        channelsApi.leave = { throw SocketTimeoutException() }
-        channelsApi.groups = { throw IOException("offline") }
-
-        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
-
-        assertKept()
+        assertGone()
     }
 
     @Test

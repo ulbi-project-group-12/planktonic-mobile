@@ -117,7 +117,7 @@ class NewConversationShellTest {
             viewModel.submitNewMessage()
         }
         compose.onNodeWithText("feed of ${idOf("dm:${idOf("user:$open")}")}").assertExists()
-        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, departed, tokens.signIns)
+        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, conversations, departed, tokens.signIns)
     }
 
     /** The user went back from "About channel" to the chat while the leave was out. */

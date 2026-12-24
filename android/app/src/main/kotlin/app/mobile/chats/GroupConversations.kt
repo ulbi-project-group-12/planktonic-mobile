@@ -11,6 +11,7 @@ import app.mobile.auth.SignIns
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -74,6 +75,8 @@ class GroupMembership @Inject constructor(
     private val channelsApi: SessionApi<ChannelsApi>,
     @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
+    private val messages: MessageRepository,
+    private val conversations: ConversationRepository,
     private val departed: DepartedChats,
     private val signIns: SignIns,
 ) {
@@ -85,40 +88,67 @@ class GroupMembership @Inject constructor(
 
     /**
      * One POST. The route is not idempotent: a `channel.not_found` means the user is out already, and
-     * without a clear answer (another 404 may be a proxy's) the server's list says whether it worked.
+     * without a clear answer (another 404 may be a proxy's) the server is asked for the group itself.
+     * Leaving deletes the draft and the unsent messages, so a list that lacks the group is not enough.
      * [slug] must be the group's own workspace. The group goes from the device whichever workspace is
      * shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
-        val left = try {
+        val removals = messages.removals(channelId)
+        val inGroup = try {
             leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
-            true
+            false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            val notFound = error.code() == 404 && GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "channel.not_found"
-            notFound || ((error.code() == 404 || error.code() == 408 || error.code() >= 500) && goneFromList(slug, channelId))
+            when {
+                // Removed meanwhile, the user can be back since: the answer may be about the time between.
+                error.isChannelNotFound() && messages.removals(channelId) == removals -> false
+                // A 408 is a proxy giving up on the answer, not a refusal.
+                error.code() in 400..499 && error.code() != 404 && error.code() != 408 -> null
+                else -> isInGroup(slug, channelId)
+            }
         } catch (_: Exception) {
-            goneFromList(slug, channelId)
+            isInGroup(slug, channelId)
         }
-        if (!left) return@boundOr LeaveResult.FAILED
+        if (inGroup != false) {
+            // `channel:removed` can come before an answer that is lost. It has emptied the device itself.
+            val removed = messages.removals(channelId) != removals && conversations.observeListed(channelId).first() == null
+            if (inGroup == true || !removed) return@boundOr LeaveResult.FAILED
+            departed.add(channelId)
+            return@boundOr LeaveResult.LEFT
+        }
         // Closed first: nothing more is written into it.
         departed.add(channelId)
         removeFromDevice(channelId)
         LeaveResult.LEFT
     }
 
-    private suspend fun SignedIn.goneFromList(slug: String, channelId: String): Boolean = try {
-        channelsApi { channelListGroupConversations(slug) }.none { it.channelId.toString() == channelId }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (ended: SignInChangedException) {
-        throw ended
-    } catch (_: Exception) {
-        false
+    /**
+     * What the server says of the group itself; null without a clear answer, also when a removal came
+     * meanwhile: the answer may be older than it, or than the user's return.
+     */
+    private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? {
+        val removals = messages.removals(channelId)
+        val inGroup = try {
+            channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (error: HttpException) {
+            if (error.isChannelNotFound()) false else null
+        } catch (_: Exception) {
+            null
+        }
+        return inGroup.takeIf { messages.removals(channelId) == removals }
     }
+
+    private fun HttpException.isChannelNotFound(): Boolean =
+        code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
 
     /**
      * Exactly what the server's `channel:removed` does: the uploads, the messages with the unsent

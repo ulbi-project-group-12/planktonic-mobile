@@ -194,7 +194,7 @@ class GroupConversationUiTest {
         val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
-        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, DepartedChats(), tokens.signIns), conversations, tokens.signIns)
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, messages, conversations, DepartedChats(), tokens.signIns), conversations, tokens.signIns)
         var closed = 0
 
         compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, viewModel = viewModel) }
