@@ -78,6 +78,7 @@ struct AuthMiddleware: ClientMiddleware {
         Operations.AuthRefresh.id,
         Operations.AuthLogout.id,
         Operations.AuthTwoFactorLogin.id,
+        Operations.AuthTwoFactorRecoveryRequest.id,
         Operations.AuthRequestEmailLink.id,
         Operations.AuthVerifyEmailLink.id,
         Operations.AuthRequestPasswordReset.id,

@@ -439,6 +439,30 @@ class SessionEndTest {
         assertEquals(failed("of the first"), unsent())
     }
 
+    /** The person leaves the chat before their messages are back, and has one more on its way there. */
+    @Test
+    fun nothingGoesToAChatThatWasLeftMeanwhile() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        messages.send(channel, "of the last session")
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        messages.refreshLatest(channel)
+        messages.send(channel, "written before leaving")
+        messages.removeChannels(listOf(channel))
+        scheduler.scheduled.clear()
+
+        profileFailure = null
+        auth.refreshProfile()
+        settle()
+        messages.resumeSending()
+        messages.drain(channel)
+
+        assertEquals("only its author may send it", failed("of the last session"), unsent())
+        assertEquals(emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed)
+    }
+
     /** Neither the token nor a profile of this session tells: the cached one may be somebody else's. */
     @Test
     fun aUserWhoIsNotKnownWritesAndSeesNothingUnsent() = onPhone {

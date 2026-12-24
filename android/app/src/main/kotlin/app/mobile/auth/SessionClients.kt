@@ -61,6 +61,26 @@ private fun failAsAnIOException(chain: Interceptor.Chain): Response =
         throw IOException("The request failed on the device", failure)
     }
 
+/** The longest a single-shot request takes in all: the sheet cannot be closed while it is out. */
+const val SINGLE_SHOT_TIMEOUT_MS = 30_000L
+
+/**
+ * [client] that never sends a request a second time by itself (UL-625). OkHttp resends even a POST
+ * when a kept-alive connection turns out to be gone, and a route that makes something new without an
+ * idempotency key (a group conversation) would make it twice. A 401 is still refreshed and repeated:
+ * the api did nothing with that request. It also resends on a 503 with `Retry-After: 0`, which a proxy
+ * may answer after the api took the request, so that header never reaches it.
+ */
+fun singleShotClient(client: OkHttpClient): OkHttpClient =
+    client.newBuilder()
+        .retryOnConnectionFailure(false)
+        .callTimeout(SINGLE_SHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+        }
+        .build()
+
 /** The api copies and checks an uploaded file before it answers `complete`, for up to 30 seconds (UL-615). */
 private fun waitForTheStorage(chain: Interceptor.Chain): Response {
     val path = chain.request().url.encodedPath
