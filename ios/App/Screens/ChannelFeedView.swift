@@ -107,8 +107,7 @@ private struct FeedContent: View {
     @State private var unreadBarHeight: CGFloat = 0
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
-    /// The visit has begun: only then may this screen end it.
-    @State private var visiting = false
+    @State private var screenID = UUID()
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     /// A downloaded file in Quick Look or the share sheet.
@@ -116,6 +115,12 @@ private struct FeedContent: View {
     @State private var downloadFailed = false
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
+
+    /// This screen among those that show the feed.
+    private var screen: MessageFeed.ReadingScreen { .init(window: navigation.windowID, id: screenID) }
+
+    /// A sheet over the feed hides it as much as leaving the app does.
+    private var isRead: Bool { scenePhase == .active && !navigation.feedIsCovered }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -242,9 +247,8 @@ private struct FeedContent: View {
         .task {
             // The screen can be gone before its task starts.
             guard !Task.isCancelled else { return }
-            visiting = true
             // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
-            await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID))
+            await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID), on: screen)
             // A feed with cached rows reports its opening failure through the banner instead
             // of the first-load overlay; the retry there re-aims at the same destination.
             openFailed = feed.loadFailure != nil
@@ -275,23 +279,21 @@ private struct FeedContent: View {
         }
         .onChange(of: feed.messages) { _, _ in closeEndedViewer() }
         .onChange(of: feed.canSend, initial: true) { _, _ in closeEndedViewer() }
-        // A sheet over the feed hides it as much as leaving the app does.
-        .onChange(
-            of: scenePhase == .active && !navigation.feedIsCovered, initial: true
-        ) { _, reading in
-            feed.setReadingActive(reading)
+        .onChange(of: isRead) { _, reading in
+            if onScreen { feed.setReadingActive(reading, on: screen) }
         }
         .onAppear {
             onScreen = true
+            feed.setReadingActive(isRead, on: screen)
             attachments?.channelOpened(feed.channelID, window: navigation.windowID)
         }
         .onDisappear {
             onScreen = false
+            feed.readingEnded(on: screen)
             // Under a cover or in a rotation this view may go while the channel stays open.
             let leaving = navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
-            if visiting { feed.endVisit(leaving: leaving) }
-            visiting = false
+            feed.endVisit(leaving: leaving, on: screen)
             if leaving { attachments?.channelLeft(feed.channelID, window: navigation.windowID) }
         }
         .onChange(of: feed.unreadCount) { _, count in
@@ -379,7 +381,7 @@ private struct FeedContent: View {
     /// One message, with the «New» divider above the first unread one and its menu.
     private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
         FeedRow(viewport: viewport) { shown in
-            feed.noteRow(message, shown: shown)
+            feed.noteRow(message, shown: shown, on: screen)
             if shown, message.id == feed.timeline.last?.id, !feed.hasNewer {
                 arrivals.clear()
                 feed.clearNewBelow()
@@ -683,7 +685,7 @@ private struct FeedContent: View {
     private func newestChanged(using proxy: ScrollViewProxy) {
         let own = feed.messages.last?.authorId == userID
         if arrivals.newestChanged(
-            to: feed.messages.last?.seq, baseline: feed.arrivalBaseline, follows: feed.followsEnd || own)
+            to: feed.messages.last?.seq, baseline: feed.arrivalBaseline, follows: feed.followsEnd(on: screen) || own)
         {
             scrollToNewest(using: proxy)
         }
@@ -691,7 +693,7 @@ private struct FeedContent: View {
 
     private func scrollToNewest(using proxy: ScrollViewProxy) {
         guard let id = feed.timeline.last?.id else { return }
-        feed.followEnd()
+        feed.followEnd(on: screen)
         withAnimation { proxy.scrollTo(id, anchor: .bottom) }
     }
 

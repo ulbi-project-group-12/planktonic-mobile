@@ -412,6 +412,16 @@ public final class ChannelDirectory {
     /// are left out: the server refuses them, and they catch up when it returns.
     public var openFeeds: [MessageFeed] { feeds.values.filter(\.canSend) }
 
+    /// The app as a whole came back to the front, not one of its windows.
+    public func noteAppReturned() {
+        for feed in feeds.values { feed.noteAppReturned() }
+    }
+
+    /// The window is gone, and its screens may not have said so.
+    public func windowClosed(_ window: UUID) {
+        for feed in feeds.values { feed.windowClosed(window) }
+    }
+
     /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be
     /// listed again before the socket is back.
     func noteDisconnected() {
@@ -674,7 +684,10 @@ public final class ChannelDirectory {
         for channelID in channels {
             let id = channelID.lowercased()
             unavailable.insert(id)
-            feeds.removeValue(forKey: id)?.retire()
+            let feed = feeds.removeValue(forKey: id)
+            // Suspended first: a channel the reader lost gets no last read mark.
+            feed?.suspend()
+            feed?.retire()
             ledgers[id] = nil
             archivedChannels.remove(id)
         }

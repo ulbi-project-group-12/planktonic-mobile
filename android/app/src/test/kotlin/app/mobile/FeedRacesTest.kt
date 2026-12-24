@@ -687,6 +687,7 @@ class FeedRacesTest {
             channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL)) }
             conversations.refresh("other")
             runCurrent()
+            sync.onState(ConnectionState.CONNECTED)
             channelsApi.channels = { listOf(channel("random")) }
             api.seed(3)
             messages.refreshLatest(channel)

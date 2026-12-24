@@ -62,7 +62,8 @@ struct MobileApp: App {
                 }
             }
             // At launch and on every return to the foreground: the minimum can rise meanwhile.
-            guard phase == .active, case .ready(_, let gate, let session, _, _, _) = model else { return }
+            guard phase == .active, case .ready(_, let gate, let session, _, let directory, _) = model else { return }
+            directory.noteAppReturned()
             Task { await gate.check() }
             // Back in the foreground: the profile may have changed meanwhile (email confirmed on the web).
             Task { await session.refreshProfile() }
