@@ -462,12 +462,12 @@ struct OutboxRetryTests {
         #expect(device.app.feed().outbox.map(\.delivery) == [.failed])
     }
 
-    /// No wipe worked, at the sign-out nor at the next sign-in of the same account: what the old
-    /// sign-in wrote stays unsent.
+    /// The record could not be deleted, at the sign-out nor at the next sign-in of the same account: its
+    /// mark keeps it unsent and unseen.
     @Test func theSameAccountSignedInAgainSendsNothingOfTheLastSignIn() async throws {
         let device = await Device.started()
         _ = try #require(device.app.feed().enqueue("old sign-in"))
-        device.app.storage.faults.withLock { $0.wipe = true }
+        device.app.storage.faults.withLock { $0.wipe = true; $0.delete = true }
         await device.app.signOut()
         #expect(device.files.count == 1)
         await device.app.signIn("ada")
@@ -529,7 +529,7 @@ struct OutboxRetryTests {
         let files = OutboxFiles(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         try files.delete(ClientMessageID.make())
         #expect(try files.loadRevoked() == nil)
-        try files.wipe()
+        try files.tidy()
     }
 
     /// A record is replaced whole: a shorter one leaves nothing of the longer one, and no other file.

@@ -433,6 +433,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "workspace.member_changed")
     WORKSPACE_PERIOD_MEMBER_CHANGED("workspace.member_changed"),
 
+    @SerialName(value = "workspace.transfer_forbidden")
+    WORKSPACE_PERIOD_TRANSFER_FORBIDDEN("workspace.transfer_forbidden"),
+
     @SerialName(value = "project.not_found")
     PROJECT_PERIOD_NOT_FOUND("project.not_found"),
 

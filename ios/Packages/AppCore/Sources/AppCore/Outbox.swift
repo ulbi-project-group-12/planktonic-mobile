@@ -5,7 +5,8 @@ import OpenAPIRuntime
 
 /// The unsent messages of one sign-in, in all its workspaces (UL-809). It outlives the feeds, which
 /// show their channel's part of it, so a message goes out whatever is on screen. Like every store
-/// of one sign-in it is retired, never reused: `SessionStore` makes and ends it.
+/// of one sign-in it is retired, never reused: `SessionStore` makes and ends it. It takes over what the
+/// same person left unsent when the server ended an earlier sign-in, as not sent (UL-875).
 ///
 /// A message is on the device before its request goes out and until the server's copy has come, so
 /// the app may end at any point: the next start sends it again under the same `clientMsgId`, which
@@ -24,6 +25,12 @@ public final class Outbox {
         /// The failed attempts in a row of its channel's current run of retries, kept when the app
         /// sends it again by itself; 0 after a success or a Retry in the channel (UL-823).
         var attempts = 0
+        /// As in `StoredMessage`.
+        var afterSeq: Int64? = nil
+        var searchUntil: Date? = nil
+        var keptSince: Date? = nil
+        /// The ended sign-in that wrote it, while the marks that may name it cannot be read; nil: this one.
+        var writtenIn: String? = nil
     }
 
     /// A channel's pause before its automatic retry, or before the server's time after a Retry.
@@ -48,8 +55,9 @@ public final class Outbox {
     /// One per channel at most: its messages go out one after another, in order.
     @ObservationIgnored private var senders: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var retired = false
-    /// Messages never to send (`RevokedMessages`), as stored.
-    @ObservationIgnored private var revoked: Set<String> = []
+    /// The server has a message of this sign-in after all: its answer came once the session was over.
+    @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
+    @ObservationIgnored private var search: Task<Void, Never>?
     /// The stored marks could not be read: they are never overwritten in this sign-in, and nothing
     /// restored is sent without the user.
     @ObservationIgnored private var marksUnreadable = false
@@ -64,6 +72,14 @@ public final class Outbox {
     /// `retryAt`. Nothing of the channel goes before it: not a Retry, not after a restart (UL-823), nor
     /// once the message that met it is gone or given up (UL-824). Stored with `limitedUntil`.
     @ObservationIgnored private var serverUntil: [String: ContinuousClock.Instant] = [:]
+
+    /// How long messages wait for their author once the server has ended the session (UL-875).
+    nonisolated static let keptFor: TimeInterval = 30 * 24 * 60 * 60
+    /// The server's clock may differ from the phone's, and a request may have been on its way at the end.
+    static let searchMargin: TimeInterval = 24 * 60 * 60
+    /// For one channel at a time; the next profile answer goes on from there.
+    static let searchPages = 20
+    static let searchPageSize = 100
 
     /// The server's answer to files it no longer takes: removed after a week, or attached already.
     private static let filesRefusedCode = "message.attachment_invalid"
@@ -91,15 +107,8 @@ public final class Outbox {
         self.signIn = signIn
         self.storage = storage
         self.clock = clock
-        var marks: RevokedMessages?
-        do { marks = try storage?.loadRevoked() } catch { marksUnreadable = true }
-        let revoked = marks?.signIn == signIn ? marks?.clientMsgIds ?? [] : []
-        // A mark goes only once its record is gone: deleted now, or not there at all. `load` does not
-        // name the records it could not read.
-        var kept: Set<String> = []
-        for id in revoked {
-            do { try storage?.delete(id) } catch { kept.insert(id) }
-        }
+        var records: [StoredMessage] = []
+        if let storage { (records, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -107,22 +116,32 @@ public final class Outbox {
                 restoreServerTime(until, savedAt: limit.savedAt, of: channelID)
             }
         }
-        for record in (storage?.load() ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
-            guard !revoked.contains(record.clientMsgId) else { continue }
-            guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame, (record.signIn ?? "") == signIn
-            else {
-                // Of another sign-in, whose end could not delete it.
-                try? storage?.delete(record.clientMsgId)
-                continue
-            }
+        for record in records.sorted(by: { $0.createdAt < $1.createdAt }) {
+            // Another person's: it waits for them, unseen (UL-875).
+            guard record.authorId.caseInsensitiveCompare(accountID) == .orderedSame else { continue }
             var entry = Entry(
                 channelID: record.channelId,
                 message: FeedMessage(
                     id: record.clientMsgId, clientMsgId: record.clientMsgId, seq: nil, authorId: accountID,
                     body: record.body, createdAt: record.createdAt, delivery: record.failed ? .failed : .sending,
                     attachments: record.files),
-                restored: true)
+                restored: true, afterSeq: record.afterSeq, searchUntil: record.searchUntil,
+                keptSince: record.keptSince)
             entry.message.filesRefused = record.filesRefused == true
+            guard (record.signIn ?? "") == signIn else {
+                // The server ended the sign-in that wrote it: only the user sends it now. From here on it
+                // is of this sign-in; if that is not stored, the next start does it again. While the marks
+                // cannot be read it stays of its own, which they may name, unless the user retries it.
+                if marksUnreadable { entry.writtenIn = record.signIn ?? "" }
+                entry.message.delivery = .failed
+                let endedAt = record.endedAt ?? .now
+                // Another end of the session does not start its days over.
+                entry.keptSince = min(record.keptSince ?? endedAt, endedAt)
+                entry.searchUntil = entry.afterSeq.map { _ in endedAt.addingTimeInterval(Self.searchMargin) }
+                try? save(entry)
+                entries.append(entry)
+                continue
+            }
             // From before UL-824, when only the records had it; before UL-823 as the whole `retryAt`.
             if limit?.channels == nil,
                 let until = record.serverUntil ?? (record.serverWait == true ? record.retryAt : nil)
@@ -144,16 +163,20 @@ public final class Outbox {
                     try? save(entry)
                 }
             }
+            if let keptSince = entry.keptSince, keptSince > .now {
+                // The clock has been set back since.
+                entry.keptSince = .now
+                try? save(entry)
+            }
             entries.append(entry)
         }
         // With what is left now: a wait does not start over at each start, passed ones go, and those of
         // the records no longer need them.
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
-        self.revoked = kept
-        if !marksUnreadable, let marks, marks != RevokedMessages(signIn: signIn, clientMsgIds: kept) {
-            try? storage?.saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: kept))
-        }
     }
+
+    /// All of them, in every channel.
+    var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
 
     /// The channels in a pause before their automatic retry.
     var pausedChannels: Set<String> { Set(waits.keys) }
@@ -185,7 +208,7 @@ public final class Outbox {
             message: FeedMessage(
                 id: key, clientMsgId: key, seq: nil, authorId: accountID, body: body, createdAt: createdAt,
                 delivery: .sending, attachments: files),
-            restored: false)
+            restored: false, afterSeq: knownSeq(in: channelID))
         if let wait = waits[channelID], let until = heldUntil(channelID), until - clock.now > Self.waitInPlace {
             entry.message.delivery = .failed
             (entry.retryAt, entry.attempts) = (date(wait.deadline), attempts[channelID, default: 0])
@@ -201,17 +224,26 @@ public final class Outbox {
         return .queued(id: key)
     }
 
+    /// The last position the channel is known to have: a message written now is stored after it.
+    private func knownSeq(in channelID: String) -> Int64? {
+        guard let feed = feeds[channelID]?.feed else { return nil }
+        // Loaded and empty: before its first message.
+        let empty: Int64? = feed.loadedOnce && feed.messages.isEmpty && !feed.hasOlder ? 0 : nil
+        return [feed.messages.last?.seq, feed.lastReadSeq, empty].compactMap { $0 }.max()
+    }
+
     private func save(_ entry: Entry) throws {
         let serverUntil = serverTime(of: entry.channelID)
         let savedAt: Date? = entry.retryAt == nil && serverUntil == nil ? nil : .now
         try storage?.save(
             StoredMessage(
                 clientMsgId: entry.message.clientMsgId, channelId: entry.channelID, authorId: accountID,
-                signIn: signIn, body: entry.message.body, createdAt: entry.message.createdAt,
+                signIn: entry.writtenIn ?? signIn, body: entry.message.body, createdAt: entry.message.createdAt,
                 failed: entry.message.delivery == .failed, retryAt: entry.retryAt,
                 attempts: entry.attempts > 0 ? entry.attempts : nil,
                 serverWait: entry.retryAt == nil ? nil : serverUntil.map { _ in true },
-                serverUntil: serverUntil.map(date), savedAt: savedAt
+                serverUntil: serverUntil.map(date), savedAt: savedAt, afterSeq: entry.afterSeq,
+                searchUntil: entry.searchUntil, keptSince: entry.keptSince
             ).withFiles(entry.message.attachments, refused: entry.message.filesRefused))
     }
 
@@ -256,6 +288,7 @@ public final class Outbox {
         waits.removeValue(forKey: channelID)?.task.cancel()
         entries[index].message.delivery = .sending
         entries[index].restored = false
+        entries[index].writtenIn = nil
         entries[index].retryAt = nil
         // Those the app was to send again by itself go with it, in their place.
         rearm(channelID)
@@ -315,17 +348,15 @@ public final class Outbox {
     }
 
     private func revoke(_ clientMsgIds: Set<String>) throws {
-        guard let storage, !clientMsgIds.isSubset(of: revoked) else { return }
+        guard let storage else { return }
         struct Unreadable: Error {}
         // Writing would replace marks that could not be read.
         guard !marksUnreadable else { throw Unreadable() }
-        let marked = revoked.union(clientMsgIds)
-        try storage.saveRevoked(RevokedMessages(signIn: signIn, clientMsgIds: marked))
-        revoked = marked
+        try storage.mark(clientMsgIds, signIn: signIn)
     }
 
-    /// The server has these messages. A record that cannot be deleted now is sent again after a
-    /// restart, gets the same answer and goes then.
+    /// The server has these messages. A record that can be neither deleted nor marked now is sent again
+    /// after a restart, gets the same answer and goes then.
     func confirm(_ clientMsgIds: Set<String>, in channelID: String) {
         remove { $0.channelID == channelID && clientMsgIds.contains($0.message.clientMsgId) }
         dropIdlePause(channelID)
@@ -362,7 +393,7 @@ public final class Outbox {
 
     private func remove(where gone: (Entry) -> Bool) {
         guard entries.contains(where: gone) else { return }
-        for entry in entries where gone(entry) { try? storage?.delete(entry.message.clientMsgId) }
+        for entry in entries where gone(entry) { storage?.drop(entry.message.clientMsgId, signIn: signIn) }
         entries.removeAll(where: gone)
     }
 
@@ -438,7 +469,12 @@ public final class Outbox {
                         .init(
                             attachmentIds: files.isEmpty ? nil : files, body: entry.message.body, clientMsgId: key))
                 ).created.body.json
-                guard !retired else { return }
+                guard !retired else {
+                    // The session ended meanwhile, and the message must not wait as unsent.
+                    storage?.drop(key, signIn: signIn)
+                    onStoredLate?(key, channelID)
+                    return
+                }
                 // A retry may have been pressed, or the message confirmed or forgotten, meanwhile.
                 confirm([key], in: channelID)
                 resetCount(channelID)
@@ -496,6 +532,81 @@ public final class Outbox {
             }
         }
         senders[channelID] = nil
+    }
+
+    /// Messages of a session the server ended may be stored there with the answer lost: then they are not
+    /// unsent (UL-875). The newest page shows only a recent one, so the messages since each was written
+    /// are read, up to the end of that session. Sends nothing. Called with every profile answer, so what
+    /// failed or is not finished goes on then. Then `dropLost`, whatever the search came to.
+    func findStored() {
+        guard !retired, search == nil, entries.contains(where: { Self.sought($0) || Self.overdue($0) })
+        else { return }
+        search = Task {
+            var channels: [String] = []
+            for entry in entries where Self.sought(entry) && !channels.contains(entry.channelID) {
+                channels.append(entry.channelID)
+            }
+            var connected = true
+            for channelID in channels where connected { connected = await findStored(in: channelID) }
+            if !retired { await dropLost() }
+            search = nil
+        }
+    }
+
+    /// Kept for its author for as long as unseen messages are.
+    private static func overdue(_ entry: Entry) -> Bool {
+        entry.keptSince.map { -$0.timeIntervalSinceNow >= keptFor } ?? false
+    }
+
+    /// Nobody can see what was written in a channel the person has lost since, so it stays no longer than
+    /// unseen messages do. Only the server's word counts: a channel the lists leave out may be back.
+    private func dropLost() async {
+        for channelID in Set(entries.filter(Self.overdue).map(\.channelID)) {
+            do {
+                _ = try await client.messagesList(path: .init(channelId: channelID), query: .init(limit: "1")).ok
+            } catch {
+                guard !retired else { return }
+                // Without an answer the next profile answer asks again; the other channels do not wait.
+                guard let status = error.apiError?.status else { continue }
+                if status == 403 || status == 404 { remove { $0.channelID == channelID && Self.overdue($0) } }
+            }
+            guard !retired else { return }
+        }
+    }
+
+    private static func sought(_ entry: Entry) -> Bool { entry.searchUntil != nil && entry.afterSeq != nil }
+
+    /// False: no connection now, for the other channels neither, or the sign-in is over.
+    private func findStored(in channelID: String) async -> Bool {
+        for _ in 0..<Self.searchPages {
+            let open = entries.filter { $0.channelID == channelID && Self.sought($0) }
+            guard let from = open.compactMap(\.afterSeq).min(), let until = open.compactMap(\.searchUntil).max()
+            else { return true }
+            do {
+                let page = try await client.messagesList(
+                    path: .init(channelId: channelID),
+                    query: .init(afterSeq: String(from), limit: String(Self.searchPageSize))
+                ).ok.body.json
+                guard !retired else { return false }
+                let own = page.messages.filter { $0.authorId.caseInsensitiveCompare(accountID) == .orderedSame }
+                confirm(Set(own.map { $0.clientMsgId.lowercased() }), in: channelID)
+                let last = page.messages.last
+                let read = max(from, last.flatMap { Int64($0.seq) } ?? from)
+                let over = !page.hasMore || read == from || last.map { $0.createdAt > until } ?? true
+                let asked = Set(open.map(\.message.clientMsgId))
+                for index in entries.indices where asked.contains(entries[index].message.clientMsgId) {
+                    entries[index].afterSeq = max(read, entries[index].afterSeq ?? read)
+                    if over { entries[index].searchUntil = nil }
+                    // Not stored, it is looked for again after a restart.
+                    try? save(entries[index])
+                }
+                if over { return true }
+            } catch {
+                // A refusal or a server error in this channel says nothing about the others.
+                return !retired && error.apiError?.status != nil
+            }
+        }
+        return true
     }
 
     /// How long to wait before attempt [attempt] + 1: the backoff, or what the server asked for if
@@ -575,13 +686,15 @@ public final class Outbox {
         }
     }
 
-    /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` wipes the storage.
-    /// The files in the composers end at once too, before their feeds do.
-    func retire() {
+    /// The sign-in is over: nothing more is sent, shown or written. `SessionStore` sees to the records.
+    /// The files in the composers end at once too, before their feeds do. [awaitingAnswers]: a request on
+    /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
+    func retire(awaitingAnswers: Bool = false) {
         retired = true
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []
-        for sender in senders.values { sender.cancel() }
+        search?.cancel()
+        if !awaitingAnswers { for sender in senders.values { sender.cancel() } }
         senders = [:]
         for wait in waits.values { wait.task.cancel() }
         waits = [:]
