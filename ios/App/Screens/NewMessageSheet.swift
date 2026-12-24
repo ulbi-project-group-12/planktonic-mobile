@@ -31,8 +31,12 @@ struct NewMessageSheet: View {
         .task { await model.load() }
         // However the sheet goes, its late answer opens nothing.
         .onDisappear { model.close() }
-        .onChange(of: model.notice, initial: true) { _, notice in
-            if let failure = notice { AccessibilityNotification.Announcement(String(localized: text(failure))).post() }
+        .onChange(of: model.notices, initial: true) { before, notices in
+            // Only what is new, or everything as the sheet opens.
+            let added = before == notices ? notices : notices.filter { !before.contains($0) }
+            guard !added.isEmpty else { return }
+            let words = added.map { String(localized: text($0)) }.joined(separator: " ")
+            AccessibilityNotification.Announcement(words).post()
         }
     }
 
@@ -81,11 +85,12 @@ struct NewMessageSheet: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            // One of the two, so the list keeps its room.
-            if let failure = model.notice {
+            // In place of the hint, so the list keeps its room.
+            ForEach(model.notices, id: \.self) { failure in
                 Text(text(failure))
                     .foregroundStyle(.red)
-            } else {
+            }
+            if model.notices.isEmpty {
                 Text("Choose two to \(NewConversation.maxOthers) people from this workspace.")
                     .foregroundStyle(.secondary)
             }

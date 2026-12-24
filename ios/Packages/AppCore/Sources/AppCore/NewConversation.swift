@@ -91,10 +91,12 @@ public final class NewConversation: Identifiable {
     /// a workspace switch.
     public var isCreating: Bool { creatingGroup || (isGroup && directory.isCreatingGroup(ticket)) }
 
-    /// What the sheet says: its own failure, or that an earlier sheet of this workspace may have
-    /// created a group.
-    public var notice: Failure? {
-        failure ?? (directory.mayHaveCreatedGroup(ticket) ? .mayHaveBeenCreated : nil)
+    /// What the sheet says: that a group may exist, here or from an earlier sheet of this workspace,
+    /// and its own failure. The first warns and forbids nothing: the request may never have arrived,
+    /// and only the reader can tell, from the list. Another press then makes a group on purpose.
+    public var notices: [Failure] {
+        let doubt = failure != .mayHaveBeenCreated && directory.mayHaveCreatedGroup(ticket)
+        return (doubt ? [.mayHaveBeenCreated] : []) + (failure.map { [$0] } ?? [])
     }
 
     public func toggle(_ id: String) {
@@ -160,7 +162,10 @@ public final class NewConversation: Identifiable {
         failure = nil
         let moves = navigation.moves
         let removals = directory.removalCount
-        if isGroup { directory.groupPostBegan(ticket) }
+        if isGroup {
+            guard await listsAreLoaded() else { return false }
+            directory.groupPostBegan(ticket)
+        }
         let channelID: String
         do {
             if isGroup {
@@ -202,6 +207,19 @@ public final class NewConversation: Identifiable {
             members: chosen.map { MentionCandidate(userId: $0.id, name: $0.name) })
         if navigation.moves == moves { navigation.open(channel: channelID) }
         if !isGroup { closing() }
+        return true
+    }
+
+    /// A group that may have been made is found by comparing the lists with those from before its POST:
+    /// without them nothing is sent. False with a word on why, or when the sheet has no say any more.
+    private func listsAreLoaded() async -> Bool {
+        if !directory.hasLists(ticket) { await directory.load(workspace: ticket.slug) }
+        // Another window's group may have gone out meanwhile.
+        guard isLive, !directory.isCreatingGroup(ticket) else { return false }
+        guard directory.hasLists(ticket) else {
+            failure = directory.loadFailure == .offline ? .offline : .unavailable
+            return false
+        }
         return true
     }
 

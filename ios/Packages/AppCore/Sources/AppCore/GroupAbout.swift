@@ -25,6 +25,8 @@ public final class GroupAbout: Identifiable {
     /// The reader is out: the screen closes.
     public private(set) var left = false
 
+    /// The number of the last removal that a failed leave has answered for.
+    private var settledRemovals = 0
     private let directory: ChannelDirectory
     private let ticket: ChannelDirectory.RequestTicket
 
@@ -38,8 +40,9 @@ public final class GroupAbout: Identifiable {
     }
 
     /// The group went without this screen asking for it (`channel:removed`, another device). A list
-    /// that lacks the group is no such word: it may be back in the next one.
-    public var isGone: Bool { !leaving && directory.isRemoved(channelID) }
+    /// that lacks the group is no such word: it may be back in the next one. Nor is a removal from
+    /// before a leave that failed: the reader is to see that it did.
+    public var isGone: Bool { !leaving && directory.isRemoved(channelID, after: settledRemovals) }
 
     public func load() async {
         loadFailed = false
@@ -56,35 +59,34 @@ public final class GroupAbout: Identifiable {
         }
     }
 
-    /// One POST. The route is not idempotent: `channel.not_found` means the reader is out already,
-    /// and without a clear answer the server is asked for the group itself. Any other 404 (a proxy's,
-    /// say) is no clear answer.
+    /// One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs
+    /// the server's word about this group; a list that lacks it is not enough.
     ///
-    /// Leaving deletes the draft and the unsent messages, so it needs the server's word about this
-    /// group: a list that lacks it is not enough.
+    /// | The POST says | The group was removed meanwhile | Is the reader in it? |
+    /// |---|---|---|
+    /// | 204, `channel.not_found` | no | no |
+    /// | another refusal | no | yes |
+    /// | any of these | yes: the reader can be back since | ask for the group |
+    /// | nothing clear (another 404, 408, 5xx, network) | either | ask for the group |
+    ///
+    /// | In the group? | Then |
+    /// |---|---|
+    /// | yes | failed, everything stays |
+    /// | no | the group goes from the device, left |
+    /// | unclear, but removed here and not listed since | left: the removal has deleted everything |
+    /// | unclear otherwise | failed, everything stays for another try |
     public func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
-        var out: Bool
-        let removals = directory.removalCount
-        do {
-            _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
-            out = true
-        } catch {
-            let api = error.apiError
-            switch api?.status {
-            case 404? where api?.code == "channel.not_found" && directory.removalCount == removals: out = true
-            // 408 is a proxy giving up on the answer, not a refusal.
-            case let status? where ![404, 408].contains(status) && (400..<500).contains(status): out = false
-            default: out = await isRefusedTheGroup()
-            }
-        }
+        let removal = directory.lastRemoval(of: channelID)
+        var inGroup = await isInGroupAfterLeave()
+        if inGroup == nil || directory.lastRemoval(of: channelID) != removal { inGroup = await isInGroup() }
         guard directory.isSameSignIn(ticket) else { return }
-        // `channel:removed` can come before an answer that is lost.
-        out = out || directory.isRemoved(channelID)
-        guard out else {
+        // While the group counts as removed nothing can be written in it.
+        guard inGroup == false || (inGroup == nil && directory.isRemoved(channelID)) else {
+            settledRemovals = directory.removalCount
             leaveFailed = true
             return
         }
@@ -95,17 +97,39 @@ public final class GroupAbout: Identifiable {
         await directory.leftConversation(channelID)
     }
 
-    /// The server says that the reader has no such channel. False without a clear answer: a Retry
-    /// then asks again. No clear answer either when a removal came meanwhile: the reader can be back
-    /// since, with new messages, and the answer be about the time between.
-    private func isRefusedTheGroup() async -> Bool {
-        let removals = directory.removalCount
+    /// Sends the leave; nil without a clear answer.
+    private func isInGroupAfterLeave() async -> Bool? {
         do {
-            _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
             return false
         } catch {
-            let api = error.apiError
-            return api?.status == 404 && api?.code == "channel.not_found" && directory.removalCount == removals
+            if Self.isChannelNotFound(error) { return false }
+            // 408 is a proxy giving up on the answer, not a refusal.
+            guard let status = error.apiError?.status, (400..<500).contains(status), ![404, 408].contains(status)
+            else { return nil }
+            return true
         }
+    }
+
+    /// What the server says of the group itself; nil without a clear answer. An answer that a removal
+    /// overtook may be older than it, or than the reader's return: it is asked for once more.
+    private func isInGroup() async -> Bool? {
+        for _ in 0..<2 {
+            let removal = directory.lastRemoval(of: channelID)
+            let inGroup: Bool?
+            do {
+                _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+                inGroup = true
+            } catch {
+                inGroup = Self.isChannelNotFound(error) ? false : nil
+            }
+            if directory.lastRemoval(of: channelID) == removal { return inGroup }
+        }
+        return nil
+    }
+
+    private static func isChannelNotFound(_ error: any Error) -> Bool {
+        let api = error.apiError
+        return api?.status == 404 && api?.code == "channel.not_found"
     }
 }

@@ -107,10 +107,13 @@ public final class ChannelDirectory {
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
     @ObservationIgnored private var unavailable: Set<String> = []
-    /// Of those, the ones removed for certain (`forget`), by the number of the removal: a list that
-    /// only lacks a channel may name it again.
-    private var removals: [String: Int] = [:]
-    /// The number of the last removal.
+    /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
+    /// again.
+    private var removed: Set<String> = []
+    /// The number of each channel's last removal, kept when the channel comes back and over a
+    /// workspace switch: a request that was out tells by it that one came meanwhile.
+    private var lastRemovals: [String: Int] = [:]
+    /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
     /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
     private var groupCreations: [GroupCreationKey: GroupCreation] = [:]
@@ -684,7 +687,8 @@ public final class ChannelDirectory {
             ledgers[id] = nil
             archivedChannels.remove(id)
             removalCount += 1
-            removals[id] = removalCount
+            removed.insert(id)
+            lastRemovals[id] = removalCount
         }
     }
 
@@ -717,15 +721,18 @@ public final class ChannelDirectory {
 
     /// `channel:removed` came for the channel, or the reader left it. A channel that a list only lacks
     /// is not removed: its unsent messages wait for it.
-    func isRemoved(_ channelID: String) -> Bool { removals[channelID.lowercased()] != nil }
+    func isRemoved(_ channelID: String) -> Bool { removed.contains(channelID.lowercased()) }
 
     /// The same, after the removal numbered [count]: an older one says nothing about a new answer.
     func isRemoved(_ channelID: String, after count: Int) -> Bool {
-        removals[channelID.lowercased()].map { $0 > count } == true
+        isRemoved(channelID) && lastRemoval(of: channelID) > count
     }
 
+    /// Grows with each removal of the channel; 0 before the first.
+    func lastRemoval(of channelID: String) -> Int { lastRemovals[channelID.lowercased()] ?? 0 }
+
     private func makeAvailable(_ id: String) {
-        removals[id] = nil
+        removed.remove(id)
         if unavailable.remove(id) != nil { feeds[id]?.resume() }
     }
 
@@ -739,14 +746,14 @@ public final class ChannelDirectory {
     /// The group POSTs of one sign-in in one workspace, one at a time.
     private struct GroupCreation {
         var pending = false
-        /// The conversations listed when the POST went out; nil when the lists had not loaded.
-        var listed: Set<String>?
+        /// The conversations listed when the POST went out.
+        var listed: Set<String> = []
         var doubt: Doubt?
 
         /// A group that may exist without the reader knowing.
         struct Doubt {
             let userIDs: Set<String>
-            let listed: Set<String>?
+            let listed: Set<String>
         }
     }
 
@@ -766,12 +773,14 @@ public final class ChannelDirectory {
         groupCreations[GroupCreationKey(ticket)].map { !$0.pending && $0.doubt != nil } == true
     }
 
+    /// The lists of the workspace on screen have loaded: a new group in them can be told from the old.
+    func hasLists(_ ticket: RequestTicket) -> Bool { isCurrent(ticket) && loadedSlug == ticket.slug }
+
+    /// Only with the lists loaded.
     func groupPostBegan(_ ticket: RequestTicket) {
         groupCreations = groupCreations.filter { $0.key.signIn == ticket.signIn }
-        let listed = isCurrent(ticket) && loadedSlug == ticket.slug
         groupCreations[GroupCreationKey(ticket), default: GroupCreation()].pending = true
-        groupCreations[GroupCreationKey(ticket)]?.listed =
-            listed ? Set(conversations.map { $0.id.lowercased() }) : nil
+        groupCreations[GroupCreationKey(ticket)]?.listed = Set(conversations.map { $0.id.lowercased() })
     }
 
     func groupPostEnded(_ ticket: RequestTicket, _ end: GroupPostEnd) {
@@ -792,10 +801,10 @@ public final class ChannelDirectory {
     /// opens, so a warning on screen does not go away by itself.
     func settleGroupDoubt(_ ticket: RequestTicket) {
         let key = GroupCreationKey(ticket)
-        guard isCurrent(ticket), let doubt = groupCreations[key]?.doubt, let listed = doubt.listed else { return }
+        guard isCurrent(ticket), let doubt = groupCreations[key]?.doubt else { return }
         let found = conversations.contains { conversation in
             let id = conversation.id.lowercased()
-            return conversation.isGroup && !listed.contains(id)
+            return conversation.isGroup && !doubt.listed.contains(id)
                 && Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }) == doubt.userIDs
         }
         if found { groupCreations[key]?.doubt = nil }
@@ -855,7 +864,7 @@ public final class ChannelDirectory {
         for feed in feeds.values { feed.retire() }
         feeds = [:]
         unavailable = []
-        removals = [:]
+        removed = []
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and
