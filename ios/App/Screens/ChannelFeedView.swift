@@ -107,8 +107,7 @@ private struct FeedContent: View {
     @State private var unreadBarHeight: CGFloat = 0
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
-    /// This screen among those that show the feed.
-    @State private var screen: MessageFeed.ReadingScreen?
+    @State private var screenID = UUID()
     /// The visit has begun: only then may this screen end it.
     @State private var visiting = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
@@ -118,6 +117,9 @@ private struct FeedContent: View {
     @State private var downloadFailed = false
     @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: FeedAccessibilityFocus?
+
+    /// This screen among those that show the feed.
+    private var screen: MessageFeed.ReadingScreen { .init(window: navigation.windowID, id: screenID) }
 
     /// A sheet over the feed hides it as much as leaving the app does.
     private var isRead: Bool { scenePhase == .active && !navigation.feedIsCovered }
@@ -281,18 +283,16 @@ private struct FeedContent: View {
         .onChange(of: feed.messages) { _, _ in closeEndedViewer() }
         .onChange(of: feed.canSend, initial: true) { _, _ in closeEndedViewer() }
         .onChange(of: isRead) { _, reading in
-            if onScreen, let screen { feed.setReadingActive(reading, on: screen) }
+            if onScreen { feed.setReadingActive(reading, on: screen) }
         }
         .onAppear {
             onScreen = true
-            let screen = screen ?? MessageFeed.ReadingScreen(window: navigation.windowID)
-            self.screen = screen
             feed.setReadingActive(isRead, on: screen)
             attachments?.channelOpened(feed.channelID, window: navigation.windowID)
         }
         .onDisappear {
             onScreen = false
-            if let screen { feed.readingEnded(on: screen) }
+            feed.readingEnded(on: screen)
             // Under a cover or in a rotation this view may go while the channel stays open.
             let leaving = navigation.section != .chats
                 || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
@@ -385,7 +385,7 @@ private struct FeedContent: View {
     /// One message, with the «New» divider above the first unread one and its menu.
     private func row(for message: FeedMessage, in viewport: FeedViewport?) -> some View {
         FeedRow(viewport: viewport) { shown in
-            feed.noteRow(message, shown: shown)
+            feed.noteRow(message, shown: shown, on: screen)
             if shown, message.id == feed.timeline.last?.id, !feed.hasNewer {
                 arrivals.clear()
                 feed.clearNewBelow()

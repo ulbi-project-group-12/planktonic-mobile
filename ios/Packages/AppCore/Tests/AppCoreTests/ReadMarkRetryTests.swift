@@ -11,6 +11,10 @@ private let ada = "00000000-0000-4000-8000-000000000001"
 private let grace = "00000000-0000-4000-8000-000000000002"
 private let readPath = "/api/channels/\(channel)/read"
 
+private func message(_ seq: Int) -> String {
+    #"{"id":"0190f5c4-0000-7000-9000-00000000000\#(seq)","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"key-\#(seq)","body":"hello","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+}
+
 private struct Refused: Error {}
 
 /// No network, and how many requests met that.
@@ -461,6 +465,23 @@ private let window = MessageFeed.ReadingScreen(window: UUID())
 extension MessageFeed {
     /// The feed on its only screen.
     func setReadingActive(_ active: Bool) { setReadingActive(active, on: window) }
+
+    /// It is in front unless the test said otherwise.
+    func noteVisible(seq: Int64) {
+        inFront()
+        noteVisible(seq: seq, on: window)
+    }
+
+    func noteHidden(seq: Int64) { noteHidden(seq: seq, on: window) }
+
+    func noteRow(_ message: FeedMessage, shown: Bool) {
+        inFront()
+        noteRow(message, shown: shown, on: window)
+    }
+
+    private func inFront() {
+        if readingScreens[window] == nil { setReadingActive(true) }
+    }
 }
 
 /// The same through the feed, the directory and the socket, with one server for all of them.
@@ -483,10 +504,6 @@ struct ReadMarkRetryFeedTests {
         func failPages(until end: ContinuousClock.Instant) { pagesFrom = end }
         func forget() { marks = [] }
 
-        private static func message(_ seq: Int) -> String {
-            #"{"id":"0190f5c4-0000-7000-9000-00000000000\#(seq)","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"key-\#(seq)","body":"hello","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
-        }
-
         func answer(_ path: String, _ body: String) -> (Int, String) {
             let refusal = #"{"message":"no"}"#
             if path == readPath {
@@ -503,7 +520,7 @@ struct ReadMarkRetryFeedTests {
             }
             if path.contains("/messages") {
                 if let pagesFrom, clock.now < pagesFrom { return (503, refusal) }
-                let rows = path.contains("afterSeq") ? "" : (1...7).map(Self.message).joined(separator: ",")
+                let rows = path.contains("afterSeq") ? "" : (1...7).map(message).joined(separator: ",")
                 return (200, #"{"messages":[\#(rows)],"hasMore":false}"#)
             }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
@@ -830,5 +847,156 @@ struct ReadMarkRetryFeedTests {
         feed.endVisit()
         await pass(40)
         #expect(await server.count == 1)
+    }
+}
+
+/// Several windows show one channel: a message is read only where the reader sees it.
+@MainActor
+struct ReadingScreensTests {
+    private let clock = ManualClock()
+    private let transport = ScriptedTransport { path, _, body in
+        guard path == readPath else {
+            return (200, #"{"messages":[\#((1...5).map(message).joined(separator: ","))],"hasMore":false}"#)
+        }
+        let seq = body.firstMatch(of: /"seq":"(\d+)"/).map { String($0.output.1) } ?? "0"
+        return (200, #"{"channelId":"\#(channel)","lastReadSeq":"\#(seq)","unreadCount":0,"mentionCount":0}"#)
+    }
+    private let feed: MessageFeed
+    private let first = MessageFeed.ReadingScreen(window: UUID())
+    private let second = MessageFeed.ReadingScreen(window: UUID())
+
+    init() {
+        feed = MessageFeed(
+            client: client(transport, InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))),
+            workspaceSlug: "team", channelID: channel, authorID: ada,
+            unread: ChannelUnread(lastReadSeq: 4, unreadCount: 1), clock: clock)
+    }
+
+    /// Runs the clock on, half a second at a time.
+    private func pass(_ seconds: Double) async {
+        for _ in 0..<Int(seconds * 2) {
+            await quiet(rounds: 2)
+            clock.advance(by: .milliseconds(500))
+        }
+        await quiet(rounds: 4)
+    }
+
+    /// The first window is in front, scrolled up; only the second one, under a sheet or in the back,
+    /// has the new row.
+    @Test(arguments: [false, true]) func aRowOnlyAnUnseenWindowShowsIsNotRead(unseenLast: Bool) async {
+        if !unseenLast { feed.setReadingActive(false, on: second) }
+        feed.setReadingActive(true, on: first)
+        if unseenLast { feed.setReadingActive(false, on: second) }
+        feed.noteVisible(seq: 5, on: second)
+        await pass(5)
+        #expect(feed.readThroughSeq == 4)
+        // The sheet closes, or the window comes to the front: now its second begins.
+        feed.setReadingActive(true, on: second)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 4)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 5)
+        #expect(await transport.count(readPath) == 1)
+    }
+
+    /// A visit that begins meanwhile does not take the unseen row either.
+    @Test func aNewVisitDoesNotCountWhatAnUnseenWindowShows() async {
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(false, on: second)
+        feed.noteVisible(seq: 5, on: second)
+        await feed.beginVisit(unread: nil)
+        await pass(5)
+        #expect(feed.readThroughSeq == 4)
+    }
+
+    /// The window is covered in the middle of the second.
+    @Test func aRowWhoseWindowIsCoveredStopsCounting() async {
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(true, on: second)
+        feed.noteVisible(seq: 5, on: second)
+        await pass(0.5)
+        feed.setReadingActive(false, on: second)
+        await pass(5)
+        #expect(feed.readThroughSeq == 4)
+    }
+
+    @Test(arguments: [false, true]) func aWindowThatClosedTakesItsRowsAlong(sceneEnds: Bool) async {
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(true, on: second)
+        feed.noteVisible(seq: 5, on: second)
+        await pass(0.5)
+        if sceneEnds { feed.readingEnded(inWindow: second.window) } else { feed.readingEnded(on: second) }
+        #expect(feed.visibleSeqs.isEmpty)
+        // A row reports late.
+        feed.noteHidden(seq: 5, on: second)
+        await pass(5)
+        #expect(feed.readThroughSeq == 4)
+        // A new visit takes only what is seen.
+        await feed.beginVisit(unread: nil)
+        await pass(5)
+        #expect(feed.readThroughSeq == 4)
+    }
+
+    enum Leaving: CaseIterable { case covered, scrolled, closed }
+
+    /// In both windows, half a second apart. One of them stops showing it: the second goes on.
+    @Test(arguments: Leaving.allCases, [false, true])
+    func aRowInTwoWindowsKeepsItsSecond(leaving: Leaving, olderLeaves: Bool) async {
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(true, on: second)
+        feed.noteVisible(seq: 5, on: first)
+        await pass(0.5)
+        feed.noteVisible(seq: 5, on: second)
+        let gone = olderLeaves ? first : second
+        switch leaving {
+        case .covered: feed.setReadingActive(false, on: gone)
+        case .scrolled: feed.noteHidden(seq: 5, on: gone)
+        case .closed: feed.readingEnded(on: gone)
+        }
+        #expect(feed.visibleSeqs == [5])
+        #expect(feed.readThroughSeq == 4)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 5)
+    }
+
+    /// A rotation's old screen, or another window, goes while this one shows the newest row.
+    @Test func aScreenThatGoesLeavesTheOtherAtTheEnd() async {
+        await feed.beginVisit(unread: nil)
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(true, on: second)
+        feed.noteVisible(seq: 5, on: first)
+        feed.noteVisible(seq: 5, on: second)
+        feed.readingEnded(on: first)
+        #expect(feed.followsEnd)
+        feed.noteHidden(seq: 5, on: second)
+        #expect(!feed.followsEnd)
+    }
+
+    /// Half a second in one window and, later, half a second in the other are not a second.
+    @Test func timeInTwoWindowsDoesNotAddUp() async {
+        feed.setReadingActive(true, on: first)
+        feed.setReadingActive(true, on: second)
+        feed.noteVisible(seq: 5, on: first)
+        await pass(0.5)
+        feed.noteHidden(seq: 5, on: first)
+        feed.noteVisible(seq: 5, on: second)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 4)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 5)
+    }
+
+    /// One window: its rows can report before it does, and a new visit counts them again.
+    @Test func rowsThatComeBeforeTheirScreenCountFromItsStart() async {
+        feed.noteVisible(seq: 5, on: first)
+        await pass(3)
+        #expect(feed.readThroughSeq == 4)
+        feed.setReadingActive(true, on: first)
+        await pass(0.5)
+        await feed.beginVisit(unread: nil)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 4)
+        await pass(0.5)
+        #expect(feed.readThroughSeq == 5)
     }
 }
