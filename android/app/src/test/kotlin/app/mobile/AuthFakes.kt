@@ -40,11 +40,18 @@ fun httpError(code: Int, body: String = "{}"): HttpException =
     HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
 
 /** The real store over memory, starting with [initial]: these tokens name no user, so it is told that it is [ME]. */
-class MemoryTokenStore(initial: Tokens? = null) :
-    TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile(), MemorySecretFile()) {
-    init {
+class MemoryTokenStore private constructor(private val real: TokenStore) : TokenStore by real {
+    constructor(initial: Tokens? = null) : this(EncryptedTokenStore(FakeCipher(), MemorySecretFile(), MemorySecretFile())) {
         initial?.let(::save)
         noteUser("$ME")
+    }
+
+    /** What the device says when it is asked whether a message may leave. */
+    var checkFailure: Exception? = null
+
+    override fun mayLeave(authorId: String, signInId: String?): Boolean {
+        checkFailure?.let { throw it }
+        return real.mayLeave(authorId, signInId)
     }
 
     /** One for all repositories of a test, as in the app. */

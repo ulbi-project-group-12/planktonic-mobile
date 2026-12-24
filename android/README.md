@@ -240,18 +240,21 @@ Versions without a path in their filter leave its links to the browser.
   sees one). And a message goes out only through `mayLeave`: it is still in Room and waiting to be sent, it is
   of this sign-in and user, and no note covers it, which is read under the lock that writes a note. It is
   asked when the request is made and again right before each attempt is written to its connection
-  (`LeavingInterceptor`), so after the wait for a connection or for a new token too. A request that was handed
-  to the network by then cannot be taken back: the server may store that message although "Sign out" was
-  pressed or it was deleted. A sign-out that is over only after somebody else signed in deletes nothing. A
-  message has the author of the sign-in in which Send was pressed, also when the session ends meanwhile. If
-  the server has a kept message after all (its answer was lost), the pages after the place it was written at
-  (`writtenAfterSeq`) show it, and it shows as sent in its place: the older pages up to it are loaded if it is
-  at most 500 messages above the feed, else it is found by scrolling up. One first sent before the history of
-  its chat was loaded has no such place and is not searched for: it can stay "not sent" until its page is
-  loaded or Retry is pressed, which stores it only once. Its files live on the server for 7 days without a
-  message; after that Retry is refused and the message can only be deleted. An open edit, the draft, files
-  still in the composer and unsent read marks end with the session. No stored data leaves the device in a
-  backup or a transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
+  (`LeavingInterceptor`), so after the wait for a connection or for a new token too. If the check itself
+  fails, so does that attempt, and the message stays in the queue. A request that was handed to the network by
+  then cannot be taken back: the server may store that message although "Sign out" was pressed or it was
+  deleted. An answer that comes after the end of its session changes nothing here. A sign-out that is over
+  only after somebody else signed in deletes nothing. A message has the author of the sign-in in which Send
+  was pressed, also when the session ends meanwhile. If the server has a kept message after all (its answer
+  was lost), the pages after the place it was written at (`writtenAfterSeq`) show it, and it shows as sent in
+  its place: the older pages up to it are loaded if it is at most 500 messages above the feed, else it is
+  found by scrolling up. No other unsent message goes without its sent copy, unless its author, a removed
+  channel or the 30 days ask for it. One first sent before the history of its chat was loaded has no such
+  place and is not searched for: it can stay "not sent" until its page is loaded or Retry is pressed, which
+  stores it only once. Its files live on the server for 7 days without a message; after that Retry is refused
+  and the message can only be deleted. An open edit, the draft, files still in the composer and unsent read
+  marks end with the session. No stored data leaves the device in a backup or a transfer to a new phone
+  (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask

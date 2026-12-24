@@ -18,6 +18,7 @@ import app.mobile.auth.Tokens
 import app.mobile.auth.tokenUserId
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.DrainResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
 import app.mobile.data.Clock
@@ -119,7 +120,12 @@ class SessionEndTest {
             val broken = object : SignOutHook {
                 override suspend fun onSignOut() = if (signIns.current == null && brokenHook) throw IOException("disk") else Unit
             }
-            val hooks = linkedSetOf(broken, messages, conversations, workspaces, ShownNotifications(context))
+            val last = object : SignOutHook {
+                override suspend fun onSignOut() {
+                    afterHooks?.also { afterHooks = null }?.invoke()
+                }
+            }
+            val hooks = linkedSetOf(broken, messages, conversations, workspaces, ShownNotifications(context), last)
             auth = AuthRepository(
                 store, users, FakeLoginApi { error("not used") }, FakeRegisterApi(),
                 SessionApi(FakeMeApi { profileFailure?.let { throw it } ?: me().copy(id = user) }), FakeEmailVerificationApi(),
@@ -131,6 +137,9 @@ class SessionEndTest {
         }
 
         var brokenHook = false
+
+        /** Happens once: the hooks have run, and the session they ended is still stored. */
+        var afterHooks: (suspend () -> Unit)? = null
 
         /** Happens once, in a message being written: its author is settled, and it does not wait for the lock yet. */
         var atClock: (() -> Unit)? = null
@@ -411,6 +420,21 @@ class SessionEndTest {
         assertEquals(SendResult.Queued, messages.send(channel, "of the first"))
         assertEquals(listOf("of the first"), waiting())
         assertEquals(emptyList<String>(), waiting(bob) + feed().map { it.body })
+        signIn()
+        assertEquals(failed("of the first"), unsent())
+    }
+
+    /** Left in the feeds, it would go with a channel that the next user loses. */
+    @Test
+    fun aMessageWrittenAsAnotherSignInTakesOverWaitsAtOnce() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        afterHooks = { assertEquals(SendResult.Queued, messages.send(channel, "of the first")) }
+        profileFailure = IOException("offline")
+        signIn(bob)
+        assertEquals(listOf("of the first"), waiting())
+        messages.removeChannels(listOf(channel))
+        profileFailure = null
         signIn()
         assertEquals(failed("of the first"), unsent())
     }
@@ -1255,6 +1279,53 @@ class SessionEndTest {
         assertEquals("no gap", (1L..feed().last().seq!!).toList(), feed().map { it.seq })
     }
 
+    /** What a page has shown is settled also when the next one cannot be read; what was not looked for is not. */
+    @Test
+    fun oneThatIsFoundShowsAsSentAlsoWhenALaterPageFails() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        server.lostResponse = true
+        messages.drain(channel, last = true)
+        messages.send(channel, "never sent")
+        server.createFailure = { IOException("offline") }
+        messages.drain(channel)
+        serverEndsTheSession()
+        server.server += (7L..200L).map { serverMessage(it) }
+        now = server.server.last().createdAt.toInstant().toEpochMilli()
+        db.openHelper.writableDatabase.execSQL("UPDATE kept_messages SET keptAt = $now")
+        signIn()
+        server.listFailureFor = { after, _, _ -> IOException("offline").takeIf { after == "105" } }
+        messages.refreshLatest(channel)
+        settle()
+        assertTrue(server.listArgs.any { it.first == "105" })
+        assertEquals("delivered" to MessageStatus.SENT, feed().singleOrNull { it.seq == 6L }?.run { body to status })
+        assertEquals(failed("never sent"), unsent())
+        assertNotNull("still to be looked for", feed().single { it.status == MessageStatus.FAILED }.keptAt)
+    }
+
+    /** Somebody scrolls up meanwhile, so a page is not the one before the feed any more and the last one is missing. */
+    @Test
+    fun oneThatIsNotReachedStaysNotSentUntilTheNextLook() = delivered(later = 500) {
+        var scrolled = false
+        server.beforeList = { _, before, _ ->
+            if (before == "457" && !scrolled) {
+                scrolled = true
+                messages.loadOlder(channel)
+            }
+        }
+        messages.refreshLatest(channel)
+        settle()
+        assertTrue(scrolled)
+        assertEquals(7L, feed().first().seq)
+        assertEquals(failed("delivered"), unsent())
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals("delivered" to MessageStatus.SENT, feed().single { it.seq == 6L }.run { body to status })
+        assertEquals(emptyList<Any>(), unsent())
+    }
+
     @Test
     fun severalTooFarBeforeTheFeedAreNotReadForEach() = onPhone {
         assertEquals("the feed and the look", 1 + 1, severalDelivered(count = 6, apart = 2, later = 1000))
@@ -1532,10 +1603,53 @@ class SessionEndTest {
             assertEquals(listOf("delivered"), waiting())
             answer.complete(Unit)
             slow.await()
-            assertEquals(emptyList<String>(), waiting())
+            assertEquals("nothing of a session that is over is written", listOf("delivered"), waiting())
+            signIn()
+            messages.refreshLatest(channel)
+            settle()
+            assertEquals(emptyList<Any>(), unsent())
+            assertEquals("delivered" to MessageStatus.SENT, feed().last().run { body to status })
             kill()
             db.close()
         }
+    }
+
+    /** It ends neither the pass nor the last try for those behind it. */
+    @Test
+    fun oneThatMayNotLeaveAnyMoreHoldsUpNoOther() = onPhone {
+        signIn()
+        for (body in listOf("first", "deleted", "last")) {
+            now += 1
+            messages.send(channel, body)
+        }
+        val row = feed().single { it.body == "deleted" }
+        server.beforeAnswer = { messages.delete(row.authorId, row.clientMsgId) }
+        assertEquals(DrainResult.Done, messages.drain(channel, last = true))
+        assertEquals(listOf("first", "last"), server.createRequests.map { it.body })
+        assertEquals(emptyList<Any>(), unsent())
+    }
+
+    /** By then the message is the new sign-in's, and the old one has nothing to put in its place. */
+    @Test
+    fun anAnswerThatComesWhenItsAuthorIsBackTakesNothingFromTheFeed() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        val answer = CompletableDeferred<Unit>()
+        server.beforeAnswer = { answer.await() }
+        runCurrentOf { messages.drain(channel) }
+        assertEquals(6, server.server.size)
+        serverEndsTheSession()
+        signIn()
+        assertEquals(failed("delivered"), unsent())
+
+        answer.complete(Unit)
+        settle()
+        assertEquals(failed("delivered"), unsent())
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals("delivered" to MessageStatus.SENT, feed().last().run { body to status })
     }
 
     @Test

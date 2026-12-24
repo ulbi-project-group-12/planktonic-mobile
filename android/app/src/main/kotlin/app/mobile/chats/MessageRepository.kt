@@ -597,15 +597,29 @@ class MessageRepository @Inject constructor(
     /**
      * Messages of a session the server ended may have reached the server, with the answer lost: then they
      * are not unsent. The newest page shows that only for a recent one, so the pages after the place each was
-     * written at are read, up to the time that session ended. One that is found shows as sent, in its place.
-     * Nothing is sent.
+     * written at are read, up to the time that session ended. One that is found shows as sent, in its place, also
+     * when a later page cannot be read. Nothing is sent.
      */
     private suspend fun SignedIn.settleKept(channelId: String) {
+        val older = mutableListOf<MessageEntity>()
+        val failure = try {
+            findKept(channelId, older)
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            failure
+        }
+        showInHistory(channelId, older)
+        failure?.let { throw it }
+    }
+
+    /** Those that are found go to [older] when the feed does not reach up to them. */
+    private suspend fun SignedIn.findKept(channelId: String, older: MutableList<MessageEntity>) {
         val removals = removals(channelId)
         val open = dao.unsettled(channelId).filter { (it.writtenAfterSeq ?: MessageEntity.NEVER_SENT) != MessageEntity.NEVER_SENT }.toMutableList()
         val endedAt = open.mapNotNull { it.keptAt }.maxOrNull() ?: return
         var from = open.mapNotNull { it.writtenAfterSeq }.minOrNull() ?: return
-        val older = mutableListOf<MessageEntity>()
         for (look in 1..SETTLE_PAGES) {
             val page = messagesApi {
                 messagesList(UUID.fromString(channelId), afterSeq = from.toString(), limit = SETTLE_PAGE_LIMIT.toString())
@@ -636,9 +650,8 @@ class MessageRepository @Inject constructor(
                     }
                 }
             }
-            if (over || open.isEmpty()) break
+            if (over || open.isEmpty()) return
         }
-        showInHistory(channelId, older)
     }
 
     private fun MessageEntity.isCopyOf(other: MessageEntity) = authorId == other.authorId && clientMsgId == other.clientMsgId
@@ -648,16 +661,18 @@ class MessageRepository @Inject constructor(
     /**
      * [found] are older than all that the feed has: older pages are loaded until it has them, or there would be a
      * gap. Seqs of a channel follow each other, so what is more than [SETTLE_PAGES] pages away is known without a
-     * request: that only stops being unsent, and shows as sent once the feed is scrolled up to it. If a request
-     * fails, the rest stays as it is for the next look.
+     * request: that only stops being unsent, and shows as sent once the feed is scrolled up to it. One that is near
+     * and still not reached stays as it is for the next look: a request failed, or its page did not fit any more.
      */
     private suspend fun SignedIn.showInHistory(channelId: String, found: List<MessageEntity>) {
-        val near = (dao.minSeq(channelId) ?: 0) - SETTLE_PAGES * SETTLE_PAGE_LIMIT
+        if (found.isEmpty()) return
+        val first = dao.minSeq(channelId) ?: return
+        val (near, far) = found.partition { (it.seq ?: 0) >= first - SETTLE_PAGES * SETTLE_PAGE_LIMIT }
+        write { runMutex.withLock { far.forEach { dao.deleteUnsent(it.authorId, it.clientMsgId) } } }
         for (page in 1..SETTLE_PAGES) {
-            if (found.none { (it.seq ?: 0) >= near && isUnsent(it) }) break
+            if (near.none { isUnsent(it) }) break
             loadOlder(channelId, SETTLE_PAGE_LIMIT)
         }
-        write { runMutex.withLock { found.forEach { dao.deleteUnsent(it.authorId, it.clientMsgId) } } }
     }
 
     /** From before a request: the channel's [failedCatchUps] and the [connection]. */
@@ -1103,8 +1118,6 @@ class MessageRepository @Inject constructor(
                 // On disk before the request, or nothing would tell the next process that one went out.
                 write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
-            var delivered = false
-            var stored = false
             try {
                 val askedAt = verified.now
                 val saved = leaving({ mayLeave(message) }) {
@@ -1116,11 +1129,12 @@ class MessageRepository @Inject constructor(
                                 attachmentIds = message.attachments().map { UUID.fromString(it.fileId) },
                                 body = message.body,
                             ),
-                        ).also { delivered = true }
+                        )
                     }
                 }
+                // Not once the session is over, not even to delete it: its author may be back, with the message as
+                // unsent and nothing to put in its place. [settleKept] finds it on the server.
                 write { storeAnswer(entityFromWire(saved), askedAt = askedAt) }
-                stored = true
             } catch (_: NotSentException) {
                 continue
             } catch (error: HttpException) {
@@ -1129,11 +1143,6 @@ class MessageRepository @Inject constructor(
                     write { refuseFiles(message) }
                 } else {
                     write { dao.setStatus(message.authorId, message.clientMsgId, MessageStatus.FAILED) }
-                }
-            } finally {
-                // The server has it, though the session ended meanwhile: it is not unsent any more.
-                if (delivered && !stored && signIns.current != signIn) {
-                    withContext(NonCancellable) { deleteUnsent(message.authorId, message.clientMsgId) }
                 }
             }
         }

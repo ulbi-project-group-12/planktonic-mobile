@@ -104,7 +104,10 @@ abstract class MessageDao {
     @Query("SELECT MAX(seq) FROM messages WHERE channelId = :channelId")
     abstract suspend fun maxSeq(channelId: String): Long?
 
-    /** To be sent in the sign-in [signInId] of [userId]; a row from before version 8 is of this one. */
+    /**
+     * To be sent in the sign-in [signInId] of [userId]; a row from before version 8 is of this one. That only saves
+     * work for the others: whether a message leaves is up to `mayLeave` in MessageRepository.
+     */
     @Query(
         "SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' AND authorId = :userId" +
             " AND (signInId IS NULL OR signInId = :signInId) ORDER BY createdAt",
