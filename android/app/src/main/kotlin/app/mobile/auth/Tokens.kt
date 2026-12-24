@@ -24,7 +24,7 @@ data class Tokens(val accessToken: String, val refreshToken: String)
  */
 data class StoredSession(val tokens: Tokens, val signIn: Int, val signInId: String = "")
 
-/** A sign-in that may be over. [userId] is its token's, null when that cannot be read. */
+/** A sign-in that may be over. [userId] is null while it is not known, see [TokenStore.user]. */
 data class LastSignIn(val signIn: Int, val id: String, val userId: String?)
 
 /**

@@ -41,6 +41,21 @@ interface TokenStore {
     /** The sign-in of [session], or the one before when there is none; null when this process had none. */
     val last: LastSignIn?
 
+    /**
+     * The user of [session]: its token names them, or else its profile has come ([noteUser]). Null when signed out,
+     * and until it is known. What the server does not have yet is shown to this user only (UL-876).
+     */
+    val user: StateFlow<String?>
+
+    /** The profile that the server gave for [session] is this user's. A token that names its user is believed first. */
+    fun noteUser(userId: String)
+
+    /**
+     * Whether an unsent message may go to the server now: [session] is the sign-in [signInId] of [authorId], and
+     * nothing noted covers it. Under the lock that notes a sign-out, so there is no moment between the two.
+     */
+    fun mayLeave(authorId: String, signInId: String?): Boolean
+
     /** The sign-outs the person asked for, also in earlier processes: what they cover is to be erased, whatever else happens. */
     val signedOut: Set<SignOutNote>
 
@@ -118,6 +133,24 @@ class EncryptedTokenStore(
     override var last: LastSignIn? = sessionState.value?.let(::lastOf)
         private set
 
+    private val userState = MutableStateFlow(last?.userId)
+    override val user: StateFlow<String?> = userState.asStateFlow()
+
+    @Synchronized
+    override fun noteUser(userId: String) {
+        if (sessionState.value == null || userState.value != null) return
+        last = last?.copy(userId = userId)
+        userState.value = userId
+    }
+
+    @Synchronized
+    override fun mayLeave(authorId: String, signInId: String?): Boolean {
+        val current = sessionState.value?.signInId ?: return false
+        // A row from before version 8 is of this one.
+        val of = signInId ?: current
+        return of == current && userState.value == authorId && signedOut.none { it.covers(authorId, of) }
+    }
+
     @Synchronized
     override fun save(tokens: Tokens?) {
         store(tokens, signIn + 1, signInIdAfter(onDisk))
@@ -174,9 +207,15 @@ class EncryptedTokenStore(
         writePair(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
         this.signIn = signIn
         val session = tokens?.let { StoredSession(it, signIn, signInId) }
+        // Known from the profile, the user of a sign-in stays known when its pair is replaced.
+        val known = last?.takeIf { it.id == signInId }?.userId
+        if (session == null || known == null) userState.value = null
         sessionState.value = session
         // After it: what is asked in between is still the former user's.
-        if (session != null) last = lastOf(session)
+        if (session != null) {
+            last = lastOf(session).let { it.copy(userId = it.userId ?: known) }
+            userState.value = last?.userId
+        }
         tokensState.value = tokens
     }
 

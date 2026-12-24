@@ -669,6 +669,8 @@ class FeedViewModel @Inject constructor(
         val removals = messages.removals(id)
         val end = MessageRepository.syncedSeq(rows.mapNotNull { it.seq }) ?: 0
         val run = rows.filter { row -> row.seq.let { it != null && it <= end } }
+        // Something else changed: a run from before a removal does not become one from after it.
+        if (takenRun?.takeIf { it.channelId == id }?.rows == run) return false
         val before = takenRun?.takeIf { it.channelId == id && it.removals == removals }?.rows.orEmpty()
         takenRun = TakenRun(id, run, removals)
         val oldEnd = before.lastOrNull()?.seq ?: return false

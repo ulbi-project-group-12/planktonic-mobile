@@ -74,7 +74,7 @@ fun interface SignOutHook {
     /** The app starts, signed in or not. */
     suspend fun onStart() {}
 
-    /** The profile of the current sign-in is known. Also at every start, and perhaps more than once. */
+    /** The profile of the current sign-in is known, and is its user's. Also at every start, and perhaps more than once. */
     suspend fun onSignedIn(userId: String) {}
 }
 
@@ -395,6 +395,7 @@ class AuthRepository @Inject constructor(
                 var entity = me.toEntity()
                 // Only the language of this answer may be older than the automatic write; the rest is news.
                 if (automaticWriteGeneration.get() != automatic) entity = entity.copy(locale = users.observe().first()?.locale)
+                store.noteUser(entity.id)
                 users.replace(entity)
                 loaded = entity
             }

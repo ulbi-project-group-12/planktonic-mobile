@@ -602,6 +602,7 @@ class SignInBindingTest {
         tokens.signIns.change {
             messages.onSignOut()
             tokens.save(Tokens("next", "next-refresh"))
+            tokens.noteUser("$ME")
         }
         messages.send(channel, "of the next")
         answer.complete(Unit)

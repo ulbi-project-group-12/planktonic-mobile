@@ -91,7 +91,10 @@ data class MemberEntity(val workspaceSlug: String, val userId: String, val name:
 
 @Dao
 abstract class MessageDao {
-    /** Oldest first by seq; messages still without one (being sent) last, in the order written. */
+    /**
+     * Oldest first by seq; messages still without one (being sent) last, in the order written. Not for a screen as it
+     * is: an unsent one is only for its author, see `readable` in MessageRepository.
+     */
     @Query("SELECT * FROM messages WHERE channelId = :channelId ORDER BY seq IS NULL, seq, createdAt")
     abstract fun observe(channelId: String): Flow<List<MessageEntity>>
 
@@ -101,8 +104,12 @@ abstract class MessageDao {
     @Query("SELECT MAX(seq) FROM messages WHERE channelId = :channelId")
     abstract suspend fun maxSeq(channelId: String): Long?
 
-    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' ORDER BY createdAt")
-    abstract suspend fun pending(channelId: String): List<MessageEntity>
+    /** To be sent in the sign-in [signInId] of [userId]; a row from before version 8 is of this one. */
+    @Query(
+        "SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' AND authorId = :userId" +
+            " AND (signInId IS NULL OR signInId = :signInId) ORDER BY createdAt",
+    )
+    abstract suspend fun pending(channelId: String, userId: String, signInId: String): List<MessageEntity>
 
     /** The confirmed rows of a channel; the repair of missed `file:ready` events scans them. */
     @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'SENT'")
@@ -123,12 +130,12 @@ abstract class MessageDao {
     @Query("UPDATE messages SET status = :status WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
     abstract suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus)
 
-    /** Before its first request: from then on the server may have it. How many there were: 1 or 0. */
+    /** Before its first request: from then on the server may have it. */
     @Query(
         "UPDATE messages SET writtenAfterSeq = :seq" +
             " WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND writtenAfterSeq = ${MessageEntity.NEVER_SENT}",
     )
-    abstract suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?): Int
+    abstract suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?)
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE channelId = :channelId AND status = 'PENDING'")
     abstract suspend fun failPending(channelId: String)

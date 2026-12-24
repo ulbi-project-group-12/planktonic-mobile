@@ -18,6 +18,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
 import app.mobile.data.Clock
 import app.mobile.data.local.AppDatabase
+import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -34,8 +36,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.io.IOException
-import java.util.Base64
+import java.nio.file.Files
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
@@ -43,8 +46,9 @@ import kotlin.random.Random
 /**
  * Two people on one phone (UL-876): sends, sign-outs, sessions the server ends, sign-ins and new processes in
  * any order and at any step of each other, with commits and Room failing at times. Whatever happened, no unsent
- * message is lost, doubled, shown or sent as somebody else's, and none that was written before its author signed
- * out comes back.
+ * message is lost, doubled, shown or sent as somebody else's, none goes out once its author has pressed "Sign
+ * out", and none that was written before that comes back. A process ends as it does on a phone: the next one has
+ * what was on disk at that step, and nothing that the old one had not written yet.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -69,6 +73,11 @@ class UnsentRandomTest {
         }
     }
 
+    /** A process, and whether it still runs: what is left of an ended one is let run, but tells nothing. */
+    private class Process {
+        var alive = true
+    }
+
     private class Sent(val body: String, val author: UUID, val at: Int, val signIn: String?) {
         var result: SendResult? = null
     }
@@ -90,9 +99,16 @@ class UnsentRandomTest {
     private inner class Run(seed: Int) {
         val random = Random(seed)
         val turns = Turns(random)
-        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+        private val files = Files.createTempDirectory("unsent").toFile()
+        private var starts = 0
+        private var process = Process()
+        var db = open()
+        var preferences = FakePreferences()
+
+        /** On disk, so that a moment of it can be copied, also in the middle of a transaction. */
+        private fun open() = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, File(files, "$starts.db").path)
             .allowMainThreadQueries().setQueryCoroutineContext(turns).build()
-        val preferences = FakePreferences()
+
         lateinit var scope: CoroutineScope
         lateinit var store: EncryptedTokenStore
         lateinit var messages: MessageRepository
@@ -103,6 +119,7 @@ class UnsentRandomTest {
         var last: UUID = ME
         val sent = mutableListOf<Sent>()
         val signOuts = mutableListOf<SignOut>()
+        val toDelete = mutableSetOf<String>()
         val deleted = mutableSetOf<String>()
         val delivered = mutableListOf<MessagesList200ResponseMessagesInner>()
         val problems = mutableListOf<String>()
@@ -120,14 +137,16 @@ class UnsentRandomTest {
             }
 
             override suspend fun messagesCreate(channelId: UUID, messagesCreateRequest: MessagesCreateRequest): MessagesList200ResponseMessagesInner {
-                val who = person() ?: throw httpError(401)
+                val process = process
+                if (!process.alive) throw IOException("the process has ended")
+                val who = person()
                 val body = messagesCreateRequest.body.orEmpty()
                 if (!body.startsWith("$who")) problems += "$body is sent as $who"
                 if (signOuts.any { !it.undone && it.id == store.session.value?.signInId }) problems += "$body is sent after the sign-out was asked for"
                 yield()
-                if (random.nextInt(4) == 0) throw IOException("before")
+                if (!process.alive || random.nextInt(4) == 0) throw IOException("before")
                 val row = delivered.firstOrNull { it.clientMsgId == messagesCreateRequest.clientMsgId }
-                    ?: serverMessage(delivered.size + 1L, author = who, body = body, clientMsgId = messagesCreateRequest.clientMsgId).also { delivered += it }
+                    ?: serverMessage(delivered.size + 1L, author = requireNotNull(who), body = body, clientMsgId = messagesCreateRequest.clientMsgId).also { delivered += it }
                 yield()
                 if (random.nextInt(4) == 0) throw IOException("the answer is lost")
                 return row
@@ -136,7 +155,7 @@ class UnsentRandomTest {
 
         fun start() {
             scope = CoroutineScope(SupervisorJob() + turns)
-            preferences.restart()
+            val process = process
             store = EncryptedTokenStore(FakeCipher(), preferences.file("tokens"), preferences.file("signed_out"))
             // A sign-out that one start has finished is not undone by the next.
             if (signOuts.any { it.noted && it.id == store.session.value?.signInId }) problems += "the account is open again"
@@ -155,7 +174,7 @@ class UnsentRandomTest {
             }
             val logout = FakeLogoutApi {
                 // From here on the erase is through, whatever becomes of the note.
-                if (!roomFails) signOuts.filter { it.id == store.session.value?.signInId }.forEach { it.erased = true }
+                if (process.alive && !roomFails) signOuts.filter { it.id == store.session.value?.signInId }.forEach { it.erased = true }
                 repeat(random.nextInt(20)) { yield() }
                 if (random.nextInt(3) == 0) throw httpError(401)
             }
@@ -164,14 +183,44 @@ class UnsentRandomTest {
                 SessionApi(FakeEmailVerificationApi()), SessionApi(logout), FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
                 SessionApi(FakeUsersApi()), FakeAppLanguage(), setOf(messages), signIns,
             )
+            // The feed is open all the time, and before the clean-up of the start.
+            for (feed in listOf(messages.observe(channel), messages.observeConfirmed(channel))) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { feed.collect { if (process.alive) see(it) } }
+            }
             AccountCleanup(signIns, users, setOf(messages), scope).start()
         }
 
-        /** The process ends with what is on its way. */
+        /** What a reader of the messages gets, as it is handed over: the unsent ones are the signed-in user's. */
+        private fun see(rows: List<MessageEntity>) {
+            val who = person()
+            for (row in rows.filter { it.status != MessageStatus.SENT }) {
+                read += 1
+                if (row.authorId != "$who") problems += "${row.body} is read by $who"
+            }
+        }
+
+        /** Unsent messages that were handed to a reader. */
+        var read = 0
+
+        /** The process ends here: a copy of the disk is all that the next one has. */
         fun restart() {
+            files.listFiles().orEmpty().filter { it.name == "$starts.db" || it.name == "$starts.db-wal" || it.name == "$starts.db-journal" }.forEach {
+                it.copyTo(File(files, it.name.replaceFirst("$starts", "${starts + 1}")))
+            }
+            val disk = preferences.copyOfDisk()
+            process.alive = false
+            end()
+            starts += 1
+            process = Process()
+            preferences = disk
+            db = open()
+            start()
+        }
+
+        private fun end() {
             scope.cancel()
             turns.run()
-            start()
+            db.close()
         }
 
         private fun go(block: suspend () -> Unit) {
@@ -197,23 +246,24 @@ class UnsentRandomTest {
             val message = Sent("$last#$step", last, step, store.last?.id)
             sent += message
             log += "$step $name sends"
-            go { message.result = messages.send(channel, message.body) }
+            val process = process
+            go { messages.send(channel, message.body).let { if (process.alive) message.result = it } }
         }
 
         fun signOut() {
             val signOut = SignOut(last, step, store.last?.id)
             signOuts += signOut
             log += "$step $name signs out"
+            val process = process
             go {
                 auth.signOut()
-                if (!roomFails) signOut.erased = true
+                if (process.alive && !roomFails) signOut.erased = true
             }
         }
 
         fun signIn(who: UUID) {
             log += "$step ${if (who == ME) "A" else "B"} signs in"
-            val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who"}""".toByteArray())
-            go { auth.beginSession(Tokens("h.$claims.s", "r$step")) }
+            go { auth.beginSession(Tokens(token(who), "r$step")) }
             turns.run()
         }
 
@@ -228,6 +278,8 @@ class UnsentRandomTest {
             step += 1
             person()?.let { last = it }
             block()
+            val process = process
+            go { messages.observe(channel).onEach { if (process.alive) see(it) }.first() }
         }
 
         fun act(kind: Int = random.nextInt(16)) = next {
@@ -251,8 +303,10 @@ class UnsentRandomTest {
                 11 -> go { unsent()?.let { messages.retry(it.authorId, it.clientMsgId) } }
                 12 -> go {
                     val message = unsent() ?: return@go
+                    val process = process
+                    toDelete += message.body
                     messages.delete(message.authorId, message.clientMsgId)
-                    deleted += message.body
+                    if (process.alive) deleted += message.body
                 }
                 13 -> {
                     log += "$step new process"
@@ -278,8 +332,7 @@ class UnsentRandomTest {
 
         /** The last version stored neither the pair nor its messages with an id. */
         fun update() {
-            val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$ME"}""".toByteArray())
-            preferences.file("tokens").write(FakeCipher().encrypt("""{"accessToken":"h.$claims.s","refreshToken":"r0"}""".toByteArray()))
+            preferences.file("tokens").write(FakeCipher().encrypt("""{"accessToken":"${token(ME)}","refreshToken":"r0"}""".toByteArray()))
             val message = Sent("$ME#0", ME, 0, "").apply { result = SendResult.Queued }
             sent += message
             db.openHelper.writableDatabase.execSQL(
@@ -305,7 +358,7 @@ class UnsentRandomTest {
                 val there = delivered.count { it.body == message.body }
                 if (here > 1 || there > 1) problems += "${message.at} is there twice"
                 val own = signOuts.filter { it.who == message.author && it.id != null }
-                if (message.result == SendResult.Queued && here + there == 0 && message.body !in deleted && own.none { it.at >= message.at }) problems += "${message.at} is lost"
+                if (message.result == SendResult.Queued && here + there == 0 && message.body !in toDelete && own.none { it.at >= message.at }) problems += "${message.at} is lost"
                 if (here > 0 && own.any { it.covers(message) }) problems += "${message.at} is back after the sign-out"
                 if (here > 0 && message.body in deleted) problems += "${message.at} is back after it was deleted"
             }
@@ -313,15 +366,15 @@ class UnsentRandomTest {
         }
 
         fun close() {
-            scope.cancel()
-            turns.run()
-            db.close()
+            end()
+            files.deleteRecursively()
         }
     }
 
     @Test
     fun whateverHappensTheUnsentMessagesAreTheirAuthors() {
         var queued = 0
+        var read = 0
         val wrong = mutableListOf<String>()
         for (seed in 0 until SEEDS) {
             val run = Run(seed)
@@ -335,12 +388,14 @@ class UnsentRandomTest {
                 }
                 run.check().take(1).forEach { wrong += "seed $seed: $it, in ${run.log.joinToString()}" }
                 queued += run.sent.count { it.result == SendResult.Queued }
+                read += run.read
             } finally {
                 run.close()
             }
         }
         assertEquals("${wrong.size} runs\n" + wrong.take(4).joinToString("\n"), 0, wrong.size)
         assertTrue("few messages were stored: $queued", queued > SEEDS)
+        assertTrue("few messages were read: $read", read > queued)
     }
 
     private enum class Trouble { NONE, COMMITS, ROOM, BOTH, PAIR, SERVER_ENDS_IT }
@@ -400,7 +455,7 @@ class UnsentRandomTest {
 
     private companion object {
         /** More than a sign-out has. */
-        const val STEPS = 70
+        const val STEPS = 100
         const val SEEDS = 1000
     }
 }

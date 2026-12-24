@@ -109,6 +109,32 @@ class TokenStoreTest {
         noteSignOut()
     }
 
+    /** Each condition alone, whatever the callers checked before. */
+    @Test
+    fun onlyAMessageOfThisSignInAndItsUserMayLeave() {
+        val store = nextProcess()
+        store.save(Tokens("a", "r"))
+        val signIn = checkNotNull(store.session.value).signInId
+        assertFalse("the user is not known", store.mayLeave("ada", signIn))
+        store.noteUser("ada")
+        assertTrue(store.mayLeave("ada", signIn))
+        assertTrue("from before the id was stored", store.mayLeave("ada", null))
+        assertFalse("another author", store.mayLeave("bob", signIn))
+        assertFalse("another sign-in", store.mayLeave("ada", "older"))
+        store.noteSignOut()
+        assertFalse("signed out of", store.mayLeave("ada", signIn))
+        store.save(null)
+        assertFalse("no session", store.mayLeave("ada", signIn))
+    }
+
+    @Test
+    fun aProfileDoesNotReplaceTheUserThatTheTokenNames() {
+        val store = nextProcess()
+        store.save(Tokens(token(ME), "r"))
+        store.noteUser("bob")
+        assertEquals("$ME", store.user.value)
+    }
+
     @Test
     fun aNoteStaysAsLongAsItsPairMayBeOnDisk() {
         aNotedSignOut()

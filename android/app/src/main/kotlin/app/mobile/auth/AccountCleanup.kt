@@ -7,7 +7,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retry
@@ -37,7 +36,8 @@ class AccountCleanup @Inject constructor(
             }
         }
         scope.launch {
-            combine(signIns.changes, users.observe().map { it?.id }) { signIn, userId -> signIn to userId }.distinctUntilChanged()
+            combine(signIns.changes, signIns.user, users.observe().map { it?.id }) { signIn, user, cached -> signIn to user.takeIf { it == cached } }
+                .distinctUntilChanged()
                 .onEach { (signIn, userId) -> if (signIn != null && userId != null) signIns.boundOr(Unit, signIn) { announce() } }
                 // Room failed.
                 .retry {
@@ -61,7 +61,7 @@ class AccountCleanup @Inject constructor(
 
     private suspend fun SignedIn.announce() = write {
         // Read again: the one that was seen may be the last account's.
-        val userId = users.observe().first()?.id ?: return@write
+        val userId = signIns.user.value ?: return@write
         each { it.onSignedIn(userId) }
     }
 

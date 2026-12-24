@@ -245,8 +245,9 @@ class FakeMessageDao : MessageDao() {
 
     override suspend fun maxSeq(channelId: String): Long? = ordered(channelId).mapNotNull { it.seq }.maxOrNull()
 
-    override suspend fun pending(channelId: String): List<MessageEntity> =
-        messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING }.sortedBy { it.createdAt }
+    override suspend fun pending(channelId: String, userId: String, signInId: String): List<MessageEntity> =
+        messages.value.filter { it.channelId == channelId && it.status == MessageStatus.PENDING && it.authorId == userId && (it.signInId ?: signInId) == signInId }
+            .sortedBy { it.createdAt }
 
     override suspend fun sent(channelId: String): List<MessageEntity> =
         ordered(channelId).filter { it.status == MessageStatus.SENT }
@@ -404,10 +405,10 @@ class FakeMessageDao : MessageDao() {
         }
     }
 
-    override suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?): Int {
-        val first = messages.value.filter { it.isKey(authorId, clientMsgId) && it.writtenAfterSeq == MessageEntity.NEVER_SENT }
-        messages.value = messages.value.map { if (it in first) it.copy(writtenAfterSeq = seq) else it }
-        return first.size
+    override suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?) {
+        messages.value = messages.value.map {
+            if (it.isKey(authorId, clientMsgId) && it.writtenAfterSeq == MessageEntity.NEVER_SENT) it.copy(writtenAfterSeq = seq) else it
+        }
     }
 
     override suspend fun upsertKept(messages: List<KeptMessageEntity>) {

@@ -69,7 +69,7 @@ class SendQueueTest {
 
     private fun user(name: String) = CurrentUserEntity(idOf("user:$name").toString(), "$name@example.com", name, true, null, "UTC")
 
-    private fun repository(dao: MessageDao, scheduler: FakeSendScheduler, users: CurrentUserDao = this.users) =
+    private fun repository(dao: MessageDao, scheduler: FakeSendScheduler) =
         MessageRepository(dao, SessionApi(api), SessionApi(FakeWorkspaceApi()), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
 
     private fun withRoom(dispatcher: CoroutineDispatcher, test: (MessageDao) -> Unit) {
@@ -174,34 +174,6 @@ class SendQueueTest {
             runCurrent()
             assertEquals("nothing waits any more", 2, scheduler.resumed.size)
             process.cancel()
-        }
-    }
-
-    @Test
-    fun aMessageWrittenAsTheUserSignsOutIsNotLeftForTheNextOne() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        withRoom(dispatcher) { dao ->
-            val read = CompletableDeferred<Unit>()
-            val slow = object : CurrentUserDao by users {
-                override fun observe() = users.observe().onEach { read.await() }
-            }
-            val scheduler = FakeSendScheduler()
-            val messages = repository(dao, scheduler, slow)
-            val result = async { messages.send(channel, "hello") }
-            runCurrent()
-            launch {
-                tokens.noteSignOut()
-                users.clear()
-                messages.onSignOut()
-            }
-            runCurrent()
-            read.complete(Unit)
-            runCurrent()
-            assertEquals(SendResult.SignedOut, result.getCompleted())
-            var pending = listOf("?")
-            launch { pending = dao.pendingChannels(ME.toString()) }
-            runCurrent()
-            assertTrue(pending.isEmpty() && scheduler.scheduled.isEmpty())
         }
     }
 

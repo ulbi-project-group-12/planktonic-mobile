@@ -41,6 +41,7 @@ fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresh
     base.newBuilder()
         .addInterceptor(BearerTokenInterceptor(store))
         .addInterceptor(::waitForTheStorage)
+        .addNetworkInterceptor(LeavingInterceptor())
         .authenticator(RefreshAuthenticator(refresher))
         .build()
 

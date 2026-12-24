@@ -7,10 +7,12 @@ import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.GitHubSignIn
+import app.mobile.auth.NotSentException
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.auth.leaving
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.CurrentUserDao
@@ -303,10 +305,6 @@ class MessageRepository @Inject constructor(
     @Volatile
     private var signOuts = 0
 
-    /** The id of a sign-in and its user, once its profile was there; changed under [runMutex]. */
-    @Volatile
-    private var signedInAs: Pair<String, String>? = null
-
     /** Under [runMutex]: the last sign-in whose messages were put aside. Its session may still be stored for a moment. */
     private var ended: String? = null
 
@@ -437,15 +435,27 @@ class MessageRepository @Inject constructor(
 
     /** The stored messages with the user's own changes to them. */
     fun observe(channelId: String): Flow<List<MessageEntity>> =
-        combine(observeConfirmed(channelId), ownChanges) { rows, own -> rows.map(own::over) }.distinctUntilChanged()
+        combine(observeConfirmed(channelId), ownChanges) { rows, own -> rows.map(own::over) }.map(::readable).distinctUntilChanged()
 
-    /** The stored messages as the server confirmed them, and the unsent ones. */
+    /** The stored messages as the server confirmed them, and the unsent ones of the signed-in user. */
     fun observeConfirmed(channelId: String): Flow<List<MessageEntity>> =
-        dao.observe(channelId).distinctUntilChanged().transform { rows ->
+        combine(dao.observe(channelId), signIns.user) { rows, _ -> rows }.map(::readable).distinctUntilChanged().transform { rows ->
             emit(rows)
             // Only after the rows themselves, or the text from before the change would show in between.
             ownChangesState.update { it.storedIn(rows) }
         }
+
+    /**
+     * The only way of the stored rows to a screen: an unsent one is for its author only. In Room it may be another
+     * person's whatever the clean-up did, see [MessageDao.putAsideOthers]. Asked as the rows are handed over, so what
+     * was read for the last user does not reach the next one.
+     */
+    private fun readable(rows: List<MessageEntity>): List<MessageEntity> {
+        val user = signIns.user.value
+        return if (rows.all { it.isFor(user) }) rows else rows.filter { it.isFor(user) }
+    }
+
+    private fun MessageEntity.isFor(user: String?) = status == MessageStatus.SENT || authorId == user
 
     fun observeHasMoreBefore(channelId: String): Flow<Boolean> =
         dao.observeHistory(channelId).map { it?.hasMoreBefore ?: false }.distinctUntilChanged()
@@ -595,7 +605,8 @@ class MessageRepository @Inject constructor(
         val open = dao.unsettled(channelId).filter { (it.writtenAfterSeq ?: MessageEntity.NEVER_SENT) != MessageEntity.NEVER_SENT }.toMutableList()
         val endedAt = open.mapNotNull { it.keptAt }.maxOrNull() ?: return
         var from = open.mapNotNull { it.writtenAfterSeq }.minOrNull() ?: return
-        repeat(SETTLE_PAGES) {
+        val older = mutableListOf<MessageEntity>()
+        for (look in 1..SETTLE_PAGES) {
             val page = messagesApi {
                 messagesList(UUID.fromString(channelId), afterSeq = from.toString(), limit = SETTLE_PAGE_LIMIT.toString())
             }
@@ -606,7 +617,6 @@ class MessageRepository @Inject constructor(
             val over = last == null || !page.hasMore || last.createdAt > endedAt + CLOCK_MARGIN_MS
             val keys = open.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
             val found = rows.filter { it.authorId to it.clientMsgId in keys }
-            val older = mutableListOf<MessageEntity>()
             write {
                 runMutex.withLock {
                     if (removals != removals(channelId)) return@write
@@ -626,9 +636,9 @@ class MessageRepository @Inject constructor(
                     }
                 }
             }
-            older.forEach { showInHistory(it) }
-            if (over || open.isEmpty()) return
+            if (over || open.isEmpty()) break
         }
+        showInHistory(channelId, older)
     }
 
     private fun MessageEntity.isCopyOf(other: MessageEntity) = authorId == other.authorId && clientMsgId == other.clientMsgId
@@ -636,32 +646,18 @@ class MessageRepository @Inject constructor(
     private suspend fun isUnsent(row: MessageEntity) = dao.find(row.authorId, row.clientMsgId)?.let { it.status != MessageStatus.SENT } == true
 
     /**
-     * [found] is older than all that the feed has: the pages from it up to the feed are stored with it, or there
-     * would be a gap. When they are too many, it only stops being unsent, and shows as sent once the feed is
-     * scrolled up to it. If a request fails it stays as it is, for the next look.
+     * [found] are older than all that the feed has: older pages are loaded until it has them, or there would be a
+     * gap. Seqs of a channel follow each other, so what is more than [SETTLE_PAGES] pages away is known without a
+     * request: that only stops being unsent, and shows as sent once the feed is scrolled up to it. If a request
+     * fails, the rest stays as it is for the next look.
      */
-    private suspend fun SignedIn.showInHistory(found: MessageEntity) {
-        val channelId = found.channelId
-        val seq = found.seq ?: return
-        val request: suspend () -> List<MessageEntity> = {
-            val rows = mutableListOf<MessageEntity>()
-            for (page in 1..SETTLE_PAGES) {
-                val after = rows.lastOrNull()?.seq ?: (seq - 1)
-                val answer = messagesApi { messagesList(UUID.fromString(channelId), afterSeq = after.toString(), limit = SETTLE_PAGE_LIMIT.toString()) }
-                rows += answer.messages.map(::entityFromWire)
-                if (!answer.hasMore || (rows.lastOrNull()?.seq ?: 0) >= (dao.minSeq(channelId) ?: 0) - 1) break
-            }
-            rows
+    private suspend fun SignedIn.showInHistory(channelId: String, found: List<MessageEntity>) {
+        val near = (dao.minSeq(channelId) ?: 0) - SETTLE_PAGES * SETTLE_PAGE_LIMIT
+        for (page in 1..SETTLE_PAGES) {
+            if (found.none { (it.seq ?: 0) >= near && isUnsent(it) }) break
+            loadOlder(channelId, SETTLE_PAGE_LIMIT)
         }
-        reading(channelId, request) { rows, _ ->
-            if (!isUnsent(found)) return@reading null
-            val first = dao.minSeq(channelId)
-            val seqs = rows.mapNotNull { it.seq }
-            val joins = first != null && seq < first && seqs.firstOrNull() == seq && syncedSeq(seqs) == seqs.last() && seqs.last() >= first - 1
-            if (joins) store(withLiveChanges(rows), ChannelHistoryEntity(channelId, hasMoreBefore = seq > 1))
-            dao.deleteUnsent(found.authorId, found.clientMsgId)
-            if (joins) placeOf(rows) else null
-        }
+        write { runMutex.withLock { found.forEach { dao.deleteUnsent(it.authorId, it.clientMsgId) } } }
     }
 
     /** From before a request: the channel's [failedCatchUps] and the [connection]. */
@@ -766,10 +762,10 @@ class MessageRepository @Inject constructor(
     }
 
     /** Reads the page before the oldest stored message and returns its place; throws when the request fails. */
-    suspend fun loadOlder(channelId: String): SeqRange? = signIns.bound {
+    suspend fun loadOlder(channelId: String, limit: Int? = null): SeqRange? = signIns.bound {
         var read: SeqRange? = null
         val oldest = dao.minSeq(channelId) ?: return@bound refreshLatest(channelId)
-        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString()) } }) { page, _ ->
+        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString(), limit = limit?.toString()) } }) { page, _ ->
             // The run was replaced or extended meanwhile: the page is not the one before it.
             if (dao.minSeq(channelId) == oldest) {
                 val rows = page.messages.map(::entityFromWire)
@@ -942,10 +938,7 @@ class MessageRepository @Inject constructor(
         val signedOut = signOuts
         // Whose message it is, is settled now and not after a wait: by then it may be the next user's session.
         val signIn = signIns.last ?: return SendResult.SignedOut
-        val author = signIn.userId
-            ?: signedInAs?.takeIf { it.first == signIn.id }?.second
-            ?: currentUserDao.observe().first()?.id?.takeIf { signIns.last?.id == signIn.id }
-            ?: return SendResult.SignedOut
+        val author = signIn.userId ?: return SendResult.SignedOut
         val now = clock.now()
         val message = MessageEntity(
             authorId = author,
@@ -972,7 +965,7 @@ class MessageRepository @Inject constructor(
                 // Stored as usual, it would go out as the next user. The session ended without a sign-out after
                 // Send was pressed: the message waits for its author with the others, or is with them already.
                 val unsent = message.copy(status = MessageStatus.FAILED)
-                val back = current != null && current != ended && signedInAs == current to author
+                val back = current != null && current != ended && signIns.user.value == author
                 withContext(NonCancellable) {
                     if (back) dao.upsert(listOf(unsent.copy(signInId = current))) else dao.upsertKept(listOf(KeptMessageEntity(unsent.copy(keptAt = now))))
                 }
@@ -1095,40 +1088,41 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * Not when a sign-out is on its way, or when it is of another sign-in, see [MessageDao.putAsideOthers]. A row
-     * from before version 8 is of this one.
+     * The only way out for a message, asked directly before each attempt to send it: it is still here and waits to be
+     * sent, and [TokenStore.mayLeave] agrees, last of all, since Room takes a moment.
      */
-    private fun mayGoOut(message: MessageEntity): Boolean {
-        val current = signIns.currentId
-        val of = message.signInId ?: current
-        return of == current && !signIns.isSignedOut(message.authorId, of)
+    private suspend fun mayLeave(message: MessageEntity): Boolean {
+        val row = dao.find(message.authorId, message.clientMsgId)?.takeIf { it.status == MessageStatus.PENDING } ?: return false
+        return signIns.mayLeave(row.authorId, row.signInId)
     }
 
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
-        for (message in dao.pending(channelId)) {
-            if (!mayGoOut(message)) continue
+        val user = signIns.user.value ?: return DrainResult.Done
+        for (message in dao.pending(channelId, user, signIns.currentId ?: return DrainResult.Done)) {
             if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
                 // On disk before the request, or nothing would tell the next process that one went out.
-                val there = write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } } > 0
-                // It may have been deleted, or "Sign out" pressed, while this waited.
-                if (!there || !mayGoOut(message)) continue
+                write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } }
             }
             var delivered = false
             var stored = false
             try {
                 val askedAt = verified.now
-                val saved = messagesApi {
-                    messagesCreate(
-                        UUID.fromString(channelId),
-                        MessagesCreateRequest(
-                            clientMsgId = UUID.fromString(message.clientMsgId),
-                            attachmentIds = message.attachments().map { UUID.fromString(it.fileId) },
-                            body = message.body,
-                        ),
-                    ).also { delivered = true }
+                val saved = leaving({ mayLeave(message) }) {
+                    messagesApi {
+                        messagesCreate(
+                            UUID.fromString(channelId),
+                            MessagesCreateRequest(
+                                clientMsgId = UUID.fromString(message.clientMsgId),
+                                attachmentIds = message.attachments().map { UUID.fromString(it.fileId) },
+                                body = message.body,
+                            ),
+                        ).also { delivered = true }
+                    }
                 }
                 write { storeAnswer(entityFromWire(saved), askedAt = askedAt) }
                 stored = true
+            } catch (_: NotSentException) {
+                continue
             } catch (error: HttpException) {
                 if (error.code() !in PERMANENT_FAILURES) return DrainResult.Retry
                 if (GitHubSignIn.errorCode(error.response()?.errorBody()?.string()) == "message.attachment_invalid") {
@@ -1521,15 +1515,13 @@ class MessageRepository @Inject constructor(
     /** What waited for this user is in the feeds again, as not sent. The server's copy of one, if it is here, stays. */
     override suspend fun onSignedIn(userId: String) {
         val signIn = signIns.currentId ?: return
-        // The cached profile may be of a later sign-in than the stored session, see [MessageDao.putAsideOthers].
-        if (signIns.last?.userId.let { it != null && it != userId }) return
         val restored = runMutex.withLock {
             withContext(NonCancellable) {
                 val now = clock.now()
                 // Again: this may come before [onStart], or Room failed there.
                 dao.putAsideOthers(signIn, now)
                 dao.deleteKeptUntil(now - KEPT_FOR_MS)
-                dao.restoreKept(userId, signIn, signIns.signedOut).also { signedInAs = signIn to userId }
+                dao.restoreKept(userId, signIn, signIns.signedOut)
             }
         }
         signIns.boundOr(Unit) {

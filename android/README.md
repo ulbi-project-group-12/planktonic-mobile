@@ -232,19 +232,26 @@ Versions without a path in their filter leave its links to the browser.
   finishes the sign-out, and drops the note only once both the erase and the removal of the token pair have
   worked. The note can fail to reach the disk: it is tried again before the request, and if that fails too the
   sign-out goes on. If the process then ends before the session is removed from the disk, the next start is
-  signed in again, but without the messages, unless Room failed as well. The queue sends only messages of the
-  stored sign-in, and a start puts those of another one aside for their author: if the preferences could not
-  be written, an older session comes back over rows that the next user wrote. A sign-out that is over only
-  after somebody else signed in deletes nothing. A message has the author of the sign-in in which Send was
-  pressed, also when the session ends meanwhile. If the server has a kept message after all (its answer was
-  lost), the pages after the place it was written at (`writtenAfterSeq`) show it, and it shows as sent in its
-  place: the pages between it and the feed are loaded with it, up to 500 messages, else it is found by
-  scrolling up. One first sent before the history of its chat was loaded has no such place and is not searched
-  for: it can stay "not sent" until its page is loaded or Retry is pressed, which stores it only once. Its
-  files live on the server for 7 days without a message; after that Retry is refused and the message can only
-  be deleted. An open edit, the draft, files still in the composer and unsent read marks end with the session.
-  No stored data leaves the device in a backup or a transfer to a new phone (`allowBackup="false"` and
-  `res/xml/data_extraction_rules.xml`).
+  signed in again, but without the messages, unless Room failed as well. If the preferences could not be
+  written, an older session comes back over rows that the next user wrote: a start puts them aside for their
+  author. Two checks do not rely on any of this. Every feed gets its rows through `readable` in
+  `MessageRepository`, which leaves out an unsent message unless its author is the signed-in user
+  (`TokenStore.user`: named by the token, or by a profile that came in this session; while unknown, nobody
+  sees one). And a message goes out only through `mayLeave`: it is still in Room and waiting to be sent, it is
+  of this sign-in and user, and no note covers it, which is read under the lock that writes a note. It is
+  asked when the request is made and again right before each attempt is written to its connection
+  (`LeavingInterceptor`), so after the wait for a connection or for a new token too. A request that was handed
+  to the network by then cannot be taken back: the server may store that message although "Sign out" was
+  pressed or it was deleted. A sign-out that is over only after somebody else signed in deletes nothing. A
+  message has the author of the sign-in in which Send was pressed, also when the session ends meanwhile. If
+  the server has a kept message after all (its answer was lost), the pages after the place it was written at
+  (`writtenAfterSeq`) show it, and it shows as sent in its place: the older pages up to it are loaded if it is
+  at most 500 messages above the feed, else it is found by scrolling up. One first sent before the history of
+  its chat was loaded has no such place and is not searched for: it can stay "not sent" until its page is
+  loaded or Retry is pressed, which stores it only once. Its files live on the server for 7 days without a
+  message; after that Retry is refused and the message can only be deleted. An open edit, the draft, files
+  still in the composer and unsent read marks end with the session. No stored data leaves the device in a
+  backup or a transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask

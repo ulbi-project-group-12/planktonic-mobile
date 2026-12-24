@@ -33,16 +33,18 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
 import retrofit2.Response
 import java.security.GeneralSecurityException
+import java.util.Base64
 import java.util.UUID
 
 fun httpError(code: Int, body: String = "{}"): HttpException =
     HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
 
-/** The real store over memory, starting with [initial]. */
+/** The real store over memory, starting with [initial]: these tokens name no user, so it is told that it is [ME]. */
 class MemoryTokenStore(initial: Tokens? = null) :
     TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile(), MemorySecretFile()) {
     init {
         initial?.let(::save)
+        noteUser("$ME")
     }
 
     /** One for all repositories of a test, as in the app. */
@@ -77,6 +79,9 @@ class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
     }
 }
 
+/** An access token that names its user, as the server's do. */
+fun token(who: UUID) = "h." + Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who","sid":"x"}""".toByteArray()) + ".s"
+
 /**
  * The app's one preferences file: a commit that fails still changes what this process reads, and the next one
  * that works writes everything. [restart] is a new process.
@@ -109,6 +114,14 @@ class FakePreferences {
     fun restart() {
         memory = disk
         unwritten.clear()
+    }
+
+    /** What the next process finds, whatever this one still writes. */
+    fun copyOfDisk() = FakePreferences().also {
+        it.disk = disk
+        it.fails = fails
+        it.broken = broken
+        it.restart()
     }
 }
 
