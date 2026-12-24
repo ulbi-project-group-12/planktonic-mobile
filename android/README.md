@@ -166,8 +166,12 @@ Versions without a path in their filter leave its links to the browser.
   Where the order cannot be known, a message the device heard of is never left out; the count may be too
   high, or miss messages whose events were lost, until the list is read again to settle it: after two
   seconds, once for a burst, and less and less often while doubts or failed reads keep coming.
-  An edit or a deletion reads the list for its mention count, beside the connection. A change counts only
-  once Room has it; a failed list read is owed by its workspace until a read that started later succeeds.
+  An edit or a deletion is such a doubt too, for its mention count (UL-925), and so is an event that Room
+  could not take. A change counts only once Room has it; a failed list read is owed by its workspace until
+  a read that started later succeeds. Without a connection (no network, in the background) none of this asks
+  the server: it waits, and the read of the next connect covers it. A read on another device that comes
+  before its channel's row waits for the row, not for the profile; the reader's own messages in that channel
+  wait for it, and no other channel does.
 - **Reading** (UL-789): the read pointer moves only through an unbroken stretch
   (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row
   on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);
