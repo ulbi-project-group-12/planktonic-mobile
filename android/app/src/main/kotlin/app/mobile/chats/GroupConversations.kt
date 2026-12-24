@@ -87,68 +87,101 @@ class GroupMembership @Inject constructor(
     }
 
     /**
-     * One POST. The route is not idempotent: a `channel.not_found` means the user is out already, and
-     * without a clear answer (another 404 may be a proxy's) the server is asked for the group itself.
-     * Leaving deletes the draft and the unsent messages, so a list that lacks the group is not enough.
+     * One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs the
+     * server's word about this group; a list that lacks it is not enough.
+     *
+     * | The POST says | `channel:removed` meanwhile | Is the user in the group? |
+     * |---|---|---|
+     * | 204, `channel.not_found` | no | no |
+     * | another refusal | no | yes |
+     * | any of these | yes: the user can be back since | ask for the group |
+     * | nothing clear (another 404, 408, 5xx, network) | either | ask for the group |
+     *
+     * | In the group? | Then |
+     * |---|---|
+     * | yes | FAILED, everything stays |
+     * | no | the group goes from the device, LEFT |
+     * | unclear, but a removal came and has emptied the device | LEFT, nothing more is deleted |
+     * | unclear otherwise | FAILED, everything stays for another try |
+     *
      * [slug] must be the group's own workspace. The group goes from the device whichever workspace is
      * shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val removals = messages.removals(channelId)
-        val inGroup = try {
-            leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
-            false
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (ended: SignInChangedException) {
-            throw ended
-        } catch (error: HttpException) {
-            when {
-                // Removed meanwhile, the user can be back since: the answer may be about the time between.
-                error.isChannelNotFound() && messages.removals(channelId) == removals -> false
-                // A 408 is a proxy giving up on the answer, not a refusal.
-                error.code() in 400..499 && error.code() != 404 && error.code() != 408 -> null
-                else -> isInGroup(slug, channelId)
-            }
-        } catch (_: Exception) {
-            isInGroup(slug, channelId)
-        }
-        if (inGroup != false) {
-            // `channel:removed` can come before an answer that is lost. It has emptied the device itself.
-            val removed = messages.removals(channelId) != removals && conversations.observeListed(channelId).first() == null
-            if (inGroup == true || !removed) return@boundOr LeaveResult.FAILED
-            departed.add(channelId)
-            return@boundOr LeaveResult.LEFT
-        }
+        val answered = isInGroupAfter { leaveApi { channelLeave(slug, UUID.fromString(channelId)) } }
+        val inGroup = if (answered != null && messages.removals(channelId) == removals) answered else isInGroup(slug, channelId)
+        if (inGroup == true) return@boundOr LeaveResult.FAILED
+        if (inGroup == null && (messages.removals(channelId) == removals || !isEmptied(channelId))) return@boundOr LeaveResult.FAILED
         // Closed first: nothing more is written into it.
         departed.add(channelId)
-        removeFromDevice(channelId)
+        if (inGroup == false) removeFromDevice(channelId)
         LeaveResult.LEFT
     }
 
+    /** What the answer to the [leave] request says; null when it is not clear. */
+    private suspend fun isInGroupAfter(leave: suspend () -> Unit): Boolean? = try {
+        leave()
+        false
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (ended: SignInChangedException) {
+        throw ended
+    } catch (error: HttpException) {
+        when {
+            error.isChannelNotFound() -> false
+            // A 408 is a proxy giving up on the answer, not a refusal.
+            error.code() in 400..499 && error.code() != 404 && error.code() != 408 -> true
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /**
-     * What the server says of the group itself; null without a clear answer, also when a removal came
-     * meanwhile: the answer may be older than it, or than the user's return.
+     * What the server says of the group itself; null without a clear answer. An answer that a removal
+     * overtook may be older than it, or than the user's return: it is asked for once more.
      */
     private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? {
-        val removals = messages.removals(channelId)
-        val inGroup = try {
-            channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (ended: SignInChangedException) {
-            throw ended
-        } catch (error: HttpException) {
-            if (error.isChannelNotFound()) false else null
-        } catch (_: Exception) {
-            null
+        repeat(2) {
+            val removals = messages.removals(channelId)
+            val inGroup = try {
+                channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (ended: SignInChangedException) {
+                throw ended
+            } catch (error: HttpException) {
+                if (error.isChannelNotFound()) false else null
+            } catch (_: Exception) {
+                null
+            }
+            if (messages.removals(channelId) == removals) return inGroup
         }
-        return inGroup.takeIf { messages.removals(channelId) == removals }
+        return null
     }
 
     private fun HttpException.isChannelNotFound(): Boolean =
         code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
+
+    /**
+     * The `channel:removed` that came has done its work: it is counted before it deletes, and the
+     * deletion can fail. False also when the group is listed again or has messages written since.
+     */
+    private suspend fun isEmptied(channelId: String): Boolean = try {
+        // One without channels only waits until the one before it is through.
+        sync.onEvent(RealtimeSync.CHANNEL_REMOVED, removal())
+        conversations.observeListed(channelId).first() == null && !messages.hasStored(channelId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (ended: SignInChangedException) {
+        throw ended
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun removal(vararg channelIds: String) = JsonObject(mapOf("channelIds" to JsonArray(channelIds.map(::JsonPrimitive))))
 
     /**
      * Exactly what the server's `channel:removed` does: the uploads, the messages with the unsent
@@ -156,8 +189,7 @@ class GroupMembership @Inject constructor(
      */
     private suspend fun removeFromDevice(channelId: String) {
         try {
-            val data = JsonObject(mapOf("channelIds" to JsonArray(listOf(JsonPrimitive(channelId)))))
-            sync.onEvent(RealtimeSync.CHANNEL_REMOVED, data)
+            sync.onEvent(RealtimeSync.CHANNEL_REMOVED, removal(channelId))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {

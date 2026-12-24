@@ -155,8 +155,10 @@ Versions without a path in their filter leave its links to the browser.
   (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
   (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 408, a 5xx or a
   timeout the app asks for the group itself (`GET …/channels/:id`), where again only `channel.not_found` confirms, and the POST is
-  not repeated. A list that lacks the group never deletes its unsent messages, and a `channel.not_found` that
-  comes after a `channel:removed` does not count: the user can be back since (UL-938). What leaves the device is what
+  not repeated. A list that lacks the group never deletes its unsent messages, and once a
+  `channel:removed` came while the POST was out the group is asked for after any answer, a 204 too: the user can be back
+  since (UL-938; the cases are in a table at `GroupMembership.leave`). After a failed leave "About channel" stays open
+  without the list row, for another try. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
   A workspace switch closes "About channel" and a request for a new conversation; after a sign-out a

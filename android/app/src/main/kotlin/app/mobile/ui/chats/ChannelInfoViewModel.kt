@@ -26,7 +26,7 @@ data class ChannelInfoState(
     val channelId: String = "",
     /** The group's own workspace: where it was listed when first read. Every request goes there. */
     val slug: String? = null,
-    /** The group is not listed here, or another workspace is shown: the screen goes. */
+    /** The group is not listed here (unless leaving it has just failed), or another workspace is shown: the screen goes. */
     val closed: Boolean = false,
     val participants: List<Participant>? = null,
     val loadFailed: Boolean = false,
@@ -70,9 +70,11 @@ class ChannelInfoViewModel @Inject constructor(
                 val shown = workspaces.current.filterNotNull().first().slug
                 val slug = mutableState.value.slug ?: shown
                 val listed = shown == slug && conversations.observe(slug).first().any { it.id == channelId }
-                if (!listed) {
+                val state = mutableState.value
+                // After a leave without a clear answer the row can be gone because it worked, and this
+                // screen is the only place to try again.
+                if (!listed && !(shown == slug && state.leaveFailed)) {
                     // While the user leaves, the row going is the leave's own doing.
-                    val state = mutableState.value
                     if (shown != slug || !(state.leaving || state.left)) mutableState.update { it.copy(closed = true) }
                     return@launch
                 }

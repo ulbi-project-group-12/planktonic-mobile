@@ -285,7 +285,11 @@ class FakeMessageDao : MessageDao() {
     /** Test hook after a channel or everything was deleted. */
     var afterClear: suspend () -> Unit = {}
 
+    /** Thrown instead of deleting a channel. */
+    var deleteChannelFailure: Exception? = null
+
     override suspend fun deleteChannel(channelId: String) {
+        deleteChannelFailure?.let { throw it }
         super.deleteChannel(channelId)
         afterClear()
     }

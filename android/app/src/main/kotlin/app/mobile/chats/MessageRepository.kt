@@ -1463,6 +1463,9 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** Whether any message of the channel is on the device, sent or not. */
+    suspend fun hasStored(channelId: String): Boolean = runMutex.withLock { dao.observe(channelId).first().isNotEmpty() }
+
     /** Under [runMutex]. */
     private suspend fun forget(ids: List<String>) {
         ids.forEach { id ->
