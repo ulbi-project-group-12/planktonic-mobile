@@ -170,7 +170,8 @@ Versions without a path in their filter leave its links to the browser.
   could not take. A change counts only once Room has it; a failed list read is owed by its workspace until
   a read that started later succeeds. Without a connection (no network, in the background) none of this asks
   the server: it waits, and the read of the next connect covers it. A read on another device that comes
-  before its channel's row waits for the row, not for the profile, and goes before the messages that wait.
+  before its channel's row waits for the row, not for the profile; the reader's own messages in that channel
+  wait for it, and no other channel does.
 - **Reading** (UL-789): the read pointer moves only through an unbroken stretch
   (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row
   on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);

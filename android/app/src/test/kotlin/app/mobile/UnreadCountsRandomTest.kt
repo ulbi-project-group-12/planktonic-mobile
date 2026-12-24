@@ -9,20 +9,26 @@ import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.WorkspaceDao
+import app.mobile.data.local.WorkspaceEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -52,7 +58,21 @@ class UnreadCountsRandomTest {
             list = { listOf(workspace("team"), workspace("other")) }
             projects = { slug -> listOf(project(if (slug == "team") "CORE" else "WEB")) }
         }
-        private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+        private val workspaceDao = object : WorkspaceDao() {
+            val stored = FakeWorkspaceDao()
+
+            /** Takes its time now and then: the connection may be lost while a reload asks which workspace is open. */
+            override fun observeAll() = stored.observeAll().onEach { if (random.nextInt(3) == 0) delay(random.nextLong(2_000)) }
+
+            override suspend fun clear() = stored.clear()
+
+            override suspend fun upsert(workspaces: List<WorkspaceEntity>) = stored.upsert(workspaces)
+
+            override suspend fun slugOf(id: String) = stored.slugOf(id)
+
+            override suspend fun nextPosition() = stored.nextPosition()
+        }
+        private val workspaces = WorkspaceRepository(workspaceDao, MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
         private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC") }
         private val clock = Clock { test.testScheduler.currentTime }
         private val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), clock, tokens.signIns)
@@ -70,6 +90,12 @@ class UnreadCountsRandomTest {
         private val socket = Channel<Pair<String, JsonObject>>(Channel.UNLIMITED)
         private var connected = true
 
+        /** What the app was told of the connection; only a screen reads a list without one. */
+        private var live = true
+
+        /** Whether the lists have the channel: it may come later than its first events. */
+        private var listed = random.nextInt(4) != 0
+
         /** What list reads fail with for now. */
         private var failure: Throwable? = null
         private var diskFull = false
@@ -81,13 +107,13 @@ class UnreadCountsRandomTest {
 
         val marks get() = readStateApi.marks.size
 
-        /** List reads with a reason of their own: a screen, a connect, an edit or a delete. */
+        /** List reads with a reason of their own: a screen, a connect or a channel that comes or goes. */
         var asked = 0
             private set
 
         fun server() = ChannelUnread(pointer, above { !it.own }, above { it.mention && !it.deleted })
 
-        fun local(): ChannelUnread? = dao.rows.value.single { it.id == CHANNEL.toString() }.unread
+        fun local(): ChannelUnread? = dao.rows.value.singleOrNull { it.id == CHANNEL.toString() }?.unread
 
         private fun above(match: (Position) -> Boolean) = log.withIndex().count { it.index + 1 > pointer && match(it.value) }
 
@@ -104,10 +130,13 @@ class UnreadCountsRandomTest {
                     return@channels listOf(channel("elsewhere"))
                 }
                 listReads++
+                assertTrue("a list read without a connection", live || currentCoroutineContext()[CoroutineName] == SCREEN)
                 lag()
                 failure?.let { throw it }
                 val answer = server()
+                val rows = listed
                 lag()
+                if (!rows) return@channels emptyList()
                 listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "${answer.lastReadSeq}", unreadCount = answer.unreadCount, mentionCount = answer.mentionCount))
             }
             readStateApi.answer = { id, seq ->
@@ -123,12 +152,14 @@ class UnreadCountsRandomTest {
             scope.launch {
                 for (event in socket) {
                     if (event == DROP) {
+                        live = false
                         sync.onState(ConnectionState.RECONNECTING)
                         continue
                     }
                     lag()
                     if (event == CONNECT) {
                         asked++
+                        live = true
                         sync.onState(ConnectionState.SYNCING)
                         sync.onConnected()
                         sync.onState(ConnectionState.CONNECTED)
@@ -152,7 +183,7 @@ class UnreadCountsRandomTest {
         private suspend fun readList(slug: String = "team") {
             if (slug == "team") asked++
             try {
-                conversations.refresh(slug)
+                withContext(SCREEN) { conversations.refresh(slug) }
             } catch (_: IllegalStateException) {
             } catch (_: IOException) {
             } catch (_: HttpException) {
@@ -204,20 +235,18 @@ class UnreadCountsRandomTest {
         fun step() {
             val seq = if (log.isEmpty()) 0 else random.nextLong(log.size.toLong()) + 1
             val position = log.getOrNull(seq.toInt() - 1)
-            when (random.nextInt(21)) {
+            when (random.nextInt(22)) {
                 in 0..4 -> post(own = false)
                 5, 6 -> post(own = false, mention = true)
                 7 -> post(own = true)
                 8 -> if (position?.own == false && !position.mention && !position.deleted) {
                     position.mention = true
                     position.edited = true
-                    if (connected) asked++
                     pushMention(seq)
                     pushMessage("message:updated", seq)
                 }
                 9 -> if (position != null && !position.deleted) {
                     position.deleted = true
-                    if (connected) asked++
                     pushMessage("message:deleted", seq)
                 }
                 10 -> if (seq > 0) read(seq)
@@ -237,6 +266,7 @@ class UnreadCountsRandomTest {
                 17 -> diskFull = true
                 18 -> diskFull = false
                 19 -> enter(if (random.nextBoolean()) "team" else "other")
+                20 -> list(!listed)
                 else -> connect()
             }
         }
@@ -245,7 +275,16 @@ class UnreadCountsRandomTest {
             failure = null
             diskFull = false
             enter("team")
+            list(true)
             connect()
+        }
+
+        /** The channel comes into the reader's lists or leaves them. */
+        private fun list(now: Boolean) {
+            if (listed == now) return
+            listed = now
+            if (connected) asked++
+            push("channel:changed", buildJsonObject { put("workspaceSlug", "team"); put("channelId", CHANNEL.toString()) })
         }
 
         /** A screen that shows a workspace reads its list. */
@@ -307,6 +346,7 @@ class UnreadCountsRandomTest {
     }
 
     private companion object {
+        val SCREEN = CoroutineName("screen")
         val DROP = "drop" to JsonObject(emptyMap())
         val CONNECT = "connect" to JsonObject(emptyMap())
     }

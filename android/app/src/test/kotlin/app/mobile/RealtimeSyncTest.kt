@@ -51,7 +51,7 @@ class RealtimeSyncTest {
     private val api = FakeMessagesApi(pageSize = 3)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team"), workspace("other")) } }
     /** Test hook when the workspaces are read; it may throw as Room does. */
-    private var onWorkspaces: () -> Unit = {}
+    private var onWorkspaces: suspend () -> Unit = {}
     private val workspaceDao = object : WorkspaceDao() {
         val stored = FakeWorkspaceDao()
 
@@ -1476,5 +1476,134 @@ class RealtimeSyncTest {
         runCurrent()
 
         assertEquals(ChannelUnread(11, 1, 1), conversations.observeUnread(channel).first())
+    }
+
+    /** A reload that has begun and is still finding out which workspace is open, until the result is completed. */
+    private suspend fun TestScope.reloadInItsLookup(sync: RealtimeSync): CompletableDeferred<Unit> {
+        val release = CompletableDeferred<Unit>()
+        // Not the lookup of the event itself.
+        var lookups = 0
+        onWorkspaces = { if (++lookups == 2) release.await() }
+        sync.onEvent("channel:changed", listChanged)
+        runCurrent()
+        assertEquals(2, lookups)
+        return release
+    }
+
+    @Test
+    fun aConnectionLostDuringTheLookupOfAReloadLeavesItToTheNextOne() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        val lookup = reloadInItsLookup(sync)
+
+        sync.onState(ConnectionState.OFFLINE)
+        lookup.complete(Unit)
+        advanceTimeBy(3_600_000)
+        assertEquals(0, reads())
+
+        // Not asked for again by anybody.
+        sync.onState(ConnectionState.CONNECTED)
+        advanceTimeBy(3_600_000)
+        assertEquals("the request is not lost, and is read once", 1, reads())
+    }
+
+    @Test
+    fun aReloadWhoseLookupOutlastsTheNextConnectIsNotReadTwice() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        val lookup = reloadInItsLookup(sync)
+
+        sync.onState(ConnectionState.OFFLINE)
+        connect(sync)
+        assertEquals(1, reads())
+        lookup.complete(Unit)
+        advanceTimeBy(3_600_000)
+        assertEquals("the connect read it", 1, reads())
+
+        sync.onEvent("channel:changed", listChanged)
+        runCurrent()
+        assertEquals("a later request is another one", 2, reads())
+    }
+
+    @Test
+    fun aRequestWithoutAWorkspaceEnds() = runSyncTest { sync ->
+        sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+        runCurrent()
+
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        assertEquals(0, reads())
+    }
+
+    @Test
+    fun aRequestOfAnEndedSignInEnds() = runSyncTest { sync ->
+        val reads = countingLists(lastReadSeq = "9", unreadCount = 0)
+        runCurrent()
+        conversations.doubtCount(channel)
+        tokens.save(null)
+        advanceTimeBy(RealtimeSync.FIRST_SETTLE_PAUSE_MS + 1)
+
+        tokens.save(Tokens("next", "next"))
+        runCurrent()
+        assertEquals(0, reads())
+    }
+
+    /** With the row missing, the read and the own message after it wait together. */
+    @Test
+    fun anOwnMessageWaitsForAReadThatWaitsForItsRow() {
+        for (profileLate in listOf(true, false)) runSyncTest { sync ->
+            val me = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+            conversations.onSignOut()
+            workspaces.refresh()
+            users.user.value = if (profileLate) null else me
+            runCurrent()
+            sync.onEvent("read:updated", readElsewhere(10, unread = 0))
+            sync.onEvent("message:new", json(serverMessage(11, author = ME)))
+            users.user.value = me
+            runCurrent()
+
+            listed(lastReadSeq = "9", unreadCount = 1)
+            runCurrent()
+
+            assertEquals("late $profileLate", ChannelUnread(11, 0, 0), conversations.observeUnread(channel).first())
+            // It does not come a second time.
+            sync.onEvent("message:new", json(serverMessage(12)))
+            assertEquals(ChannelUnread(11, 1, 0), conversations.observeUnread(channel).first())
+        }
+    }
+
+    @Test
+    fun aReadThatCannotBeStoredHoldsUpNoOtherChannel() = runSyncTest { sync ->
+        val me = users.user.value
+        users.user.value = null
+        val others = listOf("read", "written").map(::idOf)
+        workspaces.refresh()
+        runCurrent()
+        sync.onEvent("read:updated", readElsewhere(10, unread = 0))
+        sync.onEvent("read:updated", buildJsonObject { put("channelId", others[0].toString()); put("lastReadSeq", "5"); put("unreadCount", 0) })
+        sync.onEvent("message:new", json(serverMessage(1).copy(channelId = others[1])))
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 1), channel("read"), channel("written"))
+        }
+        conversationDao.beforeApplyRead = { throw IOException("disk full") }
+        conversations.refresh("team")
+        runCurrent()
+
+        // From now on only the first write of a pass fails, which is the read of the first channel.
+        var writes = 0
+        conversationDao.beforeApplyRead = { if (writes++ == 0) throw IOException("disk full") }
+        sync.onConnected()
+        assertEquals(5L, conversations.observeUnread(others[0].toString()).first()?.lastReadSeq)
+        conversationDao.beforeApplyRead = { throw IOException("disk full") }
+        runCurrent()
+        writes = 0
+        conversationDao.beforeApplyRead = { if (writes++ == 0) throw IOException("disk full") }
+        users.user.value = me
+        runCurrent()
+
+        assertEquals(1, conversations.observeUnread(others[1].toString()).first()?.unreadCount)
+        advanceTimeBy(60_000)
+        assertEquals("tried again", 10L, conversations.observeUnread(channel).first()?.lastReadSeq)
     }
 }
