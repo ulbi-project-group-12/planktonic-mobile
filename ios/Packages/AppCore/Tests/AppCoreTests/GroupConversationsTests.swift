@@ -650,6 +650,21 @@ struct NewConversationTests {
         #expect(await world.posts(groupsPath).count == 1)
     }
 
+    @Test func aSheetClosedWhileTheListsLoadMakesNoGroup() async throws {
+        let world = GroupWorld()
+        await world.server.update { $0.groupsStatus = 500 }
+        let model = try await world.sheet([grace, linus])
+        await world.server.update { $0.groupsStatus = 200 }
+        let list = await world.server.hold(groupsPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        model.close()
+        await list.release.raise()
+        #expect(await submit.value == false)
+        #expect(world.directory.loadedSlug == "team")
+        #expect(await world.posts(groupsPath).isEmpty)
+    }
+
     @Test func aDirectMessageNeedsNoLists() async throws {
         let world = GroupWorld()
         await world.server.update { $0.groupsStatus = 500 }
@@ -1082,6 +1097,23 @@ struct GroupAboutTests {
         await leave.value
         await expectOut(world, about, feed)
         #expect(await world.transport.count(detailPath) == 0)
+    }
+
+    /// The lists read after a workspace switch have the group again: the old removal is no word on it.
+    @Test func aRemovalFromBeforeAWorkspaceSwitchDoesNotDecideALeave() async throws {
+        let world = GroupWorld()
+        await world.load()
+        world.directory.forget(channels: [oldGroup])
+        await world.directory.load(workspace: "other")
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("written since"))
+        await world.server.update {
+            $0.leave = (timeout, "")
+            $0.detail = refusal(500)
+        }
+        await about.leave(closing: world.navigation)
+        expectKept(world, about, feed)
     }
 
     /// Removed, listed again, and a message written.
