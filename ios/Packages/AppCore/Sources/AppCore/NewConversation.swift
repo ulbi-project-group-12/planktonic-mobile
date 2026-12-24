@@ -185,25 +185,33 @@ public final class NewConversation: Identifiable {
     }
 
     /// Sent once, and given up after `groupDeadline`: without an answer the group may exist.
+    ///
+    /// Whatever it is waiting for then: a token refresh goes on when its request is cancelled, so
+    /// the request is not waited for. Cancelled, it is not sent again after the refresh.
     private func createGroup(_ userIDs: [String]) async throws -> String {
         creatingGroup = true
         defer { creatingGroup = false }
         let (client, slug, clock) = (ticket.client, ticket.slug, clock)
         let deadline = clock.now + Self.groupDeadline
-        return try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask {
-                try await client.channelCreateGroupConversation(
-                    path: .init(slug: slug), body: .json(.init(userIds: userIDs))
-                ).created.body.json.channelId
-            }
-            group.addTask {
-                await clock.pause(until: deadline)
-                return nil
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let channelID = first else { throw URLError(.timedOut) }
-            return channelID
+        let post = Task {
+            try await client.channelCreateGroupConversation(
+                path: .init(slug: slug), body: .json(.init(userIds: userIDs))
+            ).created.body.json.channelId
         }
+        let timer = Task { await clock.pause(until: deadline) }
+        defer {
+            post.cancel()
+            timer.cancel()
+        }
+        // The first of the two; the other one's word is dropped.
+        let (answers, answer) = AsyncStream<Result<String, any Error>>.makeStream()
+        Task { answer.yield(await post.result) }
+        Task {
+            await timer.value
+            answer.yield(.failure(URLError(.timedOut)))
+        }
+        for await first in answers { return try first.get() }
+        throw URLError(.timedOut)
     }
 
     private func failed(_ error: any Error, isGroup: Bool) async {

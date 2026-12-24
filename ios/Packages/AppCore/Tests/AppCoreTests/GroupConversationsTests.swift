@@ -15,6 +15,7 @@ private let newDirect = "0190f5c4-0000-7000-8000-0000000000d2"
 private let directPath = "/api/workspaces/team/direct-messages"
 private let groupsPath = "/api/workspaces/team/group-conversations"
 private let membersPath = "/api/workspaces/team/members"
+private let refreshPath = "/api/auth/refresh"
 private let leavePath = "/api/workspaces/team/channels/\(oldGroup)/leave"
 private let detailPath = "/api/workspaces/team/channels/\(oldGroup)"
 private let savedPath = "/api/workspaces/team/saved-messages"
@@ -84,6 +85,7 @@ private actor GroupServer {
         case "createGroup": answer = createGroup
         case membersPath: answer = (membersStatus, members)
         case detailPath: answer = detail
+        case refreshPath: answer = (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
         case groupsPath, "/api/workspaces/other/group-conversations": answer = (groupsStatus, groups)
         case directPath, "/api/workspaces/other/direct-messages",
             "/api/workspaces/team/projects", "/api/workspaces/other/projects":
@@ -104,6 +106,8 @@ private struct FaultyTransport: ClientTransport {
     func send(
         _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
     ) async throws -> (HTTPResponse, HTTPBody?) {
+        // As URLSession: nothing goes out for a task that was cancelled.
+        try Task.checkCancellation()
         let (response, answer) = try await base.send(request, body: body, baseURL: baseURL, operationID: operationID)
         switch response.status.code {
         case 599: throw URLError(.timedOut)
@@ -541,6 +545,53 @@ struct NewConversationTests {
         #expect(await submit.value == false)
         #expect(model.failure == .mayHaveBeenCreated)
         #expect(await world.posts(groupsPath).count == 1)
+    }
+
+    /// The refresh of an expired token does not stop for a cancelled request.
+    @Test func aTokenRefreshThatHangsDoesNotHoldTheSheetPastTheDeadline() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = refusal(401) }
+        let refresh = await world.server.hold(refreshPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await refresh.arrived.untilRaised()
+        for _ in 0..<200 where world.clock.waiting == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+        world.clock.advance(by: .seconds(30))
+        for _ in 0..<400 where !model.canClose { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.canClose)
+        await refresh.release.raise()
+        #expect(await submit.value == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        // The POST given up is not sent again with the new token.
+        for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await world.posts(groupsPath).count == 1)
+    }
+
+    @Test func aSheetTakenAwayDuringTheRequestIsNotClosedAgain() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        let post = await world.server.hold("createGroup")
+        var closings = 0
+        let submit = Task { await model.submit(opening: world.navigation) { closings += 1 } }
+        await post.arrived.untilRaised()
+        model.close()
+        await post.release.raise()
+        #expect(await submit.value == false)
+        #expect(closings == 0)
+    }
+
+    @Test func aDirectMessageRemovedBeforeItsAnswerClosesTheSheet() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace])
+        let post = await world.server.hold("openDirect")
+        var closings = 0
+        let submit = Task { await model.submit(opening: world.navigation) { closings += 1 } }
+        await post.arrived.untilRaised()
+        world.directory.forget(channels: [newDirect])
+        await post.release.raise()
+        #expect(await submit.value)
+        #expect(closings == 1)
+        #expect(world.navigation.channelID == nil)
     }
 
     @Test(arguments: [false, true])
