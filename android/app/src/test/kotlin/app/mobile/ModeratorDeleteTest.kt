@@ -18,9 +18,11 @@ import app.mobile.ui.feed.ModerationRight
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -85,7 +87,9 @@ class ModeratorDeleteTest {
     private suspend fun TestScope.opened(): FeedViewModel {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
-        val model = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { NOW })
+        // On real threads the last read mark of a workspace switch could outlive the test.
+        val application = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val model = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { NOW }, application)
         backgroundScope.launch { model.items.collect {} }
         model.open(channel, "visit")
         model.noteShown()
