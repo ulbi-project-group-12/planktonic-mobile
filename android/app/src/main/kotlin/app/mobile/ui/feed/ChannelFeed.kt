@@ -140,7 +140,7 @@ data class FeedUi(
     val skippedUploads: SkippedUploads? = null,
 )
 
-/** What the user can do to their own messages (UL-519). */
+/** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
 data class MessageActions(
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
@@ -286,10 +286,12 @@ fun ChannelFeed(
         onDispose { if (covered) currentOnFeedCovered(false) }
     }
     deleting?.let { item ->
+        // The names may still be loading: one that comes while the question is open shows in it.
+        val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_delete_others_unknown)
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.feed_delete_title)) },
-            text = { Text(stringResource(R.string.feed_delete_body)) },
+            title = { Text(stringResource(if (item.own) R.string.feed_delete_title else R.string.feed_delete_others_title)) },
+            text = { Text(if (item.own) stringResource(R.string.feed_delete_body) else stringResource(R.string.feed_delete_others_body, author)) },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = null
@@ -993,6 +995,8 @@ private fun MessageView(
                 MessageStatus.SENT -> Unit
             }
         }
+        // The right to moderate may go while the menu is open: no empty one stays, or comes back with the right.
+        LaunchedEffect(hasMenu) { if (!hasMenu) menu = false }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (item.canRetry) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.feed_action_retry)) }, onClick = {

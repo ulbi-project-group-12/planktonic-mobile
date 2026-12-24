@@ -45,6 +45,10 @@ fun channel(
     archivedAt = archivedAt, description = "", id = idOf(name), lastReadSeq = "0", mentionCount = 0, name = name, type = type, unreadCount = 0,
 )
 
+fun channelDetails(type: String = "PUBLIC", canManage: Boolean = false, id: UUID = CHANNEL) = ChannelGetById200Response(
+    archivedAt = null, canManageChannel = canManage, description = "", id = id, name = "general", projectKey = null, type = type,
+)
+
 fun peer(name: String, active: Boolean = true) = ChannelGetById200ResponseDirectMessagePeer(active = active, name = name, userId = idOf("user:$name"))
 
 fun directMessage(name: String, active: Boolean = true) =
@@ -197,9 +201,13 @@ class FakeChannelsApi : ChannelsApi {
         channelCreateInviteRequest: ChannelCreateInviteRequest,
     ): ChannelCreateInvite201Response = unused()
 
-    var byId: (UUID) -> ChannelGetById200Response = { unused() }
+    var byId: suspend (UUID) -> ChannelGetById200Response = { unused() }
+    val read = mutableListOf<Pair<String, UUID>>()
 
-    override suspend fun channelGetById(slug: String, channelId: UUID): ChannelGetById200Response = byId(channelId)
+    override suspend fun channelGetById(slug: String, channelId: UUID): ChannelGetById200Response {
+        read += slug to channelId
+        return byId(channelId)
+    }
 
     var leave: suspend (UUID) -> Unit = {}
     val leftChannels = mutableListOf<Pair<String, UUID>>()

@@ -12,8 +12,10 @@ import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -64,7 +66,7 @@ class UnreadWindowTest {
             listOf(channel("general").copy(id = CHANNEL, lastReadSeq = lastReadSeq, unreadCount = unreadCount))
         }
         conversations.refresh("team")
-        return FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L })
+        return FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(SupervisorJob() + Dispatchers.Main))
             .also { it.open(channel) }
     }
 

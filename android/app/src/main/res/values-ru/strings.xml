@@ -177,7 +177,7 @@
     <string name="feed_unknown_author">Бывший участник</string>
     <string name="feed_edited">изменено</string>
     <string name="feed_deleted">Сообщение удалено</string>
-    <string name="feed_deleted_by_moderator">Удалено модератором</string>
+    <string name="feed_deleted_by_moderator">Сообщение удалено администратором</string>
     <string name="feed_sending">Отправляется…</string>
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
     <string name="feed_composer_hint">Сообщение</string>
@@ -187,6 +187,9 @@
     <string name="feed_action_retry">Отправить ещё раз</string>
     <string name="feed_delete_title">Удалить сообщение?</string>
     <string name="feed_delete_body">Оно удалится у всех участников переписки.</string>
+    <string name="feed_delete_others_title">Удалить сообщение участника</string>
+    <string name="feed_delete_others_body">Это сообщение участника %1$s, а не ваше. Все в канале увидят «Сообщение удалено администратором». Действие нельзя отменить.</string>
+    <string name="feed_delete_others_unknown">Участник</string>
     <string name="feed_editing">Изменение сообщения</string>
     <string name="feed_edit_save">Сохранить</string>
     <string name="feed_edit_conflict">Сообщение изменено в другом месте. Проверьте текст и попробуйте ещё раз.</string>

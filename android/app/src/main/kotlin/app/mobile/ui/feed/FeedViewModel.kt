@@ -100,6 +100,8 @@ data class FeedItem(
     /** The server's id, and the version of [body] there. */
     val id: String? = null,
     val version: Int = 1,
+    /** Somebody else's, and the reader may delete it (UL-613). */
+    val canModerate: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -111,7 +113,7 @@ data class FeedItem(
     val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
 
     /** Delete also takes back a message that never went out. */
-    val canDelete: Boolean get() = own && !deleted && status != MessageStatus.PENDING
+    val canDelete: Boolean get() = !deleted && if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
 
 /** The read mark's sign-in is over, or its answer says no position. */
@@ -260,6 +262,11 @@ class FeedViewModel @Inject constructor(
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
 
+    private val moderation = ModerationRight(viewModelScope, ::readModeration)
+
+    /** Who reads, once known, and whether they moderate here. */
+    private val reader = combine(messages.observeCurrentUserId(), moderation.held) { me, moderates -> me to moderates }
+
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
     /** Messages shown below a window while unsent: they stay there once delivered, until the feed has their place. */
@@ -274,7 +281,7 @@ class FeedViewModel @Inject constructor(
                 val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
-                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, shownWindow, own ->
+                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, (me, moderates), shownWindow, own ->
                     val (rows, settlements) = stored
                     val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
@@ -299,7 +306,7 @@ class FeedViewModel @Inject constructor(
                             row.seq?.takeIf { row.deleted || row.authorId.equals(me, ignoreCase = true) }
                         })
                     }
-                    val feedItems = shown.map { it.toItem(authors, me) }
+                    val feedItems = shown.map { it.toItem(authors, me, moderates) }
                     loadedItems = id to feedItems
                     if (id == channel.value) noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
                     refreshUnreadAbove(feedItems)
@@ -530,20 +537,29 @@ class FeedViewModel @Inject constructor(
     private var retryJumpSeq: Long? = null
     private var retryJumpToFirstUnread = false
     private var conversationSeen = false
+
+    /** The open channel, new with every visit: each one hears anew whether the channel is listed. */
+    private val visits = MutableStateFlow<Pair<String, Any>?>(null)
     private var activeVisitId: String? = null
+
+    /** The sign-in that opened the channel last. */
+    private var visitSignIn: Int? = null
+
+    /** Grows when the sign-in or the workspace changes, or the channel leaves the list. */
+    private var placeChanges = 0
     private var watchedSlug: String? = null
     private var watchedSignIn: Int? = null
 
     init {
         viewModelScope.launch {
-            channel.flatMapLatest { id -> id?.let(conversations::observeUnread) ?: flowOf(null) }.collect { state ->
-                if (state != null) {
+            visits.flatMapLatest { visit -> visit?.let { conversations.observeListed(it.first) } ?: flowOf(null) }.collect { listed ->
+                if (listed != null) {
                     conversationSeen = true
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
                 }
-                updateReadState(state)
+                updateReadState(listed?.unread)
             }
         }
         viewModelScope.launch {
@@ -613,8 +629,12 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             slug.collect { current ->
-                // Another workspace of the same user: what was read here still goes out. None is a sign-out.
-                if (watchedSlug != null && current != watchedSlug) clearNavigationState(sendRead = current != null)
+                if (watchedSlug != null && current != watchedSlug) {
+                    // Another workspace of the same user: what was read here still goes out. None is a sign-out.
+                    clearNavigationState(sendRead = current != null)
+                    // A notification may open the channel before its workspace is the current one.
+                    if (!offScreen && channel.value != null) moderation.ask()
+                }
                 if (current != null) watchedSlug = current
             }
         }
@@ -636,6 +656,12 @@ class FeedViewModel @Inject constructor(
                     heardOfEdited = null
                 }
                 if (signIn != null) watchedSignIn = signIn
+            }
+        }
+        // Something in the workspace may have changed, the reader's rights too.
+        viewModelScope.launch {
+            conversations.storedLists.collect { listed ->
+                if (!offScreen && listed.any { it.equals(channel.value, ignoreCase = true) }) moderation.ask()
             }
         }
         // Author names follow the workspace; a failure keeps the stored ones.
@@ -763,8 +789,13 @@ class FeedViewModel @Inject constructor(
         noteSync(failed = false)
         retryJumpSeq = null
         conversationSeen = false
+        visitSignIn = tokens.session.value?.signIn
         channel.value = channelId
+        visits.value = channelId to Any()
         doubtRun()
+        moderation.forget()
+        // Beside the feed, which does not wait for it.
+        moderation.ask()
         val generation = beginNavigation(suppressReads = true)
         viewModelScope.launch { openChannel(channelId, generation) }
     }
@@ -1212,6 +1243,8 @@ class FeedViewModel @Inject constructor(
     /** [sendRead]: what was read and not sent goes out, for the channel and the sign-in it was read in. */
     private fun clearNavigationState(sendRead: Boolean = false) {
         activeVisitId = null
+        placeChanges += 1
+        moderation.forget()
         navigationGeneration += 1
         rereads.coroutineContext.cancelChildren()
         rereadOwed = false
@@ -2236,15 +2269,53 @@ class FeedViewModel @Inject constructor(
         if (!item.canDelete) return
         // Its text is not saved yet: the edit has to end first.
         if (editState.value?.key == item.key) return
-        val inWindow = windowEntity(item.key)
-        changes.launch {
-            if (inWindow != null) {
-                val removals = messages.removals(inWindow.channelId)
-                report(completeWindowChange(messages.deleteWindow(inWindow), removals))
-            } else {
-                report(messages.delete(item.authorId, item.clientMsgId))
-            }
+        val byModerator = !item.own
+        if (byModerator && !moderation.held.value) {
+            // The right went while the menu or the question was open. Another person did not ask.
+            if (tokens.session.value?.signIn == visitSignIn) noticeState.value = FeedNotice.FORBIDDEN
+            return
         }
+        val inWindow = windowEntity(item.key)
+        val asked = place()
+        val visit = activeVisitId
+        changes.launch {
+            var result: ChangeResult = ChangeResult.Unavailable
+            try {
+                if (inWindow != null) {
+                    val removals = messages.removals(inWindow.channelId)
+                    val answer = messages.deleteWindow(inWindow, byModerator)
+                    result = answer.withoutCopy()
+                    completeWindowChange(answer, removals)
+                } else if (byModerator) {
+                    result = messages.deleteAsModerator(item.authorId, item.clientMsgId)
+                } else {
+                    result = messages.delete(item.authorId, item.clientMsgId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // An answer that could not be read, or Room failed. What the server said before that stays.
+            }
+            if (asked != place()) return@launch
+            if (byModerator && result == ChangeResult.Forbidden) {
+                // The next visit has asked about the right itself.
+                if (visit != activeVisitId) return@launch
+                moderation.forget()
+                moderation.ask()
+            }
+            report(result)
+        }
+    }
+
+    /** Where the reader is: what was asked for in another place is not reported here. */
+    private fun place() = Triple(channel.value, channel.value?.let(messages::removals), placeChanges)
+
+    /** For [moderation]: null when it is not known, also while another workspace than the channel's is shown. */
+    private suspend fun readModeration(): Boolean? {
+        val id = channel.value ?: return null
+        val removals = messages.removals(id)
+        val moderates = conversations.moderates(slug.filterNotNull().first(), id)
+        return if (removals == messages.removals(id)) moderates else false
     }
 
     /** [key] is that of [FeedItem.key]. */
@@ -2326,7 +2397,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?, moderates: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2342,6 +2413,7 @@ class FeedViewModel @Inject constructor(
             filesInvalid = hasInvalidFiles(),
             id = id,
             version = version,
+            canModerate = moderates && me != null && authorId != me,
         )
     }
 }

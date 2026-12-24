@@ -316,6 +316,14 @@ Versions without a path in their filter leave its links to the browser.
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it
   was made on, so one made elsewhere meanwhile is a conflict and the newer text is read. A message
   that never went out is only removed from the device. Edited messages carry an "edited" mark.
+- **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
+  other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
+  Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the
+  workspace role (OWNER, ADMIN). It is read when the channel opens and after each stored list of its workspace
+  while it is on screen, one request at a time, and kept in memory for the visit; a failed read keeps what is
+  known and is not repeated by itself. The server decides: a 403 brings the row back, hides the item and reads
+  the right again. Only the server's copy is deleted: an unsent copy that waits on this device for its author
+  (UL-876) stays.
 - **An edit keeps its text** (UL-872, `ui/feed/MessageEditing.kt`): the edit stays open until the server
   has the text, beside the composer's draft, one at a time. A failure says why and Save tries again; a
   conflict shows the newer text and saves over that version only; the text of a deleted message can be
