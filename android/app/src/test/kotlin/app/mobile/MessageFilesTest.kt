@@ -366,6 +366,35 @@ class MessageFilesTest {
         assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
+    /** Leaving a group: a file attached after the server was asked is of the next membership. */
+    @Test
+    fun aFileAttachedSinceTheQuestionKeepsTheChannel() = runTest {
+        val composer = composer()
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        val workspaces = WorkspaceRepository(
+            FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+        )
+        val conversations = ConversationRepository(
+            FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+        )
+        val sync = RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+        val asked = sync.membership(channel)
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        advanceUntilIdle()
+
+        assertFalse(sync.removeMembership(channel, asked))
+        assertEquals(2, composer.uploads.of(channel).size)
+        assertFalse(sync.isEmptied(channel))
+
+        // One attached at the very moment of the deletion stays too.
+        composer.uploads.removeAll(channel, asked.uploads)
+        assertEquals(1, composer.uploads.of(channel).size)
+
+        assertTrue(sync.removeMembership(channel, sync.membership(channel)))
+        assertTrue(sync.isEmptied(channel))
+    }
+
     @Test
     fun aChannelRemovedAfterSendGetsNoMessage() = runTest {
         val dao = FakeMessageDao()

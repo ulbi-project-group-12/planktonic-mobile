@@ -307,7 +307,10 @@ class MessageRepository @Inject constructor(
      * block: a caller that leaves between them would take the note along.
      */
     private val runMutex = Mutex()
-    private val channelRemovals = ConcurrentHashMap<String, Int>()
+    private val channelRemovals = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** By channel: messages of the user that were put in the queue here. Under [runMutex]. */
+    private val queued = ConcurrentHashMap<String, Int>()
 
     /** Ended sessions, whoever ended them. */
     @Volatile
@@ -317,10 +320,18 @@ class MessageRepository @Inject constructor(
     private var ended: String? = null
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
-    fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
+    fun removals(channelId: String): Int = signOuts + channelRemovalsOf(channelId)
+
+    private fun channelRemovalsOf(channelId: String): Int = channelRemovals.value[channelId.lowercase()] ?: 0
+
+    /** The `channel:removed` of a channel as they are counted, the count of now first. A removal is counted before it deletes. */
+    fun observeRemovals(channelId: String): Flow<Int> = channelRemovals.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
+
+    /** Grows with each removal of the channel and each message the user writes in it. */
+    fun changes(channelId: String): Int = removals(channelId) + (queued[channelId.lowercase()] ?: 0)
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. */
-    fun press(channelId: String) = SendPress(signIns.last, channelRemovals[channelId.lowercase()] ?: 0)
+    fun press(channelId: String) = SendPress(signIns.last, channelRemovalsOf(channelId))
 
     /** What was read since the connection came up. Noted only once the rows are where they are kept. */
     private val verified = VerifiedRows()
@@ -1000,6 +1011,7 @@ class MessageRepository @Inject constructor(
             }
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
+            queued.merge(channelId.lowercase(), 1, Int::plus)
             withContext(NonCancellable) {
                 dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
@@ -1024,6 +1036,7 @@ class MessageRepository @Inject constructor(
     suspend fun retry(authorId: String, clientMsgId: String) {
         runMutex.withLock {
             val failed = dao.find(authorId, clientMsgId)?.takeIf { it.status == MessageStatus.FAILED && !it.hasInvalidFiles() } ?: return
+            queued.merge(failed.channelId.lowercase(), 1, Int::plus)
             withContext(NonCancellable) {
                 dao.setStatus(authorId, clientMsgId, MessageStatus.PENDING)
                 scheduler.schedule(failed.channelId)
@@ -1463,13 +1476,20 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** [removeChannels] of one channel, unless its [changes] are no longer [expected]. False when it was left alone. */
+    suspend fun removeChannelIf(channelId: String, expected: Int): Boolean = runMutex.withLock {
+        if (changes(channelId) != expected) return false
+        withContext(NonCancellable) { forget(listOf(channelId)) }
+        true
+    }
+
     /** Whether any message of the channel is on the device, sent or not. */
     suspend fun hasStored(channelId: String): Boolean = runMutex.withLock { dao.observe(channelId).first().isNotEmpty() }
 
     /** Under [runMutex]. */
     private suspend fun forget(ids: List<String>) {
         ids.forEach { id ->
-            channelRemovals.merge(id.lowercase(), 1, Int::plus)
+            channelRemovals.update { it + (id.lowercase() to channelRemovalsOf(id) + 1) }
             dao.deleteChannel(id)
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()

@@ -15,9 +15,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -48,8 +51,8 @@ class ChannelInfoViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var leaveJob: Job? = null
 
-    /** [GroupMembership.removals] when leaving failed last. */
-    private var removalsAtFailure = 0
+    /** [GroupMembership.removals] before the last leave: one that came since may have done its work. */
+    private var removalsBeforeLeave = 0
 
     init {
         // The activity keeps this model across accounts.
@@ -58,6 +61,12 @@ class ChannelInfoViewModel @Inject constructor(
                 loadJob?.cancel()
                 leaveJob?.cancel()
                 mutableState.value = ChannelInfoState()
+            }
+        }
+        // After a failed leave: the group may have gone meanwhile, and a later removal may change no title.
+        viewModelScope.launch {
+            state.map { it.channelId.takeIf { _ -> it.leaveFailed } }.distinctUntilChanged().collectLatest { failed ->
+                if (failed != null) membership.observeRemovals(failed).collect { load(failed) }
             }
         }
     }
@@ -75,8 +84,8 @@ class ChannelInfoViewModel @Inject constructor(
                 val listed = shown == slug && conversations.observe(slug).first().any { it.id == channelId }
                 val state = mutableState.value
                 // After a leave without a clear answer the row can be gone because it worked, and this
-                // screen is the only place to try again. A removal since then says that the user is out.
-                val canRetry = state.leaveFailed && membership.removals(channelId) == removalsAtFailure
+                // screen is the only place to try again. Not once a removal has emptied the device.
+                val canRetry = state.leaveFailed && !membership.isRemoved(channelId, since = removalsBeforeLeave)
                 if (!listed && !(shown == slug && canRetry)) {
                     // While the user leaves, the row going is the leave's own doing.
                     if (shown != slug || !(state.leaving || state.left)) mutableState.update { it.copy(closed = true) }
@@ -100,8 +109,8 @@ class ChannelInfoViewModel @Inject constructor(
         if (mutableState.value.leaving) return
         mutableState.update { it.copy(leaving = true, leaveFailed = false) }
         leaveJob = viewModelScope.launch {
+            removalsBeforeLeave = membership.removals(channelId)
             val result = membership.leave(slug, channelId)
-            if (mutableState.value.channelId == channelId) removalsAtFailure = membership.removals(channelId)
             mutableState.update {
                 // Another group is on screen meanwhile: its state is its own.
                 if (it.channelId != channelId) {
@@ -110,8 +119,6 @@ class ChannelInfoViewModel @Inject constructor(
                     it.copy(leaving = false, leaveFailed = result == LeaveResult.FAILED, left = result == LeaveResult.LEFT)
                 }
             }
-            // The group may have left the list while the request was out, which load() let pass then.
-            if (result == LeaveResult.FAILED && mutableState.value.channelId == channelId) load(channelId)
         }
     }
 }

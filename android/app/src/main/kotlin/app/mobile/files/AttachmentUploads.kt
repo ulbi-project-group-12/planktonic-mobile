@@ -186,6 +186,11 @@ class AttachmentUploads @Inject constructor(
         synchronized(lock) { ids.flatMap { id -> forget(id) { true } } }.forEach(::end)
     }
 
+    /** The user left the channel: [ids] go, and what was attached since stays. */
+    fun removeAll(channelId: String, ids: Set<String>) {
+        synchronized(lock) { forget(channelId) { it.id in ids } }.forEach(::end)
+    }
+
     /** Deletes what an ended process left. */
     suspend fun cleanUp() = files.deleteLeftovers { folder, takeAway ->
         // Together: a photo attached in between would lose its file.

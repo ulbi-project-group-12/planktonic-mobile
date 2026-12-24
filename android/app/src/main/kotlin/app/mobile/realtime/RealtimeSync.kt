@@ -311,8 +311,7 @@ class RealtimeSync @Inject constructor(
                     uploads?.removeChannels(ids)
                     messages.removeChannels(ids)
                     conversations.removeChannels(ids)
-                    pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
-                    pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
+                    forgetWaiting(ids)
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
                 askForList()
@@ -323,6 +322,53 @@ class RealtimeSync @Inject constructor(
                 if (slug == currentSlug()) askForList()
             }
         }
+    }
+
+    /**
+     * What tells one membership of a channel from the next on this device: a removal, a list that has the
+     * channel again, and what the user wrote or attached. The server sends no event for a return.
+     */
+    data class Membership(val messages: Int, val listings: Int, val uploads: Set<String>)
+
+    fun membership(channelId: String) = Membership(
+        messages.changes(channelId),
+        conversations.listings(channelId),
+        uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
+    )
+
+    /**
+     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and only to the
+     * membership that this was about: false, and nothing is deleted, once it is not [asked] any more. The
+     * lists and the events wait meanwhile, and a message being written waits for the messages' own lock.
+     * Throws when something could not be deleted.
+     */
+    suspend fun removeMembership(channelId: String, asked: Membership): Boolean = signIns.bound {
+        var removed = false
+        counting {
+            if (membership(channelId) != asked || !messages.removeChannelIf(channelId, asked.messages)) return@counting
+            uploads?.removeAll(channelId, asked.uploads)
+            conversations.removeChannels(listOf(channelId))
+            forgetWaiting(listOf(channelId))
+            removed = true
+        }
+        if (removed) askForList()
+        removed
+    }
+
+    /** Whether nothing of the channel is on the device, once a removal that is being handled is through. */
+    suspend fun isEmptied(channelId: String): Boolean = signIns.bound {
+        var emptied = false
+        counting {
+            emptied = conversations.observeListed(channelId).first() == null && !messages.hasStored(channelId) &&
+                uploads?.of(channelId).isNullOrEmpty()
+        }
+        emptied
+    }
+
+    /** Under [pendingLock]. */
+    private fun forgetWaiting(ids: List<String>) {
+        pendingMessages.removeAll { waiting -> ids.any { it.equals(waiting.channelId, ignoreCase = true) } }
+        pendingReads.keys.removeAll { waiting -> ids.any { it.equals(waiting, ignoreCase = true) } }
     }
 
     /** The counts take an event before the feed does. When they fail the feed never hears of it. */

@@ -14,6 +14,7 @@ import app.mobile.chats.OpenResult
 import app.mobile.chats.Participant
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.MessageStatus
 import app.mobile.push.PendingPushOpen
 import app.mobile.push.PushTarget
 import app.mobile.ui.chats.ChannelInfoState
@@ -28,6 +29,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.withContext
@@ -88,7 +90,7 @@ class GroupConversationsTest {
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
     private val departed = DepartedChats()
-    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, conversations, departed, tokens.signIns)
+    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, departed, tokens.signIns)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -464,7 +466,7 @@ class GroupConversationsTest {
         inTheGroup()
         val once = FakeChannelsApi()
 
-        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, messages, conversations, DepartedChats(), tokens.signIns).leave("team", groupId)
+        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, messages, DepartedChats(), tokens.signIns).leave("team", groupId)
 
         assertEquals(1, once.leftChannels.size)
         assertTrue(channelsApi.leftChannels.isEmpty())
@@ -521,17 +523,68 @@ class GroupConversationsTest {
         return viewModel
     }
 
+    /** The list has dropped the row before, so the removal changes no title that would load again. */
     @Test
-    fun aRemovalAfterAFailedLeaveClosesTheScreen() = runTest {
-        channelsApi.leave = { throw SocketTimeoutException() }
+    fun aRemovalAfterAFailedLeaveClosesTheScreenByItself() = runTest {
+        channelsApi.leave = {
+            channelsApi.groups = { emptyList() }
+            conversations.refresh("team")
+            throw SocketTimeoutException()
+        }
         val viewModel = failedLeave()
         assertFalse(viewModel.state.value.closed)
 
         removedByTheServer()
-        viewModel.load(groupId)
         advanceUntilIdle()
 
         assertTrue(viewModel.state.value.closed)
+    }
+
+    /** An empty device alone is no removal: the leave may have failed. */
+    @Test
+    fun aFailedLeaveOfAGroupWithoutMessagesKeepsTheScreenForAnotherTry() = runTest {
+        workspaces.refresh()
+        channelsApi.groups = { listOf(group) }
+        conversations.refresh("team")
+        groupAnswers()
+        channelsApi.leave = {
+            channelsApi.groups = { emptyList() }
+            conversations.refresh("team")
+            throw SocketTimeoutException()
+        }
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        channelsApi.byId = { throw IOException("offline") }
+
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.leaveFailed)
+        assertFalse(viewModel.state.value.closed)
+    }
+
+    @Test
+    fun aLaterRemovalThatCouldNotDeleteKeepsTheScreenForAnotherTry() = runTest {
+        channelsApi.leave = { throw SocketTimeoutException() }
+        val viewModel = failedLeave()
+
+        messageDao.deleteChannelFailure = IllegalStateException("disk")
+        assertTrue(runCatching { removedByTheServer() }.isFailure)
+        messageDao.deleteChannelFailure = null
+        channelsApi.groups = { emptyList() }
+        conversations.refresh("team")
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        assertFalse(viewModel.state.value.closed)
+        assertEquals(listOf("unsent"), bodies())
+
+        channelsApi.leave = { throw notFound() }
+        viewModel.leave()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.left)
+        assertGone()
     }
 
     /** That removal is part of the failure: what it could not delete waits for another try. */
@@ -898,19 +951,105 @@ class GroupConversationsTest {
         assertTrue(departed.ids.value.isEmpty())
     }
 
+    /** As after any removal: the chat stays with its draft, since the user may be back, and "About channel" closes. */
     @Test
-    fun aRemovalBySomebodyElseConfirmsALeaveWhoseAnswerIsLost() = runTest {
-        inTheGroup()
+    fun aRemovalWithoutAnyAnswerClosesTheScreenAndNotTheChat() = runTest {
         channelsApi.leave = {
             removedByTheServer()
             throw SocketTimeoutException()
         }
-        channelsApi.byId = { throw IOException("offline") }
-
-        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+        val viewModel = failedLeave()
 
         assertGone()
-        assertEquals(setOf(groupId), departed.ids.value)
+        assertTrue(departed.ids.value.isEmpty())
+        assertTrue(viewModel.state.value.closed)
+    }
+
+    /** The user is back and a list says so, or they have written there already. No event tells of it. */
+    private val returns: List<suspend () -> Unit> = listOf(
+        {
+            channelsApi.groups = { emptyList() }
+            conversations.refresh("team")
+            channelsApi.groups = { listOf(group) }
+            conversations.refresh("team")
+        },
+        { messages.send(groupId, "after the return") },
+        {
+            val unsent = messageDao.messages.value.first()
+            messageDao.setStatus(unsent.authorId, unsent.clientMsgId, MessageStatus.FAILED)
+            messages.retry(unsent.authorId, unsent.clientMsgId)
+        },
+    )
+
+    @Test
+    fun anAnswerFromBeforeTheReturnDeletesNothing() = runTest {
+        val answers: List<suspend () -> Unit> = listOf({}, { throw notFound() }, { throw SocketTimeoutException() })
+        for (back in returns) for (answer in answers) for (check in listOf(null, IOException("offline"))) {
+            inTheGroup()
+            groupAnswers()
+            val there = channelsApi.byId
+            val lost = runCatching { answer() }.exceptionOrNull() is SocketTimeoutException
+            var asked = 0
+            channelsApi.leave = {
+                if (!lost) back()
+                answer()
+            }
+            channelsApi.byId = {
+                if (lost && ++asked == 1) {
+                    back()
+                    throw notFound()
+                }
+                check?.let { throw it }
+                there(it)
+            }
+            val before = bodies()
+
+            assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+            assertEquals(listOf(groupId), listed())
+            assertTrue(bodies().containsAll(before))
+            assertTrue(departed.ids.value.isEmpty())
+            removedByTheServer()
+        }
+    }
+
+    /** The answer is in hand and the deletion waits for its turn. */
+    @Test
+    fun whatIsWrittenWhileTheDeletionWaitsIsKept() = runTest {
+        inTheGroup()
+        lateinit var leaving: Deferred<LeaveResult>
+        tokens.signIns.change {
+            leaving = async { membership.leave("team", groupId) }
+            runCurrent()
+            assertFalse(leaving.isCompleted)
+            messages.send(groupId, "just now")
+        }
+
+        assertEquals(LeaveResult.FAILED, leaving.await())
+
+        assertEquals(listOf("unsent", "just now"), bodies())
+        assertTrue(departed.ids.value.isEmpty())
+    }
+
+    @Test
+    fun aDeletionThatFailsIsNoLeaveUntilTheNextTry() = runTest {
+        val answers: List<() -> Exception?> = listOf({ null }, { notFound() }, { SocketTimeoutException() })
+        for (answer in answers) {
+            inTheGroup()
+            channelsApi.leave = { answer()?.let { throw it } }
+            channelsApi.byId = { throw notFound() }
+            messageDao.deleteChannelFailure = IllegalStateException("disk")
+
+            assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+            assertEquals(listOf("unsent"), bodies())
+            assertTrue(departed.ids.value.isEmpty())
+
+            messageDao.deleteChannelFailure = null
+            channelsApi.leave = { throw notFound() }
+            assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+            assertGone()
+            departed.closed(setOf(groupId))
+        }
     }
 
     /** The leave's own event often comes before its 204. */

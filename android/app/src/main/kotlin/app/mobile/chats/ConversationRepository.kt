@@ -107,6 +107,9 @@ class ConversationRepository @Inject constructor(
     private val removedAt = mutableMapOf<String, Long>()
     private val createdAt = mutableMapOf<String, Long>()
 
+    /** How often a list named a channel that was not listed here. */
+    private val listings = ConcurrentHashMap<String, Int>()
+
     /** Channels whose count may be wrong, with the event time of the doubt. */
     private val unsettled = mutableMapOf<String, Long>()
 
@@ -154,6 +157,9 @@ class ConversationRepository @Inject constructor(
     /** Null while no stored list has the conversation, whatever is known of its counts. */
     fun observeListed(channelId: String): Flow<Listed?> =
         dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread) } }.distinctUntilChanged()
+
+    /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
+    fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
 
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
@@ -234,6 +240,7 @@ class ConversationRepository @Inject constructor(
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
+        (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
         ledgers += merged

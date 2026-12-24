@@ -11,11 +11,8 @@ import app.mobile.auth.SignIns
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import retrofit2.HttpException
 import java.net.ConnectException
 import java.net.UnknownHostException
@@ -76,7 +73,6 @@ class GroupMembership @Inject constructor(
     @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
     private val messages: MessageRepository,
-    private val conversations: ConversationRepository,
     private val departed: DepartedChats,
     private val signIns: SignIns,
 ) {
@@ -88,39 +84,72 @@ class GroupMembership @Inject constructor(
 
     /**
      * One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs the
-     * server's word about this group; a list that lacks it is not enough.
+     * server's word about this group; a list that lacks it is not enough. That word counts only for the
+     * [RealtimeSync.Membership] it was asked about: the user can be back since, and have written.
      *
-     * | The POST says | `channel:removed` meanwhile | Is the user in the group? |
+     * | The POST says | Membership changed since | Is the user in the group? |
      * |---|---|---|
      * | 204, `channel.not_found` | no | no |
      * | another refusal | no | yes |
-     * | any of these | yes: the user can be back since | ask for the group |
+     * | any of these | yes | ask for the group |
      * | nothing clear (another 404, 408, 5xx, network) | either | ask for the group |
      *
      * | In the group? | Then |
      * |---|---|
      * | yes | FAILED, everything stays |
-     * | no | the group goes from the device, LEFT |
-     * | unclear, but a removal came and has emptied the device | LEFT, nothing more is deleted |
-     * | unclear otherwise | FAILED, everything stays for another try |
+     * | no, and the membership is the same when the device deletes | the group goes, LEFT |
+     * | no at some point, and `channel:removed` has emptied the device | LEFT, nothing more is deleted |
+     * | otherwise, also when the device could not delete | FAILED, for another try |
      *
-     * [slug] must be the group's own workspace. The group goes from the device whichever workspace is
-     * shown by then: channel ids are global.
+     * LEFT closes the chat, and the draft goes with it. [slug] must be the group's own workspace. The group
+     * goes from the device whichever workspace is shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val removals = messages.removals(channelId)
-        val answered = isInGroupAfter { leaveApi { channelLeave(slug, UUID.fromString(channelId)) } }
-        val inGroup = if (answered != null && messages.removals(channelId) == removals) answered else isInGroup(slug, channelId)
-        if (inGroup == true) return@boundOr LeaveResult.FAILED
-        if (inGroup == null && (messages.removals(channelId) == removals || !isEmptied(channelId))) return@boundOr LeaveResult.FAILED
-        // Closed first: nothing more is written into it.
-        departed.add(channelId)
-        if (inGroup == false) removeFromDevice(channelId)
-        LeaveResult.LEFT
+        var asked = sync.membership(channelId)
+        var inGroup = isInGroupAfter { leaveApi { channelLeave(slug, UUID.fromString(channelId)) } }
+        var wasOut = inGroup == false
+        // Once for an answer that is not clear, and once more for one that a change overtook.
+        var checks = 0
+        while (checks < 2 && (sync.membership(channelId) != asked || (checks == 0 && inGroup == null))) {
+            checks++
+            asked = sync.membership(channelId)
+            inGroup = isInGroup(slug, channelId)
+            wasOut = wasOut || inGroup == false
+        }
+        val left = when {
+            inGroup == true -> false
+            inGroup == false && removeFromDevice(channelId, asked) -> true
+            else -> wasOut && isRemoved(channelId, since = removals)
+        }
+        if (left) departed.add(channelId)
+        if (left) LeaveResult.LEFT else LeaveResult.FAILED
     }
+
+    /** The `channel:removed` of the group as they are counted, the count of now first. */
+    fun observeRemovals(channelId: String): Flow<Int> = messages.observeRemovals(channelId)
 
     /** Grows with each `channel:removed` of the group. */
     fun removals(channelId: String): Int = messages.removals(channelId)
+
+    /** A `channel:removed` came after the count was [since], and it has emptied the device: its deletion can fail. */
+    suspend fun isRemoved(channelId: String, since: Int): Boolean =
+        messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) }
+
+    /** False when the membership is another one by now, or something could not be deleted. */
+    private suspend fun removeFromDevice(channelId: String, asked: RealtimeSync.Membership): Boolean =
+        onDevice { sync.removeMembership(channelId, asked) }
+
+    /** False when Room fails. */
+    private suspend fun onDevice(work: suspend () -> Boolean): Boolean = try {
+        work()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (ended: SignInChangedException) {
+        throw ended
+    } catch (_: Exception) {
+        false
+    }
 
     /** What the answer to the [leave] request says; null when it is not clear. */
     private suspend fun isInGroupAfter(leave: suspend () -> Unit): Boolean? = try {
@@ -141,64 +170,20 @@ class GroupMembership @Inject constructor(
         null
     }
 
-    /**
-     * What the server says of the group itself; null without a clear answer. An answer that a removal
-     * overtook may be older than it, or than the user's return: it is asked for once more.
-     */
-    private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? {
-        repeat(2) {
-            val removals = messages.removals(channelId)
-            val inGroup = try {
-                channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
-                true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (ended: SignInChangedException) {
-                throw ended
-            } catch (error: HttpException) {
-                if (error.isChannelNotFound()) false else null
-            } catch (_: Exception) {
-                null
-            }
-            if (messages.removals(channelId) == removals) return inGroup
-        }
-        return null
-    }
-
-    private fun HttpException.isChannelNotFound(): Boolean =
-        code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
-
-    /**
-     * The `channel:removed` that came has done its work: it is counted before it deletes, and the
-     * deletion can fail. False also when the group is listed again or has messages written since.
-     */
-    private suspend fun isEmptied(channelId: String): Boolean = try {
-        // One without channels only waits until the one before it is through.
-        sync.onEvent(RealtimeSync.CHANNEL_REMOVED, removal())
-        conversations.observeListed(channelId).first() == null && !messages.hasStored(channelId)
+    /** What the server says of the group itself; null without a clear answer. */
+    private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? = try {
+        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+        true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (ended: SignInChangedException) {
         throw ended
+    } catch (error: HttpException) {
+        if (error.isChannelNotFound()) false else null
     } catch (_: Exception) {
-        false
+        null
     }
 
-    private fun removal(vararg channelIds: String) = JsonObject(mapOf("channelIds" to JsonArray(channelIds.map(::JsonPrimitive))))
-
-    /**
-     * Exactly what the server's `channel:removed` does: the uploads, the messages with the unsent
-     * ones, the list row and the waiting counts go. The event that follows finds nothing to do.
-     */
-    private suspend fun removeFromDevice(channelId: String) {
-        try {
-            sync.onEvent(RealtimeSync.CHANNEL_REMOVED, removal(channelId))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (ended: SignInChangedException) {
-            throw ended
-        } catch (_: Exception) {
-            // The user is out on the server; the event or the next list read removes the rest.
-        }
-    }
+    private fun HttpException.isChannelNotFound(): Boolean =
+        code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
 }
