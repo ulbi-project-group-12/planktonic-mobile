@@ -62,14 +62,11 @@ run() {
 }
 
 run make -C "$ios" project
-# The Makefile decides where the project is generated (in CI: ios/): ask it.
-if [ "${ARCHIVE_DRY_RUN:-}" = 1 ]; then
-  project="$ios/App.xcodeproj"
-else
-  # shellcheck disable=SC2016 # $(IOS_PROJECT) is for make, not for the shell.
-  project=$(printf 'print-project:\n\t@echo "$(IOS_PROJECT)"\n' |
-    make -s --no-print-directory -C "$ios" -f Makefile -f - print-project)
-fi
+# The Makefile decides where the project is generated (in CI: ios/). Asking it changes nothing, so a
+# dry run asks too.
+# shellcheck disable=SC2016 # $(IOS_PROJECT) is for make, not for the shell.
+project=$(printf 'print-project:\n\t@echo "$(IOS_PROJECT)"\n' |
+  make -s --no-print-directory -C "$ios" -f Makefile -f - print-project)
 
 # Not the Makefile's IOS_XCODEBUILD: it signs ad hoc, for the simulator.
 run xcodebuild archive \
@@ -83,6 +80,12 @@ run xcodebuild archive \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
   MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
   APP_DOMAIN="$APP_DOMAIN"
+
+# What is about to be uploaded passes the same checks as the simulator builds (set -e: a failed
+# check stops here, before the upload).
+set -- "$archive"/Products/Applications/*.app
+run sh "$ios/scripts/check-ats.sh" "$1" Release
+run sh "$ios/scripts/check-privacy.sh" "$1"
 
 run cp "$ios/ExportOptions.plist" "$options"
 run plutil -insert teamID -string "$APPLE_TEAM_ID" "$options"

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -24,7 +24,7 @@ const inputs = {
 const run = (args = ['1.2.3', '101'], env = {}) =>
   spawnSync('sh', [script, ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, RUNNER_TEMP: work, ARCHIVE_DRY_RUN: '1', ...inputs, ...env },
+    env: { PATH: process.env.PATH, HOME: work, RUNNER_TEMP: work, ARCHIVE_DRY_RUN: '1', ...inputs, ...env },
   });
 
 const refused = (result, message) => {
@@ -41,6 +41,63 @@ test('passes version and build number to xcodebuild', () => {
   assert.match(archive, / DEVELOPMENT_TEAM=ABCDE12345 CODE_SIGN_STYLE=Automatic /);
   assert.match(archive, / MARKETING_VERSION=1\.2\.3 CURRENT_PROJECT_VERSION=101 APP_DOMAIN=example\.com$/);
   assert.match(upload, / -exportArchive .* -allowProvisioningUpdates -authenticationKeyPath /);
+});
+
+test('prints the project path the real run would use', () => {
+  const result = run(undefined, { IOS_PROJECT_DIR: '/elsewhere' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, / -project \/elsewhere\/App\.xcodeproj /);
+  assert.match(run(undefined, { CI: '1' }).stdout, /\/ios\/App\.xcodeproj /);
+});
+
+test('checks the archived app before the upload', () => {
+  const { stdout } = run();
+  const order = [' archive ', 'check-ats.sh ', 'check-privacy.sh ', ' -exportArchive '].map((s) => stdout.indexOf(s));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), stdout);
+  assert.match(stdout, /check-ats\.sh \S+\/App\.xcarchive\/Products\/Applications\/\S+\.app Release\n/);
+});
+
+// The whole script with a stand-in xcodebuild, whose "archive" is an app folder with a given fault.
+// The checks need plutil, so this runs on a Mac only.
+test('a fault in the archived app stops the upload', { skip: process.platform !== 'darwin' }, () => {
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  const app = join(work, 'App.xcarchive/Products/Applications/App.app');
+  const fake = join(work, 'fake.app');
+  writeFileSync(join(bin, 'xcodegen'), '#!/bin/sh\n');
+  writeFileSync(
+    join(bin, 'xcodebuild'),
+    `#!/bin/sh\ncase $1 in\narchive) mkdir -p "${app}" && cp "${fake}"/* "${app}" ;;\n*) echo UPLOADED ;;\nesac\n`,
+  );
+  chmodSync(join(bin, 'xcodegen'), 0o755);
+  chmodSync(join(bin, 'xcodebuild'), 0o755);
+  const manifest = fileURLToPath(new URL('../App/PrivacyInfo.xcprivacy', import.meta.url));
+  const info = (extra = '') =>
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${extra}</dict></plist>`;
+  const upload = (plist, privacy) => {
+    rmSync(fake, { recursive: true, force: true });
+    rmSync(join(work, 'App.xcarchive'), { recursive: true, force: true });
+    mkdirSync(fake);
+    writeFileSync(join(fake, 'Info.plist'), plist);
+    if (privacy !== null) writeFileSync(join(fake, 'PrivacyInfo.xcprivacy'), privacy);
+    return run(undefined, { ARCHIVE_DRY_RUN: '', CI: '1', PATH: `${bin}:${process.env.PATH}` });
+  };
+  const good = readFileSync(manifest, 'utf8');
+
+  const clean = upload(info(), good);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /UPLOADED/);
+
+  for (const [plist, privacy, message] of [
+    [info('<key>NSAppTransportSecurity</key><dict/>'), good, /ships NSAppTransportSecurity/],
+    [info(), null, /not in the app's resources/],
+    [info(), good.replace('CA92.1', '1C8F.1'), /differs from/],
+  ]) {
+    const result = upload(plist, privacy);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stdout, /UPLOADED/);
+  }
 });
 
 test('refuses a version that is not x.y.z', () => {

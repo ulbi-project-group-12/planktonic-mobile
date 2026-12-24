@@ -31,6 +31,13 @@ test('declares a reason for UserDefaults', () => {
   ]);
 });
 
+test('lists what the app sends', () => {
+  assert.deepEqual(
+    read().NSPrivacyCollectedDataTypes.map((type) => type.NSPrivacyCollectedDataType.replace('NSPrivacyCollectedDataType', '')),
+    ['Name', 'EmailAddress', 'UserID', 'EmailsOrTextMessages', 'PhotosorVideos', 'AudioData', 'OtherUserContent'],
+  );
+});
+
 test('every collected data type is linked, for app functionality, never for tracking', () => {
   const types = read().NSPrivacyCollectedDataTypes;
   assert.ok(types.length > 0);

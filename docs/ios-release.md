@@ -10,7 +10,8 @@ A tag `ios-vX.Y.Z` on a commit on `main` runs `.github/workflows/ios-release.yml
    - `ios/scripts/archive.sh` generates the project, archives the **Release** configuration (prod
      bundle id `app.<slug>`, api `app.<APP_DOMAIN>`) with `MARKETING_VERSION = X.Y.Z` and build
      number `<run number> + 100`, then exports it with `ios/ExportOptions.plist`, which uploads it
-     to App Store Connect. No fastlane.
+     to App Store Connect. No fastlane. Between the two, `check-ats.sh` and `check-privacy.sh` check
+     the archived app; a failed check stops the upload.
 
 ```bash
 git tag ios-v0.2.0 <commit on main> && git push origin ios-v0.2.0
@@ -141,7 +142,8 @@ tracking:
 | `UserID`                  | the account's session and ids in requests          |
 | `EmailsOrTextMessages`    | chat messages                                      |
 | `PhotosorVideos`          | photos and videos attached to messages             |
-| `OtherUserContent`        | attached files, workspace names                    |
+| `AudioData`               | audio files attached to messages (MP3)             |
+| `OtherUserContent`        | attached documents and archives, workspace names   |
 
 Left out, also to confirm: search queries (the server keeps no search history), and whatever the
 server logs by itself (IP address, `User-Agent`). The app sends no push token, device id,
