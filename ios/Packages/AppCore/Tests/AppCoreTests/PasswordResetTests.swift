@@ -50,15 +50,15 @@ private final class App {
     @MainActor private final class Reference { weak var session: SessionStore? }
 }
 
-/// Stands in for the files of unsent messages: only their wipe matters here.
+/// Stands in for the files of unsent messages: only the clean-up after a session matters here.
 private final class CountingStorage: OutboxStorage, @unchecked Sendable {
-    private(set) var wipes = 0
-    func load() -> [StoredMessage] { [] }
+    private(set) var cleanups = 0
+    func scan() -> (records: [StoredMessage], complete: Bool) { ([], true) }
     func save(_ message: StoredMessage) throws {}
     func delete(_ clientMsgId: String) throws {}
     func loadRevoked() throws -> RevokedMessages? { nil }
     func saveRevoked(_ revoked: RevokedMessages) throws {}
-    func wipe() throws { wipes += 1 }
+    func tidy() throws { cleanups += 1 }
 }
 
 struct NewPasswordTests {
@@ -275,7 +275,7 @@ struct PasswordResetSignedInTests {
         #expect(app.tokens.tokens == nil)
         #expect(await app.ended.raised == 1)
         #expect(app.session.outbox == nil)
-        #expect(app.storage.wipes == 1)
+        #expect(app.storage.cleanups == 1)
         // The result stays on screen over the sign-out.
         #expect(app.session.passwordReset === screen)
         #expect(screen.step == .done(signedInAs: nil))
@@ -293,7 +293,7 @@ struct PasswordResetSignedInTests {
         #expect(app.tokens.tokens == first)
         #expect(app.session.user?.email == "ada@example.com")
         #expect(app.session.outbox === outbox)
-        #expect(app.storage.wipes == 0)
+        #expect(app.storage.cleanups == 0)
         #expect(await !app.transport.sent.contains { $0.path == "/api/auth/logout" })
     }
 
@@ -528,6 +528,42 @@ struct PasswordResetTwoFactorTests {
         #expect(app.session.twoFactorTicket == "t1")
     }
 
+    /// The reset finishes while another request of the sign-in is out: its late answer opens nothing.
+    @Test(arguments: ["/api/auth/login", "/api/auth/login/two-factor", "/api/auth/github/native/complete"])
+    func aFinishedResetEndsTheSignInUnderWay(_ slow: String) async throws {
+        let (asked, answered) = (Flag(), Flag())
+        let app = App { path, _, _ in
+            if path == "/api/auth/github/native/start" {
+                return (200, #"{"authorizeUrl":"https://github.com/login/oauth/authorize?state=st","redirectUri":"app:/oauth/github","state":"st"}"#)
+            }
+            guard path == slow else { return (200, confirmed) }
+            await asked.raise()
+            await answered.untilRaised()
+            return path == "/api/auth/login/two-factor"
+                ? (401, #"{"statusCode":401,"code":"auth.two_factor_invalid","message":"x"}"#)
+                : (401, #"{"statusCode":401,"code":"auth.two_factor_required","message":"x","twoFactorTicket":"t2"}"#)
+        }
+        let session = app.session!
+        let checksCode = slow == "/api/auth/login/two-factor"
+        if checksCode { session.waitForTwoFactor(ticket: "t1") }
+        let gitHub = try await session.startGitHubSignIn().get()
+        let late = Task {
+            switch slow {
+            case "/api/auth/login": return await session.signIn(email: "ada@example.com", password: "old")
+            case "/api/auth/login/two-factor": return await session.completeTwoFactor(ticket: "t1", code: "123456")
+            default:
+                return await session.completeGitHubSignIn(
+                    gitHub, callback: URL(string: "app:/oauth/github?code=c&state=st")!)
+            }
+        }
+        await asked.untilRaised()
+        try await app.open(link("#\(resetToken)")).submit(password: password, confirmation: password)
+        #expect(session.twoFactorTicket == nil)
+        await answered.raise()
+        #expect(await late.value == (checksCode ? .twoFactorInvalid : .twoFactorExpired))
+        #expect(session.twoFactorTicket == nil)
+    }
+
     @Test func aSignInSpendsTheTicket() async {
         let app = App { path, _, _ in
             path == "/api/auth/me" ? (200, meBody) : (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
@@ -535,6 +571,75 @@ struct PasswordResetTwoFactorTests {
         app.session.waitForTwoFactor(ticket: "t1")
         #expect(await app.session.completeTwoFactor(ticket: "t1", code: "123456") == nil)
         #expect(app.session.twoFactorTicket == nil)
+    }
+}
+
+/// The confirmation link pasted in the profile, which a reset link replaces for a while.
+@MainActor
+struct ConfirmationLinkTests {
+    @Test func itOutlivesAResetLink() throws {
+        let app = App(first) { _, _, _ in (200, "{}") }
+        app.session.confirmationLink = "pasted"
+        _ = try app.open(link("#\(resetToken)"))
+        app.session.closePasswordReset()
+        #expect(app.session.confirmationLink == "pasted")
+        // In the session, not in the screen, and never saved.
+        let ios = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let profile = try String(contentsOf: ios.appending(path: "App/Screens/ProfileView.swift"), encoding: .utf8)
+        #expect(profile.contains(#"TextField("Link from the letter", text: $session.confirmationLink)"#))
+    }
+
+    @Test func itGoesOnceUsedAndWithTheSignIn() async {
+        let app = App(first) { path, _, _ in path == "/api/auth/me" ? (200, meBody) : (200, #"{"status":"verified"}"#) }
+        app.session.confirmationLink = "pasted"
+        _ = await app.session.confirmEmail("pasted")
+        #expect(app.session.confirmationLink == "")
+
+        app.session.confirmationLink = "pasted"
+        await app.session.signOut()
+        #expect(app.session.confirmationLink == "")
+
+        app.session.confirmationLink = "pasted"
+        app.session.sessionEnded()
+        #expect(app.session.confirmationLink == "")
+    }
+
+    /// A success is about what was sent, in the sign-in that sent it.
+    @Test(arguments: [false, true])
+    func aLateSuccessLeavesWhatWasPastedMeanwhile(byAnotherSignIn: Bool) async {
+        let (asked, answered) = (Flag(), Flag())
+        let app = App(first) { path, _, _ in
+            switch path {
+            case "/api/auth/me": return (200, meBody)
+            case "/api/auth/login": return (200, #"{"accessToken":"b1","refreshToken":"s1"}"#)
+            default:
+                await asked.raise()
+                await answered.untilRaised()
+                return (200, #"{"status":"verified"}"#)
+            }
+        }
+        let session = app.session!
+        session.confirmationLink = "pasted"
+        let confirm = Task { await session.confirmEmail("pasted") }
+        await asked.untilRaised()
+        if byAnotherSignIn {
+            app.tokens.save(nil)
+            session.sessionEnded()
+            #expect(await session.signIn(email: "grace@example.com", password: "pw") == nil)
+            session.confirmationLink = "pasted"
+        } else {
+            session.confirmationLink = "another"
+        }
+        await answered.raise()
+        #expect(await confirm.value == nil)
+        #expect(session.confirmationLink == (byAnotherSignIn ? "pasted" : "another"))
+    }
+
+    @Test func aRefusedOneStaysToBeCorrected() async {
+        let app = App(first) { _, _, _ in (410, gone) }
+        app.session.confirmationLink = "pasted"
+        _ = await app.session.confirmEmail("pasted")
+        #expect(app.session.confirmationLink == "pasted")
     }
 }
 

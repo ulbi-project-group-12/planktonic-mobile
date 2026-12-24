@@ -153,8 +153,16 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - Retries (UL-822), as on Android: after a network or server error the channel's messages show failed and the app sends them again by itself, at most 8 attempts, pausing 10 s doubled each time (about 20 minutes), or longer if the server asks (`retryAfterMs`, `retryAfterSeconds`, else `Retry-After`); then Retry is the user's. A 429 of up to 10 s is waited out still "sending". A server wait longer than 24 h is not retried by the app, only by Retry. While a channel pauses nothing of it goes out: a message written meanwhile waits behind, shown failed with Retry and Delete if the server's time has more than 10 s to go (UL-824). Once no message is left for the app to send again, its backoff ends; the server's time does not.
   - The server's wait (UL-823) is kept apart from the app's own backoff. Retry drops the backoff and waits only for what is left of the server's time (at most 24 h), still "sending". The limit is per user, so a 429 also holds the other channels, for at most 60 s: up to 10 s they wait "sending", longer they show failed with Retry and Delete and go by themselves when it is over. It holds even if its message was confirmed or removed before the 429 came. The channel that got the answer waits the whole time (at most 24 h), whatever becomes of its messages: a new one written after the first was deleted or given up waits too (UL-824). A 503 or another retryable error with `Retry-After` holds its own channel the same way, not the others; a refusal holds nothing.
   - The pause, the server's time and the count are stored (`retryAt`, `serverUntil` and `attempts` on the records; the shared limit and the server's time of each channel in `limit.wait`, with the time of writing, so a phone clock set back cannot make them longer (the records have it too); a time that is over leaves the file), also for a message waited out "sending" or retried by the user, so a restart goes on with them. The count belongs to the channel's current run of retries: a success or a Retry clears it on every record of the channel. Refused and given-up messages stay manual. A late error of a request whose message is gone touches nothing else.
-  - Another workspace changes nothing. A sign-out, a sign-in and `channel:removed` delete. A file that cannot be read, or is of another version, is skipped and stays until the sign-out.
-  - Apart from the files (UL-822): every record carries the key of its sign-in, which the Keychain keeps with the token pair, so a record left by an earlier sign-in, of the same account too, is never sent. A message removed by Delete or `channel:removed` is first marked as never to send (`revoked.marks`), so a record the device could not delete stays unsent. A mark goes only once its record is deleted or proven absent. Marks that cannot be read send nothing restored: those messages show failed for the user.
+  - Another workspace changes nothing. A sign-out by the person and `channel:removed` delete. A damaged file is skipped and goes when the session ends; one the system does not open now, or of a newer app, is skipped and stays.
+  - Apart from the files (UL-822): every record carries the key of its sign-in, which the Keychain keeps with the token pair, so a record left by an earlier sign-in, of the same account too, is never sent by itself. A message removed by Delete or `channel:removed` is first marked as never to send (`revoked.marks`), so a record the device could not delete stays unsent. A mark goes only once its record is deleted or proven absent. Marks that cannot be read send nothing restored: those messages show failed for the user.
+  - The server ended the session (UL-875; a long absence, ended from another device, a new password): the person's own unsent messages stay where they are, and everything else of the account goes, also at the next start if the app ended in between. Nobody signed in sees them and nothing sends them.
+    - Once the profile of the next sign-in has come, the author of each record is compared before anything is shown. The same person finds them as not sent, with Retry and Delete. Another person's use of the app, sign-out included, does not touch them.
+    - They are deleted 30 days after the app heard of the end (`endedAt`), at the next start, sign-in or end of a session: nothing runs for that while the app is closed. The phone's clock counts: one set 30 days ahead deletes them at once. Messages of a channel the person has lost meanwhile go after the same 30 days, counted from the first end, also once they are signed in (`keptSince`, and a 403 or 404 of that channel).
+    - One rule for deleting a record (`OutboxStorage.settle`): it takes evidence about that record. Its id is marked; or it names a sign-in that its person signed out of; or it says that its sign-in ended 30 days ago. A record, marks or a Keychain that cannot be read are no evidence: the record stays, and the next start, sign-in or end of a session looks again.
+    - "Sign out" marks and deletes the person's messages by their ids before its request, so neither a 401 meanwhile nor the end of the app turns it into a session the server ended. For records that cannot be read then, it names the person's sign-ins (`signedOut` in `revoked.marks`), each only once the Keychain no longer holds it. No time is compared: a message of a later sign-in, or of one that went on because the app ended during the sign-out, is never covered, whatever the clock or a failed read says. If the note cannot be written, such a record may come back to the same person; a later message is never lost for it.
+    - A request that is out when the session ends is not cancelled: if its answer says that the message is stored, it leaves the unsent ones. If the answer was lost, `Outbox.findStored` reads the messages from the position the message was written at (`afterSeq`) up to a day after the end of that session, 20 pages of 100 per channel with each profile answer, and a match leaves too.
+    - An open edit, the draft, files still in the composer and unsent read marks end with the session: they live in memory only.
+    - A build of before UL-875 deletes these messages at its next sign-in.
   - When the mark and the delete both fail (UL-823): `channel:removed` stores the record as failed with no automatic retry, so after a restart it shows for the user instead of going out; Delete tells the user, keeps the message in sight and stops its automatic retry, also on the device. If that third write fails too, the record keeps what it had and the app may send it after a restart (for `channel:removed`, once the access is back). Nothing on the device can prevent that when no write works.
   - Retry and Delete act only on a message of the feed's own channel.
   - Going back to an older TestFlight build (UL-824): it reads the records but does not know `serverUntil` or `limit.wait`, so a message waiting for the server's time may go out at once. Nothing is lost or doubled: the server answers 429 again and stores a `clientMsgId` once. A new record version would hide the unsent messages from the older build, so there is none for that. A message with files (UL-614) is the exception, see "Sending files". If the older build then meets a 429 it rewrites `limit.wait` without the times of the channels, and one of before UL-823 takes the whole pause of a record for the server's, so its Retry may wait longer: both pass by themselves.
@@ -253,11 +261,35 @@ also when that turns out only after the link was opened: `RootView` hands it ove
   dismissed or handed over. The passwords live in the form view.
 - The link works signed in too, and the token does not say whose it is. After a success the app asks
   `GET /api/auth/me`. If the session has ended, the rejected refresh signs the app out as any forced
-  sign-out does, unsent messages included. If it still stands, it is another account's and stays.
+  sign-out does; the unsent messages wait for the same person (UL-875). If it still stands, it is
+  another account's and stays.
 - Nobody is signed in by a reset: the next sign-in asks for the new password and for the second factor.
   Not for an account whose address was never confirmed: the server removes its 2FA and passkeys with the
   reset, since someone else may have set them up.
-- A sign-in that waits for its 2FA code continues when the reset is cancelled; a finished reset ends it.
+- A sign-in that waits for its 2FA code continues when the reset is cancelled; a finished reset ends it,
+  also when the first factor was still being checked.
+- A confirmation link pasted in the profile outlives the reset screen, in memory only
+  (`SessionStore.confirmationLink`).
+
+### Recovery without the second factor
+
+"No access to the app or recovery codes?" on the code step asks for the recovery letter (UL-722).
+Unless its link cancels the request, the server switches two-factor authentication off at the time it
+names and ends every session of the account.
+
+- `SessionStore` makes one `TwoFactorRecovery` per 2FA ticket, and the two go together: a late answer
+  about an older sign-in cannot touch a newer one. The ticket stays in memory only.
+- The request does not spend the ticket, so the code entry still works afterwards. A 401 means that the
+  ticket is over: the sign-in starts again. The route is public (`AuthMiddleware.publicOperations`), so
+  that 401 never refreshes or ends a session.
+- After a 429 nothing is sent until the server's time is over, however long. Up to a minute counts down; a longer wait
+  (the daily limit lasts hours) only says "Try again later".
+- The request ends after 20 seconds in all. Without a clear answer (a time-out, a lost connection, a 5xx
+  other than 503) the text says that the letter may be on its way, since the server sends it first. That
+  warning, and the one of a 503, stays for the ticket until a letter is known to be sent.
+- The way back to the code works while a request is out. Its late answer never disturbs the code entry; a
+  letter that went out, or may have, shows when the recovery is opened again.
+- The cancel link opens in the browser: the api does not list its path for the app.
 
 ## Theme and language
 

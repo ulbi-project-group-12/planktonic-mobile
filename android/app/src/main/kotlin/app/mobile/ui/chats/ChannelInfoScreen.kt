@@ -1,0 +1,145 @@
+package app.mobile.ui.chats
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.mobile.R
+
+/**
+ * [ChannelInfoScreen] of [channelId] wired to its [ChannelInfoViewModel]. [title] is the group's name
+ * in the list, null when it is not listed: on each change the people are read again, or the screen
+ * closes through [onBack].
+ */
+@Composable
+fun ChannelInfoRoute(
+    channelId: String,
+    title: String?,
+    onBack: () -> Unit,
+    viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId"),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
+    // Not the state of an earlier visit: load() has taken that flag back already.
+    LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
+    ChannelInfoScreen(state, onBack = onBack, onRetry = { viewModel.load(channelId) }, onLeave = viewModel::leave)
+}
+
+/** "About channel" of a group conversation (UL-625): who else is in it, and leaving it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -> Unit, onLeave: () -> Unit) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        TopAppBar(
+            title = { Text(stringResource(R.string.channel_info), modifier = Modifier.semantics { heading() }) },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.action_back))
+                }
+            },
+        )
+        LazyColumn(Modifier.fillMaxSize()) {
+            item(key = "header") {
+                Text(
+                    stringResource(R.string.group_participants),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
+                )
+            }
+            val participants = state.participants
+            if (state.loadFailed) {
+                item(key = "failed") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Text(stringResource(R.string.group_participants_failed), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+                    }
+                }
+            } else if (participants == null) {
+                item(key = "loading") { CircularProgressIndicator(Modifier.padding(16.dp)) }
+            } else if (participants.isEmpty()) {
+                item(key = "nobody") { Text(stringResource(R.string.group_only_you), modifier = Modifier.padding(horizontal = 16.dp)) }
+            }
+            items(participants.orEmpty(), key = { it.userId }) { person ->
+                ListItem(
+                    headlineContent = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = if (person.active) null else ({ Text(stringResource(R.string.chats_deactivated)) }),
+                    leadingContent = { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) },
+                    modifier = if (person.active) Modifier else Modifier.alpha(INACTIVE_ALPHA),
+                )
+            }
+            item(key = "leave") {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    if (state.leaveFailed) {
+                        Text(
+                            stringResource(R.string.group_leave_failed),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { confirming = true },
+                        // Until the group's workspace is known there is nowhere to send the request.
+                        enabled = state.slug != null && !state.leaving,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(if (state.leaving) R.string.group_leaving else R.string.group_leave))
+                    }
+                }
+            }
+        }
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.group_leave_title)) },
+            text = { Text(stringResource(R.string.group_leave_description)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = false
+                        onLeave()
+                    },
+                ) { Text(stringResource(R.string.group_leave_confirm), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+}
+
+private const val INACTIVE_ALPHA = 0.6f

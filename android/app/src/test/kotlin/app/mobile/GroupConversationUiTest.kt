@@ -1,0 +1,225 @@
+package app.mobile
+
+import android.app.Application
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
+import androidx.test.espresso.Espresso
+import app.mobile.chats.DepartedChats
+import app.mobile.api.apis.ChannelsApi
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.GroupMembership
+import app.mobile.chats.Member
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
+import app.mobile.data.local.ConversationKind
+import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.chats.ChannelInfoKey
+import app.mobile.ui.chats.ChannelInfoRoute
+import app.mobile.ui.chats.ChannelInfoScreen
+import app.mobile.ui.chats.ChannelInfoState
+import app.mobile.ui.chats.ChannelInfoViewModel
+import app.mobile.ui.chats.ChannelKey
+import app.mobile.ui.chats.ChannelListKey
+import app.mobile.ui.chats.ChannelPane
+import app.mobile.ui.chats.ChannelRow
+import app.mobile.ui.chats.ChannelSection
+import app.mobile.ui.chats.ChatsListDetail
+import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.NewMessageContent
+import app.mobile.ui.chats.NewMessageSheet
+import app.mobile.ui.chats.NewMessageState
+import app.mobile.ui.chats.SectionTitle
+import app.mobile.ui.chats.closeChannel
+import app.mobile.ui.chats.openChannel
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class GroupConversationUiTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val checkbox = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
+
+    @Test
+    fun peopleAreCheckboxesAndTheButtonSaysWhatItWillDo() {
+        val state = mutableStateOf(NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan"))))
+        compose.setContent {
+            NewMessageContent(
+                state.value,
+                onToggle = { id -> state.value = state.value.let { it.copy(picked = if (id in it.picked) it.picked - id else it.picked + id) } },
+                onSearch = {},
+                onSubmit = {},
+                onRetry = {},
+            )
+        }
+
+        compose.onNodeWithText("Ada").assert(checkbox).assertIsOff()
+        compose.onNodeWithText("Message").assertIsNotEnabled()
+
+        compose.onNodeWithText("Ada").performClick()
+        compose.onNodeWithText("Ada").assertIsOn()
+        compose.onNodeWithText("Message").assertIsEnabled()
+
+        compose.onNodeWithText("Alan").performClick()
+        compose.onNodeWithText("Create group").assertIsEnabled()
+        compose.onNodeWithText("Choose two to 49 people from this workspace.").assertExists()
+    }
+
+    @Test
+    fun theSheetCannotBeClosedWhileAGroupIsAskedFor() {
+        val state = mutableStateOf(NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan")), opening = true, picked = setOf("a", "b")))
+        var closed = 0
+        compose.setContent { NewMessageSheet(state.value, onToggle = {}, onSearch = {}, onSubmit = {}, onRetry = {}, onDismiss = { closed++ }) }
+        compose.onNodeWithText("Creating…").assertIsNotEnabled()
+
+        closeEveryWay()
+
+        assertEquals(0, closed)
+        compose.onNodeWithText("Creating…").assertExists()
+        state.value = state.value.copy(opening = false)
+        compose.waitForIdle()
+        closeEveryWay()
+        assertTrue(closed > 0)
+    }
+
+    /** Back, then whatever offers to dismiss: the scrim and the drag handle. */
+    private fun closeEveryWay() {
+        Espresso.pressBack()
+        compose.waitForIdle()
+        val dismissible = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+        for (index in 0 until dismissible.fetchSemanticsNodes().size) {
+            if (index < dismissible.fetchSemanticsNodes().size) dismissible[index].performSemanticsAction(SemanticsActions.Dismiss)
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun leavingIsAskedForAgainBeforeItHappens() {
+        var leaves = 0
+        compose.setContent { ChannelInfoScreen(ChannelInfoState("g", slug = "team", participants = emptyList()), onBack = {}, onRetry = {}, onLeave = { leaves++ }) }
+
+        compose.onNodeWithText("Leave group").performClick()
+        compose.onNodeWithText("Are you sure you want to leave this group conversation?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(0, leaves)
+
+        compose.onNodeWithText("Leave group").performClick()
+        compose.onNodeWithText("Leave").performClick()
+        assertEquals(1, leaves)
+    }
+
+    @Test
+    fun leaveWaitsForTheGroupsWorkspaceAndNotForTheParticipants() {
+        val state = mutableStateOf(ChannelInfoState("g"))
+        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = {}) }
+        compose.onNodeWithText("Leave group").assertIsNotEnabled()
+
+        state.value = ChannelInfoState("g", slug = "team", loadFailed = true)
+
+        compose.onNodeWithText("Leave group").assertIsEnabled()
+    }
+
+    @Test
+    fun onlyAGroupHasAboutChannel() {
+        val kind = mutableStateOf(ConversationKind.GROUP)
+        var asked = 0
+        compose.setContent { ChannelPane(ChannelRow("c", "Name", kind = kind.value), showBack = false, onBack = {}, onInfo = { asked++ }) }
+
+        compose.onNodeWithContentDescription("About channel").performClick()
+        assertEquals(1, asked)
+
+        kind.value = ConversationKind.DIRECT
+        compose.onAllNodesWithContentDescription("About channel").assertCountEquals(0)
+    }
+
+    @Test
+    fun aSecondTapDuringTheTransitionDoesNotStackAboutChannelTwice() {
+        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"))
+        val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow("c", "Ada, Alan", kind = ConversationKind.GROUP)))))
+        compose.setContent {
+            ChatsListDetail(backStack, chats, currentWindowAdaptiveInfo(), info = { _, _, _ -> })
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+
+        val button = compose.onNodeWithContentDescription("About channel")
+        button.performSemanticsAction(SemanticsActions.OnClick)
+        button.performSemanticsAction(SemanticsActions.OnClick)
+
+        assertEquals(1, backStack.count { it is ChannelInfoKey })
+    }
+
+    /** As after a process death: "About channel" is restored and its group is in no list. */
+    @Test
+    fun aboutChannelOfAGroupThatIsNotListedCloses() {
+        val tokens = signedInStore()
+        val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+        val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+        runBlocking { workspaces.refresh() }
+        val users = FakeCurrentUserDao()
+        val channelsApi = SessionApi<ChannelsApi>(FakeChannelsApi())
+        val conversations = ConversationRepository(FakeConversationDao(), channelsApi, SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, DepartedChats(), tokens.signIns), conversations, tokens.signIns)
+        var closed = 0
+
+        compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, viewModel = viewModel) }
+
+        compose.waitUntil { closed > 0 }
+        job.cancel()
+    }
+
+    @Test
+    fun aConversationNotListedYetIsNotCalledMissingWhileTheListIsRead() {
+        val loading = mutableStateOf(true)
+        compose.setContent { ChannelPane(null, showBack = false, onBack = {}, loading = loading.value) }
+        compose.onNodeWithText("Conversation not found").assertDoesNotExist()
+
+        loading.value = false
+
+        compose.onNodeWithText("Conversation not found").assertExists()
+    }
+
+    @Test
+    fun closingTheConversationClosesItsAboutScreenToo() {
+        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"), ChannelInfoKey("c"))
+
+        backStack.closeChannel()
+
+        assertEquals(listOf<NavKey>(ChannelListKey), backStack.toList())
+    }
+}

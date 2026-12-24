@@ -182,23 +182,14 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun openingADirectMessageReturnsItsChannelAndStoresIt() = runTest {
+    fun openingADirectMessageReturnsItsChannelWithoutWaitingForTheList() = runTest {
         val ada = idOf("user:Ada")
-        channelsApi.directMessages = { listOf(directMessage("Ada")) }
+        workspaceApi.projects = { error("the list is the caller's to read") }
 
         val result = repository.openDirectMessage("team", ada.toString())
 
         assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), result)
         assertEquals(listOf("team" to ada), channelsApi.opened)
-        assertEquals(listOf("Ada"), repository.observe("team").first().map { it.name })
-    }
-
-    @Test
-    fun openingStillSucceedsWhenTheListCannotBeRefreshed() = runTest {
-        val ada = idOf("user:Ada")
-        workspaceApi.projects = { throw IOException("offline") }
-
-        assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), repository.openDirectMessage("team", ada.toString()))
     }
 
     @Test

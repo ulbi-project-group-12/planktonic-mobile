@@ -107,4 +107,13 @@ extension Error {
         let underlying = (self as? ClientError)?.underlyingError ?? self
         return underlying is URLError
     }
+
+    /// Whether the request cannot have reached the server: there was no connection to send it on.
+    var neverLeft: Bool {
+        let underlying = (self as? ClientError)?.underlyingError ?? self
+        switch (underlying as? URLError)?.code {
+        case .notConnectedToInternet?, .cannotFindHost?, .dnsLookupFailed?, .cannotConnectToHost?: return true
+        default: return false
+        }
+    }
 }

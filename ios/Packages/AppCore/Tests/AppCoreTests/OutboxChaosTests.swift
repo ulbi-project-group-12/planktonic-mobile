@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+/// UL-875: two people on one phone whose reads, writes and deletions fail now and then, with ends of the
+/// app and of the session, a locked Keychain, locked files and changes of the clock in any order. No message
+/// is lost but by its author, none is shown to another person, and none is sent again by itself.
+@MainActor
+struct OutboxChaosTests {
+    /// More with `OUTBOX_SEEDS=1000 swift test --filter OutboxChaos`.
+    nonisolated static let seeds = ProcessInfo.processInfo.environment["OUTBOX_SEEDS"].flatMap(UInt64.init) ?? 60
+    struct Msg { let key: String; let author: String }
+
+    /// marksWork: the marks file can always be read and written; then nothing erased may ever be back.
+    @Test(arguments: 0..<seeds, [true, false]) func chaos(seed: UInt64, marksWork: Bool) async {
+        var rng = SeededRandom(mixing: seed &+ 991_000)
+        func pct(_ n: Int) -> Bool { Int.random(in: 0..<100, using: &rng) < n }
+        let device = await Device.started()
+        var written: [Msg] = [], gone: Set<String> = [], unsure: Set<String> = [], frozen: [String: Int] = [:]
+        var log: [String] = []
+        var level = 0
+        let fm = FileManager.default
+        func chaos() -> DeviceStorage.Chaos? {
+            level == 0 ? nil : .init(random: SeededRandom(mixing: rng.next()), level: level, marks: !marksWork)
+        }
+        func apply() {
+            let chaos = chaos()
+            device.app.storage.chaos.withLock { $0 = chaos }
+        }
+        func names() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: device.directory.path())) ?? []) }
+        func me() -> String? { device.app.session.user?.id }
+        func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
+        func check() async {
+            let c = Comment(rawValue: "seed \(seed) \(marksWork): \(log.joined(separator: " "))")
+            for ch in World.channels.keys {
+                for m in device.app.unsent(ch) {
+                    #expect(me() != nil && m.body.hasPrefix("by \(me() ?? "?")"), c)
+                    if marksWork { #expect(!gone.contains(m.clientMsgId), c) }
+                }
+            }
+            for p in await device.server.posts { #expect(p.body.hasPrefix("by \(p.author)"), c) }
+            for (k, n) in frozen { #expect(await posts(k) == n, "resent, \(c)") }
+            let files = names()
+            let rows = await device.server.rows
+            #expect(Set(rows.map(\.key)).count == rows.count, c)
+            let stored = Set(rows.map(\.key))
+            for m in written where !gone.contains(m.key) && !unsure.contains(m.key) {
+                #expect(stored.contains(m.key) || files.contains(m.key + ".json"), "LOST \(m.key) \(c)")
+            }
+        }
+        func enter() async {
+            let n = pct(55) ? "ada" : "grace"; log.append("in:\(n)")
+            await device.app.signIn(n); await device.app.directory.load(workspace: "team")
+        }
+        func restart(_ keychainLocked: Bool = false) async {
+            log.append(keychainLocked ? "RESTART-LOCKED" : "RESTART")
+            let steps = pct(20) ? Int.random(in: 1...6, using: &rng) : nil
+            device.keychain.locked.withLock { $0 = keychainLocked }
+            // The first settle of a start has the faults too.
+            device.chaos = chaos()
+            await device.restart(stepsLeft: steps)
+            device.chaos = nil
+        }
+        for _ in 0..<50 {
+            if device.app.life.over { await restart() }
+            let ch = [World.general, World.random].randomElement(using: &rng)!
+            let a = Int.random(in: 0..<25, using: &rng); log.append("\(a)")
+            switch a {
+            case 0...6:
+                guard let who = me() else { await enter(); break }
+                if let id = device.app.feed(ch).send("by \(who) \(written.count)").id { written.append(Msg(key: id, author: who)) }
+            case 7, 8: await device.server.fail([[.unavailable, .offline, .answerLost, .refused].randomElement(using: &rng)!])
+            case 9:
+                guard me() != nil, let m = device.app.unsent(ch).filter({ $0.delivery == .failed }).randomElement(using: &rng) else { break }
+                frozen[m.clientMsgId] = nil; device.app.feed(ch).retry(m.clientMsgId)
+            case 10:
+                guard me() != nil, let m = device.app.unsent(ch).filter({ $0.delivery == .failed }).randomElement(using: &rng) else { break }
+                if device.app.feed(ch).discard(m.clientMsgId) { gone.insert(m.clientMsgId) }
+            case 11...13: // the server ends it
+                guard let who = me() else { break }
+                await device.settle()
+                let stored = Set(await device.server.rows.map(\.key))
+                let mine = written.filter { $0.author == who && !stored.contains($0.key) && !gone.contains($0.key) }.map(\.key)
+                for k in mine where frozen[k] == nil { frozen[k] = await posts(k) }
+                await device.app.forceOut()
+                if device.app.life.over { for k in mine { frozen[k] = nil } } else if pct(70) { await enter() }
+            case 14, 15: // sign-out
+                guard let who = me() else { break }
+                let mine = written.filter { $0.author == who }.map(\.key)
+                await device.settle()
+                let wasOver = device.app.life.over
+                await device.app.signOut()
+                for k in mine { frozen[k] = nil }
+                if wasOver || device.app.life.over { unsure.formUnion(mine) } else {
+                    gone.formUnion(mine)
+                    if pct(70) { await enter() }
+                }
+            case 16: await restart()
+            case 17: await restart(true); if pct(40) { await enter()
+                // The old session is replaced, not ended by its person: nothing more goes out by itself.
+                } else { await restart() }
+            case 18, 19: level = [0, 10, 40, 100].randomElement(using: &rng)!; log.append("chaos\(level)"); apply()
+            case 20, 21:
+                if let f = names().filter({ $0.hasSuffix(".json") }).sorted().randomElement(using: &rng) {
+                    log.append("lock"); try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: device.directory.appending(path: f).path())
+                }
+            case 24: // The clock is set back or ahead: what is there was written at another time.
+                log.append("clock")
+                let shift = Double.random(in: -48...48, using: &rng) * 3600
+                for file in device.files {
+                    let moved = StoredMessage(
+                        clientMsgId: file.clientMsgId, channelId: file.channelId, authorId: file.authorId,
+                        signIn: file.signIn, body: file.body, createdAt: file.createdAt.addingTimeInterval(shift),
+                        failed: file.failed, afterSeq: file.afterSeq,
+                        endedAt: file.endedAt?.addingTimeInterval(shift), searchUntil: file.searchUntil,
+                        keptSince: file.keptSince)
+                    try? device.app.storage.files.save(moved)
+                }
+            case 22:
+                for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
+            default: device.app.life.end(after: Int.random(in: 0...10, using: &rng))
+            }
+            if pct(60) { await device.settle() }
+            await check()
+        }
+        level = 0; apply()
+        for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
+        await device.server.heal()
+        device.keychain.locked.withLock { $0 = false }
+        await device.restart(); await device.settle(); await check()
+        for name in ["ada", "grace"] {
+            let who = name == "ada" ? World.ada : World.grace
+            await device.app.forceOut()
+            await device.app.signIn(name); await device.app.directory.load(workspace: "team")
+            _ = await until { device.files.filter { $0.authorId == who }.allSatisfy { $0.searchUntil == nil } }
+            let stored = Set(await device.server.rows.map(\.key))
+            let seen = Set(World.channels.keys.flatMap { device.app.unsent($0) }.map(\.clientMsgId))
+            let want = Set(written.filter { $0.author == who && !gone.contains($0.key) && !unsure.contains($0.key) && !stored.contains($0.key) }.map(\.key))
+            #expect(want.isSubset(of: seen), "LOST at end seed \(seed) \(marksWork) \(name): \(log.joined(separator: " "))")
+            if marksWork { #expect(seen.isDisjoint(with: gone), "BACK seed \(seed) \(name): \(log.joined(separator: " "))") }
+        }
+        await device.app.forceOut()
+        await device.app.signIn("ada"); await device.app.signOut(); await device.app.signIn("grace"); await device.app.signOut()
+        #expect(names().isEmpty, "left: \(names())")
+    }
+}
