@@ -37,6 +37,7 @@ import app.mobile.auth.TokenStore
 import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
+import app.mobile.auth.singleShotClient
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
@@ -77,6 +78,11 @@ import kotlin.random.Random
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class ApplicationScope
+
+/** Session routes whose request must not be sent twice, see [singleShotClient]. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class SingleShot
 
 /** The client without the session's refresh logic: the refresh call itself goes through it. */
 @Qualifier
@@ -194,6 +200,16 @@ object AppModule {
         store: TokenStore,
         refresher: TokenRefresher,
     ): SessionRetrofit = SessionRetrofit(retrofit(configuration, SignInCalls(sessionClient(base, store, refresher))))
+
+    @Provides
+    @Singleton
+    @SingleShot
+    fun singleShotRetrofit(
+        configuration: AppConfiguration,
+        @RefreshClient base: OkHttpClient,
+        store: TokenStore,
+        refresher: TokenRefresher,
+    ): SessionRetrofit = SessionRetrofit(retrofit(configuration, SignInCalls(singleShotClient(sessionClient(base, store, refresher)))))
 
     private fun retrofit(configuration: AppConfiguration, calls: Call.Factory): Retrofit =
         Retrofit.Builder()

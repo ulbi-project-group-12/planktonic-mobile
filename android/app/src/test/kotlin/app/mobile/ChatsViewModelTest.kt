@@ -1,6 +1,8 @@
 package app.mobile
 
+import app.mobile.chats.DepartedChats
 import app.mobile.auth.SessionApi
+import app.mobile.chats.NewGroups
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
@@ -40,6 +42,8 @@ class ChatsViewModelTest {
     private val channelsApi = FakeChannelsApi()
     private val conversations = ConversationRepository(FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), FakeCurrentUserDao(), SessionApi(FakeReadStateApi()), signedInStore().signIns)
 
+    private fun newGroups() = NewGroups(SessionApi(channelsApi), signedInStore().signIns)
+
     @Before
     fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
 
@@ -58,7 +62,7 @@ class ChatsViewModelTest {
         channelsApi.channels = { listOf(channel("general")) }
         channelsApi.directMessages = { listOf(directMessage("Ada")) }
 
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
         backgroundScope.launch { viewModel.sections.collect {} }
         advanceUntilIdle()
 
@@ -82,7 +86,7 @@ class ChatsViewModelTest {
         signedInto("team", "other")
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
         backgroundScope.launch { viewModel.sections.collect {} }
         advanceUntilIdle()
 
@@ -98,7 +102,7 @@ class ChatsViewModelTest {
         signedInto("team")
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
         backgroundScope.launch { viewModel.sections.collect {} }
         advanceUntilIdle()
 
@@ -120,7 +124,7 @@ class ChatsViewModelTest {
     fun newMessageListsPeopleAndOpensTheDirectMessage() = runTest {
         signedInto("team")
         workspaceApi.members = { listOf(member("Ada")) }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
         advanceUntilIdle()
 
         viewModel.startNewMessage()
@@ -128,7 +132,8 @@ class ChatsViewModelTest {
         val ada = idOf("user:Ada").toString()
         assertEquals(NewMessageState.Ready(listOf(Member(ada, "Ada"))), viewModel.newMessage.value)
 
-        viewModel.openDirectMessage(ada)
+        viewModel.togglePerson(ada)
+        viewModel.submitNewMessage()
         advanceUntilIdle()
 
         assertNull(viewModel.newMessage.value)
@@ -143,11 +148,12 @@ class ChatsViewModelTest {
         signedInto("team")
         workspaceApi.members = { listOf(member("Ada")) }
         channelsApi.open = { throw httpError(403) }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
         viewModel.startNewMessage()
         advanceUntilIdle()
 
-        viewModel.openDirectMessage(idOf("user:Ada").toString())
+        viewModel.togglePerson(idOf("user:Ada").toString())
+        viewModel.submitNewMessage()
         advanceUntilIdle()
 
         val state = viewModel.newMessage.value as NewMessageState.Ready
@@ -160,7 +166,7 @@ class ChatsViewModelTest {
     fun peopleThatCannotLoadCanBeRetried() = runTest {
         signedInto("team")
         workspaceApi.members = { throw IOException("offline") }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
 
         viewModel.startNewMessage()
         advanceUntilIdle()
@@ -171,7 +177,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
         assertEquals(NewMessageState.Ready(emptyList()), viewModel.newMessage.value)
 
-        viewModel.cancelNewMessage()
+        viewModel.dismissNewMessage()
         assertNull(viewModel.newMessage.value)
     }
 
@@ -179,7 +185,7 @@ class ChatsViewModelTest {
     fun aTappedNotificationOpensItsConversationInItsWorkspace() = runTest {
         signedInto("team", "other")
         val pushOpen = PendingPushOpen()
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
         advanceUntilIdle()
 
         pushOpen.set(PushTarget(idOf("other").toString(), idOf("general").toString()))
@@ -194,7 +200,7 @@ class ChatsViewModelTest {
     fun aNotificationOfAnUnknownWorkspaceOpensNothing() = runTest {
         signedInto("team")
         val pushOpen = PendingPushOpen()
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns)
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, signedInStore().signIns, newGroups(), DepartedChats())
         advanceUntilIdle()
 
         pushOpen.set(PushTarget(idOf("gone").toString(), idOf("general").toString()))
