@@ -23,8 +23,18 @@ import okhttp3.Call
 import okhttp3.Request
 import retrofit2.Retrofit
 
-/** The sign-in a request was started in; [BearerTokenInterceptor] sends it in no other. */
-class AskedSignIn(val signIn: Int)
+/**
+ * The sign-in a request was started in; [BearerTokenInterceptor] sends it in no other. [mayLeave] is asked last of
+ * all, by [LeavingInterceptor].
+ */
+class AskedSignIn(val signIn: Int, val mayLeave: suspend () -> Boolean = { true }) {
+    suspend fun ensureMayLeave() {
+        if (!mayLeave()) throw NotSentException()
+    }
+}
+
+/** What the request was to send may not leave any more ([leaving]): nothing of this attempt went out. */
+class NotSentException : IOException("Not sent")
 
 /** The work's sign-in is over: its request was not sent, or its answer is nobody's any more. */
 class SignInChangedException : IOException("The sign-in changed meanwhile")
@@ -51,6 +61,26 @@ class SignIns @Inject constructor(private val store: TokenStore) {
 
     /** The sign-in of this moment; null when signed out. */
     val current: Int? get() = store.session.value?.signIn
+
+    /** See [TokenStore.last]. */
+    val last: LastSignIn? get() = store.last
+
+    /** The id of the sign-in of this moment, see [StoredSession.signInId]. */
+    val currentId: String? get() = store.session.value?.signInId
+
+    /** See [TokenStore.user]. */
+    val user: StateFlow<String?> get() = store.user
+
+    /** See [TokenStore.mayLeave]. */
+    fun mayLeave(authorId: String, signInId: String?): Boolean = store.mayLeave(authorId, signInId)
+
+    /** See [TokenStore.signedOut]. */
+    val signedOut: Set<SignOutNote> get() = store.signedOut
+
+    /** The person signed out after this was written: it is not stored, sent or given back. */
+    fun isSignedOut(authorId: String, signInId: String?): Boolean = store.signedOut.any { it.covers(authorId, signInId) }
+
+    fun forgetEarlierSignOuts() = store.forgetEarlierSignOuts()
 
     /** The device's sign-in as it changes; a token refresh keeps it. */
     val changes: Flow<Int?> = store.session.map { it?.signIn }.distinctUntilChanged()
@@ -86,6 +116,13 @@ class SignIns @Inject constructor(private val store: TokenStore) {
      */
     suspend fun <T> change(block: suspend () -> T): T = lock.withLock { withContext(NonCancellable) { block() } }
 }
+
+/**
+ * The requests of [block] go out only while [mayLeave] says so. It is asked when they are made, and again after
+ * every wait for a place in the queue, a connection or a new token; then a [NotSentException] ends them.
+ */
+suspend fun <T> SignedIn.leaving(mayLeave: suspend () -> Boolean, block: suspend () -> T): T =
+    withContext(askedSignIn.asContextElement(AskedSignIn(signIn, mayLeave))) { block() }
 
 /** Work of one sign-in, see [SignIns.bound]. */
 class SignedIn internal constructor(val signIn: Int, private val store: TokenStore, private val lock: Mutex) :
@@ -126,7 +163,10 @@ class SignedIn internal constructor(val signIn: Int, private val store: TokenSto
 
 /** Routes that need a session. They can be called only in [SignIns.bound]. */
 class SessionApi<A>(private val api: A) {
-    internal suspend fun <T> send(work: SignedIn, call: suspend A.() -> T): T = work.whileCurrent { api.call() }
+    internal suspend fun <T> send(work: SignedIn, call: suspend A.() -> T): T = work.whileCurrent {
+        askedSignIn.get()?.ensureMayLeave()
+        api.call()
+    }
 }
 
 /** Makes [SessionApi]s only, so no route can be reached with the session's token but outside a sign-in. */

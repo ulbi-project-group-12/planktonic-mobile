@@ -1220,10 +1220,11 @@ class FeedViewModelTest {
     @Test
     fun textThatCouldNotBeStoredComesBack() = runTest {
         val viewModel = opened()
-        users.onRead = { throw IOException("disk") }
+        dao.upsertFailure = IOException("disk")
         assertTrue(viewModel.send("first"))
-        users.onRead = {}
-        users.user.value = null
+        advanceUntilIdle()
+        dao.upsertFailure = null
+        tokens.noteSignOut()
         assertTrue(viewModel.send("second"))
         advanceUntilIdle()
         assertEquals("first\nsecond", viewModel.unsentText.value)
@@ -1242,7 +1243,7 @@ class FeedViewModelTest {
         messages.drain(channel)
         advanceUntilIdle()
         viewModel.startEdit(viewModel.items.value.orEmpty().single())
-        users.onRead = { throw IOException("disk") }
+        dao.upsertFailure = IOException("disk")
         assertTrue(viewModel.send("returned before"))
         advanceUntilIdle()
         assertEquals("returned before", viewModel.unsentText.value)
@@ -1252,6 +1253,7 @@ class FeedViewModelTest {
         assertTrue(viewModel.send("returned after"))
         tokens.save(null)
         tokens.save(Tokens("next", "next"))
+        tokens.noteUser("next")
         advanceUntilIdle()
 
         assertNull(viewModel.unsentText.value)
@@ -1266,18 +1268,20 @@ class FeedViewModelTest {
     fun aRefusalAfterTheNextSignInBringsNothingBack() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val answer = CompletableDeferred<Unit>()
-        val slow = object : CurrentUserDao by users {
-            override fun observe() = users.observe().onEach { answer.await() }
-        }
+        val slow = FakeMessageDao().apply { afterClear = { answer.await() } }
         workspaces.refresh()
-        val messages = MessageRepository(FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), slow, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
+        val messages = MessageRepository(slow, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { 1_765_000_000_000L }, tokens.signIns)
         val viewModel = FeedViewModel(messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, Clock { 1L })
         viewModel.open(channel)
         advanceUntilIdle()
+        launch { messages.removeChannels(listOf("another")) }
+        advanceUntilIdle()
         assertTrue(viewModel.send("the first user's"))
         advanceUntilIdle()
+        tokens.noteSignOut()
         tokens.save(null)
-        messages.onSignOut()
+        launch { messages.onSignOut() }
+        advanceUntilIdle()
         tokens.save(Tokens("next", "next"))
         viewModel.open(channel)
         advanceUntilIdle()

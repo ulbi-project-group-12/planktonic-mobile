@@ -4,6 +4,7 @@ import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** How long one refresh may take in all: every request that got a 401 waits for it. */
@@ -39,10 +40,26 @@ private fun waitForTheLetter(chain: Interceptor.Chain): Response {
 /** Calls that need a session: the access token on each request, one shared refresh on a 401 (UL-511). */
 fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresher): OkHttpClient =
     base.newBuilder()
+        .addInterceptor(::failAsAnIOException)
         .addInterceptor(BearerTokenInterceptor(store))
         .addInterceptor(::waitForTheStorage)
+        .addNetworkInterceptor(LeavingInterceptor())
         .authenticator(RefreshAuthenticator(refresher))
         .build()
+
+/**
+ * Around everything of a session's request that reads or writes on the device: the token, the refresh, the check
+ * before a message leaves. OkHttp passes on only an IOException; any other ends its thread, and the app with it. Also
+ * a CancellationException: the caller's own does not come this way, it cancels the call.
+ */
+private fun failAsAnIOException(chain: Interceptor.Chain): Response =
+    try {
+        chain.proceed(chain.request())
+    } catch (failure: IOException) {
+        throw failure
+    } catch (failure: Exception) {
+        throw IOException("The request failed on the device", failure)
+    }
 
 /** The longest a single-shot request takes in all: the sheet cannot be closed while it is out. */
 const val SINGLE_SHOT_TIMEOUT_MS = 30_000L

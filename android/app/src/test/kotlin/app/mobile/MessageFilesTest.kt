@@ -371,7 +371,7 @@ class MessageFilesTest {
         val dao = FakeMessageDao()
         val messages = repository(dao)
         // Taken by Send, but not stored yet.
-        val pressed = messages.removals(channel)
+        val pressed = messages.press(channel)
         messages.removeChannels(listOf(channel.uppercase()))
 
         assertEquals(SendResult.ChannelRemoved, messages.send(channel, "look", files, pressed))

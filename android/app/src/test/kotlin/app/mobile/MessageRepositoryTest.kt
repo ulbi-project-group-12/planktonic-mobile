@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
 import app.mobile.chats.DrainResult
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
@@ -9,7 +10,10 @@ import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.realtime.ConnectionState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +23,7 @@ import org.junit.Test
 import java.io.IOException
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MessageRepositoryTest {
     private val dao = FakeMessageDao()
     private val api = FakeMessagesApi(pageSize = 3)
@@ -28,7 +33,8 @@ class MessageRepositoryTest {
     }
     private val scheduler = FakeSendScheduler()
     private var now = 1_765_000_000_000L
-    private val repository = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { now++ }, signedInStore().signIns)
+    private val tokens = signedInStore()
+    private val repository = MessageRepository(dao, SessionApi(api), SessionApi(workspaceApi), users, scheduler, Clock { now++ }, tokens.signIns)
     private val channel = CHANNEL.toString()
 
     private suspend fun stored() = repository.observe(channel).first()
@@ -209,12 +215,45 @@ class MessageRepositoryTest {
     }
 
     @Test
+    fun aCheckThatFailsAtTheLastAttemptLeavesTheMessageToRetry() = runTest {
+        repository.send(channel, "hello")
+
+        tokens.checkFailure = IllegalStateException("keys")
+        assertEquals(DrainResult.Retry, repository.drain(channel))
+        assertEquals(MessageStatus.PENDING, stored().single().status)
+        assertEquals(DrainResult.Done, repository.drain(channel, last = true))
+        assertEquals(MessageStatus.FAILED, stored().single().status)
+
+        tokens.checkFailure = null
+        repository.drain(channel)
+        assertEquals("not by itself", emptyList<Any>(), api.createRequests)
+        repository.retry(stored().single().authorId, stored().single().clientMsgId)
+        repository.drain(channel)
+        assertEquals(1, api.createRequests.size)
+        assertEquals(MessageStatus.SENT, stored().single().status)
+    }
+
+    @Test
+    fun anOpenFeedFollowsWhoIsSignedIn() = runTest {
+        repository.send(channel, "mine")
+        val shown = mutableListOf<List<String?>>()
+        backgroundScope.launch { repository.observe(channel).collect { rows -> shown += rows.map { it.body } } }
+        runCurrent()
+        tokens.save(null)
+        runCurrent()
+        tokens.save(Tokens("a", "r"))
+        tokens.noteUser("$ME")
+        runCurrent()
+        assertEquals(listOf(listOf("mine"), emptyList(), listOf("mine")), shown)
+    }
+
+    @Test
     fun blankTooLongOrSignedOutIsNotQueued() = runTest {
         assertEquals(SendResult.Invalid, repository.send(channel, "  \n "))
         assertEquals(SendResult.Invalid, repository.send(channel, "x".repeat(MESSAGE_BODY_MAX_LENGTH + 1)))
         assertEquals(SendResult.Queued, repository.send(channel, "x".repeat(MESSAGE_BODY_MAX_LENGTH)))
 
-        users.user.value = null
+        tokens.noteSignOut()
         assertEquals(SendResult.SignedOut, repository.send(channel, "hello"))
         assertEquals(1, stored().size)
     }

@@ -31,6 +31,18 @@ class BearerTokenInterceptor(private val store: TokenStore) : Interceptor {
 }
 
 /**
+ * The last thing before a request is written to its connection, for each attempt: also for one repeated with a new
+ * token or on another connection. What is written cannot be taken back. A network interceptor, see [sessionClient].
+ */
+class LeavingInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        // On OkHttp's own background thread, never the main one.
+        chain.request().tag(AskedSignIn::class.java)?.let { asked -> runBlocking { asked.ensureMayLeave() } }
+        return chain.proceed(chain.request())
+    }
+}
+
+/**
  * OkHttp's answer to a 401: refresh once ([TokenRefresher] keeps it to one in flight) and retry the
  * request with the new token. A request already retried or sent by an earlier sign-in is left to fail:
  * nothing loops, and no request of one account is repeated on another.

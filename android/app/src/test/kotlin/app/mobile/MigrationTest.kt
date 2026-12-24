@@ -4,6 +4,7 @@ import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,18 +25,19 @@ import java.io.File
  * Migration 6→7 (UL-617): rows cached before attachments existed carry no metadata and never would,
  * so the migration drops the server's copies (they are read again with attachments) and the loaded
  * marks, while the user's unsent outbox and the read state in the conversation list survive.
+ * Migration 7→8 (UL-876) adds a table and changes no row.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class MigrationTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
 
-    private fun createV6(rows: SQLiteDatabase.() -> Unit) {
+    private fun create(version: Int, rows: SQLiteDatabase.() -> Unit) {
         val file = context.getDatabasePath(DB_NAME)
         file.parentFile?.mkdirs()
         file.delete()
         val schema = Json.parseToJsonElement(
-            File("schemas/app.mobile.data.local.AppDatabase/6.json").readText(),
+            File("schemas/app.mobile.data.local.AppDatabase/$version.json").readText(),
         ).jsonObject["database"]!!.jsonObject
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             for (entity in schema["entities"]!!.jsonArray) {
@@ -47,13 +49,13 @@ class MigrationTest {
             }
             schema["setupQueries"]!!.jsonArray.forEach { db.execSQL(it.jsonPrimitive.content) }
             db.rows()
-            db.version = 6
+            db.version = version
         }
     }
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .allowMainThreadQueries()
             .build()
 
@@ -65,7 +67,7 @@ class MigrationTest {
 
     @Test
     fun migration67DropsSentRowsAndHistoryButKeepsTheOutboxAndReadState() = runBlocking {
-        createV6 {
+        create(6) {
             execSQL(insertMessage("sent1", "SENT", withServerId = true))
             execSQL(insertMessage("pending1", "PENDING", withServerId = false))
             execSQL(insertMessage("failed1", "FAILED", withServerId = false))
@@ -94,7 +96,7 @@ class MigrationTest {
 
     @Test
     fun migration67AddsTheAttachmentsColumn() = runBlocking {
-        createV6 {
+        create(6) {
             execSQL(insertMessage("pending1", "PENDING", withServerId = false))
         }
 
@@ -103,6 +105,31 @@ class MigrationTest {
             val row = room.messageDao().find("ada", "pending1")
             assertNotNull(row)
             assertNull(row!!.attachmentsJson)
+        } finally {
+            room.close()
+        }
+    }
+
+    @Test
+    fun migration78KeepsEveryRow() = runBlocking {
+        create(7) {
+            execSQL(insertMessage("sent1", "SENT", withServerId = true))
+            execSQL(insertMessage("pending1", "PENDING", withServerId = false))
+            execSQL("UPDATE messages SET attachmentsJson = '[]'")
+            execSQL("INSERT INTO channel_history(channelId, hasMoreBefore) VALUES('general', 1)")
+        }
+
+        val room = migrated()
+        try {
+            val dao = room.messageDao()
+            val sent = checkNotNull(dao.find("ada", "sent1"))
+            assertEquals(listOf("id-sent1", "[]", null, null, null), listOf(sent.id, sent.attachmentsJson, sent.writtenAfterSeq, sent.keptAt, sent.signInId))
+            assertEquals("general", dao.pendingChannels("ada").single())
+            assertNotNull(dao.history("general"))
+            // The new table takes and gives back a message.
+            dao.keepUnsent(5, setOf(SignOutNote("signed out", null)))
+            assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf(SignOutNote("signed out", null))).map { it.clientMsgId to it.keptAt })
+            assertEquals("now", dao.find("ada", "pending1")?.signInId)
         } finally {
             room.close()
         }

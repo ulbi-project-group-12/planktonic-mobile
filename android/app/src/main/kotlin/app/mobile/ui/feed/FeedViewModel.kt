@@ -669,6 +669,8 @@ class FeedViewModel @Inject constructor(
         val removals = messages.removals(id)
         val end = MessageRepository.syncedSeq(rows.mapNotNull { it.seq }) ?: 0
         val run = rows.filter { row -> row.seq.let { it != null && it <= end } }
+        // Something else changed: a run from before a removal does not become one from after it.
+        if (takenRun?.takeIf { it.channelId == id }?.rows == run) return false
         val before = takenRun?.takeIf { it.channelId == id && it.removals == removals }?.rows.orEmpty()
         takenRun = TakenRun(id, run, removals)
         val oldEnd = before.lastOrNull()?.seq ?: return false
@@ -1874,14 +1876,14 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return false
         if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
         // Before the files are taken: a removal from here on stops the message.
-        val removals = messages.removals(id)
+        val pressed = messages.press(id)
         val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
         writing {
             var queued = false
             try {
-                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, removals) == SendResult.Queued
+                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, pressed) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2153,11 +2155,11 @@ class FeedViewModel @Inject constructor(
         // The same text again is the same message, should the one before be stored after all.
         val new = edit.newMessage?.takeIf { it.text == text } ?: NewMessage(Uuid7.generate(clock.now()).toString(), text)
         setEdit(edit.copy(text = text, newMessage = new, sendingNew = true))
-        val removals = messages.removals(edit.channelId)
+        val pressed = messages.press(edit.channelId)
         val navigation = navigationGeneration
         writing {
             val queued = try {
-                messages.send(edit.channelId, text, asOf = removals, clientMsgId = new.clientMsgId) == SendResult.Queued
+                messages.send(edit.channelId, text, pressed = pressed, clientMsgId = new.clientMsgId) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
