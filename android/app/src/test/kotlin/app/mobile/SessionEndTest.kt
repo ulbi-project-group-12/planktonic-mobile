@@ -11,7 +11,9 @@ import app.mobile.auth.EncryptedTokenStore
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignOutNote
 import app.mobile.auth.TokenRefresher
+import app.mobile.auth.signInIdAfter
 import app.mobile.auth.Tokens
 import app.mobile.auth.tokenUserId
 import app.mobile.chats.ConversationRepository
@@ -523,7 +525,8 @@ class SessionEndTest {
             timeStands = true
             val out = launch { runCatching { auth.signOut() } }
             runCurrent()
-            assertEquals(1, rows("messages"))
+            assertEquals("the request is out", 1, logout.sent.size)
+            assertEquals("the erase before it was tried, and failed", 1, rows("messages"))
             disk(fails = false)
             next()
             assertEquals(0, rows("messages") + rows("kept_messages"))
@@ -537,7 +540,133 @@ class SessionEndTest {
     fun aSignOutThatCouldNotEraseIsFinishedByTheNextProcess() = failedErase {
         start()
         assertNull("signed out, as asked", store.session.value)
-        assertEquals("nothing is left to erase", emptySet<String>(), store.signedOut)
+        assertEquals("nothing is left to erase", emptySet<SignOutNote>(), store.signedOut)
+    }
+
+    /** The request was answered, and the last step could not erase either. */
+    @Test
+    fun aSignOutThatCouldNotEraseAtItsEndIsFinishedByTheNextProcess() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        disk(fails = true)
+        assertTrue(runCatching { auth.signOut() }.isFailure)
+        settle()
+        assertNull(store.session.value)
+        assertEquals(1, rows("messages"))
+        disk(fails = false)
+        start()
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+        assertEquals(emptySet<SignOutNote>(), store.signedOut)
+    }
+
+    /** Nothing fails, and the process ends while the request is out. */
+    @Test
+    fun aSignOutErasesBeforeItsRequest() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        scope.launch { runCatching { auth.signOut() } }
+        settle()
+        assertEquals(1, logout.sent.size)
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+        start()
+        assertNull(store.session.value)
+    }
+
+    /** The preferences cannot be written at all: the person can leave, and what they erased is gone. */
+    @Test
+    fun aSignOutWithoutItsNoteHasErasedAllTheSame() = onPhone {
+        signIn()
+        messages.send(channel, "mine")
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        preferences.fails = true
+        scope.launch { runCatching { auth.signOut() } }
+        settle()
+        assertEquals(1, logout.sent.size)
+        start()
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    @Test
+    fun aNoteThatWasNotWrittenIsTriedAgainBeforeTheRequest() = onPhone {
+        signIn()
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        preferences.failing = 1
+        scope.launch { runCatching { auth.signOut() } }
+        settle()
+        assertEquals(1, logout.sent.size)
+        start()
+        assertNull(store.session.value)
+    }
+
+    /** What waited from an earlier session, and a row of the last version, are the author's as well. */
+    @Test
+    fun theNextProcessErasesAllThatTheAuthorHadNotSent() = onPhone {
+        signIn(bob, token(bob))
+        messages.send(channel, "of Bob")
+        serverEndsTheSession()
+        signIn(accessToken = token(ME))
+        messages.send(channel, "older")
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn(accessToken = token(ME))
+        messages.send(channel, "without an id")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        messages.send(channel, "mine")
+        assertEquals(listOf("older"), waiting())
+        disk(fails = true)
+        runCatching { auth.signOut() }
+        disk(fails = false)
+        start()
+        assertEquals(emptyList<String>() to listOf("of Bob"), waiting() to waiting(bob))
+        assertEquals(0, rows("messages"))
+    }
+
+    /** As the first builds with notes wrote it. */
+    @Test
+    fun aNoteWithoutAnAuthorStillErasesItsSignIn() = onPhone {
+        signIn(accessToken = token(ME))
+        messages.send(channel, "mine")
+        preferences.file("signed_out").write(checkNotNull(store.session.value).signInId.toByteArray())
+        start()
+        assertNull(store.session.value)
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    /** The note is still on disk: it was of an earlier sign-in of the same person. */
+    @Test
+    fun aSignOutCoversNothingWrittenInALaterSignIn() = onPhone {
+        signIn(accessToken = token(ME))
+        auth.signOut()
+        signIn(accessToken = token(ME))
+        messages.send(channel, "later")
+        serverEndsTheSession()
+        start()
+        assertEquals(listOf("later"), waiting())
+        signIn(accessToken = token(ME))
+        assertEquals(failed("later"), unsent())
+    }
+
+    /** The profile arrives while the request is out: the token does not say who it is. */
+    @Test
+    fun nothingComesBackIntoASessionThatIsBeingSignedOut() = onPhone {
+        signIn()
+        messages.send(channel, "older")
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        logout.answer = { awaitCancellation() }
+        timeStands = true
+        scope.launch { runCatching { auth.signOut() } }
+        settle()
+        profileFailure = null
+        auth.refreshProfile()
+        settle()
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals(0, rows("messages") + rows("kept_messages"))
     }
 
     @Test
@@ -680,7 +809,7 @@ class SessionEndTest {
     /** What notes that the person signed out cannot be taken back: later messages are not covered by it. */
     @Test
     fun aNoteThatCannotBeClearedErasesNoLaterMessage() = onPhone {
-        signIn()
+        signIn(accessToken = token(ME))
         messages.send(channel, "mine")
         disk(fails = true)
         logout.answer = { awaitCancellation() }
@@ -691,11 +820,11 @@ class SessionEndTest {
         disk(fails = false)
         preferences.fails = true
         start()
-        if (store.session.value == null) signIn()
+        if (store.session.value == null) signIn(accessToken = token(ME))
         assertEquals(SendResult.Queued, messages.send(channel, "later"))
         start()
         settle()
-        if (store.session.value == null) signIn()
+        if (store.session.value == null) signIn(accessToken = token(ME))
         assertEquals(listOf("later"), feed().map { it.body })
     }
 
@@ -868,7 +997,7 @@ class SessionEndTest {
     @Test
     fun whatIsToBeErasedIsNeitherClaimedNorGivenBack() = onPhone {
         val dao = db.messageDao()
-        for (next in listOf<suspend () -> Unit>({ dao.keepUnsent(2, setOf("old"), "$ME", "new") }, { dao.restoreKept("$ME", "new", setOf("old")) })) {
+        for (next in listOf<suspend () -> Unit>({ dao.keepUnsent(2, setOf(SignOutNote("old", null)), "new") }, { dao.restoreKept("$ME", "new", setOf(SignOutNote("old", null))) })) {
             signIn()
             messages.send(channel, "mine")
             serverEndsTheSession()
@@ -876,6 +1005,17 @@ class SessionEndTest {
             next()
             assertEquals(0, rows("messages") + rows("kept_messages"))
         }
+    }
+
+    /** A row without an id is older than the note, though the session that ends now is not. */
+    @Test
+    fun aRowWithoutASignInIsNotTakenForALaterOne() = onPhone {
+        signIn()
+        messages.send(channel, "old")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET signInId = NULL")
+        val note = SignOutNote("old", "$ME")
+        db.messageDao().keepUnsent(2, setOf(note), signInIdAfter(setOf(note)))
+        assertEquals(0, rows("messages") + rows("kept_messages"))
     }
 
     /** The send waits for the lock before the sign-out does. */

@@ -54,7 +54,7 @@ import javax.inject.Singleton
 import kotlin.math.ceil
 
 /**
- * Something cached per account (bound into a set with Hilt). Every call holds the sign-in lock. A session
+ * Something cached per account (bound into a set with Hilt). Every call but [SignOutHook.onSignOutAsked] holds the sign-in lock. A session
  * that ended on its own (a rejected refresh) is cleaned by [AccountCleanup], and once more before a new
  * session starts, so its data is never shown to the next account.
  */
@@ -64,6 +64,12 @@ fun interface SignOutHook {
      * may wait for them, unseen, unless they signed out of it ([SignIns.signedOut], UL-876).
      */
     suspend fun onSignOut()
+
+    /**
+     * "Sign out" was pressed and noted ([SignIns.signedOut]), and the server is still to be told. What must be gone
+     * even if the process ends now goes here. Without the sign-in lock: it may be held for long.
+     */
+    suspend fun onSignOutAsked() {}
 
     /** The app starts, signed in or not. */
     suspend fun onStart() {}
@@ -543,6 +549,16 @@ class AuthRepository @Inject constructor(
         // Before anything that waits: the 401 of the request, or the end of the process, looks like a session the
         // server ended, and then the unsent messages would be kept.
         val asked = store.noteSignOut()
+        // Also before the request: if the note does not reach the disk, nothing else tells the next process.
+        signOutHooks.forEach {
+            try {
+                it.onSignOutAsked()
+            } catch (error: Exception) {
+                // The person must be able to leave. [SignOutHook.onSignOut] or the next start does it.
+                if (BuildConfig.DEBUG) Log.w("AuthRepository", "sign-out: ${error::class.simpleName}")
+            }
+        }
+        store.retryNotes()
         val ending = store.session.value?.takeIf { it.signIn == asked?.signIn }
         if (ending != null) {
             try {

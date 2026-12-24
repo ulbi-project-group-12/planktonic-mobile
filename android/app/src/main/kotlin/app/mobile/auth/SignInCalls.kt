@@ -59,7 +59,10 @@ class SignIns @Inject constructor(private val store: TokenStore) {
     val currentId: String? get() = store.session.value?.signInId
 
     /** See [TokenStore.signedOut]. */
-    val signedOut: Set<String> get() = store.signedOut
+    val signedOut: Set<SignOutNote> get() = store.signedOut
+
+    /** The person signed out after this was written: it is not stored, sent or given back. */
+    fun isSignedOut(authorId: String, signInId: String?): Boolean = store.signedOut.any { it.covers(authorId, signInId) }
 
     fun forgetEarlierSignOuts() = store.forgetEarlierSignOuts()
 

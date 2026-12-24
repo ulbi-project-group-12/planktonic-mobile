@@ -923,7 +923,7 @@ class MessageRepository @Inject constructor(
             signInId = signIn.id,
         )
         return runMutex.withLock {
-            if (signIn.id in signIns.signedOut) return SendResult.SignedOut
+            if (signIns.isSignedOut(author, signIn.id)) return SendResult.SignedOut
             if (asOf + (signOuts - signedOut) != removals(channelId)) return SendResult.ChannelRemoved
             val current = signIns.currentId
             if (signIn.id == ended || signIn.id != current) {
@@ -1058,7 +1058,7 @@ class MessageRepository @Inject constructor(
             // out. A row from before version 8 is of this one.
             val current = signIns.currentId
             val of = message.signInId ?: current
-            if (of != current || of in signIns.signedOut) continue
+            if (of != current || signIns.isSignedOut(message.authorId, of)) continue
             var delivered = false
             var stored = false
             try {
@@ -1445,8 +1445,12 @@ class MessageRepository @Inject constructor(
         val now = clock.now()
         val last = signIns.last
         ended = last?.id
-        dao.keepUnsent(now, signIns.signedOut, last?.userId, last?.id)
+        dao.keepUnsent(now, signIns.signedOut, last?.id)
         dao.deleteKeptUntil(now - KEPT_FOR_MS)
+    }
+
+    override suspend fun onSignOutAsked() = runMutex.withLock {
+        withContext(NonCancellable) { dao.eraseSignedOut(signIns.signedOut) }
     }
 
     /** Without waiting for a profile, which may not come for long. */

@@ -82,14 +82,9 @@ class UnsentRandomTest {
 
         /** Neither the note nor the end of the session did, and a new process is still signed in. */
         var undone = false
-        var over = Int.MAX_VALUE
 
-        /**
-         * With Room failing only the note is left, and it names one sign-in: a message of another one, or given
-         * back to another one since ([signIns]), still waits for its author.
-         */
-        fun covers(message: Sent, signIns: List<Int>) = who == message.author && at > message.at &&
-            (erased || noted && message.signIn == id && signIns.none { it in message.at..at })
+        /** Whatever its author had not sent before it. */
+        fun covers(message: Sent) = who == message.author && at > message.at && (erased || noted)
     }
 
     private inner class Run(seed: Int) {
@@ -104,10 +99,10 @@ class UnsentRandomTest {
         lateinit var auth: AuthRepository
         var step = 0
         var roomFails = false
+        var profileFails = false
         var last: UUID = ME
         val sent = mutableListOf<Sent>()
         val signOuts = mutableListOf<SignOut>()
-        val signIns = mutableListOf<Int>()
         val deleted = mutableSetOf<String>()
         val delivered = mutableListOf<MessagesList200ResponseMessagesInner>()
         val problems = mutableListOf<String>()
@@ -143,7 +138,7 @@ class UnsentRandomTest {
             scope = CoroutineScope(SupervisorJob() + turns)
             preferences.restart()
             store = EncryptedTokenStore(FakeCipher(), preferences.file("tokens"), preferences.file("signed_out"))
-            signOuts.filter { it.id in store.signedOut }.forEach { it.noted = true }
+            signOuts.filter { signOut -> store.signedOut.any { it.id == signOut.id } }.forEach { it.noted = true }
             signOuts.filter { it.id != null && it.id == store.session.value?.signInId }.forEach { it.undone = true }
             val signIns = SignIns(store)
             val users = db.currentUserDao()
@@ -153,10 +148,12 @@ class UnsentRandomTest {
             val profile = FakeMeApi {
                 val who = person()
                 yield()
-                if (who == null || random.nextInt(5) == 0) throw IOException("profile")
+                if (who == null || profileFails || random.nextInt(5) == 0) throw IOException("profile")
                 me().copy(id = who)
             }
             val logout = FakeLogoutApi {
+                // From here on the erase is through, whatever becomes of the note.
+                if (!roomFails) signOuts.filter { it.id == store.session.value?.signInId }.forEach { it.erased = true }
                 repeat(random.nextInt(20)) { yield() }
                 if (random.nextInt(3) == 0) throw httpError(401)
             }
@@ -192,45 +189,62 @@ class UnsentRandomTest {
 
         private suspend fun unsent() = messages.observe(channel).first().filter { it.status == MessageStatus.FAILED }.randomOrNull(random)
 
-        fun act(kind: Int = random.nextInt(16)) {
+        private val name get() = if (last == ME) "A" else "B"
+
+        fun send() {
+            val message = Sent("$last#$step", last, step, store.last?.id)
+            sent += message
+            log += "$step $name sends"
+            go { message.result = messages.send(channel, message.body) }
+        }
+
+        fun signOut() {
+            val signOut = SignOut(last, step, store.last?.id)
+            signOuts += signOut
+            log += "$step $name signs out"
+            go {
+                auth.signOut()
+                if (!roomFails) signOut.erased = true
+            }
+        }
+
+        fun signIn(who: UUID) {
+            log += "$step ${if (who == ME) "A" else "B"} signs in"
+            val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who"}""".toByteArray())
+            go { auth.beginSession(Tokens("h.$claims.s", "r$step")) }
+            turns.run()
+        }
+
+        fun serverEnds() {
+            val session = store.session.value ?: return
+            log += "$step the server ends $name"
+            store.rotate(session.tokens.refreshToken, null)
+        }
+
+        /** The next step of a script; the time of what happens in it. */
+        fun next(block: Run.() -> Unit) {
             step += 1
-            val session = store.session.value
             person()?.let { last = it }
-            val name = if (last == ME) "A" else "B"
+            block()
+        }
+
+        fun act(kind: Int = random.nextInt(16)) = next {
+            val session = store.session.value
             when (kind) {
-                0, 1, 2 -> {
-                    val message = Sent("$last#$step", last, step, store.last?.id)
-                    sent += message
-                    log += "$step $name sends"
-                    go { message.result = messages.send(channel, message.body) }
-                }
+                0, 1, 2 -> send()
                 3, 4 -> go { messages.drain(channel) }
                 5 -> go { messages.refreshLatest(channel) }
-                6 -> if (session != null) {
-                    log += "$step the server ends $name"
-                    store.rotate(session.tokens.refreshToken, null)
-                }
+                6 -> serverEnds()
                 7 -> {
-                    val signOut = SignOut(last, step, store.last?.id)
-                    signOuts += signOut
-                    log += "$step $name signs out"
-                    go {
-                        try {
-                            auth.signOut()
-                            if (!roomFails) signOut.erased = true
-                        } finally {
-                            signOut.over = step
-                        }
+                    signOut()
+                    // Often the process ends in one of its steps.
+                    if (random.nextInt(3) == 0) {
+                        turns.run(random.nextInt(60))
+                        log += "$step new process in the middle"
+                        restart()
                     }
                 }
-                8, 9 -> if (session == null) {
-                    val who = if (random.nextBoolean()) ME else bob
-                    log += "$step ${if (who == ME) "A" else "B"} signs in"
-                    val claims = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who"}""".toByteArray())
-                    signIns += step
-                    go { auth.beginSession(Tokens("h.$claims.s", "r$step")) }
-                    turns.run()
-                }
+                8, 9 -> if (session == null) signIn(if (random.nextBoolean()) ME else bob)
                 10 -> go { auth.refreshProfile() }
                 11 -> go { unsent()?.let { messages.retry(it.authorId, it.clientMsgId) } }
                 12 -> go {
@@ -288,8 +302,8 @@ class UnsentRandomTest {
                 val there = delivered.count { it.body == message.body }
                 if (here > 1 || there > 1) problems += "${message.at} is there twice"
                 val own = signOuts.filter { it.who == message.author && it.id != null }
-                if (message.result == SendResult.Queued && here + there == 0 && message.body !in deleted && own.none { it.over >= message.at }) problems += "${message.at} is lost"
-                if (here > 0 && own.any { it.covers(message, signIns) }) problems += "${message.at} is back after the sign-out"
+                if (message.result == SendResult.Queued && here + there == 0 && message.body !in deleted && own.none { it.at >= message.at }) problems += "${message.at} is lost"
+                if (here > 0 && own.any { it.covers(message) }) problems += "${message.at} is back after the sign-out"
                 if (here > 0 && message.body in deleted) problems += "${message.at} is back after it was deleted"
             }
             return problems
@@ -326,7 +340,59 @@ class UnsentRandomTest {
         assertTrue("few messages were stored: $queued", queued > SEEDS)
     }
 
+    private enum class Trouble { NONE, COMMITS, ROOM, BOTH, SERVER_ENDS_IT }
+
+    /**
+     * The process ends after each step of a sign-out. The author has a message of this sign-in and one that waits
+     * from the session before, and so has another person. Then the author or the other person signs in and writes.
+     */
+    @Test
+    fun aSignOutCutAtAnyStepLeavesNothingOfItsAuthorOnly() {
+        val wrong = mutableListOf<String>()
+        var noted = 0
+        for (trouble in Trouble.entries) for (steps in 0..STEPS) for (back in listOf(ME, bob)) {
+            val run = Run(steps)
+            try {
+                run.start()
+                for (who in listOf(bob, ME)) {
+                    run.next { signIn(who) }
+                    run.next { send(); turns.run() }
+                    run.next { serverEnds(); turns.run() }
+                }
+                run.profileFails = true
+                run.next { signIn(ME) }
+                run.next { send(); turns.run() }
+                run.preferences.fails = trouble == Trouble.COMMITS || trouble == Trouble.BOTH
+                run.room(trouble == Trouble.ROOM || trouble == Trouble.BOTH)
+                run.next { signOut() }
+                if (trouble == Trouble.SERVER_ENDS_IT) {
+                    run.turns.run(steps / 2)
+                    run.next { serverEnds() }
+                    run.turns.run(steps - steps / 2)
+                } else {
+                    run.turns.run(steps)
+                }
+                if (steps == STEPS) assertEquals("$trouble: it was not over", null, run.store.session.value)
+                run.restart()
+                run.preferences.fails = false
+                run.room(false)
+                run.turns.run()
+                run.profileFails = false
+                if (run.store.session.value == null) run.next { signIn(back) }
+                run.next { send(); turns.run() }
+                if (run.signOuts.single().let { it.noted || it.erased }) noted += 1
+                run.check().take(1).forEach { wrong += "$trouble, $steps steps, then ${if (back == ME) "A" else "B"}: $it, in ${run.log.joinToString()}" }
+            } finally {
+                run.close()
+            }
+        }
+        assertEquals("${wrong.size} runs\n" + wrong.take(4).joinToString("\n"), 0, wrong.size)
+        assertTrue("$noted", noted > STEPS * 6)
+    }
+
     private companion object {
+        /** More than a sign-out has. */
+        const val STEPS = 70
         const val SEEDS = 1000
     }
 }

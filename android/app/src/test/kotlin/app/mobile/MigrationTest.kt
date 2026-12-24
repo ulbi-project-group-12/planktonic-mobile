@@ -4,6 +4,7 @@ import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.mobile.auth.SignOutNote
 import app.mobile.data.local.AppDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -126,8 +127,8 @@ class MigrationTest {
             assertEquals("general", dao.pendingChannels("ada").single())
             assertNotNull(dao.history("general"))
             // The new table takes and gives back a message.
-            dao.keepUnsent(5, setOf("signed out"))
-            assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf("signed out")).map { it.clientMsgId to it.keptAt })
+            dao.keepUnsent(5, setOf(SignOutNote("signed out", null)))
+            assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf(SignOutNote("signed out", null))).map { it.clientMsgId to it.keptAt })
             assertEquals("now", dao.find("ada", "pending1")?.signInId)
         } finally {
             room.close()

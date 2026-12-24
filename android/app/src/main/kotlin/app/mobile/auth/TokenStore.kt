@@ -12,7 +12,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -42,16 +41,16 @@ interface TokenStore {
     /** The sign-in of [session], or the one before when there is none; null when this process had none. */
     val last: LastSignIn?
 
-    /**
-     * The sign-ins ([StoredSession.signInId]) the person signed out of. What was written in one of them is to be
-     * erased, whatever else happens; an id is never used again, so an old one covers nothing later (UL-876).
-     */
-    val signedOut: Set<String>
+    /** The sign-outs the person asked for, also in earlier processes: what they cover is to be erased, whatever else happens. */
+    val signedOut: Set<SignOutNote>
 
     /** The person signs out of [last]: noted before anything else is done for it, and also for the next process. */
     fun noteSignOut(): LastSignIn?
 
-    /** Everything written in the sign-ins that earlier processes noted is erased. */
+    /** Writes the notes once more if they did not reach the disk. */
+    fun retryNotes()
+
+    /** Everything that the notes of earlier processes cover is erased. */
     fun forgetEarlierSignOuts()
 }
 
@@ -67,7 +66,8 @@ interface SecretCipher {
 interface SecretFile {
     fun read(): ByteArray?
 
-    fun write(bytes: ByteArray?)
+    /** False when it did not reach the disk: this process reads the new bytes all the same, the next one the old. */
+    fun write(bytes: ByteArray?): Boolean
 }
 
 /** The persisted form. A pair stored before it had an id keeps the empty one until the next sign-in. */
@@ -91,11 +91,15 @@ class EncryptedTokenStore(
     constructor(@ApplicationContext context: Context) : this(KeystoreCipher(), PreferencesSecretFile(context), PreferencesSecretFile(context, "signed_out"))
 
     // One preferences file holds both: whenever the end of a session is on disk, so is the note before it.
-    private val earlier = signedOutFile.read()?.decodeToString()?.split('\n')?.toSet().orEmpty()
+    private val earlier = readNotes()
 
     @Volatile
-    override var signedOut: Set<String> = earlier
+    override var signedOut: Set<SignOutNote> = earlier
         private set
+
+    /** Those that may be on disk: a write that failed leaves what was there. */
+    private var onDisk = earlier
+    private var notesUnwritten = false
 
     private var signIn = 0
     private val sessionState = MutableStateFlow(load()?.let { StoredSession(Tokens(it.accessToken, it.refreshToken), signIn, it.signInId) })
@@ -109,7 +113,7 @@ class EncryptedTokenStore(
 
     @Synchronized
     override fun save(tokens: Tokens?) {
-        store(tokens, signIn + 1, UUID.randomUUID().toString())
+        store(tokens, signIn + 1, signInIdAfter(onDisk))
     }
 
     @Synchronized
@@ -120,22 +124,37 @@ class EncryptedTokenStore(
     }
 
     @Synchronized
-    override fun noteSignOut(): LastSignIn? = last?.also { note(signedOut + it.id) }
+    override fun noteSignOut(): LastSignIn? = last?.also { write(signedOut + SignOutNote(it.id, it.userId)) }
+
+    @Synchronized
+    override fun retryNotes() {
+        if (notesUnwritten) write(signedOut)
+    }
 
     @Synchronized
     override fun forgetEarlierSignOuts() {
-        if (signedOut.any { it in earlier }) note(signedOut - earlier)
+        if (signedOut.any { it in earlier }) write(signedOut - earlier)
     }
 
-    private fun note(ids: Set<String>) {
-        signedOut = ids
-        signedOutFile.write(ids.takeIf { it.isNotEmpty() }?.joinToString("\n")?.toByteArray())
+    private fun write(notes: Set<SignOutNote>) {
+        signedOut = notes
+        val lines = notes.joinToString("\n") { "${it.mark} ${it.id} ${it.author.orEmpty()}" }
+        notesUnwritten = !signedOutFile.write(if (notes.isEmpty()) null else lines.toByteArray())
+        onDisk = if (notesUnwritten) onDisk + notes else notes
     }
+
+    private fun readNotes(): Set<SignOutNote> = signedOutFile.read()?.decodeToString()?.split('\n').orEmpty()
+        .mapTo(mutableSetOf()) { line ->
+            val parts = line.split(' ')
+            // Only the sign-in, as the first builds with notes wrote it.
+            if (parts.size == 3) SignOutNote(parts[1], parts[2].ifEmpty { null }, parts[0]) else SignOutNote(line, null, line)
+        }
 
     private fun lastOf(session: StoredSession) = LastSignIn(session.signIn, session.signInId, tokenUserId(session.tokens.accessToken))
 
     private fun store(tokens: Tokens?, signIn: Int, signInId: String) {
         val stored = tokens?.let { StoredTokens(it.accessToken, it.refreshToken, signInId) }
+        // Not on disk, a sign-in lasts as long as the process, and an ended one may come back: both are handled at the start.
         file.write(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
         this.signIn = signIn
         val session = tokens?.let { StoredSession(it, signIn, signInId) }
@@ -149,7 +168,7 @@ class EncryptedTokenStore(
         val sealed = file.read() ?: return null
         return try {
             // The process ended in the middle of a sign-out: it is finished here.
-            json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString()).takeIf { it.signInId !in earlier }
+            json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString()).takeIf { pair -> earlier.none { it.id == pair.signInId } }
                 .also { if (it == null) file.write(null) }
         } catch (_: GeneralSecurityException) {
             file.write(null)
@@ -215,11 +234,10 @@ class PreferencesSecretFile(context: Context, private val key: String = KEY) : S
             }
         }
 
-    override fun write(bytes: ByteArray?) {
+    override fun write(bytes: ByteArray?): Boolean =
         preferences.edit().apply {
             if (bytes == null) remove(key) else putString(key, Base64.encodeToString(bytes, Base64.NO_WRAP))
         }.commit()
-    }
 
     private companion object {
         const val KEY = "tokens"

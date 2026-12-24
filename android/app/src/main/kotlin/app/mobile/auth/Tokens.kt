@@ -1,6 +1,7 @@
 package app.mobile.auth
 
 import java.util.Base64
+import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +26,26 @@ data class StoredSession(val tokens: Tokens, val signIn: Int, val signInId: Stri
 
 /** A sign-in that may be over. [userId] is its token's, null when that cannot be read. */
 data class LastSignIn(val signIn: Int, val id: String, val userId: String?)
+
+/**
+ * The person signed out of the sign-in [id]; [author] is its user, null when the token does not say (UL-876).
+ * It outlives the process, so what an interrupted sign-out did not erase is erased later. [mark] is its own: a
+ * session that came back, as nothing of its end reached the disk, can be signed out of again.
+ */
+data class SignOutNote(val id: String, val author: String?, val mark: String = UUID.randomUUID().toString()) {
+    /**
+     * Whether an unsent message is to be erased: it is of that sign-in, or of the same author and not known to be
+     * later. A sign-in names the notes it came after ([signInIdAfter]), so nothing written since is ever covered.
+     */
+    fun covers(authorId: String, signInId: String?): Boolean =
+        signInId == id || (author == authorId && (signInId == null || mark !in signInId.substringAfter(AFTER, "").split(',')))
+}
+
+/** A new [StoredSession.signInId]; it names the [notes] that may still be on disk. */
+fun signInIdAfter(notes: Set<SignOutNote>): String =
+    UUID.randomUUID().toString() + if (notes.isEmpty()) "" else notes.joinToString(",", prefix = AFTER) { it.mark }
+
+private const val AFTER = ">"
 
 /** The user an access token names (its `sub`), unverified; null when it cannot be read. */
 fun tokenUserId(accessToken: String): String? = try {

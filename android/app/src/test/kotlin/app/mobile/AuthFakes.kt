@@ -71,8 +71,9 @@ class FakeCipher : SecretCipher {
 class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
     override fun read() = bytes
 
-    override fun write(bytes: ByteArray?) {
+    override fun write(bytes: ByteArray?): Boolean {
         this.bytes = bytes
+        return true
     }
 }
 
@@ -85,12 +86,17 @@ class FakePreferences {
     private var disk = emptyMap<String, ByteArray>()
     var fails = false
 
+    /** So many of the next commits fail. */
+    var failing = 0
+
     fun file(key: String) = object : SecretFile {
         override fun read() = memory[key]
 
-        override fun write(bytes: ByteArray?) {
+        override fun write(bytes: ByteArray?): Boolean {
             memory = if (bytes == null) memory - key else memory + (key to bytes)
-            if (!fails) disk = memory
+            if (fails || failing-- > 0) return false
+            disk = memory
+            return true
         }
     }
 

@@ -11,6 +11,7 @@ import androidx.room.Query
 import androidx.room.RoomWarnings
 import androidx.room.Transaction
 import androidx.room.Upsert
+import app.mobile.auth.SignOutNote
 import kotlinx.coroutines.flow.Flow
 
 /** Where a message stands (UL-517). Only the server's answer makes it [SENT]. */
@@ -203,11 +204,8 @@ abstract class MessageDao {
     @Query("SELECT * FROM messages WHERE status != 'SENT'")
     abstract suspend fun unsent(): List<MessageEntity>
 
-    @Query("DELETE FROM messages WHERE status != 'SENT' AND signInId IN (:signIns)")
-    abstract suspend fun deleteUnsentIn(signIns: Set<String>)
-
-    @Query("DELETE FROM kept_messages WHERE signInId IN (:signIns)")
-    abstract suspend fun deleteKeptIn(signIns: Set<String>)
+    @Query("SELECT * FROM kept_messages")
+    abstract suspend fun allKept(): List<KeptMessageEntity>
 
     /** The author signed in again: from now on they belong to that sign-in. */
     @Query("UPDATE kept_messages SET signInId = :signIn WHERE authorId = :authorId")
@@ -254,11 +252,13 @@ abstract class MessageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertMissing(messages: List<MessageEntity>)
 
-    /** The person signed out of these sign-ins: nothing they did not send in them stays, wherever it is. */
+    /** Nothing that a sign-out covers stays, wherever it is. */
     @Transaction
-    open suspend fun eraseSignedOut(signIns: Set<String>) {
-        deleteUnsentIn(signIns)
-        deleteKeptIn(signIns)
+    open suspend fun eraseSignedOut(notes: Set<SignOutNote>) {
+        if (notes.isEmpty()) return
+        fun covered(row: MessageEntity) = notes.any { it.covers(row.authorId, row.signInId) }
+        unsent().filter(::covered).forEach { deleteUnsent(it.authorId, it.clientMsgId) }
+        allKept().map { it.message }.filter(::covered).forEach { deleteKept(it.authorId, it.clientMsgId) }
     }
 
     /**
@@ -274,27 +274,26 @@ abstract class MessageDao {
     }
 
     /**
-     * The session is over: the unsent messages are put aside as not sent, but for those of [signedOut], and
-     * everything else goes, in one step. What waited for [author], the user of [signIn], is part of that sign-in,
-     * though its profile may never have come; not before what they signed out of earlier is erased.
+     * The session is over: the unsent messages are put aside as not sent, but for those that a sign-out covers, and
+     * everything else goes, in one step. Rows without a sign-in are of [signIn].
      */
     @Transaction
-    open suspend fun keepUnsent(now: Long, signedOut: Set<String>, author: String? = null, signIn: String? = null) {
-        eraseSignedOut(signedOut)
+    open suspend fun keepUnsent(now: Long, notes: Set<SignOutNote>, signIn: String? = null) {
+        eraseSignedOut(notes)
         if (signIn != null) {
             claimUnsent(signIn)
-            if (author != null) claimKept(author, signIn)
-            eraseSignedOut(signedOut)
+            eraseSignedOut(notes)
         }
         upsertKept(unsent().map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
         clear()
     }
 
-    /** The author is signed in again. Returns what came back. */
+    /** The author is signed in again. Returns what came back: nothing if they are signing out of [signIn]. */
     @Transaction
-    open suspend fun restoreKept(authorId: String, signIn: String, signedOut: Set<String>): List<MessageEntity> {
-        eraseSignedOut(signedOut)
+    open suspend fun restoreKept(authorId: String, signIn: String, notes: Set<SignOutNote>): List<MessageEntity> {
+        eraseSignedOut(notes)
         claimKept(authorId, signIn)
+        eraseSignedOut(notes)
         val kept = kept(authorId).map { it.message }
         insertMissing(kept)
         deleteKeptOf(authorId)
