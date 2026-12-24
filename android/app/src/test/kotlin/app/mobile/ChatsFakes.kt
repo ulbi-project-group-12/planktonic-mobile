@@ -162,7 +162,10 @@ class FakeChannelsApi : ChannelsApi {
 
     override suspend fun channelListDirectMessages(slug: String) = directMessages(slug)
 
-    override suspend fun channelListGroupConversations(slug: String) = groups(slug)
+    /** Test hook while a list of groups is out; its answer is what [groups] said when it was asked. */
+    var beforeGroups: suspend () -> Unit = {}
+
+    override suspend fun channelListGroupConversations(slug: String) = groups(slug).also { beforeGroups() }
 
     override suspend fun channelOpenDirectMessage(
         slug: String,

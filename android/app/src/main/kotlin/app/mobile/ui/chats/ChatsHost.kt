@@ -18,6 +18,7 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val opened by viewModel.opened.collectAsStateWithLifecycle()
+    val departed by viewModel.departed.collectAsStateWithLifecycle()
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     // ON_START after the first one: the first load already runs with the workspace.
     var started by remember { mutableStateOf(false) }
@@ -36,6 +37,8 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
         opened = opened,
         onOpenedHandled = viewModel::consumeOpened,
         onNewMessage = viewModel::startNewMessage,
+        departed = departed,
+        onDepartedClosed = viewModel::consumeDeparted,
     )
 }
 
@@ -45,6 +48,8 @@ data class ChatsHost(
     val opened: String?,
     val onOpenedHandled: () -> Unit,
     val onNewMessage: () -> Unit,
+    val departed: Set<String>,
+    val onDepartedClosed: (Set<String>) -> Unit,
 )
 
 /** The "New message" sheet while it is open. */

@@ -74,6 +74,7 @@ class GroupMembership @Inject constructor(
     private val channelsApi: SessionApi<ChannelsApi>,
     @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
+    private val departed: DepartedChats,
     private val signIns: SignIns,
 ) {
     /** Throws when they cannot be read. */
@@ -103,6 +104,8 @@ class GroupMembership @Inject constructor(
             goneFromList(slug, channelId)
         }
         if (!left) return@boundOr LeaveResult.FAILED
+        // Closed first: nothing more is written into it.
+        departed.add(channelId)
         removeFromDevice(channelId)
         LeaveResult.LEFT
     }

@@ -1,8 +1,10 @@
 package app.mobile
 
+import app.mobile.chats.DepartedChats
 import app.mobile.api.models.ChannelGetById200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.auth.SessionApi
+import app.mobile.data.local.ConversationKind
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
@@ -34,6 +36,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -83,7 +86,7 @@ class GroupConversationsTest {
         messages, conversations, workspaces, tokens.signIns,
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
-    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, tokens.signIns)
+    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, DepartedChats(), tokens.signIns)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -101,7 +104,7 @@ class GroupConversationsTest {
 
     private suspend fun TestScope.picker(vararg picked: String): ChatsViewModel {
         workspaces.refresh()
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats())
         advanceUntilIdle()
         viewModel.startNewMessage()
         advanceUntilIdle()
@@ -297,7 +300,7 @@ class GroupConversationsTest {
         }
         val pushOpen = PendingPushOpen()
         workspaces.refresh()
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), pushOpen, tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats())
         advanceUntilIdle()
         viewModel.startNewMessage()
         runCurrent()
@@ -369,7 +372,8 @@ class GroupConversationsTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.syncFailed.value)
-        assertEquals(emptyList<String>(), listed())
+        // Only what is known of the new group, until a list comes.
+        assertEquals(listOf(idOf("group:new").toString()), listed())
     }
 
     /** Refused once, so that the people are being read again when [hold] is reached. */
@@ -435,7 +439,7 @@ class GroupConversationsTest {
         workspaces.refresh()
         val held = CompletableDeferred<Unit>()
         workspaceApi.beforeMembers = { withContext(NonCancellable) { held.await() } }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), DepartedChats())
         advanceUntilIdle()
         viewModel.startNewMessage()
 
@@ -467,7 +471,7 @@ class GroupConversationsTest {
         inTheGroup()
         val once = FakeChannelsApi()
 
-        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, tokens.signIns).leave("team", groupId)
+        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, DepartedChats(), tokens.signIns).leave("team", groupId)
 
         assertEquals(1, once.leftChannels.size)
         assertTrue(channelsApi.leftChannels.isEmpty())
@@ -611,6 +615,60 @@ class GroupConversationsTest {
     private suspend fun assertKept() {
         assertEquals(listOf(groupId), listed())
         assertEquals(1, messageDao.messages.value.size)
+    }
+
+    @Test
+    fun aListAskedForBeforeTheLeaveDoesNotBringTheGroupBack() = runTest {
+        inTheGroup()
+        val release = CompletableDeferred<Unit>()
+        channelsApi.groups = { listOf(group, group.copy(channelId = idOf("group:other"))) }
+        channelsApi.beforeGroups = { release.await() }
+        val stale = launch { conversations.refresh("team") }
+        runCurrent()
+        channelsApi.beforeGroups = {}
+        channelsApi.groups = { listOf(group) }
+        assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+        release.complete(Unit)
+        stale.join()
+
+        assertEquals(listOf(idOf("group:other").toString()), listed())
+        // Invited again: a list asked for afterwards shows it.
+        conversations.refresh("team")
+        assertEquals(listOf(groupId), listed())
+    }
+
+    @Test
+    fun aNewGroupWhoseListCannotBeReadHasItsNameAndKind() = runTest {
+        workspaceApi.projects = { throw IOException("offline") }
+        val viewModel = picker("Ada", "Alan")
+
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("Ada, Alan" to ConversationKind.GROUP),
+            conversations.observe("team").first().map { it.name to it.kind },
+        )
+    }
+
+    /** The answer of a list asked for before the group was made does not have it. */
+    @Test
+    fun anOlderListDoesNotTakeTheNewGroupAway() = runTest {
+        val release = CompletableDeferred<Unit>()
+        workspaces.refresh()
+        channelsApi.beforeGroups = { release.await() }
+        val stale = launch { conversations.refresh("team") }
+        runCurrent()
+
+        conversations.addCreated("team", groupId, ConversationKind.GROUP, "Ada, Alan")
+        release.complete(Unit)
+        stale.join()
+
+        assertEquals(listOf(groupId), listed())
+        channelsApi.beforeGroups = {}
+        conversations.refresh("team")
+        assertEquals(emptyList<String>(), listed())
     }
 
     @Test

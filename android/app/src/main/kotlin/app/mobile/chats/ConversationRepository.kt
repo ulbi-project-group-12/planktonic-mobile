@@ -96,6 +96,13 @@ class ConversationRepository @Inject constructor(
     private var listRequests = 0L
     private val answeredRequests = mutableMapOf<String, Long>()
 
+    /**
+     * The event times of what this device changed in the lists itself: a list asked for before then
+     * has no say about it (UL-625).
+     */
+    private val removedAt = mutableMapOf<String, Long>()
+    private val createdAt = mutableMapOf<String, Long>()
+
     /** Channels whose count may be wrong, with the event time of the doubt. */
     private val unsettled = mutableMapOf<String, Long>()
 
@@ -193,7 +200,7 @@ class ConversationRepository @Inject constructor(
                 if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
                 store(slug, rows, request, requestedAt)
-                storedListsFlow.emit(rows.mapTo(mutableSetOf()) { it.id })
+                storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
     }
@@ -202,7 +209,8 @@ class ConversationRepository @Inject constructor(
     private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long) {
         val changes = mutableMapOf<String, UnreadChange>()
         val merged = mutableMapOf<String, UnreadLedger>()
-        val list = rows.map { loaded ->
+        val listed = rows.filterNot { (removedAt[it.id] ?: -1) > requestedAt }
+        val list = listed.map { loaded ->
             val answer = loaded.unread ?: return@map loaded
             val ledger = ledgerFor(loaded.id).copy()
             changes[loaded.id] = ledger.loaded(answer.toPosition(), requestedAt)
@@ -210,10 +218,14 @@ class ConversationRepository @Inject constructor(
             val state = ledger.state
             loaded.copy(lastReadSeq = state?.lastReadSeq, unreadCount = state?.unreadCount, mentionCount = state?.mentionCount)
         }
-        val gone = dao.workspaceRows(slug).map { it.id } - rows.map { it.id }.toSet()
+        val stored = dao.workspaceRows(slug)
+        val ids = listed.mapTo(mutableSetOf()) { it.id }
+        // Made here after the list was asked for.
+        val kept = stored.filter { it.id !in ids && (createdAt[it.id] ?: -1) > requestedAt }
+        val gone = stored.map { it.id } - ids - kept.map { it.id }.toSet()
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
-        dao.replaceWorkspace(slug, list)
+        dao.replaceWorkspace(slug, list + kept)
 
         answeredRequests[slug] = request
         ledgers += merged
@@ -344,6 +356,23 @@ class ConversationRepository @Inject constructor(
         OpenResult.Opened(channelId)
     }
 
+    /**
+     * A conversation the server has just made or found (UL-625): it is listed by what is known of it
+     * until a list answer brings its row. A row that is there already stays.
+     */
+    suspend fun addCreated(slug: String, channelId: String, kind: ConversationKind, name: String) = signIns.bound {
+        write {
+            unreadLock.withLock {
+                val rows = dao.workspaceRows(slug)
+                if (rows.none { it.id == channelId }) {
+                    createdAt[channelId] = ++eventClock
+                    val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
+                    dao.insert(listOf(Conversation(channelId, kind, name).toEntity(slug, position)))
+                }
+            }
+        }
+    }
+
     /** `channel:removed`: the user lost these channels; they leave every workspace's list. */
     suspend fun removeChannels(ids: List<String>) {
         if (ids.isEmpty()) return
@@ -351,7 +380,12 @@ class ConversationRepository @Inject constructor(
             withContext(NonCancellable) {
                 // First the rows: a deletion that fails leaves the channels listed and counted.
                 dao.deleteIds(ids)
-                ids.forEach { unlist(it) }
+                val at = ++eventClock
+                ids.forEach {
+                    removedAt[it] = at
+                    createdAt -= it
+                    unlist(it)
+                }
             }
         }
     }
@@ -361,6 +395,8 @@ class ConversationRepository @Inject constructor(
             ledgers.clear()
             eventClock = 0
             answeredRequests.clear()
+            removedAt.clear()
+            createdAt.clear()
             unsettled.clear()
             newestForeign.clear()
             provenSeqs.clear()

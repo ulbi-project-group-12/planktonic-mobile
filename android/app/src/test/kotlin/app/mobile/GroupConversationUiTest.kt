@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.test.espresso.Espresso
+import app.mobile.chats.DepartedChats
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.auth.SessionApi
 import app.mobile.chats.ConversationRepository
@@ -168,7 +169,7 @@ class GroupConversationUiTest {
         val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("c"))
         val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow("c", "Ada, Alan", kind = ConversationKind.GROUP)))))
         compose.setContent {
-            ChatsListDetail(backStack, chats, currentWindowAdaptiveInfo(), info = { _, _, _, _ -> })
+            ChatsListDetail(backStack, chats, currentWindowAdaptiveInfo(), info = { _, _, _ -> })
         }
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
@@ -193,31 +194,13 @@ class GroupConversationUiTest {
         val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
-        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, tokens.signIns), conversations, tokens.signIns)
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, DepartedChats(), tokens.signIns), conversations, tokens.signIns)
         var closed = 0
 
-        compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, onLeft = {}, viewModel = viewModel) }
+        compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, viewModel = viewModel) }
 
         compose.waitUntil { closed > 0 }
         job.cancel()
-    }
-
-    /** The answer to a leave may come when another conversation is open. */
-    @Test
-    fun aLateLeaveClosesNoOtherConversation() {
-        val backStack = NavBackStack<NavKey>(ChannelListKey, ChannelKey("g"), ChannelInfoKey("g"))
-        var left: (() -> Unit)? = null
-        compose.setContent {
-            ChatsListDetail(backStack, ChatsUi(emptyList()), currentWindowAdaptiveInfo(), info = { _, _, _, onLeft -> left = onLeft })
-        }
-        compose.waitForIdle()
-
-        compose.runOnIdle {
-            backStack.openChannel("other")
-            checkNotNull(left)()
-        }
-
-        assertEquals(listOf<NavKey>(ChannelListKey, ChannelKey("other")), backStack.toList())
     }
 
     @Test

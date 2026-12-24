@@ -1,6 +1,7 @@
 package app.mobile
 
 import androidx.lifecycle.viewModelScope
+import app.mobile.chats.DepartedChats
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.Tokens
@@ -94,7 +95,7 @@ class SignInScreensTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
         workspaceApi.projects = { throw IOException("offline") }
-        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(FakeChannelsApi()), tokens.signIns))
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(FakeChannelsApi()), tokens.signIns), DepartedChats())
         advanceUntilIdle()
         viewModel.startNewMessage()
         advanceUntilIdle()

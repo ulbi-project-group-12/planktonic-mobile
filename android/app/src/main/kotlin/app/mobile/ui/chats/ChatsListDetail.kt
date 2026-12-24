@@ -109,6 +109,12 @@ fun NavBackStack<NavKey>.closeChannel() {
     removeAll { it is ChannelKey || it is ChannelInfoKey }
 }
 
+/** Closes [id] and what is on top of it, and nothing else. */
+fun NavBackStack<NavKey>.removeChannel(id: String) {
+    remove(ChannelInfoKey(id))
+    remove(ChannelKey(id))
+}
+
 /**
  * Chats as list-detail (UL-536) with Navigation 3: one pane on a phone (the list, then the
  * conversation on top of it), both side by side when the window has room for two panes. The back
@@ -124,7 +130,7 @@ fun ChatsListDetail(
     title: @Composable () -> Unit = { Text(stringResource(R.string.nav_chats)) },
     conversation: (@Composable (channelId: String) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
-    info: (@Composable (channelId: String, title: String?, onBack: () -> Unit, onLeft: () -> Unit) -> Unit)? = null,
+    info: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -158,12 +164,8 @@ fun ChatsListDetail(
                 info?.invoke(
                     key.id,
                     chats.rows.firstOrNull { it.id == key.id }?.name,
-                    // Only this screen and its conversation: another one may be open by now.
+                    // Only this screen: another one may be open by now.
                     { backStack.remove(key) },
-                    {
-                        backStack.remove(key)
-                        backStack.remove(ChannelKey(key.id))
-                    },
                 )
             }
         },

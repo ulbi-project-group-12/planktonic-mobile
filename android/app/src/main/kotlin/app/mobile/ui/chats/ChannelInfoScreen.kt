@@ -49,19 +49,12 @@ fun ChannelInfoRoute(
     channelId: String,
     title: String?,
     onBack: () -> Unit,
-    onLeft: () -> Unit,
     viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId"),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
     // Not the state of an earlier visit: load() has taken that flag back already.
     LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
-    LaunchedEffect(state.left) {
-        if (state.left) {
-            viewModel.consumeLeft()
-            onLeft()
-        }
-    }
     ChannelInfoScreen(state, onBack = onBack, onRetry = { viewModel.load(channelId) }, onLeave = viewModel::leave)
 }
 

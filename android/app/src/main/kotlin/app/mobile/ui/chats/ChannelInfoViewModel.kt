@@ -32,7 +32,7 @@ data class ChannelInfoState(
     val loadFailed: Boolean = false,
     val leaving: Boolean = false,
     val leaveFailed: Boolean = false,
-    /** The user is out: the screen closes the conversation, then calls [ChannelInfoViewModel.consumeLeft]. */
+    /** The user is out; the shell closes the conversation ([app.mobile.chats.DepartedChats]). */
     val left: Boolean = false,
 )
 
@@ -106,9 +106,5 @@ class ChannelInfoViewModel @Inject constructor(
             // The group may have left the list while the request was out, which load() let pass then.
             if (result == LeaveResult.FAILED && mutableState.value.channelId == channelId) load(channelId)
         }
-    }
-
-    fun consumeLeft() {
-        mutableState.update { it.copy(left = false) }
     }
 }

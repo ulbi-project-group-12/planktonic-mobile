@@ -6,6 +6,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
 import app.mobile.chats.Member
 import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenResult
@@ -82,6 +83,7 @@ class ChatsViewModel @Inject constructor(
     private val pushOpen: PendingPushOpen,
     private val signIns: SignIns,
     private val groups: NewGroups,
+    private val departedChats: DepartedChats,
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -124,6 +126,9 @@ class ChatsViewModel @Inject constructor(
 
     private val openedState = MutableStateFlow<String?>(null)
 
+    /** Conversations to close: the screen closes them, then calls [consumeDeparted]. */
+    val departed: StateFlow<Set<String>> = departedChats.ids
+
     /** A conversation to open, once: the screen opens it, then calls [consumeOpened]. */
     val opened: StateFlow<String?> = openedState.asStateFlow()
 
@@ -142,6 +147,7 @@ class ChatsViewModel @Inject constructor(
             signIns.changes.drop(1).collect {
                 cancelNewMessage()
                 openedState.value = null
+                departedChats.closed(departedChats.ids.value)
                 syncFailedState.value = false
             }
         }
@@ -241,6 +247,11 @@ class ChatsViewModel @Inject constructor(
                 conversations.openDirectMessage(current, ready.picked.single())
             }
             if (!asked.stillCurrent) return@launch
+            if (result is OpenResult.Opened) {
+                // Named and known for a group even when the list cannot be read.
+                list(current, result.channelId, ready)
+                if (!asked.stillCurrent) return@launch
+            }
             when (result) {
                 is OpenResult.Opened -> {
                     newMessageState.value = null
@@ -266,6 +277,17 @@ class ChatsViewModel @Inject constructor(
         }
     }
 
+    private suspend fun list(slug: String, channelId: String, ready: NewMessageState.Ready) {
+        val name = ready.members.filter { it.userId in ready.picked }.joinToString(", ") { it.name }
+        try {
+            conversations.addCreated(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // It exists on the server; the list read brings it.
+        }
+    }
+
     /** Null when they cannot be read: the list on screen stays. */
     private suspend fun reloadedMembers(slug: String): List<Member>? = try {
         conversations.members(slug)
@@ -274,6 +296,8 @@ class ChatsViewModel @Inject constructor(
     } catch (_: Exception) {
         null
     }
+
+    fun consumeDeparted(channelIds: Set<String>) = departedChats.closed(channelIds)
 
     fun consumeOpened() {
         openedState.value = null

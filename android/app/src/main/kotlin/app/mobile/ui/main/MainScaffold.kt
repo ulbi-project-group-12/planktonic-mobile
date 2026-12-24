@@ -36,6 +36,7 @@ import app.mobile.ui.chats.ChatsListDetail
 import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
+import app.mobile.ui.chats.removeChannel
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -55,7 +56,8 @@ enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
  * switching tabs.
  *
  * [onNewMessage] starts a conversation (UL-516); once it exists, [openedChannel] names it and the
- * shell opens it, then calls [onOpenedHandled].
+ * shell opens it, then calls [onOpenedHandled]. [departed] names the conversations the user left
+ * (UL-625): the shell closes them, and no other, then calls [onDepartedClosed].
  */
 @Composable
 fun MainScaffold(
@@ -67,9 +69,11 @@ fun MainScaffold(
     onNewMessage: () -> Unit = {},
     openedChannel: String? = null,
     onOpenedHandled: () -> Unit = {},
+    departed: Set<String> = emptySet(),
+    onDepartedClosed: (Set<String>) -> Unit = {},
     conversation: (@Composable (channelId: String) -> Unit)? = null,
     notice: @Composable () -> Unit = {},
-    channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit, onLeft: () -> Unit) -> Unit)? = null,
+    channelInfo: (@Composable (channelId: String, title: String?, onBack: () -> Unit) -> Unit)? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -78,6 +82,11 @@ fun MainScaffold(
         destination = Destination.CHATS
         chatsBackStack.openChannel(id)
         onOpenedHandled()
+    }
+    LaunchedEffect(departed) {
+        if (departed.isEmpty()) return@LaunchedEffect
+        departed.forEach(chatsBackStack::removeChannel)
+        onDepartedClosed(departed)
     }
     val suiteType: NavigationSuiteType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
     NavigationSuiteScaffold(

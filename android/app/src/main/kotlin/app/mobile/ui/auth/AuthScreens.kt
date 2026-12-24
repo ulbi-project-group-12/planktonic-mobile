@@ -93,9 +93,11 @@ fun SessionRoot(
                 onNewMessage = host.onNewMessage,
                 openedChannel = host.opened,
                 onOpenedHandled = host.onOpenedHandled,
+                departed = host.departed,
+                onDepartedClosed = host.onDepartedClosed,
                 conversation = { channelId -> ChannelFeedRoute(channelId) },
                 notice = { NotificationPrompt() },
-                channelInfo = { channelId, title, onBack, onLeft -> ChannelInfoRoute(channelId, title, onBack, onLeft) },
+                channelInfo = { channelId, title, onBack -> ChannelInfoRoute(channelId, title, onBack) },
             )
             NewMessageHost(chatsViewModel)
         }
