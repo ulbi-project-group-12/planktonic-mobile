@@ -926,6 +926,18 @@ class GroupConversationsTest {
         }
     }
 
+    /** Nothing of the group is on the device, but no removal came either. */
+    @Test
+    fun anUnlistedGroupWithoutMessagesIsNotLeftWithoutARemoval() = runTest {
+        workspaces.refresh()
+        channelsApi.leave = { throw SocketTimeoutException() }
+        channelsApi.byId = { throw IOException("offline") }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertTrue(departed.ids.value.isEmpty())
+    }
+
     @Test
     fun aGroupListedAgainWithoutMessagesIsNotLeft() = runTest {
         inTheGroup()
