@@ -1082,6 +1082,78 @@ struct GroupAboutTests {
         #expect(await world.transport.count(detailPath) == 2)
     }
 
+    /// What shows here that the reader is out and back: no event comes for a return.
+    private enum Sign: CaseIterable { case lists, message, draft, file }
+    private enum LateAnswer: CaseIterable { case left, notFound, checkNotFound }
+
+    /// Removed elsewhere and added again, with no removal heard here: the late answer is about before.
+    @Test(arguments: LateAnswer.allCases, Sign.allCases)
+    private func aLateAnswerDeletesNothingOfTheNextMembership(answer: LateAnswer, sign: Sign) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        let present = await world.server.detail
+        await world.server.update {
+            switch answer {
+            case .left: $0.leave = (204, "")
+            case .notFound: $0.leave = notFound
+            case .checkNotFound:
+                $0.leave = (timeout, "")
+                $0.detail = notFound
+            }
+        }
+        let gate = await world.server.hold(answer == .checkNotFound ? detailPath : "leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        switch sign {
+        case .lists:
+            await world.server.update { $0.groups = "[]" }
+            await world.load()
+            await world.server.update { $0.groups = "[\(group(oldGroup))]" }
+            await world.load()
+        case .message: _ = try #require(feed.enqueue("written since"))
+        case .draft: feed.draft = "half a thought"
+        case .file: feed.uploads.attach([.bytes("a.txt")])
+        }
+        await world.server.update { $0.detail = present }
+        await gate.release.raise()
+        await leave.value
+
+        #expect(!about.left)
+        #expect(about.leaveFailed)
+        #expect(!about.isGone)
+        #expect(world.navigation.channelID == oldGroup)
+        #expect(world.directory.feed(for: oldGroup, authorID: me) === feed)
+        #expect(feed.canSend)
+        #expect(feed.outbox.map(\.body) == (sign == .message ? ["written since"] : []))
+        #expect(feed.draft == (sign == .draft ? "half a thought" : ""))
+        #expect(feed.uploads.items.count == (sign == .file ? 1 : 0))
+        #expect(await world.transport.count(detailPath) == (answer == .checkNotFound ? 2 : 1))
+    }
+
+    /// The row outlives `channel:removed` until the next list, so the return adds none.
+    @Test func aReturnListedWhileTheGroupIsAskedForIsNoticed() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let present = await world.server.detail
+        await leaving(world, 204, listed: true)
+        await world.server.update { $0.detail = notFound }
+        let post = await world.server.hold("leave")
+        let check = await world.server.hold(detailPath)
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await post.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        await post.release.raise()
+        await check.arrived.untilRaised()
+        await world.load()
+        await world.server.update { $0.detail = present }
+        await check.release.raise()
+        await leave.value
+        #expect(!about.left)
+        #expect(world.rows == [oldGroup])
+        #expect(await world.transport.count(detailPath) == 2)
+    }
+
     @Test(arguments: [204, 404])
     func anotherChannelsRemovalDoesNotTouchTheLeave(status: Int) async throws {
         let world = GroupWorld()
@@ -1208,15 +1280,15 @@ struct GroupAboutTests {
         await gate.release.raise()
         await leave.value
         #expect(await world.transport.count(detailPath) == 1)
-        guard asked == .present else { return await expectOut(world, about, feed) }
-
-        // The server's word wins over the removal, and the screen stays to say so.
+        // Without a word that the reader was out, the removal closes the screen and not the chat.
+        if asked == .notFound || (asked == .unclear && (status == 204 || status == 404)) {
+            return await expectOut(world, about, feed)
+        }
         #expect(!about.left)
         #expect(about.leaveFailed)
-        #expect(!about.isGone)
-        #expect(world.rows == [oldGroup])
-        world.directory.forget(channels: [oldGroup])
         #expect(about.isGone)
+        #expect(world.rows == [oldGroup])
+        #expect(world.navigation.channelID == oldGroup)
     }
 
     @Test func aSecondLeaveWhileOneIsOutSendsNothing() async throws {
@@ -1295,9 +1367,9 @@ struct GroupAboutTests {
         let gate = await world.server.hold("leave")
         let leave = Task { await about.leave(closing: world.navigation) }
         await gate.arrived.untilRaised()
+        await world.server.update { $0.groups = "[]" }
         await world.directory.load(workspace: "other")
         world.navigation.open(channel: newDirect)
-        await world.server.update { $0.groups = "[]" }
         await gate.release.raise()
         await leave.value
 

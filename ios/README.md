@@ -113,9 +113,11 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   "Leave group", asked for confirmation. A 404 `channel.not_found` means the reader is out already;
   after a lost answer or any other 404 the group itself is asked for (`GET …/channels/:id`), and the POST
   is not repeated. Only `channel.not_found` or `channel:removed` counts as out: a list that lacks the group
-  is no reason to delete what was written there. When a `channel:removed` of the group came while the POST
-  was out, the group is asked for after any answer, a 204 too: the reader can be back since (the cases are
-  in a table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`
+  is no reason to delete what was written there. An answer counts only for the
+  membership it was asked about (`ChannelDirectory.Membership`: removals, listings, and what was written or
+  attached here). Once that has changed, the group is asked for again after any answer, a 204 too, and the
+  deletion compares it once more: the reader can be back since, and no event says so (the cases are in a
+  table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`
   removes (the draft and the unsent messages too), plus the row. A direct message has no such screen.
 - Both belong to the sign-in they were opened under: after a sign-out, a session end or another sign-in
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another

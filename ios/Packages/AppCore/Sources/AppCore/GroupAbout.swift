@@ -25,8 +25,6 @@ public final class GroupAbout: Identifiable {
     /// The reader is out: the screen closes.
     public private(set) var left = false
 
-    /// The number of the last removal that a failed leave has answered for.
-    private var settledRemovals = 0
     private let directory: ChannelDirectory
     private let ticket: ChannelDirectory.RequestTicket
 
@@ -40,9 +38,8 @@ public final class GroupAbout: Identifiable {
     }
 
     /// The group went without this screen asking for it (`channel:removed`, another device). A list
-    /// that lacks the group is no such word: it may be back in the next one. Nor is a removal from
-    /// before a leave that failed: the reader is to see that it did.
-    public var isGone: Bool { !leaving && directory.isRemoved(channelID, after: settledRemovals) }
+    /// that lacks the group is no such word: it may be back in the next one.
+    public var isGone: Bool { !leaving && directory.isRemoved(channelID) }
 
     public func load() async {
         loadFailed = false
@@ -60,41 +57,54 @@ public final class GroupAbout: Identifiable {
     }
 
     /// One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs
-    /// the server's word about this group; a list that lacks it is not enough.
+    /// the server's word about this group; a list that lacks it is not enough. That word counts only for
+    /// the `ChannelDirectory.Membership` it was asked about: the reader can be back since, and have written.
     ///
-    /// | The POST says | The group was removed meanwhile | Is the reader in it? |
+    /// | The POST says | Membership changed since | Is the reader in the group? |
     /// |---|---|---|
     /// | 204, `channel.not_found` | no | no |
     /// | another refusal | no | yes |
-    /// | any of these | yes: the reader can be back since | ask for the group |
+    /// | any of these | yes | ask for the group |
     /// | nothing clear (another 404, 408, 5xx, network) | either | ask for the group |
     ///
     /// | In the group? | Then |
     /// |---|---|
     /// | yes | failed, everything stays |
-    /// | no | the group goes from the device, left |
-    /// | unclear, but removed here and not listed since | left: the removal has deleted everything |
-    /// | unclear otherwise | failed, everything stays for another try |
+    /// | no, and the membership is still the same | the group goes from the device, left |
+    /// | no at some point, removed here since and not listed again | left, nothing more is deleted |
+    /// | otherwise | failed, for another try |
     public func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
-        let removal = directory.lastRemoval(of: channelID)
+        var asked = directory.membership(of: channelID)
         var inGroup = await isInGroupAfterLeave()
-        if inGroup == nil || directory.lastRemoval(of: channelID) != removal { inGroup = await isInGroup() }
+        var wasOut = inGroup == false
+        // Once for an answer that is not clear, and once more for one that a change overtook.
+        var checks = 0
+        while checks < 2, directory.membership(of: channelID) != asked || (checks == 0 && inGroup == nil) {
+            checks += 1
+            asked = directory.membership(of: channelID)
+            inGroup = await isInGroup()
+            wasOut = wasOut || inGroup == false
+        }
         guard directory.isSameSignIn(ticket) else { return }
-        // While the group counts as removed nothing can be written in it.
-        guard inGroup == false || (inGroup == nil && directory.isRemoved(channelID)) else {
-            settledRemovals = directory.removalCount
+        // From the last answer to the deletion nothing is awaited.
+        if inGroup == false, directory.leftConversation(channelID, asked: asked) {
+            left = true
+        } else if inGroup != true, wasOut, directory.isRemoved(channelID) {
+            directory.dropRow(channelID)
+            left = true
+        }
+        guard left else {
             leaveFailed = true
             return
         }
-        left = true
         if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
             navigation.channelID = nil
         }
-        await directory.leftConversation(channelID)
+        await directory.reload()
     }
 
     /// Sends the leave; nil without a clear answer.
@@ -111,21 +121,14 @@ public final class GroupAbout: Identifiable {
         }
     }
 
-    /// What the server says of the group itself; nil without a clear answer. An answer that a removal
-    /// overtook may be older than it, or than the reader's return: it is asked for once more.
+    /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
-        for _ in 0..<2 {
-            let removal = directory.lastRemoval(of: channelID)
-            let inGroup: Bool?
-            do {
-                _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
-                inGroup = true
-            } catch {
-                inGroup = Self.isChannelNotFound(error) ? false : nil
-            }
-            if directory.lastRemoval(of: channelID) == removal { return inGroup }
+        do {
+            _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            return true
+        } catch {
+            return Self.isChannelNotFound(error) ? false : nil
         }
-        return nil
     }
 
     private static func isChannelNotFound(_ error: any Error) -> Bool {

@@ -113,6 +113,8 @@ public final class ChannelDirectory {
     /// The number of each channel's last removal, kept when the channel comes back and over a
     /// workspace switch: a request that was out tells by it that one came meanwhile.
     private var lastRemovals: [String: Int] = [:]
+    /// How often a list named a channel that was not listed here.
+    @ObservationIgnored private var listings: [String: Int] = [:]
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
     /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
@@ -343,6 +345,9 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
+            for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
+                listings[id, default: 0] += 1
+            }
             // An archived channel is still listed and stays as it is.
             // A missing channel may be back in the next answer, so its feed only waits, with the
             // draft and the unsent messages. `channel:removed` ends it.
@@ -841,12 +846,43 @@ public final class ChannelDirectory {
         listSources[id] = opened.isGroup ? .groups : .directMessages
     }
 
-    /// The reader left the conversation (UL-624): what `channel:removed` removes, the row at once,
-    /// and a reload, which also drops the answer of a list asked for before the leave.
-    func leftConversation(_ channelID: String) async {
+    /// What tells one membership of a channel from the next on this device: a removal, a list that has
+    /// the channel again, and what the reader wrote or attached. The server sends no event for a return.
+    struct Membership: Equatable {
+        fileprivate let removal: Int
+        fileprivate let listings: Int
+        fileprivate let unsent: Set<String>
+        fileprivate let draft: String
+        fileprivate let files: [UUID]
+    }
+
+    func membership(of channelID: String) -> Membership {
+        let id = channelID.lowercased()
+        let feed = feeds[id]
+        let unsent = outbox?()?.messages(in: id) ?? feed?.outbox ?? []
+        let draft = feed?.reviewedDraft
+        return Membership(
+            removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
+            draft: draft?.body ?? "", files: draft?.files ?? [])
+    }
+
+    /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.
+    /// Only the membership that the server's word was about: false, and nothing is deleted, once it is
+    /// not [asked] any more. The caller reloads the lists.
+    func leftConversation(_ channelID: String, asked: Membership) -> Bool {
+        guard membership(of: channelID) == asked else { return false }
         savedMessagesList?.forget(channels: [channelID])
         forget(channels: [channelID])
+        dropRow(channelID)
+        return true
+    }
+
+    func dropRow(_ channelID: String) {
         conversations.removeAll { $0.id.lowercased() == channelID.lowercased() }
+    }
+
+    /// Also drops the answer of a list asked for before a leave.
+    func reload() async {
         if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
