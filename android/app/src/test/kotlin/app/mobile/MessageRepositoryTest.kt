@@ -215,6 +215,25 @@ class MessageRepositoryTest {
     }
 
     @Test
+    fun aCheckThatFailsAtTheLastAttemptLeavesTheMessageToRetry() = runTest {
+        repository.send(channel, "hello")
+
+        tokens.checkFailure = IllegalStateException("keys")
+        assertEquals(DrainResult.Retry, repository.drain(channel))
+        assertEquals(MessageStatus.PENDING, stored().single().status)
+        assertEquals(DrainResult.Done, repository.drain(channel, last = true))
+        assertEquals(MessageStatus.FAILED, stored().single().status)
+
+        tokens.checkFailure = null
+        repository.drain(channel)
+        assertEquals("not by itself", emptyList<Any>(), api.createRequests)
+        repository.retry(stored().single().authorId, stored().single().clientMsgId)
+        repository.drain(channel)
+        assertEquals(1, api.createRequests.size)
+        assertEquals(MessageStatus.SENT, stored().single().status)
+    }
+
+    @Test
     fun anOpenFeedFollowsWhoIsSignedIn() = runTest {
         repository.send(channel, "mine")
         val shown = mutableListOf<List<String?>>()

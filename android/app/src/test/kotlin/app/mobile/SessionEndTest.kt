@@ -463,6 +463,96 @@ class SessionEndTest {
         assertEquals(emptyList<Any>(), server.createRequests + scheduler.scheduled + scheduler.resumed)
     }
 
+    /** Between the press and the first look at who is signed in; another person may be in by then. */
+    @Test
+    fun aSessionThatEndsRightAfterThePressLosesNoMessage() = onPhone {
+        for (next in listOf(null, bob)) {
+            signIn()
+            val body = "pressed before $next"
+            val pressed = messages.press(channel)
+            serverEndsTheSession()
+            next?.let { signIn(it) }
+            assertEquals(SendResult.Queued, messages.send(channel, body, pressed = pressed))
+            assertTrue(body in waiting())
+            assertEquals(emptyList<Any>(), waiting(bob) + unsent())
+            if (next != null) serverEndsTheSession()
+        }
+        signIn()
+        assertEquals(2, unsent().size)
+        assertEquals(emptyList<Any>(), server.createRequests)
+    }
+
+    @Test
+    fun aRemovedChannelStillStopsAPressAlsoWhenTheSessionEnds() = onPhone {
+        for (end in listOf(false, true)) {
+            signIn()
+            val pressed = messages.press(channel)
+            messages.removeChannels(listOf(channel))
+            if (end) serverEndsTheSession()
+            assertEquals(SendResult.ChannelRemoved, messages.send(channel, "late", pressed = pressed))
+        }
+        assertEquals(0, rows("messages") + rows("kept_messages"))
+    }
+
+    /** Signed in, with a message that waits, and Room cannot give it back. */
+    private suspend fun Phone.notGivenBack() {
+        signIn()
+        messages.send(channel, "mine")
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        disk(fails = true)
+        profileFailure = null
+        timeStands = true
+        auth.refreshProfile()
+        settle()
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals(listOf("mine"), waiting())
+    }
+
+    @Test
+    fun whatRoomCouldNotGiveBackComesBackInTheSameSignIn() = onPhone {
+        notGivenBack()
+        disk(fails = false)
+        timeStands = false
+        settle()
+        assertEquals(failed("mine"), unsent())
+        assertEquals(0, rows("kept_messages"))
+        assertEquals(emptyList<Any>(), server.createRequests)
+    }
+
+    @Test
+    fun aRoomThatNeverWorksIsNotAskedForEver() = onPhone {
+        notGivenBack()
+        timeStands = false
+        settle()
+        assertEquals("the next start does it", listOf("mine"), waiting())
+        disk(fails = false)
+        start()
+        assertEquals(failed("mine"), unsent())
+    }
+
+    @Test
+    fun theNextSignInDoesNotWaitForTheRepeatOfTheLast() = onPhone {
+        notGivenBack()
+        disk(fails = false)
+        serverEndsTheSession()
+        signIn()
+        assertEquals(failed("mine"), unsent())
+    }
+
+    @Test
+    fun theNextPersonDoesNotGetWhatRoomCouldNotGiveBack() = onPhone {
+        notGivenBack()
+        disk(fails = false)
+        serverEndsTheSession()
+        timeStands = false
+        signIn(bob)
+        settle()
+        assertEquals(emptyList<Any>(), unsent() + waiting(bob))
+        assertEquals(listOf("mine"), waiting())
+    }
+
     /** Neither the token nor a profile of this session tells: the cached one may be somebody else's. */
     @Test
     fun aUserWhoIsNotKnownWritesAndSeesNothingUnsent() = onPhone {

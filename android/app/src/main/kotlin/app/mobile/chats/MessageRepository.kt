@@ -7,6 +7,7 @@ import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.GitHubSignIn
+import app.mobile.auth.LastSignIn
 import app.mobile.auth.NotSentException
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
@@ -230,6 +231,9 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
     private fun keyOf(row: MessageEntity) = row.authorId to row.clientMsgId
 }
 
+/** See [MessageRepository.press]. */
+class SendPress internal constructor(internal val signIn: LastSignIn?, internal val removals: Int)
+
 sealed interface SendResult {
     data object Queued : SendResult
 
@@ -310,6 +314,9 @@ class MessageRepository @Inject constructor(
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
     fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
+
+    /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. */
+    fun press(channelId: String) = SendPress(signIns.last, channelRemovals[channelId.lowercase()] ?: 0)
 
     /** What was read since the connection came up. Noted only once the rows are where they are kept. */
     private val verified = VerifiedRows()
@@ -937,22 +944,22 @@ class MessageRepository @Inject constructor(
     private fun withRememberedSettlements(row: MessageEntity): MessageEntity = withFileSettlements(row)
 
     /**
-     * [attachments] are uploaded files, in the order to show; with one the text may be empty. [asOf] is
-     * [removals] when Send was pressed: a channel removed since then gets no new message. With a
-     * [clientMsgId] of the caller's the same message is stored once, however often it is asked for.
+     * [attachments] are uploaded files, in the order to show; with one the text may be empty. [pressed] is
+     * [press] when Send was pressed: a channel removed since then gets no new message, and a session that
+     * ended since then loses none. With a [clientMsgId] of the caller's the same message is stored once,
+     * however often it is asked for.
      */
     suspend fun send(
         channelId: String,
         body: String,
         attachments: List<MessageAttachment> = emptyList(),
-        asOf: Int = removals(channelId),
+        pressed: SendPress = press(channelId),
         clientMsgId: String? = null,
     ): SendResult {
         if ((body.isBlank() && attachments.isEmpty()) || body.length > MESSAGE_BODY_MAX_LENGTH) return SendResult.Invalid
         if (attachments.size > MESSAGE_ATTACHMENTS_MAX) return SendResult.Invalid
-        val signedOut = signOuts
-        // Whose message it is, is settled now and not after a wait: by then it may be the next user's session.
-        val signIn = signIns.last ?: return SendResult.SignedOut
+        // Whose message it is, was settled by the press: by now it may be the next user's session.
+        val signIn = pressed.signIn ?: return SendResult.SignedOut
         val author = signIn.userId ?: return SendResult.SignedOut
         val now = clock.now()
         val message = MessageEntity(
@@ -974,7 +981,8 @@ class MessageRepository @Inject constructor(
         )
         return runMutex.withLock {
             if (signIns.isSignedOut(author, signIn.id)) return SendResult.SignedOut
-            if (asOf + (signOuts - signedOut) != removals(channelId)) return SendResult.ChannelRemoved
+            // Not [removals]: the end of a session is no removal, its message waits below.
+            if (pressed.removals != press(channelId).removals) return SendResult.ChannelRemoved
             val current = signIns.currentId
             if (signIn.id == ended || signIn.id != current) {
                 // Stored as usual, it would go out as the next user. The session ended without a sign-out after
