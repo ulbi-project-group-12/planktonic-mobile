@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.auth.EncryptedTokenStore
+import app.mobile.auth.SecretCipher
 import app.mobile.auth.Tokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.GeneralSecurityException
 
 class TokenStoreTest {
     private val cipher = FakeCipher()
@@ -92,6 +94,92 @@ class TokenStoreTest {
 
         assertEquals(Tokens("b1", "s1"), store.tokens.value)
         assertEquals(Tokens("b1", "s1"), EncryptedTokenStore(cipher, file, MemorySecretFile()).tokens.value)
+    }
+
+    private val preferences = FakePreferences()
+
+    private fun nextProcess(cipher: SecretCipher = this.cipher): EncryptedTokenStore {
+        preferences.restart()
+        return EncryptedTokenStore(cipher, preferences.file("tokens"), preferences.file("signed_out"))
+    }
+
+    /** The process ended right after "Sign out" was noted. */
+    private fun aNotedSignOut() = nextProcess().run {
+        save(Tokens("a", "r"))
+        noteSignOut()
+    }
+
+    @Test
+    fun aNoteStaysAsLongAsItsPairMayBeOnDisk() {
+        aNotedSignOut()
+        preferences.broken = "tokens"
+        repeat(3) {
+            val store = nextProcess()
+            assertNull("start $it", store.session.value)
+            store.forgetEarlierSignOuts()
+        }
+
+        preferences.broken = null
+        nextProcess().forgetEarlierSignOuts()
+        nextProcess().run { assertEquals(null to emptySet<Any>(), session.value to signedOut) }
+    }
+
+    @Test
+    fun aPairThatCouldNotBeRemovedGoesBeforeItsNote() {
+        aNotedSignOut()
+        preferences.failing = 1
+        nextProcess().forgetEarlierSignOuts()
+        nextProcess().run { assertEquals(null to emptySet<Any>(), session.value to signedOut) }
+
+        // The last of the commits fails: only the note is left, and covers no later sign-in.
+        aNotedSignOut()
+        nextProcess().run {
+            preferences.failing = 1
+            forgetEarlierSignOuts()
+        }
+        nextProcess().run {
+            assertEquals(null to 1, session.value to signedOut.size)
+            save(Tokens("b", "s"))
+        }
+        assertEquals(Tokens("b", "s"), nextProcess().tokens.value)
+    }
+
+    /** The key does not answer in one process, and does in the next. */
+    @Test
+    fun aPairThatCouldNotBeReadKeepsItsNoteToo() {
+        aNotedSignOut()
+        preferences.broken = "tokens"
+        val locked = object : SecretCipher by cipher {
+            override fun decrypt(sealed: ByteArray) = throw GeneralSecurityException("no key")
+        }
+        nextProcess(locked).forgetEarlierSignOuts()
+        assertNull(nextProcess().session.value)
+    }
+
+    /** The new pair is not on disk either, so the old one may be: this process cannot tell the note is done with. */
+    @Test
+    fun aNoteStaysWhenALaterSignInDidNotReachTheDisk() {
+        aNotedSignOut()
+        preferences.broken = "tokens"
+        nextProcess().run {
+            save(Tokens("b", "s"))
+            forgetEarlierSignOuts()
+            assertEquals("the sign-in goes on", Tokens("b", "s"), tokens.value)
+        }
+        assertNull(nextProcess().session.value)
+    }
+
+    @Test
+    fun aLaterSignInOutlivesTheRemovalThatFailedBeforeIt() {
+        for (saved in listOf(true, false)) {
+            aNotedSignOut()
+            preferences.failing = if (saved) 1 else 2
+            nextProcess().run {
+                save(Tokens("b", "s"))
+                forgetEarlierSignOuts()
+            }
+            nextProcess().run { assertEquals("$saved", Tokens("b", "s") to emptySet<Any>(), tokens.value to signedOut) }
+        }
     }
 
     @Test

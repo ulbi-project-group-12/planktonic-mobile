@@ -51,7 +51,11 @@ data class MessageEntity(
     val status: MessageStatus,
     /** Serialized [MessageAttachment] metadata; never a signed link. */
     val attachmentsJson: String? = null,
-    /** Of an unsent message: the newest seq stored here when it was written. The server can have it only past that. */
+    /**
+     * Of an unsent message: the newest seq stored here when it was written, or before it was first sent. The server
+     * can have it only past that. [NEVER_SENT] when nothing was known and no request has gone out; null when one
+     * may have, and nothing is known.
+     */
     val writtenAfterSeq: Long? = null,
     /**
      * Of an unsent message: when the server ended the session it was written in, epoch milliseconds. Null
@@ -63,7 +67,11 @@ data class MessageEntity(
      * the person signs out of that one, it goes. Null in a row from before version 8.
      */
     val signInId: String? = null,
-)
+) {
+    companion object {
+        const val NEVER_SENT = -1L
+    }
+}
 
 /**
  * An unsent message whose session the server ended (UL-876). It waits here for its author, apart from
@@ -114,6 +122,13 @@ abstract class MessageDao {
 
     @Query("UPDATE messages SET status = :status WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
     abstract suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus)
+
+    /** Before its first request: from then on the server may have it. How many there were: 1 or 0. */
+    @Query(
+        "UPDATE messages SET writtenAfterSeq = :seq" +
+            " WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND writtenAfterSeq = ${MessageEntity.NEVER_SENT}",
+    )
+    abstract suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?): Int
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE channelId = :channelId AND status = 'PENDING'")
     abstract suspend fun failPending(channelId: String)

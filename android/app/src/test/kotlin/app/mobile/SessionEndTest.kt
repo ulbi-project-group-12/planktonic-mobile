@@ -17,6 +17,7 @@ import app.mobile.auth.signInIdAfter
 import app.mobile.auth.Tokens
 import app.mobile.auth.tokenUserId
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.SendResult
 import app.mobile.data.Clock
@@ -148,6 +149,12 @@ class SessionEndTest {
         var afterProfile: CompletableDeferred<Unit>? = null
 
         fun kill() = process.cancel()
+
+        /** [work] as far as it comes now. */
+        fun runCurrentOf(work: suspend () -> Unit) {
+            scope.launch { work() }
+            test.runCurrent()
+        }
 
         /** What the test itself starts, in no process. */
         val scope get() = test.backgroundScope
@@ -1211,8 +1218,199 @@ class SessionEndTest {
         messages.refreshLatest(channel)
         settle()
         assertEquals(emptyList<Any>(), unsent())
-        assertEquals("the run has no gap", (357L..406L).toList(), feed().map { it.seq })
+        assertEquals("the run has no gap", (6L..406L).toList(), feed().map { it.seq })
+        assertEquals("sent, in its place", "delivered" to MessageStatus.SENT, feed().first().run { body to status })
         assertEquals("nothing was sent again", 1, server.createRequests.size)
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+        messages.loadOlder(channel)
+        assertEquals("what is before it can still be loaded", (1L..406L).toList(), feed().map { it.seq })
+    }
+
+    @Test
+    fun oneRightBeforeTheNewestPageJoinsIt() = delivered(later = 50) {
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals((6L..56L).toList(), feed().map { it.seq })
+        assertEquals("delivered" to MessageStatus.SENT, feed().first().run { body to status })
+        assertTrue(messages.observeHasMoreBefore(channel).first())
+    }
+
+    /** While the pages up to it are read, one of their messages is edited. */
+    @Test
+    fun whatChangesMeanwhileIsNotOverwritten() = delivered(later = 400) {
+        messages.refreshLatest(channel)
+        var asked: String? = null
+        server.beforeList = { after, _, _ -> asked = after }
+        server.afterList = {
+            if (asked == "105") messages.receiveLive(LiveMessageKind.UPDATED, server.server.single { it.seq == "150" }.let { it.copy(body = "edited", version = it.version + 1) })
+        }
+        settle()
+        assertEquals("edited", feed().single { it.seq == 150L }.body)
+    }
+
+    private fun deletedDuring(request: Int) = delivered(later = 400) {
+        val row = feed().single { it.status == MessageStatus.FAILED }
+        var asked = 0
+        server.beforeList = { after, _, _ -> if (after != null) asked += 1 }
+        server.afterList = { if (asked == request) messages.delete(row.authorId, row.clientMsgId) }
+        messages.refreshLatest(channel)
+        settle()
+        assertTrue("$asked", asked >= request)
+        assertEquals((357L..406L).toList(), feed().map { it.seq })
+    }
+
+    @Test
+    fun oneDeletedDuringTheLookIsNotBroughtBack() = deletedDuring(request = 1)
+
+    @Test
+    fun neitherIsOneDeletedWhileItsPlaceIsRead() = deletedDuring(request = 2)
+
+    @Test
+    fun oneDeletedDuringTheLookAtTheEndOfTheFeedIsNotShown() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        val row = feed().last()
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        messages.refreshLatest(channel)
+        settle()
+        server.server += serverMessage(6, author = ME, body = "delivered", clientMsgId = UUID.fromString(row.clientMsgId))
+        server.afterList = { messages.delete(row.authorId, row.clientMsgId) }
+        profileFailure = null
+
+        auth.refreshProfile()
+        settle()
+
+        assertEquals("until the feed is read again", (1L..5L).toList(), feed().map { it.seq })
+    }
+
+    /** Between it and the newest page is more than one look reads: it is in the history, which loads as always. */
+    @Test
+    fun oneTooFarBeforeTheNewestPageIsFoundByScrollingUp() = delivered(later = 1000) {
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals("the run has no gap", (957L..1006L).toList(), feed().map { it.seq })
+        while (feed().first().seq!! > 6) messages.loadOlder(channel)
+        assertEquals("delivered" to MessageStatus.SENT, feed().single { it.seq == 6L }.run { body to status })
+    }
+
+    @Test
+    fun oneThatIsFoundStaysNotSentUntilItsPlaceIsRead() = delivered(later = 400) {
+        messages.refreshLatest(channel)
+        // The look itself starts after 5, and the pages up to the feed after that.
+        server.listFailureFor = { after, _, _ -> IOException("offline").takeIf { after == "105" } }
+        settle()
+        assertEquals(failed("delivered"), unsent())
+        server.listFailureFor = null
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals((6L..406L).toList(), feed().map { it.seq })
+    }
+
+    /** Its request was still on the way when the feed was read. */
+    @Test
+    fun oneThatTheServerStoredAfterTheFeedWasReadIsSentAtOnce() = onPhone {
+        signIn()
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        messages.send(channel, "delivered")
+        val id = feed().last().clientMsgId
+        serverEndsTheSession()
+        profileFailure = IOException("offline")
+        signIn()
+        messages.refreshLatest(channel)
+        settle()
+        server.server += serverMessage(6)
+        server.server += serverMessage(7, author = ME, body = "delivered", clientMsgId = UUID.fromString(id))
+        profileFailure = null
+
+        auth.refreshProfile()
+        settle()
+
+        assertEquals("delivered" to MessageStatus.SENT, feed().last().run { body to status })
+        assertTrue("the one between them is still to come", channel in messages.behind.value)
+    }
+
+    /** Never sent before, it gets its place at the first attempt, not when it was put aside. */
+    @Test
+    fun aLateMessageIsLookedForAfterItsFirstSend() = onPhone {
+        timeStands = true
+        signIn(accessToken = token(ME))
+        messages.refreshLatest(channel)
+        now = feed().last().createdAt + 1
+        atClock = {
+            scope.launch { serverEndsTheSession() }
+            settle()
+        }
+        messages.send(channel, "late")
+        signIn(accessToken = token(ME))
+        messages.refreshLatest(channel)
+        settle()
+        assertEquals(failed("late"), unsent())
+        assertEquals("there is nothing to look for", emptyList<String>(), server.listArgs.mapNotNull { it.first })
+
+        val row = feed().last()
+        messages.retry(row.authorId, row.clientMsgId)
+        server.lostResponse = true
+        messages.drain(channel)
+        assertEquals(6, server.server.size)
+        assertEquals("known before the request", 5L, feed().last().writtenAfterSeq)
+        serverEndsTheSession()
+        server.server += (7L..200L).map { serverMessage(it) }
+        signIn(accessToken = token(ME))
+        messages.refreshLatest(channel)
+        settle()
+
+        assertEquals(emptyList<Any>(), unsent())
+        assertEquals(MessageStatus.SENT, feed().single { it.body == "late" }.status)
+        assertEquals(1, server.createRequests.size)
+    }
+
+    /** Its first request waits for its place to be written; what is pressed meanwhile counts. */
+    @Test
+    fun oneDeletedOrSignedOutOfRightBeforeItsFirstSendDoesNotGoOut() = onPhone {
+        timeStands = true
+        for (press in listOf<suspend (MessageEntity) -> Unit>({ messages.delete(it.authorId, it.clientMsgId) }, { store.noteSignOut() })) {
+            signIn(accessToken = token(ME))
+            messages.send(channel, "to a chat never opened")
+            val row = feed().single()
+            assertEquals(MessageEntity.NEVER_SENT, row.writtenAfterSeq)
+            val free = CompletableDeferred<Unit>()
+            val busy = scope.launch { signIns.change { free.await() } }
+            runCurrentOf { messages.drain(channel) }
+            press(row)
+            free.complete(Unit)
+            settle()
+            assertTrue(busy.isCompleted)
+            assertEquals(emptyList<Any>(), server.createRequests)
+        }
+    }
+
+    /** The server may have it from an attempt nobody knows the place of: a later place would hide that. */
+    @Test
+    fun theUnknownPlaceOfOneThatMayHaveBeenSentStaysUnknown() = onPhone {
+        signIn()
+        messages.send(channel, "to a chat never opened")
+        now += 1
+        messages.send(channel, "of the last version")
+        db.openHelper.writableDatabase.execSQL("UPDATE messages SET writtenAfterSeq = NULL WHERE body = 'of the last version'")
+        server.createFailure = { IOException("offline") }
+        repeat(2) {
+            messages.drain(channel)
+            messages.drain(channel, last = true)
+            val rows = feed().filter { it.status == MessageStatus.FAILED }
+            assertEquals(2, rows.size)
+            rows.filter { it.body == "of the last version" || it.body == "to a chat never opened" }.forEach {
+                assertNull(it.body, it.writtenAfterSeq)
+                assertEquals(0, db.messageDao().noteFirstSend(it.authorId, it.clientMsgId, 5))
+            }
+            messages.refreshLatest(channel)
+            rows.forEach { row -> messages.retry(row.authorId, row.clientMsgId) }
+        }
     }
 
     @Test

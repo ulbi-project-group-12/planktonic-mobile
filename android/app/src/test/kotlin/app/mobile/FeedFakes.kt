@@ -404,6 +404,12 @@ class FakeMessageDao : MessageDao() {
         }
     }
 
+    override suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?): Int {
+        val first = messages.value.filter { it.isKey(authorId, clientMsgId) && it.writtenAfterSeq == MessageEntity.NEVER_SENT }
+        messages.value = messages.value.map { if (it in first) it.copy(writtenAfterSeq = seq) else it }
+        return first.size
+    }
+
     override suspend fun upsertKept(messages: List<KeptMessageEntity>) {
         val new = messages.map { it.message }
         kept.value = kept.value.filterNot { old -> new.any { it.isKey(old.authorId, old.clientMsgId) } } + new

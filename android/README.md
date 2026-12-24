@@ -215,31 +215,36 @@ Versions without a path in their filter leave its links to the browser.
   http/https/mailto, images never loaded but kept as links, nesting cut at 20 levels.
 - **A session the server ended** (UL-876; a long absence, ended from another device, a new password):
   `auth/AccountCleanup.kt` tells every `SignOutHook` at once, and again at each start while signed out, for a
-  process that died in between. Messages, names, the profile and the shown notifications go. Only the
-  person's own unsent messages stay: one transaction moves them from `messages` to `kept_messages`, as not
-  sent, with their `clientMsgId`, files and author. No feed, queue, removed channel or sign-out of somebody
-  else reads that table, so another person neither sees nor deletes them. Once the profile says that the
-  author is signed in again they go back to the feeds with Retry and Delete; nothing sends them by itself.
-  They are deleted 30 days after the app heard of the end, at the next start or sign-in: nothing runs for
-  that while the app is closed. Whether they stay is not decided by who ended the session but by a note:
-  "Sign out" first notes the sign-in it ends and its user outside of Room (`TokenStore.signedOut`), then erases
-  what that person had not sent, and only then sends the request, whose 401 looks like an end by the server.
-  What a note covers is not stored, sent, kept or given back, and is erased again at the end of the session and
-  at the next start. A note does not cover what is written later: every unsent message knows its sign-in
-  (`signInId`; given back, it belongs to the new one), and a sign-in names the notes it came after.
-  A start that finds the session still stored for a noted sign-in finishes the sign-out. The note can fail to
-  reach the disk: it is tried again before the request, and if that fails too the sign-out goes on. If the
-  process then ends before the session is removed from the disk, the next start is signed in again, but without
-  the messages, unless Room failed as well. The queue sends only messages of the stored sign-in, and a start
-  puts those of another one aside for their author: if the preferences could not be written, an older session
-  comes back over rows that the next user wrote. A sign-out that is
-  over only after somebody else signed in deletes nothing. A message has the author of the sign-in in which
-  Send was pressed, also when the session ends meanwhile.
-  If the server has a kept message after all (its answer was lost), the pages after the place it was written
-  at show it, and it leaves the unsent ones. Its files live on the server for 7 days without a message; after
-  that Retry is refused and the message can only be deleted. An open edit, the draft, files still in the
-  composer and unsent read marks end with the session. No stored data leaves the device in a backup or a
-  transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
+  process that died in between. Messages, names, the profile and the shown notifications go. Only the person's
+  own unsent messages stay: one transaction moves them from `messages` to `kept_messages`, as not sent, with
+  their `clientMsgId`, files and author. No feed, queue, removed channel or sign-out of somebody else reads
+  that table, so another person neither sees nor deletes them. Once the profile says that the author is signed
+  in again they go back to the feeds with Retry and Delete; nothing sends them by itself. Those still waiting
+  in `kept_messages` 30 days after the app heard of the end are deleted at the next start or sign-in: nothing
+  runs for that while the app is closed. One that is back in a feed has no such limit. Whether they stay is
+  not decided by who ended the session but by a note: "Sign out" first notes the sign-in it ends and its user
+  outside of Room (`TokenStore.signedOut`), then tries to erase what that person had not sent, and only then
+  sends the request, whose 401 looks like an end by the server. If Room fails there, the request goes out all
+  the same, and the note has the messages erased later. What a note covers is not stored, sent, kept or given
+  back, and is erased again at the end of the session and at the next start. A note does not cover what is
+  written later: every unsent message knows its sign-in (`signInId`; given back, it belongs to the new one),
+  and a sign-in names the notes it came after. A start that finds the session still stored for a noted sign-in
+  finishes the sign-out, and drops the note only once both the erase and the removal of the token pair have
+  worked. The note can fail to reach the disk: it is tried again before the request, and if that fails too the
+  sign-out goes on. If the process then ends before the session is removed from the disk, the next start is
+  signed in again, but without the messages, unless Room failed as well. The queue sends only messages of the
+  stored sign-in, and a start puts those of another one aside for their author: if the preferences could not
+  be written, an older session comes back over rows that the next user wrote. A sign-out that is over only
+  after somebody else signed in deletes nothing. A message has the author of the sign-in in which Send was
+  pressed, also when the session ends meanwhile. If the server has a kept message after all (its answer was
+  lost), the pages after the place it was written at (`writtenAfterSeq`) show it, and it shows as sent in its
+  place: the pages between it and the feed are loaded with it, up to 500 messages, else it is found by
+  scrolling up. One first sent before the history of its chat was loaded has no such place and is not searched
+  for: it can stay "not sent" until its page is loaded or Retry is pressed, which stores it only once. Its
+  files live on the server for 7 days without a message; after that Retry is refused and the message can only
+  be deleted. An open edit, the draft, files still in the composer and unsent read marks end with the session.
+  No stored data leaves the device in a backup or a transfer to a new phone (`allowBackup="false"` and
+  `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask

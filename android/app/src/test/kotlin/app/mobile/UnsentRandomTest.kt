@@ -138,6 +138,8 @@ class UnsentRandomTest {
             scope = CoroutineScope(SupervisorJob() + turns)
             preferences.restart()
             store = EncryptedTokenStore(FakeCipher(), preferences.file("tokens"), preferences.file("signed_out"))
+            // A sign-out that one start has finished is not undone by the next.
+            if (signOuts.any { it.noted && it.id == store.session.value?.signInId }) problems += "the account is open again"
             signOuts.filter { signOut -> store.signedOut.any { it.id == signOut.id } }.forEach { it.noted = true }
             signOuts.filter { it.id != null && it.id == store.session.value?.signInId }.forEach { it.undone = true }
             val signIns = SignIns(store)
@@ -264,7 +266,8 @@ class UnsentRandomTest {
                 }
                 15 -> {
                     preferences.fails = random.nextBoolean()
-                    log += "$step commits ${if (preferences.fails) "fail" else "work"}"
+                    preferences.broken = if (random.nextInt(3) == 0) "tokens" else null
+                    log += "$step commits ${if (preferences.fails) "fail" else "work"}${if (preferences.broken != null) ", none of the pair" else ""}"
                 }
             }
         }
@@ -340,7 +343,7 @@ class UnsentRandomTest {
         assertTrue("few messages were stored: $queued", queued > SEEDS)
     }
 
-    private enum class Trouble { NONE, COMMITS, ROOM, BOTH, SERVER_ENDS_IT }
+    private enum class Trouble { NONE, COMMITS, ROOM, BOTH, PAIR, SERVER_ENDS_IT }
 
     /**
      * The process ends after each step of a sign-out. The author has a message of this sign-in and one that waits
@@ -363,6 +366,7 @@ class UnsentRandomTest {
                 run.next { signIn(ME) }
                 run.next { send(); turns.run() }
                 run.preferences.fails = trouble == Trouble.COMMITS || trouble == Trouble.BOTH
+                run.preferences.broken = if (trouble == Trouble.PAIR) "tokens" else null
                 run.room(trouble == Trouble.ROOM || trouble == Trouble.BOTH)
                 run.next { signOut() }
                 if (trouble == Trouble.SERVER_ENDS_IT) {
@@ -373,8 +377,12 @@ class UnsentRandomTest {
                     run.turns.run(steps)
                 }
                 if (steps == STEPS) assertEquals("$trouble: it was not over", null, run.store.session.value)
+                // The trouble lasts for the next process, and its end is as sudden.
+                run.restart()
+                run.turns.run()
                 run.restart()
                 run.preferences.fails = false
+                run.preferences.broken = null
                 run.room(false)
                 run.turns.run()
                 run.profileFails = false

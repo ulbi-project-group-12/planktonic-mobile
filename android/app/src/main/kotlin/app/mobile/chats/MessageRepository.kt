@@ -587,12 +587,12 @@ class MessageRepository @Inject constructor(
     /**
      * Messages of a session the server ended may have reached the server, with the answer lost: then they
      * are not unsent. The newest page shows that only for a recent one, so the pages after the place each was
-     * written at are read, up to the time that session ended. One that is found leaves the unsent ones, and
-     * the feed has the server's copy in its place. Nothing is sent.
+     * written at are read, up to the time that session ended. One that is found shows as sent, in its place.
+     * Nothing is sent.
      */
     private suspend fun SignedIn.settleKept(channelId: String) {
         val removals = removals(channelId)
-        val open = dao.unsettled(channelId).filter { it.writtenAfterSeq != null }.toMutableList()
+        val open = dao.unsettled(channelId).filter { (it.writtenAfterSeq ?: MessageEntity.NEVER_SENT) != MessageEntity.NEVER_SENT }.toMutableList()
         val endedAt = open.mapNotNull { it.keptAt }.maxOrNull() ?: return
         var from = open.mapNotNull { it.writtenAfterSeq }.minOrNull() ?: return
         repeat(SETTLE_PAGES) {
@@ -604,22 +604,63 @@ class MessageRepository @Inject constructor(
             from = maxOf(from, last?.seq ?: from)
             // The server's clock may differ from the phone's.
             val over = last == null || !page.hasMore || last.createdAt > endedAt + CLOCK_MARGIN_MS
+            val keys = open.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
+            val found = rows.filter { it.authorId to it.clientMsgId in keys }
+            val older = mutableListOf<MessageEntity>()
             write {
                 runMutex.withLock {
                     if (removals != removals(channelId)) return@write
-                    val found = rows.mapTo(mutableSetOf()) { it.authorId to it.clientMsgId }
+                    open.removeAll { message -> found.any { it.isCopyOf(message) } }
                     for (message in open) {
-                        if (message.authorId to message.clientMsgId in found) {
-                            dao.deleteUnsent(message.authorId, message.clientMsgId)
-                        } else {
-                            val searched = maxOf(from, message.writtenAfterSeq ?: from)
-                            dao.noteSettled(message.authorId, message.clientMsgId, searched, if (over) null else message.keptAt)
+                        val searched = maxOf(from, message.writtenAfterSeq ?: from)
+                        dao.noteSettled(message.authorId, message.clientMsgId, searched, if (over) null else message.keptAt)
+                    }
+                    for (row in found) {
+                        val first = dao.minSeq(channelId)
+                        when {
+                            // Deleted or sent meanwhile.
+                            !isUnsent(row) -> Unit
+                            first == null || (row.seq ?: 0) > first -> storeSingle(row)
+                            else -> older += row
                         }
                     }
-                    open.removeAll { it.authorId to it.clientMsgId in found }
                 }
             }
+            older.forEach { showInHistory(it) }
             if (over || open.isEmpty()) return
+        }
+    }
+
+    private fun MessageEntity.isCopyOf(other: MessageEntity) = authorId == other.authorId && clientMsgId == other.clientMsgId
+
+    private suspend fun isUnsent(row: MessageEntity) = dao.find(row.authorId, row.clientMsgId)?.let { it.status != MessageStatus.SENT } == true
+
+    /**
+     * [found] is older than all that the feed has: the pages from it up to the feed are stored with it, or there
+     * would be a gap. When they are too many, it only stops being unsent, and shows as sent once the feed is
+     * scrolled up to it. If a request fails it stays as it is, for the next look.
+     */
+    private suspend fun SignedIn.showInHistory(found: MessageEntity) {
+        val channelId = found.channelId
+        val seq = found.seq ?: return
+        val request: suspend () -> List<MessageEntity> = {
+            val rows = mutableListOf<MessageEntity>()
+            for (page in 1..SETTLE_PAGES) {
+                val after = rows.lastOrNull()?.seq ?: (seq - 1)
+                val answer = messagesApi { messagesList(UUID.fromString(channelId), afterSeq = after.toString(), limit = SETTLE_PAGE_LIMIT.toString()) }
+                rows += answer.messages.map(::entityFromWire)
+                if (!answer.hasMore || (rows.lastOrNull()?.seq ?: 0) >= (dao.minSeq(channelId) ?: 0) - 1) break
+            }
+            rows
+        }
+        reading(channelId, request) { rows, _ ->
+            if (!isUnsent(found)) return@reading null
+            val first = dao.minSeq(channelId)
+            val seqs = rows.mapNotNull { it.seq }
+            val joins = first != null && seq < first && seqs.firstOrNull() == seq && syncedSeq(seqs) == seqs.last() && seqs.last() >= first - 1
+            if (joins) store(withLiveChanges(rows), ChannelHistoryEntity(channelId, hasMoreBefore = seq > 1))
+            dao.deleteUnsent(found.authorId, found.clientMsgId)
+            if (joins) placeOf(rows) else null
         }
     }
 
@@ -921,6 +962,7 @@ class MessageRepository @Inject constructor(
             status = MessageStatus.PENDING,
             attachmentsJson = encodeAttachments(attachments),
             signInId = signIn.id,
+            writtenAfterSeq = MessageEntity.NEVER_SENT,
         )
         return runMutex.withLock {
             if (signIns.isSignedOut(author, signIn.id)) return SendResult.SignedOut
@@ -939,7 +981,7 @@ class MessageRepository @Inject constructor(
             if (clientMsgId != null && isStored(author, clientMsgId)) return SendResult.Queued
             // A message without a worker would wait for ever, see [resumeSending] for a process that ends here.
             withContext(NonCancellable) {
-                dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId))))
+                dao.upsert(listOf(message.copy(writtenAfterSeq = newestSeq(channelId) ?: MessageEntity.NEVER_SENT)))
                 try {
                     scheduler.schedule(channelId)
                 } catch (_: Exception) {
@@ -1052,13 +1094,25 @@ class MessageRepository @Inject constructor(
         return DrainResult.Done
     }
 
+    /**
+     * Not when a sign-out is on its way, or when it is of another sign-in, see [MessageDao.putAsideOthers]. A row
+     * from before version 8 is of this one.
+     */
+    private fun mayGoOut(message: MessageEntity): Boolean {
+        val current = signIns.currentId
+        val of = message.signInId ?: current
+        return of == current && !signIns.isSignedOut(message.authorId, of)
+    }
+
     private suspend fun SignedIn.sendPending(channelId: String): DrainResult {
         for (message in dao.pending(channelId)) {
-            // A sign-out is on its way, or it is of another sign-in, see [MessageDao.putAsideOthers]: it does not go
-            // out. A row from before version 8 is of this one.
-            val current = signIns.currentId
-            val of = message.signInId ?: current
-            if (of != current || signIns.isSignedOut(message.authorId, of)) continue
+            if (!mayGoOut(message)) continue
+            if (message.writtenAfterSeq == MessageEntity.NEVER_SENT) {
+                // On disk before the request, or nothing would tell the next process that one went out.
+                val there = write { runMutex.withLock { dao.noteFirstSend(message.authorId, message.clientMsgId, newestSeq(channelId)) } } > 0
+                // It may have been deleted, or "Sign out" pressed, while this waited.
+                if (!there || !mayGoOut(message)) continue
+            }
             var delivered = false
             var stored = false
             try {

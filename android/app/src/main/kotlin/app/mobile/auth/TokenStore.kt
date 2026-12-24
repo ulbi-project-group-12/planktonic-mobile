@@ -50,7 +50,10 @@ interface TokenStore {
     /** Writes the notes once more if they did not reach the disk. */
     fun retryNotes()
 
-    /** Everything that the notes of earlier processes cover is erased. */
+    /**
+     * Everything that the notes of earlier processes cover is erased. They go once their pair is known to be off
+     * the disk too: without its note, one that is left would sign in again.
+     */
     fun forgetEarlierSignOuts()
 }
 
@@ -101,6 +104,10 @@ class EncryptedTokenStore(
     private var onDisk = earlier
     private var notesUnwritten = false
 
+    /** The pair as it was last written, encrypted; until that has worked the disk may still have an earlier one. */
+    private var sealedPair: ByteArray? = null
+    private var pairUnwritten = false
+
     private var signIn = 0
     private val sessionState = MutableStateFlow(load()?.let { StoredSession(Tokens(it.accessToken, it.refreshToken), signIn, it.signInId) })
     override val session: StateFlow<StoredSession?> = sessionState.asStateFlow()
@@ -133,7 +140,11 @@ class EncryptedTokenStore(
 
     @Synchronized
     override fun forgetEarlierSignOuts() {
-        if (signedOut.any { it in earlier }) write(signedOut - earlier)
+        if (signedOut.none { it in earlier }) return
+        if (pairUnwritten) writePair(sealedPair)
+        // Two commits, in this order: a note without its pair covers nothing later. If this one is not made, the
+        // next start finds both again.
+        if (!pairUnwritten) write(signedOut - earlier)
     }
 
     private fun write(notes: Set<SignOutNote>) {
@@ -141,6 +152,11 @@ class EncryptedTokenStore(
         val lines = notes.joinToString("\n") { "${it.mark} ${it.id} ${it.author.orEmpty()}" }
         notesUnwritten = !signedOutFile.write(if (notes.isEmpty()) null else lines.toByteArray())
         onDisk = if (notesUnwritten) onDisk + notes else notes
+    }
+
+    private fun writePair(sealed: ByteArray?) {
+        sealedPair = sealed
+        pairUnwritten = !file.write(sealed)
     }
 
     private fun readNotes(): Set<SignOutNote> = signedOutFile.read()?.decodeToString()?.split('\n').orEmpty()
@@ -155,7 +171,7 @@ class EncryptedTokenStore(
     private fun store(tokens: Tokens?, signIn: Int, signInId: String) {
         val stored = tokens?.let { StoredTokens(it.accessToken, it.refreshToken, signInId) }
         // Not on disk, a sign-in lasts as long as the process, and an ended one may come back: both are handled at the start.
-        file.write(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
+        writePair(stored?.let { cipher.encrypt(json.encodeToString(StoredTokens.serializer(), it).toByteArray()) })
         this.signIn = signIn
         val session = tokens?.let { StoredSession(it, signIn, signInId) }
         sessionState.value = session
@@ -169,12 +185,12 @@ class EncryptedTokenStore(
         return try {
             // The process ended in the middle of a sign-out: it is finished here.
             json.decodeFromString(StoredTokens.serializer(), cipher.decrypt(sealed).decodeToString()).takeIf { pair -> earlier.none { it.id == pair.signInId } }
-                .also { if (it == null) file.write(null) }
+                .also { if (it == null) writePair(null) }
         } catch (_: GeneralSecurityException) {
-            file.write(null)
+            writePair(null)
             null
         } catch (_: IllegalArgumentException) {
-            file.write(null)
+            writePair(null)
             null
         }
     }

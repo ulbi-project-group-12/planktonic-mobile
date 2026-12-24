@@ -89,19 +89,26 @@ class FakePreferences {
     /** So many of the next commits fail. */
     var failing = 0
 
+    /** Commits of this key fail, and no other commit brings what they had to write. */
+    var broken: String? = null
+    private val unwritten = mutableSetOf<String>()
+
     fun file(key: String) = object : SecretFile {
         override fun read() = memory[key]
 
         override fun write(bytes: ByteArray?): Boolean {
             memory = if (bytes == null) memory - key else memory + (key to bytes)
-            if (fails || failing-- > 0) return false
-            disk = memory
+            if (key == broken) unwritten += key
+            if (key == broken || fails || failing-- > 0) return false
+            unwritten -= key
+            disk = memory - unwritten + disk.filterKeys { it in unwritten }
             return true
         }
     }
 
     fun restart() {
         memory = disk
+        unwritten.clear()
     }
 }
 
