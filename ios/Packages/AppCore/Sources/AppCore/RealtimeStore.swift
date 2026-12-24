@@ -385,8 +385,11 @@ public final class RealtimeStore {
             for await done in group where !done { all = false }
             return all
         }
-        // Rows that stayed on screen through the reconnect retry a mark whose request failed.
-        for feed in directory.openFeeds { feed.retryVisibleReads() }
+        // A mark whose request failed goes out now: once for the connection, and once the server answers
+        // everything again. The tries between leave it to its own pause.
+        if attempt == 1 || (complete && listed) {
+            for feed in directory.openFeeds { feed.retryVisibleReads() }
+        }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
         if complete, listed {

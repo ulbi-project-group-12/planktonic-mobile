@@ -33,16 +33,25 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
 import retrofit2.Response
 import java.security.GeneralSecurityException
+import java.util.Base64
 import java.util.UUID
 
 fun httpError(code: Int, body: String = "{}"): HttpException =
     HttpException(Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())))
 
-/** The real store over memory, starting with [initial]. */
-class MemoryTokenStore(initial: Tokens? = null) :
-    TokenStore by EncryptedTokenStore(FakeCipher(), MemorySecretFile()) {
-    init {
+/** The real store over memory, starting with [initial]: these tokens name no user, so it is told that it is [ME]. */
+class MemoryTokenStore private constructor(private val real: TokenStore) : TokenStore by real {
+    constructor(initial: Tokens? = null) : this(EncryptedTokenStore(FakeCipher(), MemorySecretFile(), MemorySecretFile())) {
         initial?.let(::save)
+        noteUser("$ME")
+    }
+
+    /** What the device says when it is asked whether a message may leave. */
+    var checkFailure: Exception? = null
+
+    override fun mayLeave(authorId: String, signInId: String?): Boolean {
+        checkFailure?.let { throw it }
+        return real.mayLeave(authorId, signInId)
     }
 
     /** One for all repositories of a test, as in the app. */
@@ -71,8 +80,55 @@ class FakeCipher : SecretCipher {
 class MemorySecretFile(var bytes: ByteArray? = null) : SecretFile {
     override fun read() = bytes
 
-    override fun write(bytes: ByteArray?) {
+    override fun write(bytes: ByteArray?): Boolean {
         this.bytes = bytes
+        return true
+    }
+}
+
+/** An access token that names its user, as the server's do. */
+fun token(who: UUID) = "h." + Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"$who","sid":"x"}""".toByteArray()) + ".s"
+
+/**
+ * The app's one preferences file: a commit that fails still changes what this process reads, and the next one
+ * that works writes everything. [restart] is a new process.
+ */
+class FakePreferences {
+    private var memory = emptyMap<String, ByteArray>()
+    private var disk = emptyMap<String, ByteArray>()
+    var fails = false
+
+    /** So many of the next commits fail. */
+    var failing = 0
+
+    /** Commits of this key fail, and no other commit brings what they had to write. */
+    var broken: String? = null
+    private val unwritten = mutableSetOf<String>()
+
+    fun file(key: String) = object : SecretFile {
+        override fun read() = memory[key]
+
+        override fun write(bytes: ByteArray?): Boolean {
+            memory = if (bytes == null) memory - key else memory + (key to bytes)
+            if (key == broken) unwritten += key
+            if (key == broken || fails || failing-- > 0) return false
+            unwritten -= key
+            disk = memory - unwritten + disk.filterKeys { it in unwritten }
+            return true
+        }
+    }
+
+    fun restart() {
+        memory = disk
+        unwritten.clear()
+    }
+
+    /** What the next process finds, whatever this one still writes. */
+    fun copyOfDisk() = FakePreferences().also {
+        it.disk = disk
+        it.fails = fails
+        it.broken = broken
+        it.restart()
     }
 }
 

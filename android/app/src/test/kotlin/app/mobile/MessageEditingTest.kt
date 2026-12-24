@@ -55,10 +55,10 @@ class MessageEditingTest {
     private val now = 1_765_000_000_000L
 
     /** Signed in before the process started, as after its death. */
-    private val tokenFile = MemorySecretFile().also { EncryptedTokenStore(FakeCipher(), it).save(Tokens("access", "refresh")) }
+    private val tokenFile = MemorySecretFile().also { EncryptedTokenStore(FakeCipher(), it, MemorySecretFile()).save(Tokens("access", "refresh")) }
     private val tokens: TokenStore = nextProcess()
 
-    private fun nextProcess() = EncryptedTokenStore(FakeCipher(), tokenFile)
+    private fun nextProcess() = EncryptedTokenStore(FakeCipher(), tokenFile, MemorySecretFile()).apply { noteUser("$ME") }
     private val signIns = SignIns(tokens)
     private val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
     private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
@@ -415,6 +415,8 @@ class MessageEditingTest {
             assertEquals("text $byEvent", model.items.value?.last()?.body)
             model.viewModelScope.cancel()
             messages.onSignOut()
+            tokens.save(Tokens("next", "r"))
+            tokens.noteUser("$ME")
         }
     }
 

@@ -6,7 +6,9 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
 import app.mobile.chats.Member
+import app.mobile.chats.NewGroups
 import app.mobile.chats.OpenResult
 import app.mobile.data.local.ConversationKind
 import app.mobile.push.PendingPushOpen
@@ -41,10 +43,31 @@ import kotlinx.coroutines.launch
 sealed interface NewMessageState {
     data object Loading : NewMessageState
 
-    data class Ready(val members: List<Member>, val opening: Boolean = false, val failed: OpenResult? = null) : NewMessageState
+    data class Ready(
+        val members: List<Member>,
+        val opening: Boolean = false,
+        val failed: OpenResult? = null,
+        /** The ids of the people ticked, in or out of the current search (UL-625). */
+        val picked: Set<String> = emptySet(),
+        val query: String = "",
+    ) : NewMessageState {
+        /** The people the search leaves on screen. */
+        val shown: List<Member> get() = members.filter { it.name.contains(query.trim(), ignoreCase = true) }
+
+        /** One person is a direct message, never a group. */
+        val isGroup: Boolean get() = picked.size > 1
+
+        val canSubmit: Boolean get() = !opening && picked.size in 1..GROUP_MAX_OTHERS
+
+        /** A group's POST is out: the sheet stays, or a second one could be sent beside it. */
+        val creating: Boolean get() = opening && isGroup
+    }
 
     data object Failed : NewMessageState
 }
+
+/** GROUP_CONVERSATION_MAX_OTHER_PARTICIPANTS in packages/contracts. */
+const val GROUP_MAX_OTHERS = 49
 
 /**
  * The chats tab of the current workspace (UL-516). The list comes from Room; it is refreshed when the
@@ -59,6 +82,8 @@ class ChatsViewModel @Inject constructor(
     realtime: Realtime,
     private val pushOpen: PendingPushOpen,
     private val signIns: SignIns,
+    private val groups: NewGroups,
+    private val departedChats: DepartedChats,
 ) : ViewModel() {
     /** The live connection (UL-518): the list says when it may be behind. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -88,7 +113,21 @@ class ChatsViewModel @Inject constructor(
     val newMessage: StateFlow<NewMessageState?> = newMessageState.asStateFlow()
     private var newMessageJob: Job? = null
 
+    /** Grows when the picker opens, submits or closes: an answer asked before that has no place in it. */
+    private var pickerGeneration = 0
+
+    /** Grows with each tapped notification: what the user asked to open before it is not opened any more. */
+    private var pushTaps = 0
+
+    /** Whose picker a request was made for. */
+    private data class Asked(val slug: String, val generation: Int)
+
+    private val Asked.stillCurrent: Boolean get() = generation == pickerGeneration && slug == this@ChatsViewModel.slug.value
+
     private val openedState = MutableStateFlow<String?>(null)
+
+    /** Conversations to close: the screen closes them, then calls [consumeDeparted]. */
+    val departed: StateFlow<Set<String>> = departedChats.ids
 
     /** A conversation to open, once: the screen opens it, then calls [consumeOpened]. */
     val opened: StateFlow<String?> = openedState.asStateFlow()
@@ -99,6 +138,8 @@ class ChatsViewModel @Inject constructor(
             combine(slug.filterNotNull(), refreshRequests.onStart { emit(Unit) }) { current, _ -> current }
                 .collectLatest(::load)
         }
+        // The people and a request that is out belong to the workspace they were asked in (UL-625).
+        viewModelScope.launch { slug.drop(1).collect { cancelNewMessage() } }
         // A tapped notification (UL-520): its workspace, then its conversation.
         viewModelScope.launch { pushOpen.target.filterNotNull().collectLatest { openFromPush() } }
         // The activity keeps this model across accounts: the last one's sheet and errors go.
@@ -106,6 +147,7 @@ class ChatsViewModel @Inject constructor(
             signIns.changes.drop(1).collect {
                 cancelNewMessage()
                 openedState.value = null
+                departedChats.closed(departedChats.ids.value)
                 syncFailedState.value = false
             }
         }
@@ -113,6 +155,7 @@ class ChatsViewModel @Inject constructor(
 
     private suspend fun openFromPush() = signIns.boundOr(Unit) {
         val target = pushOpen.take() ?: return@boundOr
+        pushTaps++
         val slugOfTarget = workspaces.slugOf(target.workspaceId) ?: run {
             // A workspace joined since the list was stored.
             try {
@@ -142,10 +185,11 @@ class ChatsViewModel @Inject constructor(
 
     fun startNewMessage() {
         val current = slug.value ?: return
-        newMessageJob?.cancel()
+        if (creating()) return
+        val asked = nextRequest(current)
         newMessageState.value = NewMessageState.Loading
         newMessageJob = viewModelScope.launch {
-            newMessageState.value = try {
+            val answer = try {
                 NewMessageState.Ready(conversations.members(current))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -154,30 +198,106 @@ class ChatsViewModel @Inject constructor(
             } catch (_: Exception) {
                 NewMessageState.Failed
             }
+            if (asked.stillCurrent) newMessageState.value = answer
         }
     }
 
-    fun cancelNewMessage() {
+    /** Stops what the picker asked before; the request made next is the only one with a say in it. */
+    private fun nextRequest(slug: String): Asked {
         newMessageJob?.cancel()
+        return Asked(slug, ++pickerGeneration)
+    }
+
+    /** The user closes the sheet: not while a group's POST is out. */
+    fun dismissNewMessage() {
+        if (!creating()) cancelNewMessage()
+    }
+
+    private fun creating(): Boolean = (newMessageState.value as? NewMessageState.Ready)?.creating == true
+
+    /** Closes the sheet whatever it does: another account or workspace. */
+    private fun cancelNewMessage() {
+        newMessageJob?.cancel()
+        pickerGeneration++
         newMessageState.value = null
     }
 
-    fun openDirectMessage(userId: String) {
+    fun togglePerson(userId: String) = updateReady { it.copy(picked = if (userId in it.picked) it.picked - userId else it.picked + userId) }
+
+    fun searchPeople(query: String) = updateReady { it.copy(query = query) }
+
+    /** A change to the picker, unless a request is out. */
+    private fun updateReady(change: (NewMessageState.Ready) -> NewMessageState.Ready) {
+        val ready = newMessageState.value as? NewMessageState.Ready ?: return
+        if (!ready.opening) newMessageState.value = change(ready)
+    }
+
+    /** The sheet's button: a direct message with the one person picked, or a group with several (UL-625). */
+    fun submitNewMessage() {
         val current = slug.value ?: return
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
-        if (ready.opening) return
+        if (!ready.canSubmit) return
+        val asked = nextRequest(current)
         newMessageState.value = ready.copy(opening = true, failed = null)
+        val tapsBefore = pushTaps
         newMessageJob = viewModelScope.launch {
-            when (val result = conversations.openDirectMessage(current, userId)) {
+            val result = if (ready.isGroup) {
+                groups.create(current, ready.picked.toList())
+            } else {
+                conversations.openDirectMessage(current, ready.picked.single())
+            }
+            if (!asked.stillCurrent) return@launch
+            if (result is OpenResult.Opened) {
+                // Named and known for a group even when the list cannot be read.
+                list(current, result.channelId, ready)
+                if (!asked.stillCurrent) return@launch
+            }
+            when (result) {
                 is OpenResult.Opened -> {
                     newMessageState.value = null
-                    openedState.value = result.channelId
+                    // At once: an opening that waited for the list could take the user away from
+                    // wherever they went meanwhile, with a draft there. The list catches up behind.
+                    if (tapsBefore == pushTaps) openedState.value = result.channelId
+                    refresh()
                 }
                 OpenResult.SignInEnded -> newMessageState.value = null
-                else -> newMessageState.value = ready.copy(opening = false, failed = result)
+                else -> {
+                    // Released at once; what is read next must not hold the sheet.
+                    newMessageState.value = ready.copy(opening = false, failed = result)
+                    if (result == OpenResult.MayHaveBeenCreated) {
+                        refresh()
+                    } else if (result == OpenResult.Forbidden || result == OpenResult.GroupRefused) {
+                        val members = reloadedMembers(current) ?: return@launch
+                        if (!asked.stillCurrent) return@launch
+                        val there = members.mapTo(mutableSetOf()) { it.userId }
+                        updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
+                    }
+                }
             }
         }
     }
+
+    private suspend fun list(slug: String, channelId: String, ready: NewMessageState.Ready) {
+        val name = ready.members.filter { it.userId in ready.picked }.joinToString(", ") { it.name }
+        try {
+            conversations.addCreated(slug, channelId, if (ready.isGroup) ConversationKind.GROUP else ConversationKind.DIRECT, name)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // It exists on the server; the list read brings it.
+        }
+    }
+
+    /** Null when they cannot be read: the list on screen stays. */
+    private suspend fun reloadedMembers(slug: String): List<Member>? = try {
+        conversations.members(slug)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    fun consumeDeparted(channelIds: Set<String>) = departedChats.closed(channelIds)
 
     fun consumeOpened() {
         openedState.value = null

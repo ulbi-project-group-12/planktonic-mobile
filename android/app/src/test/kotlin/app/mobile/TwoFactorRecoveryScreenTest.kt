@@ -268,7 +268,7 @@ class TwoFactorRecoveryScreenTest {
         show()
         for ((result, text) in listOf(
             AuthResult.RecoveryUnavailable to "Account recovery is not available for this account. Contact support.",
-            AuthResult.RecoveryMailUnavailable to "Recovery by email isn’t available on this server right now.",
+            AuthResult.RecoveryMailUnavailable to "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid.",
             AuthResult.RecoveryUnconfirmed to "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again.",
             AuthResult.RecoveryFailed to "Couldn’t request recovery. Try again a little later.",
         )) {

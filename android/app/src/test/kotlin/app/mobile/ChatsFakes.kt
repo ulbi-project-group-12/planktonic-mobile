@@ -45,6 +45,10 @@ fun channel(
     archivedAt = archivedAt, description = "", id = idOf(name), lastReadSeq = "0", mentionCount = 0, name = name, type = type, unreadCount = 0,
 )
 
+fun channelDetails(type: String = "PUBLIC", canManage: Boolean = false, id: UUID = CHANNEL) = ChannelGetById200Response(
+    archivedAt = null, canManageChannel = canManage, description = "", id = id, name = "general", projectKey = null, type = type,
+)
+
 fun peer(name: String, active: Boolean = true) = ChannelGetById200ResponseDirectMessagePeer(active = active, name = name, userId = idOf("user:$name"))
 
 fun directMessage(name: String, active: Boolean = true) =
@@ -162,7 +166,10 @@ class FakeChannelsApi : ChannelsApi {
 
     override suspend fun channelListDirectMessages(slug: String) = directMessages(slug)
 
-    override suspend fun channelListGroupConversations(slug: String) = groups(slug)
+    /** Test hook while a list of groups is out; its answer is what [groups] said when it was asked. */
+    var beforeGroups: suspend () -> Unit = {}
+
+    override suspend fun channelListGroupConversations(slug: String) = groups(slug).also { beforeGroups() }
 
     override suspend fun channelOpenDirectMessage(
         slug: String,
@@ -177,10 +184,16 @@ class FakeChannelsApi : ChannelsApi {
     override suspend fun channelCreate(slug: String, key: String, channelCreateRequest: ChannelCreateRequest): ChannelUpdate200Response =
         unused()
 
+    var create: suspend (List<UUID>) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("group:new")) }
+    val created = mutableListOf<Pair<String, List<UUID>>>()
+
     override suspend fun channelCreateGroupConversation(
         slug: String,
         channelCreateGroupConversationRequest: ChannelCreateGroupConversationRequest,
-    ): ChannelOpenDirectMessage200Response = unused()
+    ): ChannelOpenDirectMessage200Response {
+        created += slug to channelCreateGroupConversationRequest.userIds
+        return create(channelCreateGroupConversationRequest.userIds)
+    }
 
     override suspend fun channelCreateInvite(
         slug: String,
@@ -188,9 +201,21 @@ class FakeChannelsApi : ChannelsApi {
         channelCreateInviteRequest: ChannelCreateInviteRequest,
     ): ChannelCreateInvite201Response = unused()
 
-    override suspend fun channelGetById(slug: String, channelId: UUID): ChannelGetById200Response = unused()
+    var byId: suspend (UUID) -> ChannelGetById200Response = { unused() }
+    val read = mutableListOf<Pair<String, UUID>>()
 
-    override suspend fun channelLeave(slug: String, channelId: UUID): Unit = unused()
+    override suspend fun channelGetById(slug: String, channelId: UUID): ChannelGetById200Response {
+        read += slug to channelId
+        return byId(channelId)
+    }
+
+    var leave: suspend (UUID) -> Unit = {}
+    val leftChannels = mutableListOf<Pair<String, UUID>>()
+
+    override suspend fun channelLeave(slug: String, channelId: UUID) {
+        leftChannels += slug to channelId
+        leave(channelId)
+    }
 
     override suspend fun channelListInvites(slug: String, channelId: UUID): List<ChannelListInvites200ResponseInner> = unused()
 

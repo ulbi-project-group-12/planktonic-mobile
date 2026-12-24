@@ -73,7 +73,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import retrofit2.HttpException
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 
@@ -98,6 +100,8 @@ data class FeedItem(
     /** The server's id, and the version of [body] there. */
     val id: String? = null,
     val version: Int = 1,
+    /** Somebody else's, and the reader may delete it (UL-613). */
+    val canModerate: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -109,8 +113,11 @@ data class FeedItem(
     val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
 
     /** Delete also takes back a message that never went out. */
-    val canDelete: Boolean get() = own && !deleted && status != MessageStatus.PENDING
+    val canDelete: Boolean get() = !deleted && if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
+
+/** The read mark's sign-in is over, or its answer says no position. */
+private class MarkNotTaken : Exception()
 
 /** Why the last delete did not go through (UL-519), or an edit ended by itself; shown once, then cleared. */
 enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE }
@@ -255,6 +262,11 @@ class FeedViewModel @Inject constructor(
 
     private val names = slug.flatMapLatest { current -> current?.let(messages::observeMemberNames) ?: flowOf(emptyMap()) }
 
+    private val moderation = ModerationRight(viewModelScope, ::readModeration)
+
+    /** Who reads, once known, and whether they moderate here. */
+    private val reader = combine(messages.observeCurrentUserId(), moderation.held) { me, moderates -> me to moderates }
+
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
     /** Messages shown below a window while unsent: they stay there once delivered, until the feed has their place. */
@@ -269,7 +281,7 @@ class FeedViewModel @Inject constructor(
                 val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
-                combine(storedRows, names, messages.observeCurrentUserId(), windowState, messages.ownChanges) { stored, authors, me, shownWindow, own ->
+                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, (me, moderates), shownWindow, own ->
                     val (rows, settlements) = stored
                     val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
@@ -294,7 +306,7 @@ class FeedViewModel @Inject constructor(
                             row.seq?.takeIf { row.deleted || row.authorId.equals(me, ignoreCase = true) }
                         })
                     }
-                    val feedItems = shown.map { it.toItem(authors, me) }
+                    val feedItems = shown.map { it.toItem(authors, me, moderates) }
                     loadedItems = id to feedItems
                     if (id == channel.value) noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
                     refreshUnreadAbove(feedItems)
@@ -525,20 +537,29 @@ class FeedViewModel @Inject constructor(
     private var retryJumpSeq: Long? = null
     private var retryJumpToFirstUnread = false
     private var conversationSeen = false
+
+    /** The open channel, new with every visit: each one hears anew whether the channel is listed. */
+    private val visits = MutableStateFlow<Pair<String, Any>?>(null)
     private var activeVisitId: String? = null
+
+    /** The sign-in that opened the channel last. */
+    private var visitSignIn: Int? = null
+
+    /** Grows when the sign-in or the workspace changes, or the channel leaves the list. */
+    private var placeChanges = 0
     private var watchedSlug: String? = null
     private var watchedSignIn: Int? = null
 
     init {
         viewModelScope.launch {
-            channel.flatMapLatest { id -> id?.let(conversations::observeUnread) ?: flowOf(null) }.collect { state ->
-                if (state != null) {
+            visits.flatMapLatest { visit -> visit?.let { conversations.observeListed(it.first) } ?: flowOf(null) }.collect { listed ->
+                if (listed != null) {
                     conversationSeen = true
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
                 }
-                updateReadState(state)
+                updateReadState(listed?.unread)
             }
         }
         viewModelScope.launch {
@@ -608,7 +629,12 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             slug.collect { current ->
-                if (watchedSlug != null && current != watchedSlug) clearNavigationState()
+                if (watchedSlug != null && current != watchedSlug) {
+                    // Another workspace of the same user: what was read here still goes out. None is a sign-out.
+                    clearNavigationState(sendRead = current != null)
+                    // A notification may open the channel before its workspace is the current one.
+                    if (!offScreen && channel.value != null) moderation.ask()
+                }
                 if (current != null) watchedSlug = current
             }
         }
@@ -630,6 +656,12 @@ class FeedViewModel @Inject constructor(
                     heardOfEdited = null
                 }
                 if (signIn != null) watchedSignIn = signIn
+            }
+        }
+        // Something in the workspace may have changed, the reader's rights too.
+        viewModelScope.launch {
+            conversations.storedLists.collect { listed ->
+                if (!offScreen && listed.any { it.equals(channel.value, ignoreCase = true) }) moderation.ask()
             }
         }
         // Author names follow the workspace; a failure keeps the stored ones.
@@ -669,6 +701,8 @@ class FeedViewModel @Inject constructor(
         val removals = messages.removals(id)
         val end = MessageRepository.syncedSeq(rows.mapNotNull { it.seq }) ?: 0
         val run = rows.filter { row -> row.seq.let { it != null && it <= end } }
+        // Something else changed: a run from before a removal does not become one from after it.
+        if (takenRun?.takeIf { it.channelId == id }?.rows == run) return false
         val before = takenRun?.takeIf { it.channelId == id && it.removals == removals }?.rows.orEmpty()
         takenRun = TakenRun(id, run, removals)
         val oldEnd = before.lastOrNull()?.seq ?: return false
@@ -755,8 +789,13 @@ class FeedViewModel @Inject constructor(
         noteSync(failed = false)
         retryJumpSeq = null
         conversationSeen = false
+        visitSignIn = tokens.session.value?.signIn
         channel.value = channelId
+        visits.value = channelId to Any()
         doubtRun()
+        moderation.forget()
+        // Beside the feed, which does not wait for it.
+        moderation.ask()
         val generation = beginNavigation(suppressReads = true)
         viewModelScope.launch { openChannel(channelId, generation) }
     }
@@ -1201,8 +1240,11 @@ class FeedViewModel @Inject constructor(
     private fun isCurrent(id: String, generation: Int): Boolean =
         generation == navigationGeneration && channel.value == id
 
-    private fun clearNavigationState() {
+    /** [sendRead]: what was read and not sent goes out, for the channel and the sign-in it was read in. */
+    private fun clearNavigationState(sendRead: Boolean = false) {
         activeVisitId = null
+        placeChanges += 1
+        moderation.forget()
         navigationGeneration += 1
         rereads.coroutineContext.cancelChildren()
         rereadOwed = false
@@ -1229,7 +1271,7 @@ class FeedViewModel @Inject constructor(
         currentUnread = null
         lastReadSeq = null
         unreadAboveState.value = null
-        readTracker?.dispose(sending = false)
+        readTracker?.dispose(sending = sendRead)
         readTracker = null
         trackerChannelId = null
         trackerSignIn = null
@@ -1261,6 +1303,8 @@ class FeedViewModel @Inject constructor(
     fun setReadingActive(active: Boolean) {
         if (readingActive == active) return
         readingActive = active
+        // Only the return to the app ends the pause after a failed mark, not a closed dialog or a jump.
+        if (active) retryVisibleReads()
         updateReadingActivity()
     }
 
@@ -1288,7 +1332,7 @@ class FeedViewModel @Inject constructor(
         val pinnedSend: suspend (Long) -> Unit = { seq ->
             // The mark belongs to this channel and sign-in, whatever is open when it goes out: the
             // last one of a visit may leave after the next channel has opened.
-            if (!conversations.markRead(id, seq, signIn)) throw IllegalStateException("stale account")
+            if (!conversations.markRead(id, seq, signIn)) throw MarkNotTaken()
         }
         val tracker = ChannelReadTracker(
             active = canRead(),
@@ -1299,6 +1343,7 @@ class FeedViewModel @Inject constructor(
             send = pinnedSend,
             onReadThrough = { refreshUnreadAbove() },
             exitSend = { seq -> applicationScope.launch { runCatching { pinnedSend(seq) } } },
+            canRetry = ::canRetryMark,
         )
         readTracker = tracker
         trackerChannelId = id
@@ -1874,14 +1919,14 @@ class FeedViewModel @Inject constructor(
         val id = channel.value ?: return false
         if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
         // Before the files are taken: a removal from here on stops the message.
-        val removals = messages.removals(id)
+        val pressed = messages.press(id)
         val files = if (attachmentUploads == null) emptyList() else attachmentUploads.take(id) ?: return false
         val navigation = navigationGeneration
         val signIn = tokens.session.value?.signIn
         writing {
             var queued = false
             try {
-                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, removals) == SendResult.Queued
+                queued = messages.send(id, text, files.mapNotNull { (it.state as? UploadState.Ready)?.attachment }, pressed) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2153,11 +2198,11 @@ class FeedViewModel @Inject constructor(
         // The same text again is the same message, should the one before be stored after all.
         val new = edit.newMessage?.takeIf { it.text == text } ?: NewMessage(Uuid7.generate(clock.now()).toString(), text)
         setEdit(edit.copy(text = text, newMessage = new, sendingNew = true))
-        val removals = messages.removals(edit.channelId)
+        val pressed = messages.press(edit.channelId)
         val navigation = navigationGeneration
         writing {
             val queued = try {
-                messages.send(edit.channelId, text, asOf = removals, clientMsgId = new.clientMsgId) == SendResult.Queued
+                messages.send(edit.channelId, text, pressed = pressed, clientMsgId = new.clientMsgId) == SendResult.Queued
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -2224,15 +2269,53 @@ class FeedViewModel @Inject constructor(
         if (!item.canDelete) return
         // Its text is not saved yet: the edit has to end first.
         if (editState.value?.key == item.key) return
-        val inWindow = windowEntity(item.key)
-        changes.launch {
-            if (inWindow != null) {
-                val removals = messages.removals(inWindow.channelId)
-                report(completeWindowChange(messages.deleteWindow(inWindow), removals))
-            } else {
-                report(messages.delete(item.authorId, item.clientMsgId))
-            }
+        val byModerator = !item.own
+        if (byModerator && !moderation.held.value) {
+            // The right went while the menu or the question was open. Another person did not ask.
+            if (tokens.session.value?.signIn == visitSignIn) noticeState.value = FeedNotice.FORBIDDEN
+            return
         }
+        val inWindow = windowEntity(item.key)
+        val asked = place()
+        val visit = activeVisitId
+        changes.launch {
+            var result: ChangeResult = ChangeResult.Unavailable
+            try {
+                if (inWindow != null) {
+                    val removals = messages.removals(inWindow.channelId)
+                    val answer = messages.deleteWindow(inWindow, byModerator)
+                    result = answer.withoutCopy()
+                    completeWindowChange(answer, removals)
+                } else if (byModerator) {
+                    result = messages.deleteAsModerator(item.authorId, item.clientMsgId)
+                } else {
+                    result = messages.delete(item.authorId, item.clientMsgId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // An answer that could not be read, or Room failed. What the server said before that stays.
+            }
+            if (asked != place()) return@launch
+            if (byModerator && result == ChangeResult.Forbidden) {
+                // The next visit has asked about the right itself.
+                if (visit != activeVisitId) return@launch
+                moderation.forget()
+                moderation.ask()
+            }
+            report(result)
+        }
+    }
+
+    /** Where the reader is: what was asked for in another place is not reported here. */
+    private fun place() = Triple(channel.value, channel.value?.let(messages::removals), placeChanges)
+
+    /** For [moderation]: null when it is not known, also while another workspace than the channel's is shown. */
+    private suspend fun readModeration(): Boolean? {
+        val id = channel.value ?: return null
+        val removals = messages.removals(id)
+        val moderates = conversations.moderates(slug.filterNotNull().first(), id)
+        return if (removals == messages.removals(id)) moderates else false
     }
 
     /** [key] is that of [FeedItem.key]. */
@@ -2300,12 +2383,21 @@ class FeedViewModel @Inject constructor(
         /** The rows on screen stay this long before their page is asked for: a fling asks for nothing on its way. */
         internal const val VISIBLE_CHECK_PAUSE_MS = 300L
 
+        /**
+         * A refusal of a read mark stays one: no access, no channel, a sign-in that is over. So does an answer
+         * that cannot be read. An outage, a full queue or a timeout passes, and a 401 whose session is still here.
+         */
+        private fun canRetryMark(error: Exception): Boolean = when (error) {
+            is HttpException -> error.code() >= 500 || error.code() in setOf(401, 408, 429)
+            else -> error is IOException
+        }
+
         /** With files the text may be empty, but Send waits until every one of them is uploaded. */
         fun canSend(text: String, uploads: List<UploadItem> = emptyList()) =
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?, moderates: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2321,6 +2413,7 @@ class FeedViewModel @Inject constructor(
             filesInvalid = hasInvalidFiles(),
             id = id,
             version = version,
+            canModerate = moderates && me != null && authorId != me,
         )
     }
 }

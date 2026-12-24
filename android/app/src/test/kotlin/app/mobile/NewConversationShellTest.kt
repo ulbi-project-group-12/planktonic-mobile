@@ -1,0 +1,148 @@
+package app.mobile
+
+import android.app.Application
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import app.mobile.auth.SessionApi
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
+import app.mobile.chats.GroupMembership
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.NewGroups
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.push.PendingPushOpen
+import app.mobile.realtime.RealtimeSync
+import app.mobile.ui.chats.ChatsViewModel
+import app.mobile.ui.chats.rememberChatsHost
+import app.mobile.ui.main.MainScaffold
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** The shell and answers that come late (UL-625): a new conversation, a leave. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class NewConversationShellTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val tokens = signedInStore()
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { listOf(workspace("team")) }
+        members = { listOf(member("Ada"), member("Alan")) }
+    }
+    private val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+    private val channelsApi = FakeChannelsApi()
+    private val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC") }
+    private val conversationDao = FakeConversationDao()
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+
+    private val departed = DepartedChats()
+
+    @Before
+    fun mainDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
+    private fun shell(): ChatsViewModel {
+        runBlocking { workspaces.refresh() }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns), departed)
+        compose.setContent {
+            val host = rememberChatsHost(viewModel)
+            MainScaffold(
+                chats = host.chats,
+                profile = { Text("the profile") },
+                openedChannel = host.opened,
+                onOpenedHandled = host.onOpenedHandled,
+                departed = host.departed,
+                onDepartedClosed = host.onDepartedClosed,
+                conversation = { Text("feed of $it") },
+            )
+        }
+        compose.waitForIdle()
+        return viewModel
+    }
+
+    private fun leavesTheUserWhereTheyWent(vararg picked: String) {
+        val viewModel = shell()
+        val held = CompletableDeferred<Unit>()
+        conversationDao.beforeReplace = { held.await() }
+        compose.runOnIdle {
+            viewModel.startNewMessage()
+            picked.forEach { viewModel.togglePerson(idOf("user:$it").toString()) }
+            viewModel.submitNewMessage()
+        }
+        compose.waitForIdle()
+
+        // The list is still being read: the user goes elsewhere.
+        compose.onNodeWithText("Profile").performClick()
+        compose.waitForIdle()
+        held.complete(Unit)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("the profile").assertExists()
+    }
+
+    private fun leaveWith(open: String): GroupMembership {
+        val viewModel = shell()
+        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(TestCoroutineScheduler())))
+        compose.runOnIdle { viewModel.startNewMessage() }
+        compose.runOnIdle {
+            viewModel.togglePerson(idOf("user:$open").toString())
+            viewModel.submitNewMessage()
+        }
+        compose.onNodeWithText("feed of ${idOf("dm:${idOf("user:$open")}")}").assertExists()
+        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, departed, tokens.signIns)
+    }
+
+    /** The user went back from "About channel" to the chat while the leave was out. */
+    @Test
+    fun aConfirmedLeaveClosesItsChat() {
+        val membership = leaveWith("Ada")
+
+        compose.runOnIdle { runBlocking { membership.leave("team", idOf("dm:${idOf("user:Ada")}").toString()) } }
+
+        compose.onNodeWithText("feed of", substring = true).assertDoesNotExist()
+        assertEquals(emptySet<String>(), departed.ids.value)
+    }
+
+    @Test
+    fun aConfirmedLeaveClosesNoOtherChat() {
+        val membership = leaveWith("Ada")
+
+        compose.runOnIdle { runBlocking { membership.leave("team", "other") } }
+
+        compose.onNodeWithText("feed of", substring = true).assertExists()
+    }
+
+    @Test
+    fun aNewGroupWhoseListIsSlowDoesNotTakeTheUserBack() = leavesTheUserWhereTheyWent("Ada", "Alan")
+
+    @Test
+    fun aDirectMessageWhoseListIsSlowDoesNotTakeTheUserBack() = leavesTheUserWhereTheyWent("Ada")
+}

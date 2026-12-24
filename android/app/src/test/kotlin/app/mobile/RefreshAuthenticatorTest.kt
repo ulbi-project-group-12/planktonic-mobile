@@ -1,6 +1,7 @@
 package app.mobile
 
 import kotlinx.coroutines.runBlocking
+import app.mobile.api.apis.MessagesApi
 import app.mobile.auth.AskedSignIn
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
@@ -13,19 +14,32 @@ import app.mobile.api.apis.RefreshApi
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.TokenPair
 import app.mobile.auth.BearerTokenInterceptor
+import app.mobile.chats.DrainResult
+import app.mobile.chats.MessageRepository
+import app.mobile.data.Clock
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import okhttp3.EventListener
+import java.net.InetSocketAddress
+import java.net.Proxy
 import app.mobile.auth.RefreshAuthenticator
 import app.mobile.auth.TokenRefresher
+import app.mobile.auth.TokenStore
 import app.mobile.auth.Tokens
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Retrofit
@@ -35,6 +49,8 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -57,6 +73,10 @@ class RefreshAuthenticatorTest {
     /** Runs when a request has arrived, before it is answered. */
     @Volatile
     private var onRequest: () -> Unit = {}
+
+    /** The same for a refresh. */
+    @Volatile
+    private var onRefresh: () -> Unit = {}
 
     private val refreshes = AtomicInteger()
 
@@ -103,6 +123,7 @@ class RefreshAuthenticatorTest {
                 repeat(length) { reader.read() }
                 if (isRefresh) {
                     refreshes.incrementAndGet()
+                    onRefresh()
                     if (refreshAnswers) reply(it, "200 OK", """{"accessToken":"a2","refreshToken":"r2"}""") else closing.await()
                     return
                 }
@@ -315,6 +336,140 @@ class RefreshAuthenticatorTest {
         runCatching { profileWrites(store, FakeCurrentUserDao(), OkHttpClient()).updateProfile(name = "Ada") }
 
         assertEquals(listOf<String?>("a1", "a2"), sentTokens.toList())
+    }
+
+    /** The queue over the app's own calls, with [base] below them. */
+    private fun queue(store: MemoryTokenStore, base: OkHttpClient, dao: FakeMessageDao = FakeMessageDao()): MessageRepository {
+        val api = Retrofit.Builder()
+            .baseUrl("http://127.0.0.1:${listener.localPort}/")
+            .callFactory(SignInCalls(appClient(store, base)))
+            .addConverterFactory(Serializer.kotlinxSerializationJson.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(MessagesApi::class.java)
+        val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "ada@example.com", "Ada", true, null, "UTC") }
+        return MessageRepository(dao, SessionApi(api), SessionApi(FakeWorkspaceApi()), users, FakeSendScheduler(), Clock { 1L }, store.signIns)
+    }
+
+    private fun sendOne(store: MemoryTokenStore, base: OkHttpClient, beforeDrain: suspend (MessageRepository, MessageEntity) -> Unit = { _, _ -> }) = runBlocking {
+        val messages = queue(store, base)
+        messages.send("$CHANNEL", "mine")
+        beforeDrain(messages, messages.observe("$CHANNEL").first().single())
+        messages.drain("$CHANNEL")
+    }
+
+    /** While the request waits for its connection: only what is on it is in the network. */
+    private fun whileItConnects(what: () -> Unit) = OkHttpClient.Builder().eventListener(
+        object : EventListener() {
+            override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) = what()
+        },
+    ).build()
+
+    @Test
+    fun aMessageThatWaitsForItsConnectionDoesNotGoOutAfterASignOut() {
+        val store = MemoryTokenStore(Tokens("a2", "r1"))
+        sendOne(store, whileItConnects { store.noteSignOut() })
+        assertEquals(emptyList<String?>(), sentTokens.toList())
+
+        sendOne(MemoryTokenStore(Tokens("a2", "r1")), OkHttpClient())
+        assertEquals("nothing else holds it", listOf<String?>("a2"), sentTokens.toList())
+    }
+
+    @Test
+    fun norDoesOneThatWasDeleted() {
+        var delete: () -> Unit = {}
+        sendOne(MemoryTokenStore(Tokens("a2", "r1")), whileItConnects { delete() }) { messages, row ->
+            delete = { runBlocking { messages.delete(row.authorId, row.clientMsgId) } }
+        }
+        assertEquals(emptyList<String?>(), sentTokens.toList())
+    }
+
+    /** Over the socket, after an attempt whose answer was lost. */
+    @Test
+    fun norDoesOneThatTurnsOutToBeThere() {
+        var arrive: () -> Unit = {}
+        sendOne(MemoryTokenStore(Tokens("a2", "r1")), whileItConnects { arrive() }) { messages, row ->
+            arrive = { runBlocking { messages.applyLive(serverMessage(1, author = ME, body = "mine", clientMsgId = UUID.fromString(row.clientMsgId))) } }
+        }
+        assertEquals(emptyList<String?>(), sentTokens.toList())
+    }
+
+    /** A dispatcher whose threads are watched; the function waits for their end and returns what ended them. */
+    private fun watchedThreads(): Pair<Dispatcher, () -> List<Throwable>> {
+        val threads = Collections.synchronizedList(mutableListOf<Thread>())
+        val crashes = Collections.synchronizedList(mutableListOf<Throwable>())
+        val executor = Executors.newCachedThreadPool { work ->
+            Thread(work).also { thread ->
+                thread.setUncaughtExceptionHandler { _, crash -> crashes += crash }
+                threads += thread
+            }
+        }
+        return Dispatcher(executor) to {
+            executor.shutdown()
+            threads.toList().forEach { it.join(10_000) }
+            crashes.toList()
+        }
+    }
+
+    /** The check runs on a thread of OkHttp, where anything but an IOException ends the app. */
+    @Test
+    fun aCheckThatFailsBeforeTheRequestIsWrittenOnlyFailsThatAttempt() {
+        val failures = listOf(IllegalStateException("disk"), SecurityException("keys"), CancellationException("closed"), InterruptedException())
+        for (failure in failures) for (ofRoom in listOf(true, false)) {
+            val label = "$failure, of Room: $ofRoom"
+            sentTokens.clear()
+            val (dispatcher, crashes) = watchedThreads()
+            val dao = FakeMessageDao()
+            val store = MemoryTokenStore(Tokens("a2", "r1"))
+            val base = whileItConnects { if (ofRoom) dao.afterFind = { throw failure } else store.checkFailure = failure }
+                .newBuilder().dispatcher(dispatcher).build()
+            runBlocking {
+                val messages = queue(store, base, dao)
+                messages.send("$CHANNEL", "mine")
+                assertEquals(label, DrainResult.Retry, messages.drain("$CHANNEL"))
+            }
+            assertEquals(label, emptyList<Throwable>(), crashes())
+            assertEquals(label, emptyList<String?>(), sentTokens.toList())
+            assertEquals(label, MessageStatus.PENDING, dao.messages.value.single().status)
+
+            dao.afterFind = {}
+            store.checkFailure = null
+            runBlocking { queue(store, OkHttpClient(), dao).drain("$CHANNEL") }
+            assertEquals("$label: goes out with the next pass", listOf<String?>("a2"), sentTokens.toList())
+        }
+    }
+
+    /** The end of the session cannot be stored. */
+    @Test
+    fun neitherDoesARefreshThatFailsOnTheDevice() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        val broken = object : TokenStore by store {
+            override fun rotate(refreshToken: String, tokens: Tokens?): Boolean = throw IllegalStateException("disk")
+        }
+        val (dispatcher, crashes) = watchedThreads()
+        val base = OkHttpClient.Builder().dispatcher(dispatcher).build()
+        val failed = CompletableFuture<IOException?>()
+        sessionClient(base, store, TokenRefresher(broken, FakeRefreshApi { throw httpError(401) })).newCall(request(store)).enqueue(
+            object : Callback {
+                override fun onResponse(call: Call, response: Response) = response.use { failed.complete(null) }.let {}
+
+                override fun onFailure(call: Call, e: IOException) {
+                    failed.complete(e)
+                }
+            },
+        )
+        assertNotNull(failed.get(10, TimeUnit.SECONDS))
+        assertEquals(emptyList<Throwable>(), crashes())
+    }
+
+    /** The first attempt went out before "Sign out"; its repetition with the new token would be after it. */
+    @Test
+    fun aMessageIsNotRepeatedWhenSignOutIsPressedDuringTheRefresh() {
+        val store = MemoryTokenStore(Tokens("a1", "r1"))
+        onRefresh = { store.noteSignOut() }
+        sendOne(store, OkHttpClient())
+        assertEquals(1, refreshes.get())
+        assertEquals("the session itself goes on", Tokens("a2", "r2"), store.tokens.value)
+        assertEquals(listOf<String?>("a1"), sentTokens.toList())
     }
 
     @Test
