@@ -75,6 +75,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import retrofit2.HttpException
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 
@@ -612,7 +613,8 @@ class FeedViewModel @Inject constructor(
         }
         viewModelScope.launch {
             slug.collect { current ->
-                if (watchedSlug != null && current != watchedSlug) clearNavigationState()
+                // Another workspace of the same user: what was read here still goes out. None is a sign-out.
+                if (watchedSlug != null && current != watchedSlug) clearNavigationState(sendRead = current != null)
                 if (current != null) watchedSlug = current
             }
         }
@@ -1205,7 +1207,8 @@ class FeedViewModel @Inject constructor(
     private fun isCurrent(id: String, generation: Int): Boolean =
         generation == navigationGeneration && channel.value == id
 
-    private fun clearNavigationState() {
+    /** [sendRead]: what was read and not sent goes out, for the channel and the sign-in it was read in. */
+    private fun clearNavigationState(sendRead: Boolean = false) {
         activeVisitId = null
         navigationGeneration += 1
         rereads.coroutineContext.cancelChildren()
@@ -1233,7 +1236,7 @@ class FeedViewModel @Inject constructor(
         currentUnread = null
         lastReadSeq = null
         unreadAboveState.value = null
-        readTracker?.dispose(sending = false)
+        readTracker?.dispose(sending = sendRead)
         readTracker = null
         trackerChannelId = null
         trackerSignIn = null
@@ -2308,13 +2311,12 @@ class FeedViewModel @Inject constructor(
         internal const val VISIBLE_CHECK_PAUSE_MS = 300L
 
         /**
-         * A refusal of a read mark stays one: no access, no channel, a sign-in that is over. An outage, a full
-         * queue or a timeout passes, and so does a 401 whose session is still here.
+         * A refusal of a read mark stays one: no access, no channel, a sign-in that is over. So does an answer
+         * that cannot be read. An outage, a full queue or a timeout passes, and a 401 whose session is still here.
          */
         private fun canRetryMark(error: Exception): Boolean = when (error) {
-            is MarkNotTaken -> false
             is HttpException -> error.code() >= 500 || error.code() in setOf(401, 408, 429)
-            else -> true
+            else -> error is IOException
         }
 
         /** With files the text may be empty, but Send waits until every one of them is uploaded. */

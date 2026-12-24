@@ -443,6 +443,43 @@ class ChannelReadTrackerTest {
     }
 
     @Test
+    fun aLeaveThatAnotherDeviceMadeUpForSendsNothingLater() = runTest {
+        // The other device has read as far as this visit, and further.
+        for (pointer in listOf(6L, 8L)) {
+            val marks = Marks(this)
+            marks.answer = { if (marks.sent.size == 1) throw IOException("offline") }
+            marks.tracker.notePassable(5)
+            runCurrent()
+            marks.tracker.notePassable(6)
+            marks.tracker.setActive(false)
+            marks.tracker.setReadThrough(pointer)
+            // An own message from elsewhere, while a dialog is still over the feed.
+            marks.tracker.notePassable(pointer + 1)
+            pass(60_000)
+            assertEquals(listOf(5L), marks.seqs)
+
+            marks.tracker.setActive(true)
+            runCurrent()
+            assertEquals(listOf(5L, pointer + 1), marks.seqs)
+        }
+    }
+
+    @Test
+    fun aLeaveThatAnotherDeviceMadeUpForInPartIsStillSentOnce() = runTest {
+        val marks = Marks(this)
+        marks.answer = { if (marks.sent.size == 1) throw IOException("offline") }
+        marks.tracker.notePassable(5)
+        runCurrent()
+        marks.tracker.notePassable(6)
+        marks.tracker.setActive(false)
+        marks.tracker.setReadThrough(5)
+        pass(1_000)
+        marks.tracker.notePassable(7)
+        pass(60_000)
+        assertEquals(listOf(5L, 6L), marks.seqs)
+    }
+
+    @Test
     fun aMarkThatFailsWhileTheReaderLeavesIsNotRepeatedInTheBackground() = runTest {
         // As on the main thread, where a mark may fail before the call that sent it returns.
         val marks = Marks(this, CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))

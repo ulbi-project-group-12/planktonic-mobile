@@ -67,8 +67,11 @@ class ChannelReadTracker(
     /** Grows with [retryFailed]: a mark sent before one says nothing about the time after it. */
     private var round = 0
 
-    /** What was read before the reader left still has its one attempt, when the pause ends. */
-    private var leaving = false
+    /**
+     * What was read before the reader left during a pause: it still has its one attempt when the pause
+     * ends, unless the server has it by then. 0 when nothing waits so.
+     */
+    private var leftThrough = 0L
     private var coolingDown = false
     private var cooldownJob: Job? = null
     private var disposed = false
@@ -106,8 +109,8 @@ class ChannelReadTracker(
         if (disposed || active == next) return
         // What was read before leaving goes out now: the app may freeze before the cooldown ends.
         // Only the pause after a failure holds it back.
-        leaving = !next && isOwed() && retryJob != null
-        if (!next && isOwed() && !leaving) sendFrontier()
+        leftThrough = if (!next && isOwed() && retryJob != null) readThrough else 0
+        if (!next && isOwed() && leftThrough == 0L) sendFrontier()
         active = next
         if (next) {
             rows.forEach { (seq, row) -> startDwell(seq, row) }
@@ -221,8 +224,9 @@ class ChannelReadTracker(
 
     /** Sends the owed frontier, at most once per cooldown and never during the pause after a failure. */
     private fun flush() {
-        if (disposed || !ready || !(active || leaving) || coolingDown || retryJob != null || !isOwed()) return
-        leaving = false
+        if (disposed || !ready || coolingDown || retryJob != null || !isOwed()) return
+        if (!active && leftThrough <= confirmed) return
+        leftThrough = 0
         coolingDown = true
         sendFrontier()
         cooldownJob = scope.launch {

@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.SerializationException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -424,6 +425,16 @@ class UnreadMarkTest {
     }
 
     @Test
+    fun anAnswerThatCannotBeReadIsNotAskedForAgain() = runFailingTest {
+        failedMark { SerializationException("a page, not JSON") }
+        advanceTimeBy(120_000)
+        runCurrent()
+        assertEquals(1, marks().size)
+        reconnect()
+        assertEquals(2, marks().size)
+    }
+
+    @Test
     fun comingBackToTheAppSendsAtOnceAndStartsFromTwoSeconds() = runFailingTest {
         val viewModel = failedMark { IOException("offline") }
         advanceTimeBy(6_500)
@@ -449,6 +460,26 @@ class UnreadMarkTest {
         runCurrent()
         assertEquals(1, marks().size)
         advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, marks().size)
+    }
+
+    @Test
+    fun aWorkspaceSwitchDuringThePauseSendsWhatWasReadOnce() = runFailingTest {
+        workspaceApi.list = { listOf(workspace("team"), workspace("other")) }
+        val viewModel = failedMark { IOException("offline") }
+        viewModel.noteVisibleSeqs(setOf(11L, 12L))
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("11"), marks())
+
+        readStateApi.answer = { id, seq -> ChannelMarkRead200Response(channelId = id, lastReadSeq = seq, mentionCount = 0, unreadCount = 0) }
+        workspaces.switchTo("other")
+        runCurrent()
+        // The channel is the one that was read, whatever workspace is open now.
+        assertEquals(listOf(CHANNEL to "11", CHANNEL to "12"), readStateApi.marks)
+        assertEquals(12L, conversations.observeUnread(channel).first()?.lastReadSeq)
+        advanceTimeBy(60_000)
         runCurrent()
         assertEquals(2, marks().size)
     }
