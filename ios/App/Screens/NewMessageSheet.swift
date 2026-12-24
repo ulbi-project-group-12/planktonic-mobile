@@ -92,7 +92,7 @@ struct NewMessageSheet: View {
             Button {
                 // Not the view's task: a request that is out ends also when the sheet closes.
                 Task {
-                    if await model.submit(opening: navigation) { dismiss() }
+                    _ = await model.submit(opening: navigation) { dismiss() }
                 }
             } label: {
                 Group {

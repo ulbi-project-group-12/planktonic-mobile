@@ -101,7 +101,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - That group route makes a new group on every call and takes no idempotency key, so the POST is sent
   once. Without a clear answer (a time-out, a 5xx, an unreadable one) the list is read and the sheet
   says that the group may exist. While it is out the sheet cannot be closed, as on the web, so that
-  nobody makes the group twice; after 20 seconds without an answer it counts as unclear.
+  nobody makes the group twice; after 30 seconds without an answer it counts as unclear. Once the group
+  is made the sheet closes, then the list is read and the group opens, unless the reader went elsewhere.
 - **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
   "Leave group", asked for confirmation. A 404 `channel.not_found` means the reader is out already;
   after a lost answer or any other 404 the group list decides, and the POST is not repeated. What leaves the device is what `channel:removed`

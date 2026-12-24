@@ -81,7 +81,7 @@ public final class NewConversation: Identifiable {
     public var canClose: Bool { !creatingGroup }
 
     /// The longest the sheet is held by a group's POST.
-    private static let groupDeadline: Duration = .seconds(20)
+    private static let groupDeadline: Duration = .seconds(30)
 
     public var canSubmit: Bool { !submitting && (1...Self.maxOthers).contains(picked.count) }
 
@@ -130,12 +130,15 @@ public final class NewConversation: Identifiable {
         }
     }
 
-    /// The sheet's button. True when the sheet has nothing left to do and closes: the conversation
-    /// opened, or it is gone already.
+    /// The sheet's button; [closing] takes the sheet away, and runs when it has nothing left to do:
+    /// for a group as soon as the server has made it, before the list is read. True when the
+    /// conversation opened, or is gone already.
+    ///
+    /// Whoever opened something else meanwhile is not taken from it.
     ///
     /// A group's POST is sent once: the route makes a new group every time and takes no
     /// idempotency key.
-    public func submit(opening navigation: AppNavigation) async -> Bool {
+    public func submit(opening navigation: AppNavigation, closing: () -> Void = {}) async -> Bool {
         guard isLive, canSubmit else { return false }
         let chosen = (people ?? []).filter { picked.contains($0.id) }
         guard let first = chosen.first else { return false }
@@ -143,6 +146,7 @@ public final class NewConversation: Identifiable {
         submitting = true
         defer { submitting = false }
         failure = nil
+        let moves = navigation.moves
         let channelID: String
         do {
             if isGroup {
@@ -157,17 +161,26 @@ public final class NewConversation: Identifiable {
             return false
         }
         guard isShown else { return false }
+        // Taken away by the screens while the request was out: nothing to open.
+        let takenAway = closed
+        // The group exists: a sheet left over the list's read could be closed without a word of it.
+        if isGroup, !takenAway { closing() }
         // Also with the sheet closed: the conversation exists and belongs in the list.
         await directory.load(workspace: ticket.slug)
-        guard isLive else { return false }
+        // A direct message keeps its sheet until it opens, so closing that one still counts.
+        guard !takenAway, isShown, isGroup || !closed else { return false }
         // Removed before its own answer was handled: nothing to open.
-        if directory.isLost(channelID) { return true }
+        if directory.isLost(channelID) {
+            if !isGroup { closing() }
+            return true
+        }
         if directory.conversation(for: channelID) == nil {
             directory.noteOpened(
                 Conversation(id: channelID, people: chosen.map(\.name), isGroup: isGroup, active: true),
                 members: chosen.map { MentionCandidate(userId: $0.id, name: $0.name) })
         }
-        navigation.open(channel: channelID)
+        if navigation.moves == moves { navigation.open(channel: channelID) }
+        if !isGroup { closing() }
         return true
     }
 

@@ -366,9 +366,77 @@ struct NewConversationTests {
         await interruption.happen(world, model)
         await gate.release.raise()
 
+        // The sheet is gone by then anyway: the group still opens.
+        let stillWanted = interruption == .sheetClosed
+        #expect(await submit.value == stillWanted)
+        #expect(world.navigation.channelID == (stillWanted ? newGroup : nil))
+        #expect((world.directory.conversation(for: newGroup) != nil) == stillWanted)
+    }
+
+    @Test func aDirectMessagesSheetClosedDuringTheListReadOpensNothing() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace])
+        let list = await world.server.hold(directPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        model.close()
+        await list.release.raise()
         #expect(await submit.value == false)
         #expect(world.navigation.channelID == nil)
-        #expect(world.directory.conversation(for: newGroup) == nil)
+    }
+
+    @Test func theSheetClosesAsSoonAsTheGroupExists() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        let list = await world.server.hold(groupsPath)
+        var closings = 0
+        let submit = Task {
+            await model.submit(opening: world.navigation) {
+                closings += 1
+                // What the sheet does as it goes.
+                model.close()
+            }
+        }
+        await list.arrived.untilRaised()
+        #expect(closings == 1)
+        #expect(world.navigation.channelID == nil)
+        await list.release.raise()
+        #expect(await submit.value)
+        #expect(world.navigation.channelID == newGroup)
+        #expect(closings == 1)
+    }
+
+    @Test func aDirectMessageClosesTheSheetOnceItOpens() async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace])
+        var openedAtClosing: [String?] = []
+        _ = await model.submit(opening: world.navigation) { openedAtClosing.append(world.navigation.channelID) }
+        #expect(openedAtClosing == [newDirect])
+    }
+
+    private enum Move: CaseIterable {
+        case anotherChat, thereAndBack, anotherSection
+    }
+
+    @Test(arguments: Move.allCases)
+    private func whoWentElsewhereIsNotPulledAway(move: Move) async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        let list = await world.server.hold(groupsPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        switch move {
+        case .anotherChat: world.navigation.open(channel: oldGroup)
+        case .thereAndBack:
+            world.navigation.open(channel: oldGroup)
+            world.navigation.channelID = nil
+        case .anotherSection: world.navigation.section = .profile
+        }
+        let place = (world.navigation.section, world.navigation.channelID)
+        await list.release.raise()
+        _ = await submit.value
+        #expect(world.navigation.section == place.0)
+        #expect(world.navigation.channelID == place.1)
     }
 
     @Test func aGroupRemovedBeforeItsAnswerIsNotOpened() async throws {
@@ -454,14 +522,16 @@ struct NewConversationTests {
         _ = await submit.value
     }
 
-    @Test func aGroupWithoutAnAnswerFreesTheSheetAfterTwentySeconds() async throws {
+    @Test func aGroupWithoutAnAnswerFreesTheSheetAfterThirtySeconds() async throws {
         let world = GroupWorld()
         let model = try await world.sheet([grace, linus])
         let gate = await world.server.hold("createGroup")
         let submit = Task { await model.submit(opening: world.navigation) }
         await gate.arrived.untilRaised()
         for _ in 0..<200 where world.clock.waiting == 0 { try? await Task.sleep(for: .milliseconds(5)) }
-        world.clock.advance(by: .seconds(19))
+        world.clock.advance(by: .seconds(29))
+        // Still waiting: a deadline that has come takes its pause off the clock at once.
+        #expect(world.clock.waiting == 1)
         #expect(!model.canClose)
         world.clock.advance(by: .seconds(1))
         for _ in 0..<400 where !model.canClose { try? await Task.sleep(for: .milliseconds(5)) }
