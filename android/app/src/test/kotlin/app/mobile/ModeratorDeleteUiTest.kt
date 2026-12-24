@@ -70,7 +70,7 @@ class ModeratorDeleteUiTest {
         row().performTouchInput { longClick() }
         assertEquals(0, menuItems("Edit"))
         compose.onNodeWithText("Delete").performClick()
-        compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+        compose.onNodeWithText("Delete member's message").assertIsDisplayed()
         assertTrue(deleted.isEmpty())
         compose.onNodeWithText("Delete").performClick()
         assertEquals(listOf("m1"), deleted.map { it.clientMsgId })
@@ -81,7 +81,7 @@ class ModeratorDeleteUiTest {
         show(moderates = true, dark = true)
         assertEquals(listOf("Delete"), actions().map { it.label })
         compose.runOnIdle { actions().single().action() }
-        compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+        compose.onNodeWithText("Delete member's message").assertIsDisplayed()
     }
 
     @Test
@@ -110,6 +110,44 @@ class ModeratorDeleteUiTest {
     fun aDeletedOneSaysByWhomInRussian() {
         show(moderates = true)
         ui = ui.copy(items = listOf(hers.copy(canModerate = true, body = "", deleted = true, deletedByModerator = true)))
-        compose.onNodeWithText("Удалено модератором").assertIsDisplayed()
+        compose.onNodeWithText("Сообщение удалено администратором").assertIsDisplayed()
+    }
+
+    private fun ask() {
+        row().performTouchInput { longClick() }
+        compose.onNodeWithText("Delete").performClick()
+    }
+
+    @Test
+    fun theQuestionNamesTheAuthorOnceTheNameIsKnown() {
+        fun question(author: String) =
+            "This is $author's message, not yours. Everyone in the channel will see “Message deleted by admin”. This action cannot be undone."
+        show(moderates = true)
+        ui = ui.copy(items = listOf(hers.copy(canModerate = true, authorName = null)))
+        ask()
+        compose.onNodeWithText(question("Former member")).assertIsDisplayed()
+        moderate(true)
+        compose.onNodeWithText(question("Ada")).assertIsDisplayed()
+    }
+
+    @Test
+    fun onesOwnMessageKeepsItsQuestion() {
+        show(moderates = false)
+        ui = ui.copy(items = listOf(hers.copy(own = true)))
+        ask()
+        compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+        compose.onNodeWithText("It will be deleted for everyone in the conversation.").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w360dp-h640dp")
+    fun theQuestionInRussian() {
+        show(moderates = true)
+        row().performTouchInput { longClick() }
+        compose.onNodeWithText("Удалить").performClick()
+        compose.onNodeWithText("Удалить сообщение участника").assertIsDisplayed()
+        compose.onNodeWithText(
+            "Это сообщение участника Ada, а не ваше. Все в канале увидят «Сообщение удалено администратором». Действие нельзя отменить.",
+        ).assertIsDisplayed()
     }
 }
