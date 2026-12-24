@@ -309,6 +309,36 @@ struct ReadMarkRetryTests {
         #expect(marks.seqs == [5, 6, 6])
     }
 
+    /// Another device marks what waited, so the one attempt is not kept for a message that comes later.
+    @Test(arguments: [Int64(6), 7]) func anotherDevicesMarkWhileAwayUsesUpTheLastAttempt(marked: Int64) async {
+        let marks = Marks()
+        marks.tracker.noteOwn(seq: 5)
+        await marks.pass(0)
+        marks.tracker.noteOwn(seq: 6)
+        marks.tracker.setActive(false)
+        await marks.pass(1)
+        marks.tracker.setReadThrough(marked)
+        marks.works()
+        marks.tracker.noteOwn(seq: marked + 1)
+        await marks.pass(10)
+        #expect(marks.seqs == [5])
+        marks.tracker.setActive(true)
+        await marks.pass(0)
+        #expect(marks.seqs == [5, marked + 1])
+    }
+
+    /// It marks only a part: the rest still has its attempt.
+    @Test func anotherDevicesMarkOfAPartLeavesTheLastAttempt() async {
+        let marks = Marks()
+        marks.tracker.noteOwn(seq: 5)
+        await marks.pass(0)
+        marks.tracker.noteOwn(seq: 6)
+        marks.tracker.setActive(false)
+        marks.tracker.setReadThrough(5)
+        await marks.pass(10)
+        #expect(marks.sent == [.init(second: 0, seq: 5), .init(second: 0.5, seq: 6)])
+    }
+
     @Test func aMarkThatFailsWhileTheReaderIsAwayIsNotRepeatedThere() async {
         let marks = Marks()
         marks.works()
@@ -710,9 +740,14 @@ struct ReadMarkRetryFeedTests {
         #expect(await server.count == 1)
     }
 
-    @Test func aLostChannelGetsNoLastMark() async throws {
+    /// Lost by the event, or dropped by the directory itself, as when the reader leaves a group.
+    @Test(arguments: [false, true]) func aLostChannelGetsNoLastMark(byEvent: Bool) async throws {
         let feed = try await failedMark()
-        await store.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
+        if byEvent {
+            await store.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
+        } else {
+            directory.forget(channels: [channel])
+        }
         feed.endVisit()
         await pass(40)
         #expect(await server.count == 1)

@@ -533,8 +533,6 @@ public final class RealtimeStore {
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.savedMessagesList?.forget(channels: removed.channelIds)
-            // No last read mark for a channel the reader lost.
-            for id in removed.channelIds { directory.keptFeed(id)?.suspend() }
             directory.forget(channels: removed.channelIds)
             // Events buffered for a removed channel can never be applied: keeping them would
             // only hold the flush task polling. Ones whose list is still loading stay buffered.

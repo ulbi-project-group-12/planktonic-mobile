@@ -176,6 +176,9 @@ public final class ChannelReadTracker {
         confirmed = max(confirmed, seq)
         attempted = max(attempted, seq)
         if seq >= failed { endPause() }
+        // The last attempt was for what the reader had read: with nothing left of it, a message that
+        // comes while they are away gets none.
+        defer { if !isOwed { lastTry = false } }
         guard seq > readThrough else {
             // Something further may have waited for the end of that pause.
             flush()

@@ -674,7 +674,10 @@ public final class ChannelDirectory {
         for channelID in channels {
             let id = channelID.lowercased()
             unavailable.insert(id)
-            feeds.removeValue(forKey: id)?.retire()
+            let feed = feeds.removeValue(forKey: id)
+            // Suspended first: a channel the reader lost gets no last read mark.
+            feed?.suspend()
+            feed?.retire()
             ledgers[id] = nil
             archivedChannels.remove(id)
         }
