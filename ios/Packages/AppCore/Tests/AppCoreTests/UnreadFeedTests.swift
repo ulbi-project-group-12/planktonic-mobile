@@ -1008,8 +1008,8 @@ struct UnreadFeedTests {
             path == readPath
                 ? (503, #"{"statusCode":503,"message":"Unavailable"}"#) : (200, #"{"messages":[],"hasMore":false}"#)
         }
-        let feed = unreadFeed(
-            transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), clock: ManualClock())
+        let clock = ManualClock()
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 1), clock: clock)
         feed.noteVisible(seq: 11)
         await feed.completeMarkWait(11)
         #expect(await eventually { await transport.count(readPath) == 1 })
@@ -1017,8 +1017,9 @@ struct UnreadFeedTests {
         // The answer was lost, or another device got there: the server is at 11.
         feed.updateReadState(ChannelUnread(lastReadSeq: 11, unreadCount: 0))
         feed.endVisit()
-        // The cooldown of the failed mark ends with the visit's tracker.
         await feed.beginVisit(unread: nil)
+        // Past every pause that could hold it back.
+        clock.advance(by: .seconds(60))
         await quiet()
         #expect(await transport.count(readPath) == 1)
     }

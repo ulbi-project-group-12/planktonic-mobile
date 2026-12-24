@@ -1,12 +1,21 @@
 import Foundation
 
-/// One channel visit's contiguous reading state (UL-769). A foreign row counts after a full pause
+/// A channel's contiguous reading state (UL-769). A foreign row counts after a full pause
 /// on screen in the active app; the reader's own rows never need that pause and never block. The
 /// frontier moves only from the stored pointer through positions proven foreign-read or own, so
 /// rows seen after a jump are remembered for the visit but are not sent before the stretch reaches
 /// them.
+///
+/// After a mark fails nothing is sent for a pause that each further failure doubles, from `markRetry`
+/// to `longestMarkRetry` (UL-838); then the furthest position read by that time goes out.
+/// `retryFailed` ends the pause. A position refused for good (not `canRetry`) is not sent again by the
+/// pause alone, only by `retryFailed` or as part of a further one.
 @MainActor
 public final class ChannelReadTracker {
+    /// The pause after a first failure, and the longest one: the web's numbers.
+    static let markRetry: Duration = .seconds(2)
+    static let longestMarkRetry: Duration = .seconds(30)
+
     public private(set) var readThrough: Int64
     /// Whether the stored pointer is known at all. Until then a row may be watched, but its pause
     /// does not start: guessing a pointer could mark skipped history read.
@@ -33,12 +42,20 @@ public final class ChannelReadTracker {
     private var confirmed: Int64
     /// The newest value a request was started for; a failure rolls it back to `confirmed`.
     private var attempted: Int64
-    /// A failed value is not sent again by the cooldown alone: that would be a tight loop. A new
-    /// contiguous advance, a return to the app, a reconnect or leaving the channel retries it.
-    private var failedThrough: Int64?
-    /// Asked for by one of those. It outlives a mark still under way: if that one fails, the retry
-    /// follows, once.
-    private var retryRequested = false
+    /// Running after a failed mark; nothing is sent meanwhile.
+    private var retry: Task<Void, Never>?
+    private var nextRetryPause = ChannelReadTracker.markRetry
+    /// The position of the last mark that started a pause.
+    private var failed: Int64 = 0
+    /// The position of a mark that is not repeated by itself.
+    private var refused: Int64?
+    /// Grows with `retryFailed`: a mark sent before one says nothing about the time after it, so when
+    /// it fails, the retry follows at once.
+    private var round = 0
+    /// What was read before the reader left the app still has its one attempt, when the pause ends.
+    private var lastTry = false
+    /// The reader left the channel: a mark gets one attempt, not a loop nobody watches.
+    private var left = false
     private var coolingDown = false
     private var disposed = false
 
@@ -47,6 +64,8 @@ public final class ChannelReadTracker {
     private let clock: any PauseClock
     private let send: @MainActor (Int64) async throws -> Void
     private let onReadThrough: @MainActor (Int64) -> Void
+    /// Whether the same mark can get through later, after it failed with this.
+    private let canRetry: @MainActor (any Error) -> Bool
 
     public init(
         active: Bool,
@@ -55,7 +74,8 @@ public final class ChannelReadTracker {
         sendPause: Duration,
         clock: any PauseClock,
         send: @escaping @MainActor (Int64) async throws -> Void,
-        onReadThrough: @escaping @MainActor (Int64) -> Void = { _ in }
+        onReadThrough: @escaping @MainActor (Int64) -> Void = { _ in },
+        canRetry: @escaping @MainActor (any Error) -> Bool = { _ in true }
     ) {
         self.active = active
         readThrough = readThroughSeq ?? 0
@@ -67,6 +87,7 @@ public final class ChannelReadTracker {
         self.clock = clock
         self.send = send
         self.onReadThrough = onReadThrough
+        self.canRetry = canRetry
     }
 
     /// A row entered or left the screen. Rows are keyed by seq: a channel has exactly one message
@@ -95,19 +116,44 @@ public final class ChannelReadTracker {
         if ready { advance() }
     }
 
-    /// The app's foreground state. Time in the background does not count toward the pause.
+    /// A visit starts: rows seen beyond a gap are forgotten. What was read and not marked yet is still
+    /// owed, and a rotation does not cut the pause after a failure short. The return to a channel that
+    /// was left does.
+    public func beginVisit() {
+        guard !disposed else { return }
+        stopPauses()
+        rows = [:]
+        seenForeign = []
+        guard left else { return }
+        left = false
+        retryFailed()
+    }
+
+    /// The reader left the channel: a mark that failed gets one more try, since nothing on screen
+    /// will ask for it again.
+    public func leave() {
+        guard !disposed, !left else { return }
+        left = true
+        retryFailed()
+    }
+
+    /// Whether the reader sees the feed: the app is in front and nothing covers it. Time away does not
+    /// count toward the pause on screen.
     public func setActive(_ next: Bool) {
         guard !disposed, active != next else { return }
-        // What was read before leaving goes out now: iOS may freeze or kill the app before the
-        // cooldown ends, and the messages would come back as unread.
-        if !next, readThrough > attempted, failedThrough != readThrough { sendFrontier() }
         active = next
+        lastTry = false
         if next {
             for seq in Array(rows.keys) { startDwell(seq) }
-        } else {
-            stopPauses()
+            flush()
+            return
         }
-        if next { retryFailed() }
+        stopPauses()
+        guard isOwed else { return }
+        // What was read before leaving goes out now: iOS may freeze or kill the app before the
+        // cooldown ends, and the messages would come back as unread. Only the pause after a failure
+        // holds it back.
+        if retry == nil { sendFrontier() } else { lastTry = true }
     }
 
     /// The stored read pointer moved forward (a mark reply, or `read:updated` from another
@@ -129,8 +175,12 @@ public final class ChannelReadTracker {
         // failed on this device needs no second try.
         confirmed = max(confirmed, seq)
         attempted = max(attempted, seq)
-        if failedThrough.map({ $0 <= seq }) == true { failedThrough = nil }
-        guard seq > readThrough else { return }
+        if seq >= failed { endPause() }
+        guard seq > readThrough else {
+            // Something further may have waited for the end of that pause.
+            flush()
+            return
+        }
         readThrough = seq
         seenForeign = seenForeign.filter { $0 > seq }
         knownOwn = knownOwn.filter { $0 > seq }
@@ -140,11 +190,13 @@ public final class ChannelReadTracker {
         advance()
     }
 
-    /// Sends a failed frontier again now. This is deliberately event-driven (returning to the app,
-    /// a reconnect, leaving the channel), never a timer loop.
+    /// The connection or the reader is back: a failed frontier goes out now, and pauses start short
+    /// again.
     public func retryFailed() {
-        guard !disposed, active else { return }
-        retryRequested = true
+        guard !disposed else { return }
+        round += 1
+        refused = nil
+        endPause()
         flush()
     }
 
@@ -159,17 +211,15 @@ public final class ChannelReadTracker {
         advance()
     }
 
-    /// Stops the tracker. What was read and not sent yet goes out now, unless [sending] is false:
-    /// after a sign-out the mark belongs to nobody who is signed in.
-    public func dispose(sending: Bool = true) {
-        guard !disposed else { return }
+    /// Stops the tracker and gives what was read and the server is not known to have. A mark still
+    /// under way is no proof: it may not have left yet.
+    @discardableResult
+    public func dispose() -> Int64? {
+        guard !disposed else { return nil }
         stopPauses()
+        endPause()
         disposed = true
-        if sending, readThrough > attempted {
-            let value = readThrough
-            attempted = value
-            Task { @MainActor [send] in try? await send(value) }
-        }
+        return readThrough > confirmed ? readThrough : nil
     }
 
     private func startDwell(_ seq: Int64) {
@@ -218,16 +268,18 @@ public final class ChannelReadTracker {
             moved = true
         }
         if moved {
-            retryRequested = false
             onReadThrough(readThrough)
             flush()
         }
     }
 
+    /// Something was read that the server does not have, is not being told and has not refused.
+    private var isOwed: Bool { readThrough > attempted && refused.map { readThrough > $0 } ?? true }
+
+    /// Sends the owed frontier, at most once per cooldown and never during the pause after a failure.
     private func flush() {
-        guard !disposed, ready, active, !coolingDown, readThrough > attempted else { return }
-        if failedThrough == readThrough, !retryRequested { return }
-        retryRequested = false
+        guard !disposed, active || left || lastTry, !coolingDown, retry == nil, isOwed else { return }
+        lastTry = false
         coolingDown = true
         sendFrontier()
         let next = clock.now + sendPause
@@ -240,21 +292,51 @@ public final class ChannelReadTracker {
     }
 
     private func sendFrontier() {
-        let value = readThrough
+        let (value, sentIn) = (readThrough, round)
         attempted = value
-        Task { [weak self] in
-            guard let self else { return }
+        Task { [weak self, send] in
             do {
-                try await self.send(value)
-                self.confirmed = max(self.confirmed, value)
-                if self.failedThrough == value { self.failedThrough = nil }
+                try await send(value)
+                self?.noteSent(value)
             } catch {
-                if self.attempted == value {
-                    self.attempted = self.confirmed
-                    self.failedThrough = value
-                    if self.retryRequested { self.flush() }
-                }
+                self?.noteFailed(value, error, sentIn: sentIn)
             }
         }
+    }
+
+    private func noteSent(_ value: Int64) {
+        confirmed = max(confirmed, value)
+        // A late answer to an older mark does not say that the failed one gets through now.
+        if value >= failed { nextRetryPause = Self.markRetry }
+    }
+
+    private func noteFailed(_ value: Int64, _ error: any Error, sentIn: Int) {
+        guard !disposed, attempted == value else { return }
+        attempted = confirmed
+        // The server has it after all (another device made the mark, or only the answer was lost), or
+        // a reconnect or a return while this one was out asked for the retry.
+        guard value > confirmed, sentIn == round else { return flush() }
+        failed = value
+        if left || !canRetry(error) { refused = value }
+        pauseThenRetry()
+    }
+
+    private func pauseThenRetry() {
+        let end = clock.now + nextRetryPause
+        nextRetryPause = min(Self.longestMarkRetry, nextRetryPause * 2)
+        retry?.cancel()
+        retry = Task { [weak self, clock] in
+            await clock.pause(until: end)
+            // Cancelled: a newer pause may be in its place.
+            guard !Task.isCancelled, let self else { return }
+            self.retry = nil
+            self.flush()
+        }
+    }
+
+    private func endPause() {
+        retry?.cancel()
+        retry = nil
+        nextRetryPause = Self.markRetry
     }
 }

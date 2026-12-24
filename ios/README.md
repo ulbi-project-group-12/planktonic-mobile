@@ -189,6 +189,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - A jump past the channel's end opens the end.
 - **Reading** (UL-769). A message is read after a second on screen in the active app, and the mark moves only along an unbroken stretch from the first unread one (`ChannelReadTracker`).
   - A jump moves neither the mark nor the counter. What was seen past a gap counts once the stretch reaches it.
+  - After a failed mark nothing is sent for 2 seconds, doubled by each failure up to 30, then the furthest position read goes out; the return to the app or a reconnect sends it at once (UL-838).
   - While skipped messages lie above the screen, a bar shows how many, with "Go to first unread" and "Mark all read".
   - A sheet over the feed pauses reading: every sheet that can open over a channel carries `.coversFeed(navigation)`.
   - `unreadCount` is the server's count without the reader's own messages, never a distance in `seq`. `UnreadLedger` adds live messages to it, each at most once. When it cannot tell whether the server already counted one, the count stays high and one list reload settles it.

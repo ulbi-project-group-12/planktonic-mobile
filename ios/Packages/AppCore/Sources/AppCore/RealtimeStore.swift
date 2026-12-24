@@ -385,8 +385,11 @@ public final class RealtimeStore {
             for await done in group where !done { all = false }
             return all
         }
-        // Rows that stayed on screen through the reconnect retry a mark whose request failed.
-        for feed in directory.openFeeds { feed.retryVisibleReads() }
+        // A mark whose request failed goes out now: once for the connection, and once the server answers
+        // everything again. The tries between leave it to its own pause.
+        if attempt == 1 || (complete && listed) {
+            for feed in directory.openFeeds { feed.retryVisibleReads() }
+        }
         catchUps -= 1
         guard catchUps == 0, state == .syncing else { return }
         if complete, listed {
@@ -530,6 +533,8 @@ public final class RealtimeStore {
         case "channel:removed":
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.savedMessagesList?.forget(channels: removed.channelIds)
+            // No last read mark for a channel the reader lost.
+            for id in removed.channelIds { directory.keptFeed(id)?.suspend() }
             directory.forget(channels: removed.channelIds)
             // Events buffered for a removed channel can never be applied: keeping them would
             // only hold the flush task polling. Ones whose list is still loading stay buffered.

@@ -194,6 +194,8 @@ public final class MessageFeed {
     /// the events, so a long history cannot push out one whose message is still on its way.
     private var pageSettlements = AttachmentSettlementMemory(limit: 1000)
     private var readTracker: ChannelReadTracker?
+    /// The app is in front, whether or not a sheet covers the feed.
+    private var appActive = true
     private var readingActive = true
     private var highestArrivalSeq: Int64?
     private var missedArrivalSeq: Int64?
@@ -432,7 +434,7 @@ public final class MessageFeed {
         // A channel opens at its newest row; a window says otherwise below.
         followsEnd = true
         // Rows seen beyond a gap are per-visit memory: a new visit starts with a clean stretch.
-        resetReadTracker()
+        restartReading()
         // The marks and the menu read these lists; a slow answer must not hold the feed.
         pins.refetch()
         saved.refetch()
@@ -1034,25 +1036,33 @@ public final class MessageFeed {
         readTracker?.update(seq: seq, onScreen: false)
     }
 
-    /// The app's foreground state. Time in the background does not count toward the second.
-    public func setReadingActive(_ active: Bool) {
-        guard readingActive != active else { return }
-        readingActive = active
-        readTracker?.setActive(active)
+    /// Whether the app is in front and whether something [covered] the feed. Time in the background or
+    /// under a sheet does not count toward the second.
+    public func setReadingActive(_ active: Bool, covered: Bool = false) {
+        let returned = active && !appActive
+        appActive = active
+        if readingActive != (active && !covered) {
+            readingActive.toggle()
+            readTracker?.setActive(readingActive)
+        }
+        // Only the return to the app ends the pause after a failed mark, not a closed sheet.
+        if returned { retryVisibleReads() }
     }
 
-    /// The reader left the channel: a mark that failed gets one more try, since nothing on screen
-    /// will ask for it again. [leaving] is false when only the screen goes (a rotation, a cover over
-    /// it) and the channel stays open: the jump under way then waits for the next visit.
+    /// The reader left the channel, and no other screen shows it: a mark that failed gets one more
+    /// try. [leaving] is false when only the screen goes (a rotation, a cover over it) and the channel
+    /// stays open: the jump under way then waits for the next visit, and so does the read mark's pause.
     public func endVisit(leaving: Bool = true) {
         visits = max(0, visits - 1)
         if visits == 0 {
             cancelVerification()
             // Nobody would see where its answer leads.
             if windowLoadInProgress { beginNavigation() }
-            if leaving { endDestination() }
+            if leaving {
+                endDestination()
+                readTracker?.leave()
+            }
         }
-        readTracker?.retryFailed()
         checkEnd()
     }
 
@@ -1082,10 +1092,18 @@ public final class MessageFeed {
         }
     }
 
-    /// The directory dropped this feed (sign-out, another workspace, the channel removed). No late
-    /// mark goes out, and a late answer says nothing about the next user's lists. The unsent messages
-    /// are the `Outbox`'s: another workspace does not stop them.
+    /// The directory dropped this feed (sign-out, another workspace, the channel removed). What was
+    /// read and not marked yet gets one last attempt, since another workspace does not undo the
+    /// reading: the client sends it only while its own sign-in lasts, and a channel that is gone
+    /// (`suspend`) gets none. No later mark goes out, and a late answer says nothing about the next
+    /// user's lists. The unsent messages are the `Outbox`'s: another workspace does not stop them.
     func retire() {
+        if let owed = readTracker?.dispose(), canSend {
+            Task { [client, channelID] in
+                _ = try? await client.channelMarkRead(
+                    path: .init(channelId: channelID), body: .json(.init(seq: String(owed))))
+            }
+        }
         retired = true
         unsent.detach(self)
         uploads.retire()
@@ -1100,19 +1118,12 @@ public final class MessageFeed {
         attachmentSettleAttempts = [:]
         attachmentSettleBudgets = [:]
         unverified = []
-        readTracker?.dispose(sending: false)
     }
 
-    /// A fresh tracker for a new visit. The old one flushes any frontier it still owes, but its
-    /// memory of rows seen beyond a gap does not leak into the next visit.
-    private func resetReadTracker() {
-        readTracker?.dispose()
-        readTracker = makeReadTracker()
-        readThroughSeq = lastReadSeq ?? 0
-        // Cached pages from the same feed already prove authorship for the new visit's tracker.
-        for message in messages where message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
-            if let seq = message.seq { readTracker?.noteOwn(seq: seq) }
-        }
+    /// The tracker stays with the feed, so a rotation keeps what is still owed and the pause after a
+    /// failed mark; its memory of rows seen beyond a gap does not leak into the next visit.
+    private func restartReading() {
+        readTracker?.beginVisit()
         // Rows of a cached feed can already be on screen when the visit task starts; re-register
         // them after the per-visit memory reset, or they would wait forever for a second onAppear.
         for seq in visibleSeqs { readTracker?.update(seq: seq, onScreen: true) }
@@ -1128,7 +1139,15 @@ public final class MessageFeed {
             },
             onReadThrough: { [weak self] seq in
                 self?.readThroughSeq = seq
-            })
+            },
+            canRetry: Self.canRetryMark)
+    }
+
+    /// A refusal of a read mark stays one: no access, no channel, a sign-in or a feed that is over. An
+    /// outage, a full queue or a timeout passes, and so does a 401 whose session is still here.
+    private static func canRetryMark(_ error: any Error) -> Bool {
+        if let status = error.apiError?.status { return status >= 500 || [401, 408, 429].contains(status) }
+        return error.isOffline
     }
 
     /// Posts one contiguous read frontier. The server's answer carries the exact counters.
@@ -1156,7 +1175,7 @@ public final class MessageFeed {
         readTracker?.completeDwell(seq)
     }
 
-    /// Rows still visible after a reconnect try a failed mark again.
+    /// After a reconnect or the return to the app a failed mark goes out at once.
     public func retryVisibleReads() {
         readTracker?.retryFailed()
     }

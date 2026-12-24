@@ -276,10 +276,8 @@ private struct FeedContent: View {
         .onChange(of: feed.messages) { _, _ in closeEndedViewer() }
         .onChange(of: feed.canSend, initial: true) { _, _ in closeEndedViewer() }
         // A sheet over the feed hides it as much as leaving the app does.
-        .onChange(
-            of: scenePhase == .active && !navigation.feedIsCovered, initial: true
-        ) { _, reading in
-            feed.setReadingActive(reading)
+        .onChange(of: [scenePhase == .active, navigation.feedIsCovered], initial: true) { _, now in
+            feed.setReadingActive(now[0], covered: now[1])
         }
         .onAppear {
             onScreen = true
