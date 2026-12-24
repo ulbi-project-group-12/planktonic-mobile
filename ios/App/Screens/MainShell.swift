@@ -254,8 +254,8 @@ private struct ChannelListColumn: View {
                 WorkspaceSummary(workspaces: workspaces, onCreate: onCreateWorkspace)
                     .listRowBackground(Color.clear)
             } else {
-                if directory.loadFailure != nil, directory.isEmpty {
-                    WorkspaceFailureText(failure: directory.loadFailure)
+                if let failure = directory.visibleLoadFailure {
+                    WorkspaceFailureText(failure: failure)
                 }
                 // The workspace's saved messages (UL-605), above the channels as in the web's sidebar.
                 Section {

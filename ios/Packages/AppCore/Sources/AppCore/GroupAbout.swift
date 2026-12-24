@@ -57,8 +57,9 @@ public final class GroupAbout: Identifiable {
         }
     }
 
-    /// One POST. The route is not idempotent: a 404 means the reader is out already, and without a
-    /// clear answer the server's list says whether it worked.
+    /// One POST. The route is not idempotent: `channel.not_found` means the reader is out already,
+    /// and without a clear answer the server's list says whether it worked. Any other 404 (a proxy's,
+    /// say) is no clear answer: leaving removes the draft and the unsent messages.
     public func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
@@ -69,9 +70,10 @@ public final class GroupAbout: Identifiable {
             _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
             out = true
         } catch {
-            switch error.apiError?.status {
-            case 404?: out = true
-            case let status? where (400..<500).contains(status): out = false
+            let api = error.apiError
+            switch api?.status {
+            case 404? where api?.code == "channel.not_found": out = true
+            case let status? where status != 404 && (400..<500).contains(status): out = false
             default: out = await goneFromList()
             }
         }

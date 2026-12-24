@@ -22,10 +22,12 @@ struct NewMessageSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
+                            .disabled(!model.canClose)
                     }
                 }
                 .safeAreaInset(edge: .bottom) { footer }
         }
+        .interactiveDismissDisabled(!model.canClose)
         .task { await model.load() }
         // However the sheet goes, its late answer opens nothing.
         .onDisappear { model.close() }
@@ -79,12 +81,14 @@ struct NewMessageSheet: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
+            // One of the two, so the list keeps its room.
             if let failure = model.failure {
                 Text(text(failure))
                     .foregroundStyle(.red)
+            } else {
+                Text("Choose two to \(NewConversation.maxOthers) people from this workspace.")
+                    .foregroundStyle(.secondary)
             }
-            Text("Choose two to \(NewConversation.maxOthers) people from this workspace.")
-                .foregroundStyle(.secondary)
             Button {
                 // Not the view's task: a request that is out ends also when the sheet closes.
                 Task {
@@ -92,7 +96,12 @@ struct NewMessageSheet: View {
                 }
             } label: {
                 Group {
-                    if model.submitting {
+                    if model.creatingGroup {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Creating\u{2026}")
+                        }
+                    } else if model.submitting {
                         ProgressView()
                     } else {
                         Text(model.isGroup ? "Create group" : "newMessage.send")
@@ -103,10 +112,13 @@ struct NewMessageSheet: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!model.canSubmit)
-            .accessibilityLabel(Text(model.isGroup ? "Create group" : "newMessage.send"))
+            .accessibilityLabel(
+                Text(model.creatingGroup ? "Creating\u{2026}" : model.isGroup ? "Create group" : "newMessage.send"))
         }
         .font(.callout)
         .multilineTextAlignment(.center)
+        // Pinned over the list: at the largest sizes it would leave no row in sight.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding()
         .background(.bar)
     }

@@ -44,14 +44,19 @@ public final class NewConversation: Identifiable {
     private let currentSlug: () -> String?
     private let currentUserID: () -> String?
     private let loadUser: () async -> Void
+    private let clock: any PauseClock
+    /// A group's POST is out: its answer is the only word on whether the group exists.
+    public private(set) var creatingGroup = false
     private var loading = false
     private var closed = false
 
     /// Nil unless [directory] lists the workspace chosen on screen.
     public init?(
         directory: ChannelDirectory, currentSlug: @escaping () -> String?,
-        currentUserID: @escaping () -> String?, loadUser: @escaping () async -> Void = {}
+        currentUserID: @escaping () -> String?, loadUser: @escaping () async -> Void = {},
+        clock: any PauseClock = SystemPauseClock()
     ) {
+        self.clock = clock
         guard let ticket = directory.requestTicket(), ticket.slug == currentSlug() else { return nil }
         self.directory = directory
         self.ticket = ticket
@@ -69,6 +74,14 @@ public final class NewConversation: Identifiable {
 
     /// One person is a direct message, never a group.
     public var isGroup: Bool { picked.count > 1 }
+
+    /// The reader cannot close the sheet while a group is being created (as on the web): reopened,
+    /// it would let a second group be made, which nobody can delete. The screens can still take it
+    /// away: another workspace, the end of the sign-in.
+    public var canClose: Bool { !creatingGroup }
+
+    /// The longest the sheet is held by a group's POST.
+    private static let groupDeadline: Duration = .seconds(20)
 
     public var canSubmit: Bool { !submitting && (1...Self.maxOthers).contains(picked.count) }
 
@@ -133,9 +146,7 @@ public final class NewConversation: Identifiable {
         let channelID: String
         do {
             if isGroup {
-                channelID = try await ticket.client.channelCreateGroupConversation(
-                    path: .init(slug: ticket.slug), body: .json(.init(userIds: chosen.map(\.id)))
-                ).created.body.json.channelId
+                channelID = try await createGroup(chosen.map(\.id))
             } else {
                 channelID = try await ticket.client.channelOpenDirectMessage(
                     path: .init(slug: ticket.slug), body: .json(.init(userId: first.id))
@@ -158,6 +169,28 @@ public final class NewConversation: Identifiable {
         }
         navigation.open(channel: channelID)
         return true
+    }
+
+    /// Sent once, and given up after `groupDeadline`: without an answer the group may exist.
+    private func createGroup(_ userIDs: [String]) async throws -> String {
+        creatingGroup = true
+        defer { creatingGroup = false }
+        let (client, slug, clock) = (ticket.client, ticket.slug, clock)
+        let deadline = clock.now + Self.groupDeadline
+        return try await withThrowingTaskGroup(of: String?.self) { group in
+            group.addTask {
+                try await client.channelCreateGroupConversation(
+                    path: .init(slug: slug), body: .json(.init(userIds: userIDs))
+                ).created.body.json.channelId
+            }
+            group.addTask {
+                await clock.pause(until: deadline)
+                return nil
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let channelID = first else { throw URLError(.timedOut) }
+            return channelID
+        }
     }
 
     private func failed(_ error: any Error, isGroup: Bool) async {

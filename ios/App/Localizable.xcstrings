@@ -471,6 +471,16 @@
         }
       }
     },
+    "Creating…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создаём…"
+          }
+        }
+      }
+    },
     "Dark": {
       "localizations": {
         "ru": {

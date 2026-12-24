@@ -701,6 +701,12 @@ public final class ChannelDirectory {
     /// The same sign-in, and its workspace's lists were not replaced since.
     func isCurrent(_ ticket: RequestTicket) -> Bool { isSameSignIn(ticket) && scope == ticket.scope }
 
+    /// The failed load to tell about: the lists on screen are not this workspace's answer, or
+    /// there is nothing on screen. A row added here (`noteOpened`) is no answer.
+    public var visibleLoadFailure: WorkspaceFailure? {
+        loadedSlug != workspaceSlug || isEmpty ? loadFailure : nil
+    }
+
     /// `channel:removed` came for the channel, or a list that named it no longer does.
     func isLost(_ channelID: String) -> Bool { unavailable.contains(channelID.lowercased()) }
 
@@ -718,7 +724,6 @@ public final class ChannelDirectory {
         conversationNames[id] = names
         conversationMembers[id] = members
         listSources[id] = opened.isGroup ? .groups : .directMessages
-        feeds[id]?.updateConversationRoster(members, names: names)
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, the row at once,
