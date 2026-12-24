@@ -858,6 +858,12 @@ public final class ChannelDirectory {
         fileprivate let retries: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
+
+        /// Nothing happened since [earlier], or a removal and no return. The removal took away what was
+        /// written, and nothing can be written until a list has the channel again.
+        func isOnlyRemoved(since earlier: Membership) -> Bool {
+            self == earlier || (removal > earlier.removal && listings == earlier.listings)
+        }
     }
 
     func membership(of channelID: String) -> Membership {
@@ -874,17 +880,10 @@ public final class ChannelDirectory {
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.
-    /// Only the membership that the server's word was about: false, and nothing is deleted, once it is
-    /// not [asked] any more. The caller reloads the lists.
-    func leftConversation(_ channelID: String, asked: Membership) -> Bool {
-        guard membership(of: channelID) == asked else { return false }
+    /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists.
+    func leftConversation(_ channelID: String) {
         savedMessagesList?.forget(channels: [channelID])
         forget(channels: [channelID])
-        dropRow(channelID)
-        return true
-    }
-
-    func dropRow(_ channelID: String) {
         conversations.removeAll { $0.id.lowercased() == channelID.lowercased() }
     }
 

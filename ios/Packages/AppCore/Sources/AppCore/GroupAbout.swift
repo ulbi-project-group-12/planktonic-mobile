@@ -71,53 +71,54 @@ public final class GroupAbout: Identifiable {
     /// |---|---|
     /// | yes | failed, everything stays |
     /// | no, and the membership is still the same | the group goes from the device, left |
-    /// | no at some point, removed here since and not listed again | left, nothing more is deleted |
+    /// | unclear, but the POST said 204 and only removals came since: its own event | the same, left |
     /// | otherwise | failed, for another try |
+    ///
+    /// An answer that a change overtook decides nothing.
     public func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
         var asked = directory.membership(of: channelID)
-        var inGroup = await isInGroupAfterLeave()
-        var wasOut = inGroup == false
+        let post = await isInGroupAfterLeave()
+        var inGroup = post.inGroup
+        // A 204, and no sign of a return since.
+        var isPlainLeave = post.accepted && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         // Once for an answer that is not clear, and once more for one that a change overtook.
         var checks = 0
         while checks < 2, directory.membership(of: channelID) != asked || (checks == 0 && inGroup == nil) {
             checks += 1
             asked = directory.membership(of: channelID)
             inGroup = await isInGroup()
-            wasOut = wasOut || inGroup == false
+            isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
-        if inGroup == false, directory.leftConversation(channelID, asked: asked) {
-            left = true
-        } else if inGroup != true, wasOut, directory.isRemoved(channelID) {
-            directory.dropRow(channelID)
-            left = true
-        }
-        guard left else {
+        let isOut = inGroup == false && directory.membership(of: channelID) == asked
+        guard isOut || (inGroup != true && isPlainLeave) else {
             leaveFailed = true
             return
         }
+        left = true
+        directory.leftConversation(channelID)
         if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
             navigation.channelID = nil
         }
         await directory.reload()
     }
 
-    /// Sends the leave; nil without a clear answer.
-    private func isInGroupAfterLeave() async -> Bool? {
+    /// Sends the leave; `inGroup` is nil without a clear answer, `accepted` says that it was a 204.
+    private func isInGroupAfterLeave() async -> (accepted: Bool, inGroup: Bool?) {
         do {
             _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
-            return false
+            return (true, false)
         } catch {
-            if Self.isChannelNotFound(error) { return false }
+            if Self.isChannelNotFound(error) { return (false, false) }
             // 408 is a proxy giving up on the answer, not a refusal.
             guard let status = error.apiError?.status, (400..<500).contains(status), ![404, 408].contains(status)
-            else { return nil }
-            return true
+            else { return (false, nil) }
+            return (false, true)
         }
     }
 

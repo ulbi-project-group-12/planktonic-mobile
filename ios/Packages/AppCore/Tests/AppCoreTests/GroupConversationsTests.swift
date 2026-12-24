@@ -1306,8 +1306,8 @@ struct GroupAboutTests {
         await gate.release.raise()
         await leave.value
         #expect(await world.transport.count(detailPath) == 1)
-        // Without a word that the reader was out, the removal closes the screen and not the chat.
-        if asked == .notFound || (asked == .unclear && (status == 204 || status == 404)) {
+        // Only a 204 makes the removal the leave's own event. Else it closes the screen and not the chat.
+        if asked == .notFound || (asked == .unclear && status == 204) {
             return await expectOut(world, about, feed)
         }
         #expect(!about.left)
@@ -1315,6 +1315,107 @@ struct GroupAboutTests {
         #expect(about.isGone)
         #expect(world.rows == [oldGroup])
         #expect(world.navigation.channelID == oldGroup)
+    }
+
+    /// The first "not found" is from before the return, and nobody answers after the removal that followed.
+    @Test func anAnswerOlderThanARemovalNeverClosesTheChat() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        await world.server.update {
+            $0.leave = (timeout, "")
+            $0.detail = notFound
+        }
+        let check = await world.server.hold(detailPath)
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await check.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        await world.server.update { $0.detail = refusal(500) }
+        await check.release.raise()
+        await leave.value
+        #expect(await world.transport.count(detailPath) == 2)
+        #expect(!about.left)
+        #expect(about.leaveFailed)
+        #expect(world.navigation.channelID == oldGroup)
+    }
+
+    private enum Between: CaseIterable { case nothing, removed, listed, sent, typed }
+
+    private func happens(_ what: Between, _ world: GroupWorld) async throws {
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        switch what {
+        case .nothing: break
+        case .removed: world.directory.forget(channels: [oldGroup])
+        case .listed:
+            await world.load()
+            await world.server.update { $0.groups = "[\(group(oldGroup))]" }
+            await world.load()
+            await world.server.update { $0.groups = "[]" }
+        case .sent: _ = try #require(feed.enqueue("written since"))
+        case .typed: feed.setComposerText(feed.composerText + "typed since", editing: nil)
+        }
+    }
+
+    /// What happens while the POST and then the first GET are out, with every answer. The last answer
+    /// that nothing overtook decides; without one, a 204 does as long as nothing shows a return.
+    @Test(arguments: Between.allCases, Between.allCases)
+    private func everyOrderOfAnswersAndEvents(first: Between, second: Between) async throws {
+        // Nothing can be written in a removed group.
+        if first == .removed, second == .sent || second == .typed { return }
+        let present = await GroupServer().detail
+        let gets: [(inGroup: Bool?, answer: (Int, String))] = [(true, present), (false, notFound), (nil, refusal(500))]
+        for (post, answer) in [(204, ""), notFound, (timeout, "")].enumerated() {
+            for one in gets {
+                for two in gets {
+                    let world = GroupWorld()
+                    let about = try await world.about()
+                    _ = try #require(world.directory.feed(for: oldGroup, authorID: me)?.enqueue("unsent"))
+                    await world.server.update {
+                        $0.leave = answer
+                        $0.detail = one.answer
+                        $0.groups = "[]"
+                    }
+                    let asks = post == 2 || first != .nothing
+                    let posting = await world.server.hold("leave")
+                    let checking = await world.server.hold(detailPath)
+                    let leave = Task { await about.leave(closing: world.navigation) }
+                    await posting.arrived.untilRaised()
+                    try await happens(first, world)
+                    await posting.release.raise()
+                    if asks {
+                        await checking.arrived.untilRaised()
+                        // Never asked: one long wait says it, not one for each case.
+                        try #require(await checking.arrived.raised > 0)
+                        try await happens(second, world)
+                        await world.server.update { $0.detail = two.answer }
+                        await checking.release.raise()
+                    }
+                    await leave.value
+
+                    let decided = !asks ? false : second == .nothing ? one.inGroup : two.inGroup
+                    let seen = asks ? [first, second] : [first]
+                    let out =
+                        decided == false
+                        || (decided == nil && post == 0 && seen.allSatisfy { $0 == .nothing || $0 == .removed })
+                    var bodies = ["unsent"]
+                    var draft = ""
+                    for event in seen {
+                        if event == .removed { (bodies, draft) = ([], "") }
+                        if event == .sent { bodies.append("written since") }
+                        if event == .typed { draft += "typed since" }
+                    }
+                    if out { (bodies, draft) = ([], "") }
+                    let order: Comment = "post \(post), gets \(String(describing: one.inGroup)) \(String(describing: two.inGroup))"
+                    #expect(about.left == out, order)
+                    #expect(about.leaveFailed == !out, order)
+                    #expect(world.navigation.channelID == (out ? nil : oldGroup), order)
+                    #expect(world.rows.isEmpty == out, order)
+                    #expect(await world.transport.count(detailPath) == (!asks ? 0 : second == .nothing ? 1 : 2), order)
+                    let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+                    #expect(feed.outbox.map(\.body) == bodies, order)
+                    #expect(feed.draft == draft, order)
+                }
+            }
+        }
     }
 
     @Test func aSecondLeaveWhileOneIsOutSendsNothing() async throws {
