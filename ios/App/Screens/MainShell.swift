@@ -21,6 +21,9 @@ struct MainShell: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var navigation = AppNavigation()
     @State private var showsCreate = false
+    /// "New message" (UL-624), and "About channel" of a group.
+    @State private var newMessage: NewConversation?
+    @State private var about: GroupAbout?
 
     /// Three columns need room both ways: a large iPhone in landscape is regular wide but compact
     /// tall, and keeps its tabs.
@@ -33,12 +36,12 @@ struct MainShell: View {
             if columns {
                 SplitShell(
                     configuration: configuration, session: session, workspaces: workspaces,
-                    directory: directory, user: user, navigation: navigation
+                    directory: directory, user: user, navigation: navigation, onAbout: showAbout
                 ) { showsCreate = true }
             } else {
                 TabShell(
                     configuration: configuration, session: session, workspaces: workspaces,
-                    directory: directory, user: user, navigation: navigation
+                    directory: directory, user: user, navigation: navigation, onAbout: showAbout
                 ) { showsCreate = true }
             }
         }
@@ -74,7 +77,19 @@ struct MainShell: View {
         .onChange(of: workspaces.currentSlug, initial: true) { old, new in
             navigation.canCompose = new != nil
             // Another workspace, not the first settling of the list at launch.
-            if old != nil, old != new { navigation.workspaceChanged() }
+            if old != nil, old != new {
+                navigation.workspaceChanged()
+                newMessage = nil
+                about = nil
+            }
+        }
+        // ⌘N and the list's button.
+        .onChange(of: navigation.composeRequests) { _, _ in
+            guard newMessage == nil, !navigation.feedIsCovered else { return }
+            newMessage = NewConversation(
+                directory: directory, currentSlug: { [workspaces] in workspaces.currentSlug },
+                currentUserID: { [session] in session.user?.id },
+                loadUser: { [session] in await session.refreshProfile() })
         }
         .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
             Task { await AppBadgeUpdater.shared.set(count) }
@@ -85,9 +100,19 @@ struct MainShell: View {
         .sheet(item: Bindable(workspaces).pendingInvite) { invite in
             InviteSheet(workspaces: workspaces, invite: invite).coversFeed(navigation)
         }
+        .sheet(item: $newMessage) { model in
+            NewMessageSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .sheet(item: $about) { model in
+            GroupAboutSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
         }
+    }
+
+    private func showAbout(_ channelID: String) {
+        about = GroupAbout(directory: directory, channelID: channelID)
     }
 
     /// Where the sign-in asked to go (an emailed link with `next`, UL-501).
@@ -112,6 +137,7 @@ private struct TabShell: View {
     let directory: ChannelDirectory
     let user: CurrentUser?
     let navigation: AppNavigation
+    let onAbout: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -127,6 +153,7 @@ private struct TabShell: View {
                         ChannelFeedView(
                             directory: directory, channelID: channelID, user: user,
                             attachments: session.attachments, navigation: navigation)
+                        .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
                     }
                 }
             }
@@ -153,6 +180,7 @@ private struct SplitShell: View {
     let directory: ChannelDirectory
     let user: CurrentUser?
     let navigation: AppNavigation
+    let onAbout: (String) -> Void
     let onCreateWorkspace: () -> Void
 
     var body: some View {
@@ -193,6 +221,7 @@ private struct SplitShell: View {
                     ChannelFeedView(
                         directory: directory, channelID: channelID, user: user,
                         attachments: session.attachments, navigation: navigation)
+                    .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }

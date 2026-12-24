@@ -106,7 +106,7 @@ public final class ChannelDirectory {
     @ObservationIgnored private var disconnected = false
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
-    @ObservationIgnored private var unavailable: Set<String> = []
+    private var unavailable: Set<String> = []
     /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
     /// "Saved" list may still show its rows, and that request's answer says when it was lost.
     @ObservationIgnored private var listSources: [String: ListSource] = [:]
@@ -678,6 +678,56 @@ public final class ChannelDirectory {
             ledgers[id] = nil
             archivedChannels.remove(id)
         }
+    }
+
+    /// What a screen's requests belong to (UL-624): the sign-in and the workspace's lists of the
+    /// moment it opened. Its client can send under no later sign-in.
+    struct RequestTicket {
+        let signIn: Int
+        let scope: Int
+        let slug: String
+        let client: Client
+    }
+
+    /// Nil when nobody is signed in or no workspace is listed.
+    func requestTicket() -> RequestTicket? {
+        guard let workspaceSlug, let signIn = sessionClient.signIn else { return nil }
+        return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
+    }
+
+    /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
+    func isSameSignIn(_ ticket: RequestTicket) -> Bool { sessionClient.signIn == ticket.signIn }
+
+    /// The same sign-in, and its workspace's lists were not replaced since.
+    func isCurrent(_ ticket: RequestTicket) -> Bool { isSameSignIn(ticket) && scope == ticket.scope }
+
+    /// `channel:removed` came for the channel, or a list that named it no longer does.
+    func isLost(_ channelID: String) -> Bool { unavailable.contains(channelID.lowercased()) }
+
+    public func conversation(for channelID: String) -> Conversation? {
+        conversations.first { $0.id.lowercased() == channelID.lowercased() }
+    }
+
+    /// A conversation the server just opened, when the reload after it did not bring it (UL-624):
+    /// without its people the feed would take it for a project channel.
+    func noteOpened(_ opened: Conversation, members: [MentionCandidate]) {
+        let id = opened.id.lowercased()
+        guard conversation(for: id) == nil else { return }
+        let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        conversations.append(opened)
+        conversationNames[id] = names
+        conversationMembers[id] = members
+        listSources[id] = opened.isGroup ? .groups : .directMessages
+        feeds[id]?.updateConversationRoster(members, names: names)
+    }
+
+    /// The reader left the conversation (UL-624): what `channel:removed` removes, the row at once,
+    /// and a reload, which also drops the answer of a list asked for before the leave.
+    func leftConversation(_ channelID: String) async {
+        savedMessagesList?.forget(channels: [channelID])
+        forget(channels: [channelID])
+        conversations.removeAll { $0.id.lowercased() == channelID.lowercased() }
+        if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
     /// Signed out, or no workspace: nothing to list.

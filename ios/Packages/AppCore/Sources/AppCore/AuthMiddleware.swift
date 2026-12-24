@@ -139,6 +139,9 @@ public struct SessionClient: Sendable {
         self.client = client
     }
 
+    /// The sign-in of this moment; nil when signed out. A refresh keeps it.
+    var signIn: Int? { tokens.session?.signIn }
+
     /// A client for the sign-in of this moment.
     public var current: Client { client(tokens.session?.signIn) }
 }

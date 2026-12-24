@@ -92,6 +92,23 @@ and channel. A large iPhone in landscape keeps its tabs: three columns need a re
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
 
+### New message and group conversations
+
+- **New message** (UL-624; ⌘N and the list's button) lists the workspace's people without the reader,
+  with a search. One person ticked opens the direct message (`POST …/direct-messages`, which finds or
+  creates it), two to 49 make a new group (`POST …/group-conversations`). `NewConversation` (AppCore)
+  owns the sheet.
+- That group route makes a new group on every call and takes no idempotency key, so the POST is sent
+  once. Without a clear answer (a time-out, a 5xx, an unreadable one) the list is read and the sheet
+  says that the group may exist.
+- **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
+  "Leave group", asked for confirmation. A 404 means the reader is out already; after a lost answer the
+  group list decides, and the POST is not repeated. What leaves the device is what `channel:removed`
+  removes, plus the row. A direct message has no such screen.
+- Both belong to the sign-in they were opened under: after a sign-out, a session end or another sign-in
+  a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
+  workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
+
 ## Realtime
 
 Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, rather than a third-party package: `SocketProtocol.swift` and `RealtimeSocket.swift`.

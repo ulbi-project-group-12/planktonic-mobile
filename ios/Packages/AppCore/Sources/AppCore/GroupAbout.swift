@@ -1,0 +1,100 @@
+import APIClient
+import Foundation
+import Observation
+
+/// "About channel" of a group conversation (UL-624): who else is in it, and leaving it.
+///
+/// Its requests go to the workspace the group was listed in when the screen opened, whatever is
+/// shown later, and only under the sign-in of that moment.
+@MainActor
+@Observable
+public final class GroupAbout: Identifiable {
+    public struct Participant: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        /// False when gone from the workspace or deactivated.
+        public let active: Bool
+    }
+
+    public let channelID: String
+    /// Nil until they are read.
+    public private(set) var participants: [Participant]?
+    public private(set) var loadFailed = false
+    public private(set) var leaving = false
+    public private(set) var leaveFailed = false
+    /// The reader is out: the screen closes.
+    public private(set) var left = false
+
+    private let directory: ChannelDirectory
+    private let ticket: ChannelDirectory.RequestTicket
+
+    /// Nil unless [channelID] is a listed group.
+    public init?(directory: ChannelDirectory, channelID: String) {
+        guard let ticket = directory.requestTicket(), directory.conversation(for: channelID)?.isGroup == true
+        else { return nil }
+        self.directory = directory
+        self.ticket = ticket
+        self.channelID = channelID
+    }
+
+    /// The group went without this screen asking for it (`channel:removed`, another device).
+    public var isGone: Bool {
+        !leaving && (directory.isLost(channelID) || directory.conversation(for: channelID) == nil)
+    }
+
+    public func load() async {
+        loadFailed = false
+        do {
+            let channel = try await ticket.client.channelGetById(
+                path: .init(slug: ticket.slug, channelId: channelID)
+            ).ok.body.json
+            guard directory.isSameSignIn(ticket) else { return }
+            participants = (channel.groupParticipants ?? [])
+                .map { Participant(id: $0.userId, name: $0.name, active: $0.active) }
+        } catch {
+            guard directory.isSameSignIn(ticket) else { return }
+            loadFailed = true
+        }
+    }
+
+    /// One POST. The route is not idempotent: a 404 means the reader is out already, and without a
+    /// clear answer the server's list says whether it worked.
+    public func leave(closing navigation: AppNavigation) async {
+        guard !leaving, !left else { return }
+        leaving = true
+        defer { leaving = false }
+        leaveFailed = false
+        var out: Bool
+        do {
+            _ = try await ticket.client.channelLeave(path: .init(slug: ticket.slug, channelId: channelID)).noContent
+            out = true
+        } catch {
+            switch error.apiError?.status {
+            case 404?: out = true
+            case let status? where (400..<500).contains(status): out = false
+            default: out = await goneFromList()
+            }
+        }
+        guard directory.isSameSignIn(ticket) else { return }
+        // `channel:removed` can come before an answer that is lost.
+        out = out || directory.isLost(channelID)
+        guard out else {
+            leaveFailed = true
+            return
+        }
+        left = true
+        if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
+            navigation.channelID = nil
+        }
+        await directory.leftConversation(channelID)
+    }
+
+    /// False also when the list cannot be read.
+    private func goneFromList() async -> Bool {
+        guard
+            let groups = try? await ticket.client.channelListGroupConversations(path: .init(slug: ticket.slug))
+                .ok.body.json
+        else { return false }
+        return !groups.contains { $0.channelId.caseInsensitiveCompare(channelID) == .orderedSame }
+    }
+}
