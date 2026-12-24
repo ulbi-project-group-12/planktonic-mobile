@@ -847,23 +847,30 @@ public final class ChannelDirectory {
     }
 
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
-    /// the channel again, and what the reader wrote or attached. The server sends no event for a return.
+    /// the channel again, and what the reader wrote, retried or attached. The server sends no event for a return.
     struct Membership: Equatable {
         fileprivate let removal: Int
         fileprivate let listings: Int
         fileprivate let unsent: Set<String>
         fileprivate let draft: String
         fileprivate let files: [UUID]
+        /// Presses, not the state of a message: that one also changes by itself.
+        fileprivate let retries: Int
+        fileprivate let editToken: Int?
+        fileprivate let editText: String?
     }
 
     func membership(of channelID: String) -> Membership {
         let id = channelID.lowercased()
         let feed = feeds[id]
-        let unsent = outbox?()?.messages(in: id) ?? feed?.outbox ?? []
+        let queue = outbox?() ?? feed?.unsent
+        let unsent = queue?.messages(in: id) ?? []
+        let edit = feed?.changes.edit
         let draft = feed?.reviewedDraft
         return Membership(
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
-            draft: draft?.body ?? "", files: draft?.files ?? [])
+            draft: draft?.body ?? "", files: draft?.files ?? [],
+            retries: queue?.retries[id] ?? 0, editToken: edit?.token, editText: edit?.text)
     }
 
     /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.

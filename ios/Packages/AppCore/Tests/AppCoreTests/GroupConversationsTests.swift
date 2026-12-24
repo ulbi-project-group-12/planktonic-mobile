@@ -19,6 +19,8 @@ private let membersPath = "/api/workspaces/team/members"
 private let refreshPath = "/api/auth/refresh"
 private let leavePath = "/api/workspaces/team/channels/\(oldGroup)/leave"
 private let detailPath = "/api/workspaces/team/channels/\(oldGroup)"
+private let messagesPath = "/api/channels/\(oldGroup)/messages"
+private let sentMessage = "0190f5c4-0000-7000-9000-000000000001"
 private let savedPath = "/api/workspaces/team/saved-messages"
 
 /// The status that makes the transport throw: the answer never comes.
@@ -95,6 +97,11 @@ private actor GroupServer {
         case "/api/workspaces/other/direct-messages",
             "/api/workspaces/team/projects", "/api/workspaces/other/projects":
             answer = (200, "[]")
+        case _ where path.hasPrefix(messagesPath) && body.isEmpty:
+            answer = (
+                200,
+                #"{"messages":[{"id":"\#(sentMessage)","seq":"1","channelId":"\#(oldGroup)","authorId":"\#(me)","clientMsgId":"\#(sentMessage)","body":"sent","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}],"hasMore":false}"#
+            )
         default: answer = refusal(404)
         }
         if let gate = held.removeValue(forKey: key) {
@@ -1083,7 +1090,7 @@ struct GroupAboutTests {
     }
 
     /// What shows here that the reader is out and back: no event comes for a return.
-    private enum Sign: CaseIterable { case lists, message, draft, file }
+    private enum Sign: CaseIterable { case lists, message, draft, file, retry, editor, editText }
     private enum LateAnswer: CaseIterable { case left, notFound, checkNotFound }
 
     /// Removed elsewhere and added again, with no removal heard here: the late answer is about before.
@@ -1093,6 +1100,17 @@ struct GroupAboutTests {
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         let present = await world.server.detail
+        // An old message that failed, and a sent one that can be edited.
+        if sign == .retry {
+            let key = try #require(feed.enqueue("failed before"))
+            await feed.deliver(key)
+            #expect(feed.outbox.map(\.delivery) == [.failed])
+        }
+        if sign == .editor || sign == .editText {
+            await feed.loadLatest()
+            feed.changes.beginEdit(sentMessage)
+            #expect(feed.changes.edit != nil)
+        }
         await world.server.update {
             switch answer {
             case .left: $0.leave = (204, "")
@@ -1114,6 +1132,12 @@ struct GroupAboutTests {
         case .message: _ = try #require(feed.enqueue("written since"))
         case .draft: feed.draft = "half a thought"
         case .file: feed.uploads.attach([.bytes("a.txt")])
+        case .retry: #expect(feed.prepareRetry(try #require(feed.outbox.first).clientMsgId))
+        // Another editor over the same text.
+        case .editor:
+            feed.changes.cancelEdit()
+            feed.changes.beginEdit(sentMessage)
+        case .editText: feed.changes.setText("changed", token: try #require(feed.changes.edit).token)
         }
         await world.server.update { $0.detail = present }
         await gate.release.raise()
@@ -1125,7 +1149,9 @@ struct GroupAboutTests {
         #expect(world.navigation.channelID == oldGroup)
         #expect(world.directory.feed(for: oldGroup, authorID: me) === feed)
         #expect(feed.canSend)
-        #expect(feed.outbox.map(\.body) == (sign == .message ? ["written since"] : []))
+        #expect(
+            feed.outbox.map(\.body) == (sign == .message ? ["written since"] : sign == .retry ? ["failed before"] : []))
+        #expect(feed.changes.edit?.text == (sign == .editor ? "sent" : sign == .editText ? "changed" : nil))
         #expect(feed.draft == (sign == .draft ? "half a thought" : ""))
         #expect(feed.uploads.items.count == (sign == .file ? 1 : 0))
         #expect(await world.transport.count(detailPath) == (answer == .checkNotFound ? 2 : 1))
