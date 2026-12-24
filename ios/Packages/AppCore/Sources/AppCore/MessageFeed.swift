@@ -136,8 +136,13 @@ public final class MessageFeed {
     public private(set) var newBelowCount = 0
     /// The reader is at the newest row shown, so the next one is scrolled to instead of counted.
     /// It stays true while a new row is on its way to the screen, and ends when the newest row
-    /// leaves the screen or another part of the history takes its place.
-    public private(set) var followsEnd = true
+    /// leaves the screen or another part of the history takes its place. With several screens it is
+    /// true while one of them is there; `followsEnd(on:)` tells which.
+    public private(set) var followsEnd = true {
+        didSet { if !followsEnd { scrolledUp = [] } }
+    }
+    /// While another screen is at the end: those whose reader is not.
+    @ObservationIgnored private var scrolledUp: Set<ReadingScreen> = []
     /// Where the history was last put by a jump or a forward page: rows up to here are no arrivals.
     public private(set) var arrivalBaseline = FeedArrivals.Baseline(token: 0, seq: nil)
     /// How far this device knows the channel is read on the server; nil while the lists have not said.
@@ -234,13 +239,15 @@ public final class MessageFeed {
     /// the outbox wait for it to come back.
     private var available = true
     /// Outbox rows on screen; stored ones are in `visibleSeqs`.
-    private var visibleOutbox: Set<String> = []
+    private var visibleOutbox: [ReadingScreen: Set<String>] = [:]
     /// Bumped by every catch-up. A page asked for before one can miss messages whose events were lost.
     private var catchUps = 0
     /// Loads at the newer end under way. Each looks for missed messages when it ends.
     private var endLoads = 0
     /// Screens showing this feed. Two overlap for a moment when the layout switches.
     private var visits = 0
+    /// The screens of the open visits, and with false those that went while the channel stayed open.
+    @ObservationIgnored private var visitors: [ReadingScreen: Bool] = [:]
     /// `visits` counts open ones only, so it cannot tell a return from the first visit.
     private var visitedBefore = false
     /// Events went past this feed, and no page has made up for them yet.
@@ -430,10 +437,14 @@ public final class MessageFeed {
     ///
     /// A rotation starts a new visit too: a jump under way goes on in it, and one that has failed is
     /// still offered (`retryOpen`).
-    public func beginVisit(unread: ChannelUnread?, target: Int64? = nil) async {
+    public func beginVisit(unread: ChannelUnread?, target: Int64? = nil, on screen: ReadingScreen? = nil) async {
         // The screen was gone before its task started: nobody would end this visit.
         guard !Task.isCancelled else { return }
         visits += 1
+        if let screen {
+            visitors = visitors.filter { $0.value || $0.key.window != screen.window }
+            visitors[screen] = true
+        }
         if visitedBefore { grantAttachmentSettlingRound() }
         visitedBefore = true
         // A channel opens at its newest row; a window says otherwise below.
@@ -591,7 +602,7 @@ public final class MessageFeed {
     }
 
     private var newestRowIsVisible: Bool {
-        if let last = outbox.last { return visibleOutbox.contains(last.id) }
+        if let last = outbox.last { return visibleOutbox.values.contains { $0.contains(last.id) } }
         return messages.last?.seq.map(visibleSeqs.contains) ?? true
     }
 
@@ -1010,16 +1021,30 @@ public final class MessageFeed {
         if let seq = message.seq {
             if shown { noteVisible(seq: seq, on: screen) } else { noteHidden(seq: seq, on: screen) }
         } else if shown {
-            visibleOutbox.insert(message.id)
-            if message.id == outbox.last?.id { followsEnd = true }
-        } else if visibleOutbox.remove(message.id) != nil, message.id == outbox.last?.id {
-            followsEnd = false
+            visibleOutbox[screen, default: []].insert(message.id)
+            if message.id == outbox.last?.id { followEnd(on: screen) }
+        } else if visibleOutbox[screen]?.remove(message.id) != nil, message.id == outbox.last?.id {
+            leaveEnd(on: screen)
         }
     }
 
-    /// The reader was brought to the newest row.
-    public func followEnd() {
-        followsEnd = true
+    /// The reader of [screen] is at the newest row, or was brought there. That moves no other screen.
+    public func followEnd(on screen: ReadingScreen) {
+        if !followsEnd {
+            followsEnd = true
+            scrolledUp = Set(screenRows.keys)
+        }
+        scrolledUp.remove(screen)
+    }
+
+    /// The newest row left [screen]. Another one that still shows it goes on following.
+    private func leaveEnd(on screen: ReadingScreen) {
+        if newestRowIsVisible { scrolledUp.insert(screen) } else { followsEnd = false }
+    }
+
+    /// Whether [screen] is scrolled to the next new row; else it counts it.
+    public func followsEnd(on screen: ReadingScreen) -> Bool {
+        followsEnd && !scrolledUp.contains(screen)
     }
 
     private func isNewestRow(_ seq: Int64) -> Bool {
@@ -1033,7 +1058,7 @@ public final class MessageFeed {
         screenRows[screen, default: []].insert(seq)
         if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
         endFailedJump(reaching: CollectionOfOne(seq))
-        if !followsEnd, isNewestRow(seq) { followsEnd = true }
+        if isNewestRow(seq) { followEnd(on: screen) }
         updateReading()
     }
 
@@ -1045,8 +1070,8 @@ public final class MessageFeed {
     private func hide(_ seq: Int64, on screen: ReadingScreen) {
         // A row also reports "not shown" before it was ever on screen: the reader went nowhere then.
         guard screenRows[screen]?.remove(seq) != nil else { return }
-        if isNewestRow(seq) { followsEnd = false }
         if !screenRows.values.contains(where: { $0.contains(seq) }) { visibleSeqs.remove(seq) }
+        if isNewestRow(seq) { leaveEnd(on: screen) }
     }
 
     /// One screen of a feed. A rotation shows two in one window for a moment, so the window is not enough.
@@ -1069,16 +1094,18 @@ public final class MessageFeed {
 
     /// [screen] is gone, and its rows with it; the others decide.
     public func readingEnded(on screen: ReadingScreen) {
-        let followed = followsEnd
         for seq in screenRows[screen] ?? [] { hide(seq, on: screen) }
         screenRows[screen] = nil
-        // Another screen still shows the newest row: nobody scrolled away from it.
-        if followed, newestRowIsVisible { followsEnd = true }
+        if let last = outbox.last?.id, visibleOutbox.removeValue(forKey: screen)?.contains(last) == true {
+            leaveEnd(on: screen)
+        }
+        visibleOutbox[screen] = nil
+        scrolledUp.remove(screen)
         readingScreens[screen] = nil
         updateReading()
     }
 
-    func readingEnded(inWindow window: UUID) {
+    private func readingEnded(inWindow window: UUID) {
         for screen in Set(readingScreens.keys).union(screenRows.keys) where screen.window == window {
             readingEnded(on: screen)
         }
@@ -1101,15 +1128,30 @@ public final class MessageFeed {
 
     /// The app as a whole is in front again. Only this ends the pause after a failed mark: a closed
     /// sheet or another window that comes to the front does not.
-    func noteAppReturned() {
-        if visits > 0 { readTracker?.noteAppReturned() }
-    }
+    func noteAppReturned() { readTracker?.noteAppReturned() }
 
     /// The reader left the channel, and no other screen shows it: a mark that failed gets one more
     /// try. [leaving] is false when only the screen goes (a rotation, a cover over it) and the channel
     /// stays open: the jump under way then waits for the next visit, and so does the read mark's pause.
-    public func endVisit(leaving: Bool = true) {
-        visits = max(0, visits - 1)
+    /// A [screen] whose visit never began, or has ended with its window, ends nothing.
+    public func endVisit(leaving: Bool = true, on screen: ReadingScreen? = nil) {
+        if let screen {
+            guard visitors[screen] == true else { return }
+            visitors[screen] = leaving ? nil : false
+        }
+        endVisits(1, leaving: leaving)
+    }
+
+    /// The window is gone, and its screens may not have said so, or not that the reader left.
+    func windowClosed(_ window: UUID) {
+        readingEnded(inWindow: window)
+        let gone = visitors.filter { $0.key.window == window }
+        for screen in gone.keys { visitors[screen] = nil }
+        endVisits(gone.values.count { $0 }, leaving: visitors.isEmpty)
+    }
+
+    private func endVisits(_ count: Int, leaving: Bool) {
+        visits = max(0, visits - count)
         if visits == 0 {
             cancelVerification()
             // Nobody would see where its answer leads.

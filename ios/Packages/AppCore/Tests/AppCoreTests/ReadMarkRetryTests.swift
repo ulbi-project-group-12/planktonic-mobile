@@ -745,6 +745,77 @@ struct ReadMarkRetryFeedTests {
         #expect(await server.count == 3)
     }
 
+    /// Its view said nothing, said that only the screen went, or says so late: one exit attempt.
+    @Test(arguments: [nil, false, true] as [Bool?])
+    func theOnlyWindowThatClosesLeavesTheChannel(viewLate: Bool?) async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let screen = MessageFeed.ReadingScreen(window: UUID())
+        await feed.beginVisit(unread: nil, on: screen)
+        feed.endVisit()
+        feed.setReadingActive(true, on: screen)
+        if viewLate == false { feed.endVisit(leaving: false, on: screen) }
+        directory.windowClosed(screen.window)
+        if viewLate == true { feed.endVisit(leaving: false, on: screen) }
+        await quiet(rounds: 10)
+        #expect(await server.count == 2)
+        await pass(40)
+        #expect(await server.count == 2)
+        // The next visit starts at once.
+        await feed.beginVisit(unread: nil, on: MessageFeed.ReadingScreen(window: UUID()))
+        await quiet(rounds: 10)
+        #expect(await server.count == 3)
+    }
+
+    /// The other window shows the channel, or something covers it there: nobody left.
+    @Test(arguments: [false, true]) func aClosedWindowDoesNotEndTheVisitOfAnother(covered: Bool) async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let (closing, other) = (
+            MessageFeed.ReadingScreen(window: UUID()), MessageFeed.ReadingScreen(window: UUID()))
+        for screen in [closing, other] {
+            await feed.beginVisit(unread: nil, on: screen)
+            feed.setReadingActive(true, on: screen)
+        }
+        feed.endVisit()
+        if covered { feed.endVisit(leaving: false, on: other) }
+        directory.windowClosed(closing.window)
+        feed.endVisit(leaving: true, on: closing)
+        await quiet(rounds: 10)
+        #expect(await server.count == 1)
+        await pass(1)
+        #expect(await server.count == 2)
+    }
+
+    /// A rotation's old screen is forgotten: the channel is then left as usual when its window closes.
+    @Test func aRotatedWindowThatClosesDoesNotHoldTheChannel() async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let window = UUID()
+        let (old, new, other) = (
+            MessageFeed.ReadingScreen(window: window), MessageFeed.ReadingScreen(window: window),
+            MessageFeed.ReadingScreen(window: UUID()))
+        for screen in [old, other] { await feed.beginVisit(unread: nil, on: screen) }
+        feed.endVisit()
+        feed.endVisit(leaving: false, on: old)
+        await feed.beginVisit(unread: nil, on: new)
+        feed.endVisit(on: new)
+        #expect(await server.count == 1)
+        directory.windowClosed(other.window)
+        await quiet(rounds: 10)
+        #expect(await server.count == 2)
+    }
+
+    /// A full-screen cover takes the feed's view away, but the channel stays open.
+    @Test func theReturnToTheAppEndsThePauseUnderACover() async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        feed.endVisit(leaving: false)
+        directory.noteAppReturned()
+        await quiet(rounds: 10)
+        #expect(await server.count == 2)
+    }
+
     @Test(arguments: [false, true]) func aRotationKeepsThePause(newScreenFirst: Bool) async throws {
         let feed = try await failedMark()
         await read(6, feed)
@@ -925,7 +996,7 @@ struct ReadingScreensTests {
         feed.setReadingActive(true, on: second)
         feed.noteVisible(seq: 5, on: second)
         await pass(0.5)
-        if sceneEnds { feed.readingEnded(inWindow: second.window) } else { feed.readingEnded(on: second) }
+        if sceneEnds { feed.windowClosed(second.window) } else { feed.readingEnded(on: second) }
         #expect(feed.visibleSeqs.isEmpty)
         // A row reports late.
         feed.noteHidden(seq: 5, on: second)
@@ -969,6 +1040,62 @@ struct ReadingScreensTests {
         feed.readingEnded(on: first)
         #expect(feed.followsEnd)
         feed.noteHidden(seq: 5, on: second)
+        #expect(!feed.followsEnd)
+    }
+
+    /// A row can come before its screen says whether it is read; the window closes in between.
+    @Test func aWindowThatClosesBeforeItsScreenSpokeTakesItsRowsAlong() async {
+        feed.setReadingActive(true, on: first)
+        feed.noteVisible(seq: 5, on: second)
+        feed.windowClosed(second.window)
+        #expect(feed.visibleSeqs.isEmpty)
+    }
+
+    /// Both show the newest row and one of them scrolls up: only the other is taken to the next one.
+    @Test func aWindowThatScrolledUpLeavesTheOtherFollowing() async {
+        await feed.beginVisit(unread: nil)
+        feed.noteVisible(seq: 5, on: first)
+        feed.noteVisible(seq: 5, on: second)
+        feed.noteHidden(seq: 5, on: first)
+        #expect(!feed.followsEnd(on: first))
+        #expect(feed.followsEnd(on: second))
+        // The other is brought to the next row: that moves only itself.
+        feed.followEnd(on: second)
+        #expect(!feed.followsEnd(on: first))
+        feed.noteVisible(seq: 5, on: first)
+        #expect(feed.followsEnd(on: first))
+    }
+
+    /// Both are up in the history; one comes back to the end.
+    @Test func aWindowThatReturnsToTheEndDoesNotTakeTheOtherAlong() async {
+        await feed.beginVisit(unread: nil)
+        for screen in [first, second] {
+            feed.noteVisible(seq: 2, on: screen)
+            feed.noteVisible(seq: 5, on: screen)
+        }
+        for screen in [first, second] { feed.noteHidden(seq: 5, on: screen) }
+        #expect(!feed.followsEnd(on: first) && !feed.followsEnd(on: second))
+        feed.noteVisible(seq: 5, on: second)
+        #expect(feed.followsEnd(on: second))
+        #expect(!feed.followsEnd(on: first))
+        // Once nobody is at the end, the next to be brought there starts clean.
+        feed.noteHidden(seq: 5, on: second)
+        #expect(!feed.followsEnd)
+        await feed.beginVisit(unread: nil)
+        #expect(feed.followsEnd(on: first))
+    }
+
+    /// The same with an own message on its way.
+    @Test(arguments: [false, true]) func anUnsentRowThatLeavesOneWindowLeavesTheOtherFollowing(closes: Bool) async throws {
+        await feed.beginVisit(unread: nil)
+        #expect(feed.put("hi") != .refused)
+        let own = try #require(feed.timeline.last)
+        feed.noteRow(own, shown: true, on: first)
+        feed.noteRow(own, shown: true, on: second)
+        if closes { feed.readingEnded(on: first) } else { feed.noteRow(own, shown: false, on: first) }
+        #expect(feed.followsEnd(on: first) == closes)
+        #expect(feed.followsEnd(on: second))
+        feed.readingEnded(on: second)
         #expect(!feed.followsEnd)
     }
 

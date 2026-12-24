@@ -419,7 +419,7 @@ public final class ChannelDirectory {
 
     /// The window is gone, and its screens may not have said so.
     public func windowClosed(_ window: UUID) {
-        for feed in feeds.values { feed.readingEnded(inWindow: window) }
+        for feed in feeds.values { feed.windowClosed(window) }
     }
 
     /// The socket went down. Every feed learns it, also one whose channel is not listed now: it may be

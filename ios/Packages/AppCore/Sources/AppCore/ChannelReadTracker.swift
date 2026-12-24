@@ -206,6 +206,7 @@ public final class ChannelReadTracker {
     /// The app is back in front. As `retryFailed`, but a feed that is still covered or not shown sends
     /// nothing before the reader sees it.
     public func noteAppReturned() {
+        guard !left else { return }
         lastTry = false
         retryFailed()
     }
