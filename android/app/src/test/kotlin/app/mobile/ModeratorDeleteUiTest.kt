@@ -125,7 +125,7 @@ class ModeratorDeleteUiTest {
         show(moderates = true)
         ui = ui.copy(items = listOf(hers.copy(canModerate = true, authorName = null)))
         ask()
-        compose.onNodeWithText(question("Former member")).assertIsDisplayed()
+        compose.onNodeWithText(question("Member")).assertIsDisplayed()
         moderate(true)
         compose.onNodeWithText(question("Ada")).assertIsDisplayed()
     }
@@ -142,12 +142,15 @@ class ModeratorDeleteUiTest {
     @Test
     @Config(qualifiers = "ru-w360dp-h640dp")
     fun theQuestionInRussian() {
+        fun question(author: String) =
+            "Это сообщение участника $author, а не ваше. Все в канале увидят «Сообщение удалено администратором». Действие нельзя отменить."
         show(moderates = true)
+        ui = ui.copy(items = listOf(hers.copy(canModerate = true, authorName = null)))
         row().performTouchInput { longClick() }
         compose.onNodeWithText("Удалить").performClick()
         compose.onNodeWithText("Удалить сообщение участника").assertIsDisplayed()
-        compose.onNodeWithText(
-            "Это сообщение участника Ada, а не ваше. Все в канале увидят «Сообщение удалено администратором». Действие нельзя отменить.",
-        ).assertIsDisplayed()
+        compose.onNodeWithText(question("Участник")).assertIsDisplayed()
+        moderate(true)
+        compose.onNodeWithText(question("Ada")).assertIsDisplayed()
     }
 }

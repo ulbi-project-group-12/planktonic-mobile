@@ -594,6 +594,21 @@ class ModeratorDeleteTest {
     }
 
     @Test
+    fun aMessageThatIsNotTheServersAnyMoreIsLeftAloneAndCalledGone() = runTest {
+        val model = opened()
+        val pressed = model.hers
+        val unsent = dao.messages.value.single { it.seq == 1L }.copy(id = null, seq = null, status = MessageStatus.FAILED)
+        dao.upsert(listOf(unsent))
+        advanceUntilIdle()
+
+        model.delete(pressed)
+        advanceUntilIdle()
+        assertEquals(FeedNotice.GONE, model.notice.value)
+        assertTrue(api.deletes.isEmpty())
+        assertTrue(unsent in dao.messages.value)
+    }
+
+    @Test
     fun anOpenEditOfTheReaderStays() = runTest {
         val model = opened()
         model.startEdit(model.row(2))

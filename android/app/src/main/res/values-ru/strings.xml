@@ -189,6 +189,7 @@
     <string name="feed_delete_body">Оно удалится у всех участников переписки.</string>
     <string name="feed_delete_others_title">Удалить сообщение участника</string>
     <string name="feed_delete_others_body">Это сообщение участника %1$s, а не ваше. Все в канале увидят «Сообщение удалено администратором». Действие нельзя отменить.</string>
+    <string name="feed_delete_others_unknown">Участник</string>
     <string name="feed_editing">Изменение сообщения</string>
     <string name="feed_edit_save">Сохранить</string>
     <string name="feed_edit_conflict">Сообщение изменено в другом месте. Проверьте текст и попробуйте ещё раз.</string>

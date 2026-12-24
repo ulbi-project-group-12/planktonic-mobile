@@ -286,8 +286,8 @@ fun ChannelFeed(
         onDispose { if (covered) currentOnFeedCovered(false) }
     }
     deleting?.let { item ->
-        // The names may come while the question is open; until then, as the row says it.
-        val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_unknown_author)
+        // The names may still be loading: one that comes while the question is open shows in it.
+        val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_delete_others_unknown)
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(if (item.own) R.string.feed_delete_title else R.string.feed_delete_others_title)) },
