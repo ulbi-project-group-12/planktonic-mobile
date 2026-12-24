@@ -212,8 +212,9 @@ public final class MessageFeed {
         var written: Set<String> = []
     }
     /// The one owner of the reader's navigation to a message, kept until it is reached or a newer
-    /// action of the reader ends it: another jump, "Back to latest", a message written later, "OK" on
-    /// the failure, leaving the channel. A rotation and the feed's own loads do not end it.
+    /// action of the reader ends it (`endDestination`): another jump, a scroll they chose, a message
+    /// written later, "OK" on the failure, leaving the channel. A rotation and the feed's own loads do
+    /// not end it.
     private var destination: Destination?
     private var windowLoadInProgress: Bool { destination?.load == historyGeneration }
     /// The newest position proven to exist: pages, own sends, live events, the server's counts. It
@@ -483,9 +484,23 @@ public final class MessageFeed {
     /// The reader was told that the jump to [seq] failed, and lets it be.
     public func giveUpJump(to seq: Int64) {
         guard failedTarget == seq else { return }
-        destination = nil
         // Without a page the failure stays: it says why nothing is shown.
-        if loadedOnce { loadFailure = nil }
+        endDestination(keepingFailure: !loadedOnce)
+    }
+
+    /// The destination is reached, or the reader wants something newer: a load still on its way for it
+    /// is dropped, and "Try again" and what said that it failed go with it.
+    private func endDestination(keepingFailure: Bool = false) {
+        guard destination != nil else { return }
+        if windowLoadInProgress { beginNavigation() }
+        destination = nil
+        if !keepingFailure { loadFailure = nil }
+    }
+
+    /// The reader came to these rows by themself. If the message whose jump failed is among them,
+    /// there is nothing left to try. The feed's own loads do not count: the reader may not see it yet.
+    private func endFailedJump(reaching seqs: some Sequence<Int64>) {
+        if let target = failedTarget, seqs.contains(target) { endDestination() }
     }
 
     /// The shared jump-to-seq mechanism (UL-763): pins, saved messages, search and notifications
@@ -521,7 +536,7 @@ public final class MessageFeed {
         let unproven = endUnproven
         endUnproven = false
         guard (messages.last?.seq ?? 0) < seq else {
-            destination = nil
+            endDestination()
             noteJump(to: seq)
             if unproven { Task { await loadForward(toEnd: true) } }
             return .opened
@@ -530,7 +545,7 @@ public final class MessageFeed {
         jumpToken += 1
         moveArrivalBaseline()
         guard unproven else {
-            destination = nil
+            endDestination()
             return .opened
         }
         // The page may have been read just before the target was posted. The reader waits for it at
@@ -554,7 +569,7 @@ public final class MessageFeed {
         } else {
             settleAtEnd()
         }
-        destination = nil
+        endDestination()
         return .opened
     }
 
@@ -573,10 +588,15 @@ public final class MessageFeed {
         return messages.last?.seq.map(visibleSeqs.contains) ?? true
     }
 
+    /// The reader chose to go back to the newest row, and it is loaded: the screen scrolls there.
+    public func returnToEnd() {
+        endDestination()
+    }
+
     /// Back to the live end from a history window.
     @discardableResult
     public func jumpToLatest() async -> Bool {
-        destination = nil
+        endDestination()
         let fetched = await loadLatest()
         if fetched { settleAtEnd() }
         return fetched
@@ -625,6 +645,7 @@ public final class MessageFeed {
                 }
                 guard started == historyGeneration, !retired else { return nil }
                 merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
+                if !toEnd { endFailedJump(reaching: messages.compactMap(\.seq)) }
                 let end = messages.last?.seq ?? 0
                 if !toEnd, end != last {
                     // History the reader asked for, not arrivals: they stay where they are.
@@ -1001,6 +1022,7 @@ public final class MessageFeed {
     /// while the app is active (UL-231), and even then only once the contiguous stretch reaches it.
     public func noteVisible(seq: Int64) {
         if !visibleSeqs.contains(seq) { visibleSeqs.insert(seq) }
+        endFailedJump(reaching: CollectionOfOne(seq))
         if !followsEnd, isNewestRow(seq) { followsEnd = true }
         readTracker?.update(seq: seq, onScreen: true)
     }
@@ -1027,7 +1049,7 @@ public final class MessageFeed {
             cancelVerification()
             // Nobody would see where its answer leads.
             if windowLoadInProgress { beginNavigation() }
-            if leaving { destination = nil }
+            if leaving { endDestination() }
         }
         readTracker?.retryFailed()
         checkEnd()
@@ -1218,9 +1240,12 @@ public final class MessageFeed {
     /// Goes to the first unread message of somebody else. The position asked for can turn out to be
     /// the reader's own message; then the loaded rows lead on from there.
     public func goToFirstUnread() async -> FirstUnreadOutcome {
-        guard let destination = firstUnreadDestination else { return .nothing }
-        if destination.loaded, let landing = landing(on: destination.seq) { return .shown(landing) }
-        var target = destination.seq
+        guard let first = firstUnreadDestination else { return .nothing }
+        if first.loaded {
+            endDestination()
+            if let landing = landing(on: first.seq) { return .shown(landing) }
+        }
+        var target = first.seq
         for _ in 0..<Self.firstUnreadWindows {
             switch await jump(to: target) {
             case .failed: return .failed(seq: target)
@@ -1366,10 +1391,7 @@ public final class MessageFeed {
         guard let seq = message.seq else { return true }
         noteProvenEnd(seq)
         // The answer to the send may be lost: then this is all that tells about it.
-        if endsJump(message) {
-            showOwn(message)
-            return true
-        }
+        if endsJump(message) { return await showOwn(message)?.value ?? true }
         guard loadedOnce else {
             // The page on its way may have been taken before this message.
             missedWhileLoading = true
@@ -1538,6 +1560,7 @@ public final class MessageFeed {
             let basis = lastReadSeq ?? messages.last?.seq ?? 0
             let foreign = foreignRows(after: basis)
             merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
+            endFailedJump(reaching: messages.compactMap(\.seq))
             // These rows explain a part of the settled count, and nothing that was lost since.
             answeredQuestion?.unexplained -= foreignRows(after: basis) - foreign
             hasOlder = page.hasMore
@@ -1619,21 +1642,18 @@ public final class MessageFeed {
     }
 
     /// Shows a stored message written in this visit. The reader belongs with it at the live end, unless
-    /// they set out for another place after writing it.
-    private func showOwn(_ message: FeedMessage) {
-        guard let seq = message.seq else { return }
+    /// they set out for another place after writing it. Returns the load a catch-up can make up for if
+    /// it fails; a window is not caught up, it offers its end itself.
+    @discardableResult
+    private func showOwn(_ message: FeedMessage) -> Task<Bool, Never>? {
+        guard let seq = message.seq else { return nil }
         let takesOver = endsJump(message)
         let leaving = destination != nil && !takesOver
         if hasNewer, leaving {
             followUp = Task { await receive(message) }
-            return
+            return nil
         }
-        if takesOver {
-            // A retry must not lead back there, and nothing says any more that it failed.
-            if windowLoadInProgress { beginNavigation() }
-            destination = nil
-            loadFailure = nil
-        }
+        if takesOver { endDestination() }
         if hasNewer {
             // An own send belongs to the live end: writing leaves the history window. Keep the
             // stored copy even if that fetch fails, rather than losing it with the outbox row.
@@ -1643,16 +1663,31 @@ public final class MessageFeed {
             merge([message])
             // The window state is cleared only when this return to the live end still owns
             // the navigation: a jump that superseded it keeps its target and its controls.
-            followUp = Task { if await loadLatest() { settleAtEnd() } }
-            return
+            _ = followToEnd(settling: true)
+            return nil
         }
         let joins = contiguousEnd.map { seq <= $0 + 1 } ?? true
         merge([message])
         // Others wrote in between: fetch the newest page so no hole is left above the message. The
         // same when this message took over the jump that was to open the feed.
-        if !joins || (takesOver && !loadedOnce) {
-            followUp = Task { if leaving { await catchUp() } else { await loadLatest() } }
+        guard !joins || (takesOver && !loadedOnce) else { return nil }
+        guard leaving else { return followToEnd(settling: false) }
+        followUp = Task { await catchUp() }
+        return nil
+    }
+
+    /// Loads the newest page for a stored message, unless a newer navigation starts before the load
+    /// does: that one has the feed. False when the page did not come.
+    private func followToEnd(settling: Bool) -> Task<Bool, Never> {
+        let queued = historyGeneration
+        let loading = Task {
+            guard queued == historyGeneration else { return true }
+            let loaded = await loadLatest()
+            if loaded, settling { settleAtEnd() }
+            return loaded
         }
+        followUp = Task { _ = await loading.value }
+        return loading
     }
 
     private static let attachmentSettlePauses: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]

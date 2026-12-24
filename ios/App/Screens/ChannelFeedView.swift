@@ -200,7 +200,7 @@ private struct FeedContent: View {
                 ) {
                     Task {
                         var returned = true
-                        if feed.hasNewer { returned = await feed.jumpToLatest() }
+                        if feed.hasNewer { returned = await feed.jumpToLatest() } else { feed.returnToEnd() }
                         guard returned else { return } // the pill stays up as the retry affordance
                         arrivals.clear()
                         feed.clearNewBelow()

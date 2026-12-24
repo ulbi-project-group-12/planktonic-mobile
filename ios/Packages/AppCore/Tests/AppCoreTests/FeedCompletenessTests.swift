@@ -2341,6 +2341,153 @@ struct FeedCompletenessTests {
             deletedAt: row.deleted ? Date(timeIntervalSince1970: 1) : nil, version: row.version)
     }
 
+    /// Written before a jump that failed, stored after: the reader stays, and the pill counts it.
+    @Test func gateOlderMessageAfterAFailedJump() async throws {
+        let feed = await openWindow()
+        let key = try #require(feed.enqueue("before"))
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 30) == .failed)
+        await feed.deliver(key)
+        await feed.followUp?.value
+        #expect(seqs(feed) == Array(50...99) && feed.outbox.isEmpty && feed.newBelowCount > 0 && feed.hasNewer)
+        #expect(await server.rows.count { $0.key == key } == 1)
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.last?.clientMsgId == key)
+    }
+
+    /// The reader pages to the message whose jump failed: there is nothing left to offer.
+    @Test(arguments: [false, true]) func pagingToTheTargetEndsTheFailedJump(older: Bool) async {
+        let feed = await openWindow()
+        let target = older ? 30 : 120
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: Int64(target)) == .failed)
+        // The page on the other side does not bring it.
+        if older { await feed.loadNewer() } else { await feed.loadOlder() }
+        #expect(feed.failedTarget == Int64(target) && feed.loadFailure != nil)
+        if older { await feed.loadOlder() } else { await feed.loadNewer() }
+        #expect(seqs(feed).contains(target))
+        #expect(feed.failedTarget == nil && feed.loadFailure == nil)
+    }
+
+    /// The feed's own load brings the row: it is still offered until the reader sees it.
+    @Test(arguments: [false, true]) func aTargetTheFeedLoadsIsReachedOnScreen(live: Bool) async throws {
+        let feed = await open(200)
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 201) == .failed)
+        await server.post()
+        if live { await arrive(201) } else { await store.connect() }
+        let row = try #require(feed.messages.last)
+        #expect(row.seq == 201 && feed.failedTarget == 201 && feed.loadFailure != nil)
+        feed.noteRow(feed.messages[0], shown: true)
+        #expect(feed.failedTarget == 201)
+        feed.noteRow(row, shown: true)
+        #expect(feed.failedTarget == nil && feed.loadFailure == nil)
+    }
+
+    /// The same when it comes with what follows the newest page after a rotation.
+    @Test func aTargetBehindTheNewestPageIsStillOffered() async throws {
+        let feed = await openWindow()
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 201) == .failed)
+        let held = await server.hold("/messages")
+        let visit = await turn(.newFirst, feed)
+        #expect(await eventually { await held.reached.raised == 1 })
+        await arrive(server.post())
+        await held.release.raise()
+        await visit.value
+        #expect(feed.messages.last?.seq == 201 && !feed.hasNewer)
+        #expect(feed.failedTarget == 201 && feed.loadFailure != nil)
+    }
+
+    enum Followed: CaseIterable { case window, notOpenYet, event }
+
+    /// The jump starts between the stored message and the load it asked for.
+    @Test(arguments: Followed.allCases) func aLoadThatWaitsLeavesANewerJumpAlone(_ kind: Followed) async throws {
+        let feed: MessageFeed
+        if kind == .notOpenYet {
+            await server.post(200)
+            await server.read(through: 200)
+            await directory.load(workspace: "team")
+            feed = try #require(directory.feed(for: channel, authorID: ada))
+        } else {
+            feed = await openWindow()
+        }
+        if kind != .window {
+            await server.fail("aroundSeq", times: 1)
+            #expect(await feed.jump(to: 150) == .failed)
+        }
+        let key = try #require(feed.enqueue("mine"))
+        // Stored, and its answer is lost.
+        _ = await server.send("POST", "/api/channels/\(channel)/messages", #"{"clientMsgId":"\#(key)"}"#)
+        let mine = try await feedMessage(201)
+        let jump: Task<MessageFeed.JumpOutcome, Never>
+        if kind == .event {
+            jump = Task { await feed.jump(to: 30) }
+            _ = await feed.receive(mine)
+        } else {
+            jump = Task { await feed.jump(to: 30) }
+            feed.showStored(mine, restored: false)
+        }
+        #expect(await jump.value == .opened)
+        await feed.followUp?.value
+        #expect(feed.jumpSeq == 30 && seqs(feed) == Array(5...54))
+        #expect(await feed.jumpToLatest())
+        #expect(feed.messages.last?.clientMsgId == key)
+    }
+
+    /// The message ends a failed jump by its event, past a gap or in a feed without a page, and the
+    /// newest page cannot be fetched: the connection asks again.
+    @Test(arguments: [false, true]) func aLoadThatFailsAfterATakeoverIsReported(opened: Bool) async throws {
+        let feed: MessageFeed
+        if opened {
+            feed = await open(200)
+        } else {
+            await server.post(200)
+            await server.read(through: 200)
+            await directory.load(workspace: "team")
+            feed = try #require(directory.feed(for: channel, authorID: ada))
+        }
+        await server.fail("aroundSeq", times: 1)
+        #expect(await feed.jump(to: 75) == .failed)
+        let key = try #require(feed.enqueue("mine"))
+        await server.post()
+        _ = await server.send("POST", "/api/channels/\(channel)/messages", #"{"clientMsgId":"\#(key)"}"#)
+        let mine = try await feedMessage(202)
+        await server.fail("/messages", times: 1)
+        #expect(await !feed.receive(mine))
+        #expect(feed.messages.last?.clientMsgId == key && feed.outbox.isEmpty)
+        #expect(await feed.catchUp())
+        #expect(seqs(feed).suffix(50) == Array(153...202) && !feed.hasNewer && feed.loadFailure == nil)
+    }
+
+    /// The first unread row is loaded, so the feed only scrolls: still the newer wish. The same goes
+    /// for the way back to the newest row.
+    @Test(arguments: [false, true], [false, true])
+    func aScrollChosenLaterEndsTheJump(toTheEnd: Bool, underWay: Bool) async {
+        let feed = await open(200, read: 180)
+        let jump = await startJump(feed, to: 75, failing: !underWay)
+        if !underWay {
+            await jump.release.raise()
+            #expect(await jump.outcome.value == .failed)
+        }
+        if toTheEnd {
+            feed.returnToEnd()
+        } else {
+            guard case .shown(let landing) = await feed.goToFirstUnread() else {
+                Issue.record("not shown")
+                return
+            }
+            #expect(landing.seq == 181 && feed.isCurrent(landing))
+        }
+        #expect(feed.failedTarget == nil && feed.loadFailure == nil)
+        if underWay {
+            await jump.release.raise()
+            #expect(await jump.outcome.value == .superseded)
+        }
+        await turn(.newFirst, feed).value
+        #expect(feed.failedTarget == nil && feed.jumpSeq != 75 && feed.messages.last?.seq == 200)
+    }
+
     // MARK: everything together
 
     /// A notification opens the channel and the layout turns while its jump is on the way; changes
