@@ -9,6 +9,7 @@ import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.ChannelUnread
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -65,8 +66,8 @@ class UnreadCountsRandomTest {
         private val log = mutableListOf<Position>()
         private var pointer = 0L
 
-        // The socket; a null event is a new connection.
-        private val socket = Channel<Pair<String, JsonObject>?>(Channel.UNLIMITED)
+        // The socket: its events, and in their order the drops and the new connections.
+        private val socket = Channel<Pair<String, JsonObject>>(Channel.UNLIMITED)
         private var connected = true
 
         /** What list reads fail with for now. */
@@ -118,12 +119,19 @@ class UnreadCountsRandomTest {
             }
             workspaces.refresh()
             readList()
+            sync.onState(ConnectionState.CONNECTED)
             scope.launch {
                 for (event in socket) {
+                    if (event == DROP) {
+                        sync.onState(ConnectionState.RECONNECTING)
+                        continue
+                    }
                     lag()
-                    if (event == null) {
+                    if (event == CONNECT) {
                         asked++
+                        sync.onState(ConnectionState.SYNCING)
                         sync.onConnected()
+                        sync.onState(ConnectionState.CONNECTED)
                         continue
                     }
                     val seq = event.second["seq"]?.toString()?.trim('"')?.toLong()
@@ -220,7 +228,10 @@ class UnreadCountsRandomTest {
                 13 -> {
                     scope.launch { readList() }
                 }
-                14 -> connected = false
+                14 -> if (connected) {
+                    connected = false
+                    socket.trySend(DROP)
+                }
                 15 -> failure = if (random.nextBoolean()) httpError(503) else IOException("timeout")
                 16 -> failure = null
                 17 -> diskFull = true
@@ -248,7 +259,7 @@ class UnreadCountsRandomTest {
         private fun connect() {
             if (connected) return
             connected = true
-            socket.trySend(null)
+            socket.trySend(CONNECT)
         }
 
         /** The local pointer may stand ahead, over the reader's own messages: they change no count. */
@@ -293,5 +304,10 @@ class UnreadCountsRandomTest {
             }
         }
         assertTrue("marks were sent: $marks", marks > 400)
+    }
+
+    private companion object {
+        val DROP = "drop" to JsonObject(emptyMap())
+        val CONNECT = "connect" to JsonObject(emptyMap())
     }
 }

@@ -108,6 +108,28 @@ class ConversationRepositoryTest {
         assertEquals(listOf("Ada"), repository.observe("team").first().map { it.name })
     }
 
+    /** Whether or not the list can be read again after `channel:removed`. */
+    @Test
+    fun aListAskedBeforeTheRemovalDoesNotBringTheChannelBackButALaterOneDoes() = runTest {
+        lists("9", 3)
+        repository.refresh("team")
+        val answer = channelsApi.channels
+        val held = CompletableDeferred<Unit>()
+        channelsApi.channels = { key -> answer(key).also { held.await() } }
+        val asked = async { repository.refresh("team") }
+        runCurrent()
+
+        repository.removeChannels(listOf(CHANNEL.toString()))
+        held.complete(Unit)
+        asked.await()
+        assertTrue(repository.observe("team").first().isEmpty())
+
+        // The access was given back.
+        channelsApi.channels = answer
+        repository.refresh("team")
+        assertEquals(ChannelUnread(9, 3, 0), repository.observeUnread(CHANNEL.toString()).first())
+    }
+
     @Test
     fun aReloadMergesAMessageThatArrivedWhileItWasInFlight() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
