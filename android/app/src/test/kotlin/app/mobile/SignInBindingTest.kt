@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.mobile.api.infrastructure.Serializer
 import app.mobile.api.models.AuthMe200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.AccountCleanup
 import app.mobile.auth.AuthRepository
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
@@ -14,6 +15,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DrainResult
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.SendResult
 import app.mobile.data.Clock
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.MessageEntity
@@ -63,7 +65,16 @@ import kotlin.random.Random
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class SignInBindingTest {
-    private enum class Change { SIGN_OUT, OTHER_USER, SAME_USER, REPLACED, REFRESHED }
+    private enum class Change {
+        SIGN_OUT, OTHER_USER, SAME_USER, REPLACED, REFRESHED,
+
+        /** The server refused the refresh token; then nobody, somebody else or the same user signs in. */
+        ENDED, ENDED_OTHER_USER, ENDED_SAME_USER,
+        ;
+
+        /** The person asked for it, so nothing unsent may stay. */
+        val asked get() = this == SIGN_OUT || this == OTHER_USER || this == SAME_USER
+    }
 
     /** Runs everything on the test's thread, in turn or, with [random], in any order. */
     private class Turns(private val random: Random?) : CoroutineDispatcher() {
@@ -110,10 +121,13 @@ class SignInBindingTest {
 
     private inner class World(private val db: AppDatabase, change: Change, random: Random? = null) {
         val turns = Turns(random)
+
+        /** The change, or the work's own sign-out, is through. */
+        var over = false
         val scope = CoroutineScope(SupervisorJob() + turns)
         val tokens = signedInStore()
         val first = checkNotNull(tokens.signIns.current)
-        private val next = if (change == Change.SAME_USER) ME else idOf("user:Bob")
+        private val next = if (change == Change.SAME_USER || change == Change.ENDED_SAME_USER) ME else idOf("user:Bob")
         private val servers = mutableMapOf(first to Server(1, ME))
         val server get() = servers.getValue(first)
 
@@ -159,18 +173,23 @@ class SignInBindingTest {
             db.messageDao(), api { messages }, api { workspaces }, users, FakeSendScheduler(), Clock { 1_765_000_000_000L }, tokens.signIns,
         )
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope)
+        private val hooks = setOf(messages, conversations, workspaces, sync)
         val auth = AuthRepository(
             tokens, users, FakeLoginApi { error("not used") }, FakeRegisterApi(), api { profiles }, FakeEmailVerificationApi(),
             SessionApi(FakeEmailVerificationApi()), api { logout }, FakeTwoFactorApi(), FakeEmailLinkApi(), FakeEmailLinkSignInApi(),
-            api { users }, FakeAppLanguage(), setOf(messages, conversations, workspaces, sync), tokens.signIns,
+            api { users }, FakeAppLanguage(), hooks, tokens.signIns,
         )
 
-        suspend fun load() {
+        init {
+            AccountCleanup(tokens.signIns, users, hooks, scope).start()
+        }
+
+        suspend fun load(unsent: String = "unsent") {
             workspaces.refresh()
             conversations.refresh("team")
             messages.refreshMembers("team")
             messages.refreshLatest(channel)
-            messages.send(channel, "unsent")
+            messages.send(channel, unsent)
         }
 
         /** The user's own message, as the screen has it when an edit starts. */
@@ -189,19 +208,41 @@ class SignInBindingTest {
                     auth.beginSession(Tokens("next", "next-refresh"))
                     load()
                 }
+                Change.ENDED -> tokens.rotate("refresh", null)
+                Change.ENDED_OTHER_USER, Change.ENDED_SAME_USER -> {
+                    tokens.rotate("refresh", null)
+                    auth.beginSession(Tokens("next", "next-refresh"))
+                    load("of the next")
+                }
             }
         }
 
-        /** Everything kept for the account, in Room and beside it. */
+        private fun unsent(rows: List<MessageEntity>) = rows.filter { it.status != MessageStatus.SENT }.map { "${it.authorId} ${it.body} ${it.status}" }.sorted()
+
+        /** The unsent messages that wait for their author, and those in the feed. */
+        suspend fun waiting() = unsent(db.messageDao().kept("$ME").map { it.message } + db.messageDao().kept("${idOf("user:Bob")}").map { it.message })
+        suspend fun unsentShown() = unsent(db.messageDao().unsent())
+
+        /** What the server of the first sign-in got from its user. */
+        fun delivered() = server.messages.server.filter { it.authorId == ME }.map { it.body }
+
+        /** What was sent in the next sign-in. */
+        fun sentLater() = servers.filterKeys { it != first }.values.flatMap { it.messages.createRequests }.map { it.body }
+
+        /** Everything kept for the account, in Room and beside it, but for what [waiting] has. */
         fun kept(): String {
             val tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", null).use { names ->
                 generateSequence { if (names.moveToNext()) names.getString(0) else null }.toList()
-            }.filterNot { it.startsWith("android") || it.startsWith("room") || it.startsWith("sqlite") }
+            }.filterNot { it.startsWith("android") || it.startsWith("room") || it.startsWith("sqlite") || it == "kept_messages" }
             val rows = tables.flatMap { table ->
                 db.query("SELECT * FROM `$table`", null).use { row ->
                     generateSequence {
                         // Chosen at random for a message written here.
-                        if (row.moveToNext()) row.columnNames.filter { it != "clientMsgId" }.map { row.getString(row.getColumnIndexOrThrow(it)) } else null
+                        if (row.moveToNext()) row.columnNames.filter { it != "clientMsgId" }.map {
+                            val value = row.getString(row.getColumnIndexOrThrow(it))
+                            // A random id: what counts is whether it is the sign-in of now.
+                            if (it == "signInId" && value != null) "of now: ${value == tokens.signIns.currentId}" else value
+                        } else null
                     }.map { "$table $it" }.sorted().toList()
                 }
             }
@@ -294,6 +335,10 @@ class SignInBindingTest {
         val results: List<Any?>
         val steps: Int
         val requests: Int
+        var waiting = emptyList<String>()
+        var unsentShown = emptyList<String>()
+        val delivered: List<String>
+        val sentLater: List<String?>
 
         init {
             val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
@@ -328,7 +373,10 @@ class SignInBindingTest {
                     }
                 }
                 fun start() {
-                    jobs += world.scope.launch { world.change(change) }
+                    jobs += world.scope.launch {
+                        world.change(change)
+                        world.over = true
+                    }
                 }
                 if (at == 0) start()
                 steps = world.turns.run { if (it == at) start() }
@@ -342,6 +390,14 @@ class SignInBindingTest {
                 assertTrue("$label: failed", jobs.none { it.isCancelled })
                 assertTrue("$label: sent in ${world.asked}", world.asked.all { it == world.first })
                 kept = world.kept()
+                world.scope.launch {
+                    waiting = world.waiting()
+                    unsentShown = world.unsentShown()
+                }
+                world.turns.run()
+                delivered = world.delivered()
+                sentLater = world.sentLater()
+                if (change.asked) assertEquals("$label: still waits", emptyList<String>(), waiting)
                 results = ends.toList()
             } finally {
                 world.close()
@@ -383,8 +439,106 @@ class SignInBindingTest {
     fun nothingReachesASignInThatTookThePlaceOfThisOne() = changedEverywhere(Change.REPLACED)
 
     @Test
+    fun nothingButTheOwnUnsentMessagesIsLeftWhenTheServerEndedTheSession() = changedEverywhere(Change.ENDED)
+
+    @Test
+    fun nothingReachesAnotherUserAfterTheServerEndedTheSession() = changedEverywhere(Change.ENDED_OTHER_USER)
+
+    /** A session that is not signed out loses no message, whatever was going on, and sends none by itself (UL-876). */
+    @Test
+    fun noUnsentMessageIsLostWithoutASignOut() {
+        for (change in listOf(Change.ENDED, Change.ENDED_OTHER_USER, Change.ENDED_SAME_USER, Change.REPLACED)) {
+            for (work in works.filter { it.name != "removed channel" }) {
+                fun check(end: End, label: String) {
+                    val mine = (if (change == Change.ENDED_SAME_USER) end.unsentShown else end.waiting).filter { it.startsWith("$ME") && "of the next" !in it }
+                    val written = listOf("unsent") + if (work.name == "send" && end.results.single() == Result.success(SendResult.Queued)) listOf("hello") else emptyList()
+                    for (body in written) {
+                        val rows = mine.filter { it == "$ME $body FAILED" }
+                        assertTrue("$label: $body is ${end.delivered} and $mine", rows.size == 1 || (rows.isEmpty() && body in end.delivered))
+                    }
+                    assertEquals("$label: waits", if (change == Change.ENDED_SAME_USER) emptyList<String>() else mine, end.waiting)
+                    assertEquals("$label: sent by itself", emptyList<String?>(), end.sentLater)
+                    if (work.name == "send") assertEquals("$label: given back", Result.success(SendResult.Queued), end.results.single())
+                }
+                var at = 0
+                do {
+                    val end = End(listOf(work), change, at)
+                    check(end, "${work.name}, $change after step $at")
+                    at += 1
+                } while (at <= end.steps)
+                var held = 0
+                do {
+                    val end = End(listOf(work), change, Int.MAX_VALUE, held = held)
+                    check(end, "${work.name}, $change before answer $held")
+                    held += 1
+                } while (held < end.requests)
+            }
+        }
+    }
+
+    @Test
+    fun aSignOutWinsOverTheServerEndingTheSessionMeanwhile() {
+        val signOut = Work("sign-out") { auth.signOut() }
+        for (work in listOf(null, works.first { it.name == "send" }, works.first { it.name == "queue" })) {
+            var at = 0
+            do {
+                val end = End(listOfNotNull(work, signOut), Change.ENDED, at)
+                assertEquals("${work?.name}, ended after step $at", emptyList<String>(), end.waiting + end.unsentShown)
+                at += 1
+            } while (at <= end.steps)
+        }
+    }
+
+    /** Sent at each step of a sign-out: nothing of it is left once that is over. */
+    @Test
+    fun nothingWrittenDuringASignOutStays() {
+        var steps = 0
+        var after = false
+        while (!after) {
+            val signOut = Work("sign-out") {
+                try {
+                    auth.signOut()
+                } finally {
+                    over = true
+                }
+            }
+            val send = Work("late send") {
+                repeat(steps) { yield() }
+                after = over
+                messages.send(channel, "late")
+            }
+            // Something else holds the lock that the sign-out and the message wait for.
+            val busy = Work("busy") { while (!over) messages.delete("$ME", "no such message") }
+            val end = End(listOf(signOut, send, busy), Change.ENDED, Int.MAX_VALUE)
+            assertEquals("sent at step $steps", emptyList<String>(), end.waiting + end.unsentShown)
+            steps += 1
+        }
+    }
+
+    /** Sent at each step of a change that is no sign-out: never in the feed of the next user or of nobody. */
+    @Test
+    fun aMessageSentDuringTheChangeIsOnlyItsAuthors() {
+        for (change in listOf(Change.ENDED, Change.REPLACED, Change.ENDED_OTHER_USER)) {
+            var steps = 0
+            var after = false
+            while (!after) {
+                val send = Work("late send") {
+                    repeat(steps) { yield() }
+                    after = over
+                    messages.send(channel, "late")
+                }
+                val busy = Work("busy") { repeat(3) { messages.delete("$ME", "no such message") } }
+                val end = End(listOf(busy, send), change, 0)
+                assertEquals("$change, sent at step $steps", emptyList<String>(), end.unsentShown.filter { it.startsWith("$ME") || change == Change.ENDED })
+                assertEquals("$change, sent at step $steps", emptyList<String>(), end.waiting.filter { !it.startsWith("$ME") || !it.endsWith("FAILED") })
+                steps += 1
+            }
+        }
+    }
+
+    @Test
     fun anAnswerThatComesAfterTheChangeIsForNobody() {
-        for (change in Change.entries - Change.REFRESHED) {
+        for (change in Change.entries - Change.REFRESHED - Change.ENDED_SAME_USER) {
             val alone = End(emptyList(), change, 0).kept
             for (work in works) {
                 var held = 0
@@ -412,7 +566,7 @@ class SignInBindingTest {
 
     @Test
     fun severalAtOnceInAnyOrderLeaveNothing() {
-        val changes = Change.entries - Change.REFRESHED
+        val changes = Change.entries - Change.REFRESHED - Change.ENDED_SAME_USER
         val alone = changes.associateWith { End(emptyList(), it, 0).kept }
         repeat(SEEDS) { seed ->
             val random = Random(seed)
@@ -448,6 +602,7 @@ class SignInBindingTest {
         tokens.signIns.change {
             messages.onSignOut()
             tokens.save(Tokens("next", "next-refresh"))
+            tokens.noteUser("$ME")
         }
         messages.send(channel, "of the next")
         answer.complete(Unit)

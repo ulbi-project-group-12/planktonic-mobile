@@ -4,10 +4,18 @@ import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
+import androidx.core.os.bundleOf
+import app.mobile.auth.StoredSession
+import app.mobile.auth.TokenStore
+import app.mobile.auth.Tokens
 import app.mobile.push.MessageNotifications
+import app.mobile.push.PushService
+import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -26,5 +34,27 @@ class MessageNotificationsTest {
 
         val notifications = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications
         assertEquals(7, notifications.single().number)
+    }
+
+    /** The account changes between the last check and the notification: only that one goes (UL-876). */
+    @Test
+    fun aLateMessageOfTheLastAccountTakesNoOtherNotificationAlong() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        MessageNotifications.createChannel(context)
+        val shown = context.getSystemService(NotificationManager::class.java)
+        MessageNotifications.show(context, "Bob's", "for the next account", emptyMap())
+        shown.notify("next", 0, shown.activeNotifications.single().notification)
+        shown.cancel(0)
+        val sessions = ArrayDeque(listOf(1, 1, 2))
+        val service = Robolectric.buildService(PushService::class.java).get()
+        service.tokens = object : TokenStore by MemoryTokenStore() {
+            override val session get() = MutableStateFlow(StoredSession(Tokens("a", "r"), sessions.removeFirst()))
+        }
+
+        service.onMessageReceived(RemoteMessage(bundleOf("gcm.n.e" to "1", "gcm.notification.title" to "Ada", "gcm.notification.body" to "late")))
+
+        assertEquals(0, sessions.size)
+        assertEquals(listOf("next"), shown.activeNotifications.map { it.tag })
     }
 }

@@ -145,8 +145,20 @@ Versions without a path in their filter leave its links to the browser.
   `GET …/projects/:key/channels`, archived ones left out), then direct messages and groups — and the
   chats tab shows them under sticky section headers. The list refreshes when the workspace changes,
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
-  too, never polling. "New message" lists the workspace's people and opens the direct message with
-  the one picked (`POST …/direct-messages`).
+  too, never polling.
+- **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
+  user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
+  make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed
+  (it ends within 30 seconds at the latest). That route makes a group every time, so it goes
+  through a client that never resends by itself (`singleShotClient`), and after an unclear answer the
+  list is read and the sheet says the group may exist. "About channel" of a group
+  (`ui/chats/ChannelInfoScreen.kt`) shows the other participants and "Leave group"
+  (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 5xx or a
+  timeout the group list decides, and the POST is not repeated. What leaves the device is what
+  `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
+  workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
+  A workspace switch closes "About channel" and a request for a new conversation; after a sign-out a
+  late answer changes nothing.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and
@@ -213,6 +225,50 @@ Versions without a path in their filter leave its links to the browser.
   duplicate. Bodies render like the web's `<Markdown softBreaks>` (`ui/markdown`, parsed with
   JetBrains markdown): GFM, newlines as breaks, raw HTML dropped, links only for
   http/https/mailto, images never loaded but kept as links, nesting cut at 20 levels.
+- **A session the server ended** (UL-876; a long absence, ended from another device, a new password):
+  `auth/AccountCleanup.kt` tells every `SignOutHook` at once, and again at each start while signed out, for a
+  process that died in between. Messages, names, the profile and the shown notifications go. Only the person's
+  own unsent messages stay: one transaction moves them from `messages` to `kept_messages`, as not sent, with
+  their `clientMsgId`, files and author. No feed, queue, removed channel or sign-out of somebody else reads
+  that table, so another person neither sees nor deletes them. Once the profile says that the author is signed
+  in again they go back to the feeds with Retry and Delete; nothing sends them by itself. If Room fails there,
+  that is tried again in the same sign-in, five times in all and a minute apart, then at the next start or
+  sign-in. Those still waiting in `kept_messages` 30 days after the app heard of the end are deleted at the
+  next start or sign-in: nothing runs for that while the app is closed. One that is back in a feed has no such
+  limit. Whether they stay is not decided by who ended the session but by a note: "Sign out" first notes the
+  sign-in it ends and its user outside of Room (`TokenStore.signedOut`), then tries to erase what that person
+  had not sent, and only then sends the request, whose 401 looks like an end by the server. If Room fails
+  there, the request goes out all the same, and the note has the messages erased later. What a note covers is
+  not stored, sent, kept or given back, and is erased again at the end of the session and at the next start. A
+  note does not cover what is written later: every unsent message knows its sign-in (`signInId`; given back,
+  it belongs to the new one), and a sign-in names the notes it came after. A start that finds the session
+  still stored for a noted sign-in finishes the sign-out, and drops the note only once both the erase and the
+  removal of the token pair have worked. The note can fail to reach the disk: it is tried again before the
+  request, and if that fails too the sign-out goes on. If the process then ends before the session is removed
+  from the disk, the next start is signed in again, but without the messages, unless Room failed as well. If
+  the preferences could not be written, an older session comes back over rows that the next user wrote: a
+  start puts them aside for their author. Two checks do not rely on any of this. Every feed gets its rows
+  through `readable` in `MessageRepository`, which leaves out an unsent message unless its author is the
+  signed-in user (`TokenStore.user`: named by the token, or by a profile that came in this session; while
+  unknown, nobody sees one). And a message goes out only through `mayLeave`: it is still in Room and waiting
+  to be sent, it is of this sign-in and user, and no note covers it, which is read under the lock that writes
+  a note. It is asked when the request is made and again right before each attempt is written to its
+  connection (`LeavingInterceptor`), so after the wait for a connection or for a new token too. If the check
+  itself fails, so does that attempt, and the message stays in the queue; at the worker's last attempt it
+  becomes "not sent", and the person presses Retry. A request that was handed to the network by then cannot be
+  taken back: the server may store that message although "Sign out" was pressed or it was deleted. An answer
+  that comes after the end of its session changes nothing here. A sign-out that is over only after somebody
+  else signed in deletes nothing. A message has the author of the sign-in in which Send was pressed, also when
+  the session ends meanwhile. If the server has a kept message after all (its answer was lost), the pages
+  after the place it was written at (`writtenAfterSeq`) show it, and it shows as sent in its place: the older
+  pages up to it are loaded if it is at most 500 messages above the feed, else its unsent row goes at once and
+  the message is not visible until the person scrolls up to its place. No other unsent message goes without
+  its sent copy, unless its author, a removed channel or the 30 days ask for it. One first sent before the
+  history of its chat was loaded has no such place and is not searched for: it can stay "not sent" until its
+  page is loaded or Retry is pressed, which stores it only once. Its files live on the server for 7 days
+  without a message; after that Retry is refused and the message can only be deleted. An open edit, the draft,
+  files still in the composer and unsent read marks end with the session. No stored data leaves the device in
+  a backup or a transfer to a new phone (`allowBackup="false"` and `res/xml/data_extraction_rules.xml`).
 - **Attachments** (UL-617): attachment metadata travels on the message row and is serialized in
   Room, never with a signed link. Raster images reserve their known box before bytes arrive; a live
   `file:ready` settles a pending image even when its event beat the message row. Ready images ask
@@ -221,7 +277,7 @@ Versions without a path in their filter leave its links to the browser.
   through the cache-only FileProvider or the share sheet. Coil and the download client use bare
   OkHttp instances for storage, so the session token never reaches that host. Sign-out clears the
   links, downloaded files and image caches, and so does a session that ends on its own (a rejected
-  refresh), at once (`files/AttachmentSessionCleanup.kt`); the other caches wait for the next sign-in.
+  refresh), at once, as everything else of the account ("A session the server ended").
   Old downloads go when the app starts and after each download (`files/AttachmentCleanup.kt`): files
   not opened for 7 days, then the longest unused ones above 200 MB in total, and after a day what an
   ended sign-in or an unfinished download left. A file downloaded or opened in the last 24 hours always

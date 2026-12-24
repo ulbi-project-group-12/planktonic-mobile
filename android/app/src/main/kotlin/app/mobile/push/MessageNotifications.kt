@@ -10,6 +10,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.mobile.MainActivity
 import app.mobile.R
+import app.mobile.auth.SignOutHook
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+
+/** The notifications of an account go with its session, whoever ended it (UL-876). */
+class ShownNotifications @Inject constructor(@param:ApplicationContext private val context: Context) : SignOutHook {
+    override suspend fun onSignOut() = MessageNotifications.clear(context)
+}
 
 /** The "Messages" notification channel and the notifications shown while the app is in front. */
 object MessageNotifications {
@@ -54,6 +62,13 @@ object MessageNotifications {
             .build()
         manager.notify(target?.channelId, NOTIFICATION_ID, notification)
     }
+
+    /** The one [show] showed for this message, or that took its place in the same conversation. */
+    fun cancel(context: Context, data: Map<String, String>) =
+        NotificationManagerCompat.from(context).cancel(PushExtras.target(data::get)?.channelId, NOTIFICATION_ID)
+
+    /** Every shown one, FCM's own included: they name people and quote messages. */
+    fun clear(context: Context) = NotificationManagerCompat.from(context).cancelAll()
 
     /** FCM's own notifications use id 0 with the same tag: one per conversation, either way. */
     private const val NOTIFICATION_ID = 0

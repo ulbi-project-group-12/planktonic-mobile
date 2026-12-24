@@ -47,9 +47,11 @@ final class DeviceStorage: OutboxStorage {
         /// The write reports a failure after the record is there.
         var saveLate = false
         var delete = false
+        /// The rest cannot be removed at the end of a session.
         var wipe = false
         /// The marks of messages never to send.
         var revoke = false
+        var hideMarks = false
         /// No record can be read for now.
         var hide = false
     }
@@ -57,35 +59,54 @@ final class DeviceStorage: OutboxStorage {
     let files: OutboxFiles
     let life: Life
     let faults = Mutex(Faults())
+    /// Every access fails now and then, at [level] percent; those of the marks only if [marks].
+    struct Chaos: Sendable {
+        var random: SeededRandom
+        let level: Int
+        let marks: Bool
+    }
+    let chaos: Mutex<Chaos?>
+    private func fails(marks: Bool = false) -> Bool {
+        chaos.withLock { chaos in
+            guard let level = chaos?.level, !marks || chaos?.marks == true else { return false }
+            return Int.random(in: 0..<100, using: &chaos!.random) < level
+        }
+    }
 
-    init(_ directory: URL, life: Life) {
+    init(_ directory: URL, life: Life, chaos: Chaos? = nil) {
+        self.chaos = Mutex(chaos)
         files = OutboxFiles(directory: directory)
         self.life = life
     }
 
-    func load() -> [StoredMessage] { faults.withLock { $0.hide } ? [] : files.load() }
+    func scan() -> (records: [StoredMessage], complete: Bool) {
+        faults.withLock { $0.hide } || fails() ? ([], false) : files.scan()
+    }
     func save(_ message: StoredMessage) throws {
         let faults = faults.withLock { $0 }
-        guard life.step(), !faults.save else { throw Broken() }
+        guard life.step(), !faults.save, !fails() else { throw Broken() }
         try files.save(message)
         if faults.saveLate { throw Broken() }
     }
     func delete(_ clientMsgId: String) throws {
-        guard life.step(), !faults.withLock({ $0.delete }) else { throw Broken() }
+        guard life.step(), !faults.withLock({ $0.delete }), !fails() else { throw Broken() }
         try files.delete(clientMsgId)
     }
-    func wipe() throws {
-        guard life.step(), !faults.withLock({ $0.wipe }) else { throw Broken() }
-        try files.wipe()
+    func tidy() throws {
+        guard life.step(), !faults.withLock({ $0.wipe }), !fails() else { throw Broken() }
+        try files.tidy()
     }
-    func loadRevoked() throws -> RevokedMessages? { try files.loadRevoked() }
+    func loadRevoked() throws -> RevokedMessages? {
+        guard !faults.withLock({ $0.hideMarks }), !fails(marks: true) else { throw Broken() }
+        return try files.loadRevoked()
+    }
     func loadLimit() -> SendLimit? { files.loadLimit() }
     func saveLimit(_ limit: SendLimit) throws {
         guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
         try files.saveLimit(limit)
     }
     func saveRevoked(_ revoked: RevokedMessages) throws {
-        guard life.step(), !faults.withLock({ $0.revoke }) else { throw Broken() }
+        guard life.step(), !faults.withLock({ $0.revoke }), !fails(marks: true) else { throw Broken() }
         try files.saveRevoked(revoked)
     }
 }
@@ -95,20 +116,27 @@ final class DeviceTokens: TokenStore {
     private let inner: InMemoryTokenStore
     private let keychain: Keychain
     private let life: Life
+    let isUnreadable: Bool
 
     final class Keychain: Sendable {
         /// The pair and the key of its sign-in, written together.
         let item = Mutex<(pair: SessionTokens?, key: String)>(
             (SessionTokens(accessToken: "a1", refreshToken: "a-r"), "first"))
+        /// The next runs cannot read it.
+        let locked = Mutex(false)
     }
 
     init(_ keychain: Keychain, life: Life) {
         let item = keychain.item.withLock { $0 }
-        inner = InMemoryTokenStore(item.pair, key: item.key)
+        isUnreadable = keychain.locked.withLock { $0 }
+        inner = InMemoryTokenStore(isUnreadable ? nil : item.pair, key: isUnreadable ? "" : item.key)
         (self.keychain, self.life) = (keychain, life)
     }
 
     var session: StoredSession? { inner.session }
+    func isOver(_ key: String) -> Bool {
+        inner.session?.key != key && keychain.item.withLock { $0.pair == nil || $0.key != key }
+    }
     func save(_ tokens: SessionTokens?) {
         inner.save(tokens)
         if life.step() { keychain.item.withLock { $0 = (tokens, inner.session?.key ?? "") } }
@@ -129,6 +157,7 @@ actor OutboxServer {
         let key: String
         let body: String
         var files: [String] = []
+        var createdAt = "2026-12-10T10:00:00.000Z"
     }
 
     enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused }
@@ -153,6 +182,16 @@ actor OutboxServer {
     /// Taken before `faults` by the requests of that channel only.
     private var channelFaults: [String: [Fault]] = [:]
     private var profileFails = false
+    /// Message pages asked for with `afterSeq`, and whether they fail.
+    private(set) var searches = 0
+    private var searchFails = false
+    /// nil: in every channel.
+    private var searchFailsOnly: String?
+    /// No page of this channel arrives.
+    private var unreachable: String?
+    private var logoutHeld = false
+    /// The access token the next sign-in gives instead of `a1` or `b1`.
+    private var accessToken: String?
     private var held: [Flag] = []
     private var holding = false
     /// nil: `hold` holds every channel.
@@ -177,6 +216,11 @@ actor OutboxServer {
     func limit(body: String, header: String?) { limitWait = (body, header) }
     func retryAfter(_ header: String, on status: Int) { retryAfter[status] = header }
     func failProfile(_ fails: Bool) { profileFails = fails }
+    func failSearch(_ fails: Bool, only channel: String? = nil) { (searchFails, searchFailsOnly) = (fails, channel) }
+    func cutOff(_ channel: String) { unreachable = channel }
+    /// Until `release`.
+    func holdLogout() { logoutHeld = true }
+    func give(accessToken: String) { self.accessToken = accessToken }
     func allow(_ count: Int) { allowance = count }
     func close(_ channel: String) { closed.insert(channel) }
     func open(_ channel: String) { closed.remove(channel) }
@@ -190,11 +234,12 @@ actor OutboxServer {
     }
     func post(
         _ body: String, in channel: String = World.general, by author: String = World.grace, key: String? = nil,
-        files: [String] = []
+        files: [String] = [], createdAt: String = "2026-12-10T10:00:00.000Z"
     ) {
         let seq = rows.count { $0.channel == channel } + 1
         rows.append(
-            Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body, files: files))
+            Row(seq: seq, channel: channel, author: author, key: key ?? ClientMessageID.make(), body: body, files: files,
+                createdAt: createdAt))
     }
     func sweepFiles() { sweptFiles = Set(issuedFiles) }
     func rows(in channel: String) -> [Row] { rows.filter { $0.channel == channel } }
@@ -206,7 +251,7 @@ actor OutboxServer {
         let files = row.files.map {
             #"{"fileId":"\#($0)","name":"stored.txt","mime":"text/plain","size":5,"status":"READY","width":null,"height":null}"#
         }.joined(separator: ",")
-        return #"{"attachments":[\#(files)],"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
+        return #"{"attachments":[\#(files)],"id":"0190f5c4-0000-7000-9000-\#(id)","seq":"\#(row.seq)","channelId":"\#(row.channel)","authorId":"\#(row.author)","clientMsgId":"\#(row.key)","body":\#(body),"createdAt":"\#(row.createdAt)","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}"#
     }
 
     private var limited: (Int, String) { (429, #"{"statusCode":429,"message":"Too many"\#(limitWait.body)}"#) }
@@ -229,7 +274,11 @@ actor OutboxServer {
         switch parts.dropFirst().first {
         case "auth" where path.hasSuffix("/login"):
             let letter = String(decoding: body, as: UTF8.self).contains("grace") ? "b" : "a"
-            return (200, #"{"accessToken":"\#(letter)1","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
+            return (200, #"{"accessToken":"\#(accessToken ?? letter + "1")","refreshToken":"\#(letter)\#(UUID().uuidString)"}"#)
+        case "auth" where path.hasSuffix("/logout") && logoutHeld:
+            logoutHeld = false
+            await wait()
+            return (200, "{}")
         case "auth" where path.hasSuffix("/me"):
             if profileFails { return Self.unavailable }
             return (200, meBody.replacingOccurrences(of: World.ada, with: author))
@@ -244,7 +293,13 @@ actor OutboxServer {
         case "channels" where parts.last == "messages":
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
+            if unreachable == channel { throw URLError(.notConnectedToInternet) }
             if closed.contains(channel) { return Self.missing }
+            if path.contains("afterSeq=") {
+                searches += 1
+                if searchFails, searchFailsOnly ?? channel == channel { return Self.unavailable }
+            }
+            if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
@@ -362,12 +417,15 @@ final class Device {
         let session: SessionStore
         let directory: ChannelDirectory
         let realtime: RealtimeStore
+        private let api: SessionClient
+        var client: Client { api.current }
 
         fileprivate init(_ device: Device, stepsLeft: Int?) {
             life = Life(stepsLeft: stepsLeft)
-            storage = DeviceStorage(device.directory, life: life)
+            storage = DeviceStorage(device.directory, life: life, chaos: device.chaos)
             tokens = DeviceTokens(device.keychain, life: life)
-            let api: SessionClient = client(LifeTransport(server: device.server, life: life), tokens)
+            let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
+            self.api = api
             let session = SessionStore(client: api, tokens: tokens, outboxStorage: storage, uploadsRoot: device.uploadsRoot, clock: device.clock)
             self.session = session
             directory = ChannelDirectory(
@@ -409,6 +467,8 @@ final class Device {
     nonisolated let directory = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
     nonisolated let uploadsRoot = FileManager.default.temporaryDirectory.appending(path: "uploads-\(UUID().uuidString)")
     let uploadNetwork = FakeUploadNetwork()
+    /// Of the storage of the next runs, from its first access.
+    var chaos: DeviceStorage.Chaos?
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }

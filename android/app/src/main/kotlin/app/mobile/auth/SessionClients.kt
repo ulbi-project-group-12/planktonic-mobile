@@ -4,6 +4,7 @@ import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** How long one refresh may take in all: every request that got a 401 waits for it. */
@@ -39,9 +40,45 @@ private fun waitForTheLetter(chain: Interceptor.Chain): Response {
 /** Calls that need a session: the access token on each request, one shared refresh on a 401 (UL-511). */
 fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresher): OkHttpClient =
     base.newBuilder()
+        .addInterceptor(::failAsAnIOException)
         .addInterceptor(BearerTokenInterceptor(store))
         .addInterceptor(::waitForTheStorage)
+        .addNetworkInterceptor(LeavingInterceptor())
         .authenticator(RefreshAuthenticator(refresher))
+        .build()
+
+/**
+ * Around everything of a session's request that reads or writes on the device: the token, the refresh, the check
+ * before a message leaves. OkHttp passes on only an IOException; any other ends its thread, and the app with it. Also
+ * a CancellationException: the caller's own does not come this way, it cancels the call.
+ */
+private fun failAsAnIOException(chain: Interceptor.Chain): Response =
+    try {
+        chain.proceed(chain.request())
+    } catch (failure: IOException) {
+        throw failure
+    } catch (failure: Exception) {
+        throw IOException("The request failed on the device", failure)
+    }
+
+/** The longest a single-shot request takes in all: the sheet cannot be closed while it is out. */
+const val SINGLE_SHOT_TIMEOUT_MS = 30_000L
+
+/**
+ * [client] that never sends a request a second time by itself (UL-625). OkHttp resends even a POST
+ * when a kept-alive connection turns out to be gone, and a route that makes something new without an
+ * idempotency key (a group conversation) would make it twice. A 401 is still refreshed and repeated:
+ * the api did nothing with that request. It also resends on a 503 with `Retry-After: 0`, which a proxy
+ * may answer after the api took the request, so that header never reaches it.
+ */
+fun singleShotClient(client: OkHttpClient): OkHttpClient =
+    client.newBuilder()
+        .retryOnConnectionFailure(false)
+        .callTimeout(SINGLE_SHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+        }
         .build()
 
 /** The api copies and checks an uploaded file before it answers `complete`, for up to 30 seconds (UL-615). */

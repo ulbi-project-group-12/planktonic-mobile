@@ -71,6 +71,9 @@ class FakeWorkspaceApi : WorkspaceApi {
     var projects: (String) -> List<ProjectList200ResponseInner> = { emptyList() }
     var members: (String) -> List<WorkspaceListMembers200ResponseInner> = { emptyList() }
 
+    /** Test hook while the people are being read. */
+    var beforeMembers: suspend () -> Unit = {}
+
     override suspend fun workspaceList() = list()
 
     override suspend fun workspaceGetBySlug(slug: String) = get(slug)
@@ -118,7 +121,10 @@ class FakeWorkspaceApi : WorkspaceApi {
         inviteCreateRequest: InviteCreateRequest,
     ): WorkspaceListMembers200ResponseInner = unused()
 
-    override suspend fun workspaceListMembers(slug: String): List<WorkspaceListMembers200ResponseInner> = members(slug)
+    override suspend fun workspaceListMembers(slug: String): List<WorkspaceListMembers200ResponseInner> {
+        beforeMembers()
+        return members(slug)
+    }
 
     override suspend fun workspaceRemoveMember(slug: String, userId: UUID): Unit = unused()
 

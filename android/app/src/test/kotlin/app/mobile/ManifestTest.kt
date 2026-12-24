@@ -1,11 +1,13 @@
 package app.mobile
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import java.io.File
+import java.util.Properties
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -25,6 +27,29 @@ class ManifestTest {
         for (node in nodes) {
             assertNull(node.getAttributeNodeNS(android, "screenOrientation"))
             assertNotEquals("false", node.getAttributeNS(android, "resizeableActivity"))
+        }
+    }
+
+    /** What the built app carries: allowBackup alone does not stop a transfer to a new phone (UL-876). */
+    @Test
+    fun noDataLeavesTheDeviceInABackupOrATransfer() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val config = Properties().apply {
+            load(checkNotNull(ManifestTest::class.java.getResourceAsStream("/com/android/tools/test_config.properties")))
+        }
+        val merged = factory.newDocumentBuilder().parse(File(config.getProperty("android_merged_manifest")))
+        val application = merged.getElementsByTagName("application").item(0) as Element
+        assertEquals("false", application.getAttributeNS(android, "allowBackup"))
+        assertEquals("false", application.getAttributeNS(android, "fullBackupContent"))
+        assertEquals("@xml/data_extraction_rules", application.getAttributeNS(android, "dataExtractionRules"))
+
+        val rules = factory.newDocumentBuilder().parse(File("src/main/res/xml/data_extraction_rules.xml"))
+        val domains = listOf("root", "file", "database", "sharedpref", "external").let { it + (it - "external").map { name -> "device_$name" } }
+        assertEquals(0, rules.getElementsByTagName("include").length)
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val excludes = (rules.getElementsByTagName(section).item(0) as Element).getElementsByTagName("exclude")
+            val excluded = (0 until excludes.length).map { excludes.item(it) as Element }.filter { it.getAttribute("path") == "." }
+            assertEquals(section, domains.toSet(), excluded.map { it.getAttribute("domain") }.toSet())
         }
     }
 

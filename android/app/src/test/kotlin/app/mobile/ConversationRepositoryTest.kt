@@ -82,6 +82,32 @@ class ConversationRepositoryTest {
         assertEquals(2, stored.mentionCount)
     }
 
+    /** A direct message that is opened again. */
+    @Test
+    fun aConversationThatIsListedAlreadyKeepsItsRow() = runTest {
+        channelsApi.directMessages = { listOf(directMessage("Ada").copy(lastReadSeq = "7", unreadCount = 3, mentionCount = 2)) }
+        repository.refresh("team")
+        val before = repository.observe("team").first()
+        assertEquals(3, before.single().unreadCount)
+
+        repository.addCreated("team", idOf("dm:Ada").toString(), ConversationKind.DIRECT, "Ada")
+
+        assertEquals(before, repository.observe("team").first())
+    }
+
+    /** The next account, or the same one, may be in it. */
+    @Test
+    fun aConversationRemovedBeforeASignOutIsListedAgainAfterIt() = runTest {
+        channelsApi.directMessages = { listOf(directMessage("Ada")) }
+        repeat(3) { repository.refresh("team") }
+        repository.removeChannels(listOf(idOf("dm:Ada").toString()))
+        repository.onSignOut()
+
+        repository.refresh("team")
+
+        assertEquals(listOf("Ada"), repository.observe("team").first().map { it.name })
+    }
+
     @Test
     fun aReloadMergesAMessageThatArrivedWhileItWasInFlight() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
@@ -182,23 +208,14 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun openingADirectMessageReturnsItsChannelAndStoresIt() = runTest {
+    fun openingADirectMessageReturnsItsChannelWithoutWaitingForTheList() = runTest {
         val ada = idOf("user:Ada")
-        channelsApi.directMessages = { listOf(directMessage("Ada")) }
+        workspaceApi.projects = { error("the list is the caller's to read") }
 
         val result = repository.openDirectMessage("team", ada.toString())
 
         assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), result)
         assertEquals(listOf("team" to ada), channelsApi.opened)
-        assertEquals(listOf("Ada"), repository.observe("team").first().map { it.name })
-    }
-
-    @Test
-    fun openingStillSucceedsWhenTheListCannotBeRefreshed() = runTest {
-        val ada = idOf("user:Ada")
-        workspaceApi.projects = { throw IOException("offline") }
-
-        assertEquals(OpenResult.Opened(idOf("dm:$ada").toString()), repository.openDirectMessage("team", ada.toString()))
     }
 
     @Test

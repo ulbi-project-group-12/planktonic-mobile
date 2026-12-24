@@ -1,12 +1,17 @@
 package app.mobile.data.local
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.RoomWarnings
 import androidx.room.Transaction
 import androidx.room.Upsert
+import app.mobile.auth.SignOutNote
 import kotlinx.coroutines.flow.Flow
 
 /** Where a message stands (UL-517). Only the server's answer makes it [SENT]. */
@@ -46,7 +51,35 @@ data class MessageEntity(
     val status: MessageStatus,
     /** Serialized [MessageAttachment] metadata; never a signed link. */
     val attachmentsJson: String? = null,
-)
+    /**
+     * Of an unsent message: the newest seq stored here when it was written, or before it was first sent. The server
+     * can have it only past that. [NEVER_SENT] when nothing was known and no request has gone out; null when one
+     * may have, and nothing is known.
+     */
+    val writtenAfterSeq: Long? = null,
+    /**
+     * Of an unsent message: when the server ended the session it was written in, epoch milliseconds. Null
+     * again once the server is known not to have it (`settleKept` in MessageRepository).
+     */
+    val keptAt: Long? = null,
+    /**
+     * Of an unsent message: the sign-in it was written in, or given back to (`StoredSession.signInId`). When
+     * the person signs out of that one, it goes. Null in a row from before version 8.
+     */
+    val signInId: String? = null,
+) {
+    companion object {
+        const val NEVER_SENT = -1L
+    }
+}
+
+/**
+ * An unsent message whose session the server ended (UL-876). It waits here for its author, apart from
+ * `messages`: no feed, send queue, sign-out or removed channel of another account reaches it.
+ */
+@Entity(tableName = "kept_messages", primaryKeys = ["authorId", "clientMsgId"])
+@SuppressWarnings(RoomWarnings.INDEX_FROM_EMBEDDED_ENTITY_IS_DROPPED, RoomWarnings.PRIMARY_KEY_FROM_EMBEDDED_IS_DROPPED)
+data class KeptMessageEntity(@Embedded val message: MessageEntity)
 
 /** Whether older messages exist on the server before the oldest one stored. */
 @Entity(tableName = "channel_history")
@@ -58,7 +91,10 @@ data class MemberEntity(val workspaceSlug: String, val userId: String, val name:
 
 @Dao
 abstract class MessageDao {
-    /** Oldest first by seq; messages still without one (being sent) last, in the order written. */
+    /**
+     * Oldest first by seq; messages still without one (being sent) last, in the order written. Not for a screen as it
+     * is: an unsent one is only for its author, see `readable` in MessageRepository.
+     */
     @Query("SELECT * FROM messages WHERE channelId = :channelId ORDER BY seq IS NULL, seq, createdAt")
     abstract fun observe(channelId: String): Flow<List<MessageEntity>>
 
@@ -68,8 +104,15 @@ abstract class MessageDao {
     @Query("SELECT MAX(seq) FROM messages WHERE channelId = :channelId")
     abstract suspend fun maxSeq(channelId: String): Long?
 
-    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' ORDER BY createdAt")
-    abstract suspend fun pending(channelId: String): List<MessageEntity>
+    /**
+     * To be sent in the sign-in [signInId] of [userId]; a row from before version 8 is of this one. That only saves
+     * work for the others: whether a message leaves is up to `mayLeave` in MessageRepository.
+     */
+    @Query(
+        "SELECT * FROM messages WHERE channelId = :channelId AND status = 'PENDING' AND authorId = :userId" +
+            " AND (signInId IS NULL OR signInId = :signInId) ORDER BY createdAt",
+    )
+    abstract suspend fun pending(channelId: String, userId: String, signInId: String): List<MessageEntity>
 
     /** The confirmed rows of a channel; the repair of missed `file:ready` events scans them. */
     @Query("SELECT * FROM messages WHERE channelId = :channelId AND status = 'SENT'")
@@ -89,6 +132,13 @@ abstract class MessageDao {
 
     @Query("UPDATE messages SET status = :status WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
     abstract suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus)
+
+    /** Before its first request: from then on the server may have it. */
+    @Query(
+        "UPDATE messages SET writtenAfterSeq = :seq" +
+            " WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND writtenAfterSeq = ${MessageEntity.NEVER_SENT}",
+    )
+    abstract suspend fun noteFirstSend(authorId: String, clientMsgId: String, seq: Long?)
 
     @Query("UPDATE messages SET status = 'FAILED' WHERE channelId = :channelId AND status = 'PENDING'")
     abstract suspend fun failPending(channelId: String)
@@ -174,5 +224,104 @@ abstract class MessageDao {
         clearMessages()
         clearHistory()
         clearAllMembers()
+    }
+
+    @Query("SELECT * FROM messages WHERE status != 'SENT'")
+    abstract suspend fun unsent(): List<MessageEntity>
+
+    @Query("SELECT * FROM kept_messages")
+    abstract suspend fun allKept(): List<KeptMessageEntity>
+
+    /** The author signed in again: from now on they belong to that sign-in. */
+    @Query("UPDATE kept_messages SET signInId = :signIn WHERE authorId = :authorId")
+    abstract suspend fun claimKept(authorId: String, signIn: String)
+
+    /** Rows from before version 8 belong to the session of the first start after it. */
+    @Query("UPDATE messages SET signInId = :signIn WHERE status != 'SENT' AND signInId IS NULL")
+    abstract suspend fun claimUnsent(signIn: String)
+
+    @Query("DELETE FROM messages WHERE status != 'SENT' AND signInId != :signIn")
+    abstract suspend fun deleteUnsentOfOthers(signIn: String)
+
+    @Query("DELETE FROM messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT'")
+    abstract suspend fun deleteUnsent(authorId: String, clientMsgId: String)
+
+    /** Unsent messages of an ended session that the server may have after all. */
+    @Query("SELECT * FROM messages WHERE channelId = :channelId AND status != 'SENT' AND keptAt IS NOT NULL")
+    abstract suspend fun unsettled(channelId: String): List<MessageEntity>
+
+    /** The server does not have it up to [seq], and with [keptAt] null not at all. */
+    @Query(
+        "UPDATE messages SET writtenAfterSeq = :seq, keptAt = :keptAt" +
+            " WHERE authorId = :authorId AND clientMsgId = :clientMsgId AND status != 'SENT' AND keptAt IS NOT NULL",
+    )
+    abstract suspend fun noteSettled(authorId: String, clientMsgId: String, seq: Long?, keptAt: Long?)
+
+    @Upsert
+    abstract suspend fun upsertKept(messages: List<KeptMessageEntity>)
+
+    @Query("SELECT * FROM kept_messages WHERE authorId = :authorId")
+    abstract suspend fun kept(authorId: String): List<KeptMessageEntity>
+
+    /** How many there were: 1 or 0. */
+    @Query("DELETE FROM kept_messages WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
+    abstract suspend fun deleteKept(authorId: String, clientMsgId: String): Int
+
+    @Query("DELETE FROM kept_messages WHERE authorId = :authorId")
+    abstract suspend fun deleteKeptOf(authorId: String)
+
+    @Query("DELETE FROM kept_messages WHERE keptAt <= :time")
+    abstract suspend fun deleteKeptUntil(time: Long)
+
+    /** A copy that is there already stays: it may be the server's. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertMissing(messages: List<MessageEntity>)
+
+    /** Nothing that a sign-out covers stays, wherever it is. */
+    @Transaction
+    open suspend fun eraseSignedOut(notes: Set<SignOutNote>) {
+        if (notes.isEmpty()) return
+        fun covered(row: MessageEntity) = notes.any { it.covers(row.authorId, row.signInId) }
+        unsent().filter(::covered).forEach { deleteUnsent(it.authorId, it.clientMsgId) }
+        allKept().map { it.message }.filter(::covered).forEach { deleteKept(it.authorId, it.clientMsgId) }
+    }
+
+    /**
+     * [signIn] is the stored session's, but the unsent messages may be of a later one that never reached the disk:
+     * those wait for their author as the ones of an ended session do.
+     */
+    @Transaction
+    open suspend fun putAsideOthers(signIn: String, now: Long) {
+        claimUnsent(signIn)
+        val others = unsent().filter { it.signInId != signIn }
+        upsertKept(others.map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+        deleteUnsentOfOthers(signIn)
+    }
+
+    /**
+     * The session is over: the unsent messages are put aside as not sent, but for those that a sign-out covers, and
+     * everything else goes, in one step. Rows without a sign-in are of [signIn].
+     */
+    @Transaction
+    open suspend fun keepUnsent(now: Long, notes: Set<SignOutNote>, signIn: String? = null) {
+        eraseSignedOut(notes)
+        if (signIn != null) {
+            claimUnsent(signIn)
+            eraseSignedOut(notes)
+        }
+        upsertKept(unsent().map { KeptMessageEntity(it.copy(status = MessageStatus.FAILED, keptAt = now)) })
+        clear()
+    }
+
+    /** The author is signed in again. Returns what came back: nothing if they are signing out of [signIn]. */
+    @Transaction
+    open suspend fun restoreKept(authorId: String, signIn: String, notes: Set<SignOutNote>): List<MessageEntity> {
+        eraseSignedOut(notes)
+        claimKept(authorId, signIn)
+        eraseSignedOut(notes)
+        val kept = kept(authorId).map { it.message }
+        insertMissing(kept)
+        deleteKeptOf(authorId)
+        return kept
     }
 }

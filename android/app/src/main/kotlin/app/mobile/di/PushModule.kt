@@ -52,5 +52,9 @@ interface PushBindingsModule {
     fun pushOpenSignOut(pending: app.mobile.push.PendingPushOpen): SignOutHook
 
     @Binds
+    @IntoSet
+    fun notificationsSignOut(shown: app.mobile.push.ShownNotifications): SignOutHook
+
+    @Binds
     fun notificationPromptStore(store: PreferencesNotificationPromptStore): NotificationPromptStore
 }
