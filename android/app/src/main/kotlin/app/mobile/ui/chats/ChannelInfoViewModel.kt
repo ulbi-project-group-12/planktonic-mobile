@@ -103,6 +103,8 @@ class ChannelInfoViewModel @Inject constructor(
                     it.copy(leaving = false, leaveFailed = result == LeaveResult.FAILED, left = result == LeaveResult.LEFT)
                 }
             }
+            // The group may have left the list while the request was out, which load() let pass then.
+            if (result == LeaveResult.FAILED && mutableState.value.channelId == channelId) load(channelId)
         }
     }
 

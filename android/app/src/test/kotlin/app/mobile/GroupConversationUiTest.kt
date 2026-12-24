@@ -126,7 +126,7 @@ class GroupConversationUiTest {
     @Test
     fun leavingIsAskedForAgainBeforeItHappens() {
         var leaves = 0
-        compose.setContent { ChannelInfoScreen(ChannelInfoState("g", participants = emptyList()), onBack = {}, onRetry = {}, onLeave = { leaves++ }) }
+        compose.setContent { ChannelInfoScreen(ChannelInfoState("g", slug = "team", participants = emptyList()), onBack = {}, onRetry = {}, onLeave = { leaves++ }) }
 
         compose.onNodeWithText("Leave group").performClick()
         compose.onNodeWithText("Are you sure you want to leave this group conversation?").assertExists()
@@ -136,6 +136,17 @@ class GroupConversationUiTest {
         compose.onNodeWithText("Leave group").performClick()
         compose.onNodeWithText("Leave").performClick()
         assertEquals(1, leaves)
+    }
+
+    @Test
+    fun leaveWaitsForTheGroupsWorkspaceAndNotForTheParticipants() {
+        val state = mutableStateOf(ChannelInfoState("g"))
+        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = {}) }
+        compose.onNodeWithText("Leave group").assertIsNotEnabled()
+
+        state.value = ChannelInfoState("g", slug = "team", loadFailed = true)
+
+        compose.onNodeWithText("Leave group").assertIsEnabled()
     }
 
     @Test
@@ -181,7 +192,7 @@ class GroupConversationUiTest {
         val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
-        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, sync, tokens.signIns), conversations, tokens.signIns)
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, tokens.signIns), conversations, tokens.signIns)
         var closed = 0
 
         compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, onLeft = {}, viewModel = viewModel) }

@@ -45,7 +45,7 @@ fun sessionClient(base: OkHttpClient, store: TokenStore, refresher: TokenRefresh
         .build()
 
 /** The longest a single-shot request takes in all: the sheet cannot be closed while it is out. */
-private const val SINGLE_SHOT_TIMEOUT_SECONDS = 30L
+const val SINGLE_SHOT_TIMEOUT_MS = 30_000L
 
 /**
  * [client] that never sends a request a second time by itself (UL-625). OkHttp resends even a POST
@@ -57,7 +57,7 @@ private const val SINGLE_SHOT_TIMEOUT_SECONDS = 30L
 fun singleShotClient(client: OkHttpClient): OkHttpClient =
     client.newBuilder()
         .retryOnConnectionFailure(false)
-        .callTimeout(SINGLE_SHOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .callTimeout(SINGLE_SHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
             if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response

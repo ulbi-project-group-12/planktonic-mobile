@@ -120,7 +120,8 @@ fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -
                     }
                     OutlinedButton(
                         onClick = { confirming = true },
-                        enabled = !state.leaving,
+                        // Until the group's workspace is known there is nowhere to send the request.
+                        enabled = state.slug != null && !state.leaving,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.fillMaxWidth(),
                     ) {

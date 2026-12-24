@@ -25,6 +25,11 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,7 +82,7 @@ class GroupConversationsTest {
         messages, conversations, workspaces, tokens.signIns,
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
-    private val membership = GroupMembership(SessionApi(channelsApi), sync, tokens.signIns)
+    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, tokens.signIns)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -215,7 +220,7 @@ class GroupConversationsTest {
         viewModel.submitNewMessage()
         viewModel.submitNewMessage()
         viewModel.togglePerson(id("Grace"))
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(1, channelsApi.created.size)
         assertEquals(setOf(id("Ada"), id("Alan")), viewModel.ready.picked)
@@ -238,7 +243,7 @@ class GroupConversationsTest {
         viewModel.togglePerson(id("Ada"))
         viewModel.togglePerson(id("Alan"))
         viewModel.submitNewMessage()
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(1, channelsApi.created.size)
         release.complete(Unit)
@@ -317,6 +322,132 @@ class GroupConversationsTest {
 
         assertTrue(viewModel.syncFailed.value)
         assertEquals(emptyList<String>(), listed())
+    }
+
+    /** Refused once, so that the people are being read again when [hold] is reached. */
+    private suspend fun TestScope.refusedWithTheReloadHeld(hold: suspend () -> Unit): ChatsViewModel {
+        channelsApi.create = { throw httpError(404) }
+        val viewModel = picker("Ada", "Alan")
+        workspaceApi.beforeMembers = hold
+        viewModel.submitNewMessage()
+        runCurrent()
+        workspaceApi.beforeMembers = {}
+        return viewModel
+    }
+
+    private suspend fun TestScope.pickerOfTheOtherWorkspace(viewModel: ChatsViewModel) {
+        currentWorkspace.set("other")
+        advanceUntilIdle()
+        people = listOf("Zoe", "Yan")
+        viewModel.startNewMessage()
+        advanceUntilIdle()
+        viewModel.togglePerson(id("Zoe"))
+    }
+
+    @Test
+    fun aSecondSubmissionStopsTheReloadOfTheFirst() = runTest {
+        var stopped = false
+        val viewModel = refusedWithTheReloadHeld {
+            try {
+                awaitCancellation()
+            } finally {
+                stopped = true
+            }
+        }
+        assertFalse(stopped)
+        channelsApi.create = { awaitCancellation() }
+
+        viewModel.submitNewMessage()
+        runCurrent()
+
+        assertTrue(stopped)
+    }
+
+    /** An answer that no cancellation stops: the picker it was asked for is what drops it. */
+    @Test
+    fun thePeopleOfAnotherWorkspaceNeverReachThePicker() = runTest {
+        val held = CompletableDeferred<Unit>()
+        val viewModel = refusedWithTheReloadHeld { withContext(NonCancellable) { held.await() } }
+        // Refused again: the first read is no longer the picker's tracked request.
+        viewModel.submitNewMessage()
+        advanceUntilIdle()
+        pickerOfTheOtherWorkspace(viewModel)
+
+        // What the held read answers with.
+        people = listOf("Ada")
+        held.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Zoe", "Yan").sorted(), viewModel.ready.members.map { it.name }.sorted())
+        assertEquals(setOf(id("Zoe")), viewModel.ready.picked)
+    }
+
+    @Test
+    fun aFirstReadThatOutlivesItsPickerIsDropped() = runTest {
+        workspaces.refresh()
+        val held = CompletableDeferred<Unit>()
+        workspaceApi.beforeMembers = { withContext(NonCancellable) { held.await() } }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), tokens.signIns, NewGroups(SessionApi(channelsApi), tokens.signIns))
+        advanceUntilIdle()
+        viewModel.startNewMessage()
+
+        viewModel.dismissNewMessage()
+        held.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.newMessage.value)
+    }
+
+    /** A POST still waiting for its turn counts too: the client's own limit has not started then. */
+    @Test
+    fun theGroupPostIsGivenUpAfterHalfAMinuteAsPossiblyCreated() = runTest {
+        channelsApi.create = { awaitCancellation() }
+        val viewModel = picker("Ada", "Alan")
+        viewModel.submitNewMessage()
+
+        advanceTimeBy(29_000)
+        assertTrue(viewModel.ready.creating)
+        advanceTimeBy(2_000)
+
+        assertEquals(OpenResult.MayHaveBeenCreated, viewModel.ready.failed)
+        assertFalse(viewModel.ready.creating)
+        assertEquals(1, channelsApi.created.size)
+    }
+
+    @Test
+    fun theLeavePostGoesThroughTheClientThatNeverResends() = runTest {
+        inTheGroup()
+        val once = FakeChannelsApi()
+
+        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, tokens.signIns).leave("team", groupId)
+
+        assertEquals(1, once.leftChannels.size)
+        assertTrue(channelsApi.leftChannels.isEmpty())
+    }
+
+    @Test
+    fun aGroupThatWentWhileALeaveThatFailedWasOutClosesTheScreen() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val release = CompletableDeferred<Unit>()
+        channelsApi.leave = {
+            release.await()
+            throw httpError(403)
+        }
+        val viewModel = infoScreen()
+        viewModel.load(groupId)
+        runCurrent()
+        viewModel.leave()
+        runCurrent()
+
+        conversations.removeChannels(listOf(groupId))
+        viewModel.load(groupId)
+        runCurrent()
+        assertFalse(viewModel.state.value.closed)
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.closed)
     }
 
     @Test

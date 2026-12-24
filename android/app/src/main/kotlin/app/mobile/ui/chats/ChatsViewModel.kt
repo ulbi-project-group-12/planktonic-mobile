@@ -111,6 +111,14 @@ class ChatsViewModel @Inject constructor(
     val newMessage: StateFlow<NewMessageState?> = newMessageState.asStateFlow()
     private var newMessageJob: Job? = null
 
+    /** Grows when the picker opens, submits or closes: an answer asked before that has no place in it. */
+    private var pickerGeneration = 0
+
+    /** Whose picker a request was made for. */
+    private data class Asked(val slug: String, val generation: Int)
+
+    private val Asked.stillCurrent: Boolean get() = generation == pickerGeneration && slug == this@ChatsViewModel.slug.value
+
     private val openedState = MutableStateFlow<String?>(null)
 
     /** A conversation to open, once: the screen opens it, then calls [consumeOpened]. */
@@ -168,10 +176,10 @@ class ChatsViewModel @Inject constructor(
     fun startNewMessage() {
         val current = slug.value ?: return
         if (creating()) return
-        newMessageJob?.cancel()
+        val asked = nextRequest(current)
         newMessageState.value = NewMessageState.Loading
         newMessageJob = viewModelScope.launch {
-            newMessageState.value = try {
+            val answer = try {
                 NewMessageState.Ready(conversations.members(current))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -180,7 +188,14 @@ class ChatsViewModel @Inject constructor(
             } catch (_: Exception) {
                 NewMessageState.Failed
             }
+            if (asked.stillCurrent) newMessageState.value = answer
         }
+    }
+
+    /** Stops what the picker asked before; the request made next is the only one with a say in it. */
+    private fun nextRequest(slug: String): Asked {
+        newMessageJob?.cancel()
+        return Asked(slug, ++pickerGeneration)
     }
 
     /** The user closes the sheet: not while a group's POST is out. */
@@ -193,6 +208,7 @@ class ChatsViewModel @Inject constructor(
     /** Closes the sheet whatever it does: another account or workspace. */
     private fun cancelNewMessage() {
         newMessageJob?.cancel()
+        pickerGeneration++
         newMessageState.value = null
     }
 
@@ -211,6 +227,7 @@ class ChatsViewModel @Inject constructor(
         val current = slug.value ?: return
         val ready = newMessageState.value as? NewMessageState.Ready ?: return
         if (!ready.canSubmit) return
+        val asked = nextRequest(current)
         newMessageState.value = ready.copy(opening = true, failed = null)
         newMessageJob = viewModelScope.launch {
             val result = if (ready.isGroup) {
@@ -218,12 +235,13 @@ class ChatsViewModel @Inject constructor(
             } else {
                 conversations.openDirectMessage(current, ready.picked.single())
             }
+            if (!asked.stillCurrent) return@launch
             when (result) {
                 is OpenResult.Opened -> {
                     // The POST is over: the sheet goes now, not after the list is read.
                     newMessageState.value = null
                     // A direct message's list is read by the repository already.
-                    if (ready.isGroup && !reloadList(current)) return@launch
+                    if (ready.isGroup && !(reloadList(current) && asked.stillCurrent)) return@launch
                     openedState.value = result.channelId
                 }
                 OpenResult.SignInEnded -> newMessageState.value = null
@@ -235,6 +253,7 @@ class ChatsViewModel @Inject constructor(
                         viewModelScope.launch { reloadList(current) }
                     } else if (result == OpenResult.Forbidden || result == OpenResult.GroupRefused) {
                         val members = reloadedMembers(current) ?: return@launch
+                        if (!asked.stillCurrent) return@launch
                         val there = members.mapTo(mutableSetOf()) { it.userId }
                         updateReady { it.copy(members = members, picked = it.picked.filterTo(mutableSetOf()) { id -> id in there }) }
                     }

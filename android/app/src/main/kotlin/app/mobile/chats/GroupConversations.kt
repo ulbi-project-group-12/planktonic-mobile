@@ -3,6 +3,7 @@ package app.mobile.chats
 import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.models.ChannelCreateGroupConversationRequest
 import app.mobile.auth.GitHubSignIn
+import app.mobile.auth.SINGLE_SHOT_TIMEOUT_MS
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
@@ -10,6 +11,7 @@ import app.mobile.auth.SignIns
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,8 +29,15 @@ class NewGroups @Inject constructor(
     /**
      * One POST, never repeated: the route makes a new group every time and takes no idempotency key.
      * Returns as soon as it ends; the caller reads the list.
+     *
+     * The deadline is around the whole call: the client's own starts only when the dispatcher lets the
+     * call out. Running out of it says nothing about the server, unlike a failure to connect.
      */
     suspend fun create(slug: String, userIds: List<String>): OpenResult = signIns.boundOr(OpenResult.SignInEnded) {
+        withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { post(slug, userIds) } ?: OpenResult.MayHaveBeenCreated
+    }
+
+    private suspend fun SignedIn.post(slug: String, userIds: List<String>): OpenResult =
         try {
             val request = ChannelCreateGroupConversationRequest(userIds.map(UUID::fromString))
             OpenResult.Opened(channelsApi { channelCreateGroupConversation(slug, request) }.channelId.toString())
@@ -46,7 +55,6 @@ class NewGroups @Inject constructor(
         } catch (_: Exception) {
             OpenResult.MayHaveBeenCreated
         }
-    }
 }
 
 /** Somebody else in a group conversation; inactive ones have left the workspace. */
@@ -63,6 +71,7 @@ enum class LeaveResult {
 /** Who is in a group conversation, and leaving it (UL-625). */
 class GroupMembership @Inject constructor(
     private val channelsApi: SessionApi<ChannelsApi>,
+    @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
     private val signIns: SignIns,
 ) {
@@ -79,7 +88,7 @@ class GroupMembership @Inject constructor(
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val left = try {
-            channelsApi { channelLeave(slug, UUID.fromString(channelId)) }
+            leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
