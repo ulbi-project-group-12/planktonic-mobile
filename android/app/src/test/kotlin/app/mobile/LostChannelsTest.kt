@@ -698,6 +698,10 @@ class LostChannelsTest {
         assertTrue(runCatching { conversations.refresh("team") }.isFailure)
     }
 
+    /** As a push of a message and an upload link do; when the server still says "lost", the channel goes all the same. */
+    @Test
+    fun anAccessNotedDuringTheQuestion() = overtaken(goesLater = true) { access.note(lost) }
+
     private fun listsFail() {
         channelsApi.channels = { throw IOException("timeout") }
     }

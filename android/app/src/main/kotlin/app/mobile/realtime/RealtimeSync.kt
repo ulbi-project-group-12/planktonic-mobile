@@ -290,8 +290,8 @@ class RealtimeSync @Inject constructor(
 
     /**
      * How often an event said that a list changed around the channel, or that the user came into a project, whose
-     * channels it does not name. The list is read then, but that may fail: `LostChannels` asks again. A leave
-     * does not count these, see [LIST_EVENTS].
+     * channels it does not name. The list read for the former may fail, and none is read for the latter
+     * ([PROJECT_ADDED]): `LostChannels` asks again. A leave does not count these, see [LIST_EVENTS].
      */
     internal fun notices(channelId: String): Int = (channelNotices[channelId.lowercase()] ?: 0) + projectsJoined.get()
 

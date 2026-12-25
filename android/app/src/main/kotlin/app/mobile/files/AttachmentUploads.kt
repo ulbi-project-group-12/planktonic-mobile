@@ -8,6 +8,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.DepartedChats
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
@@ -74,6 +75,7 @@ class AttachmentUploads @Inject constructor(
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
     private val departed: DepartedChats = DepartedChats(),
+    private val access: ChannelAccess = ChannelAccess(),
 ) : SignOutHook {
     private class Entry(val id: String, val channelId: String, val signIn: Int, val source: UploadSource, val folder: File) {
         /** Under [lock]. */
@@ -296,6 +298,8 @@ class AttachmentUploads @Inject constructor(
                     )
                 }
             }
+            // The route names no channel in its path, and only a member gets a link.
+            access.note(entry.channelId)
             try {
                 storage.put(issued.uploadUrl.toString(), issued.uploadHeaders.contentType, file.file) { sent ->
                     progress(entry, (sent * STORED_PERCENT / file.size).toInt())
