@@ -69,6 +69,9 @@ sealed interface NewMessageState {
 /** GROUP_CONVERSATION_MAX_OTHER_PARTICIPANTS in packages/contracts. */
 const val GROUP_MAX_OTHERS = 49
 
+/** The sections of the list, and the rows of the archived channels it leaves out (UL-834). */
+data class ChatsList(val sections: List<ChannelSection>, val archived: List<ChannelRow>)
+
 /**
  * The chats tab of the current workspace (UL-516). The list comes from Room; it is refreshed when the
  * workspace changes, when the app comes back to the foreground ([refresh] from the screen), on a
@@ -93,10 +96,10 @@ class ChatsViewModel @Inject constructor(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** The sections of the list; null until Room answers for the first time. */
-    val sections: StateFlow<List<ChannelSection>?> = slug
+    /** The list and the archived channels beside it, of one read; null until Room answers for the first time. */
+    val list: StateFlow<ChatsList?> = slug
         .flatMapLatest { current -> current?.let(conversations::observe) ?: flowOf(emptyList()) }
-        .map(::sectionsOf)
+        .map { ChatsList(sectionsOf(it), archivedOf(it)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val refreshingState = MutableStateFlow(false)
@@ -324,7 +327,7 @@ class ChatsViewModel @Inject constructor(
 
         /** Channels under their project, in the server's order; then direct messages and groups. */
         fun sectionsOf(list: List<Conversation>): List<ChannelSection> {
-            val (channels, direct) = list.partition { it.kind == ConversationKind.CHANNEL }
+            val (channels, direct) = list.filterNot { it.archived }.partition { it.kind == ConversationKind.CHANNEL }
             val projects = channels.groupBy { it.projectKey }.map { (key, rows) ->
                 ChannelSection("project:$key", SectionTitle.Project(rows.first().projectName ?: key.orEmpty()), rows.map(::rowOf))
             }
@@ -334,6 +337,9 @@ class ChatsViewModel @Inject constructor(
 
         private const val DIRECT_KEY = "direct"
 
+        /** The rows [sectionsOf] leaves out. */
+        fun archivedOf(list: List<Conversation>): List<ChannelRow> = list.filter { it.archived }.map(::rowOf)
+
         private fun rowOf(conversation: Conversation) = ChannelRow(
             id = conversation.id,
             name = conversation.name,
@@ -341,6 +347,7 @@ class ChatsViewModel @Inject constructor(
             kind = conversation.kind,
             isPrivate = conversation.isPrivate,
             active = conversation.active,
+            archived = conversation.archived,
             unread = conversation.unreadCount,
             mentions = conversation.mentionCount,
         )

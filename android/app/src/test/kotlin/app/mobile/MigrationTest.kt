@@ -25,7 +25,8 @@ import java.io.File
  * Migration 6→7 (UL-617): rows cached before attachments existed carry no metadata and never would,
  * so the migration drops the server's copies (they are read again with attachments) and the loaded
  * marks, while the user's unsent outbox and the read state in the conversation list survive.
- * Migration 7→8 (UL-876) adds a table and changes no row.
+ * Migration 7→8 (UL-876) adds a table and changes no row. 8→9 (UL-834) marks every listed channel as not
+ * archived until the next list read says otherwise.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -55,7 +56,7 @@ class MigrationTest {
 
     private fun migrated(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
             .allowMainThreadQueries()
             .build()
 
@@ -130,6 +131,24 @@ class MigrationTest {
             dao.keepUnsent(5, setOf(SignOutNote("signed out", null)))
             assertEquals(listOf("pending1" to 5L), dao.restoreKept("ada", "now", setOf(SignOutNote("signed out", null))).map { it.clientMsgId to it.keptAt })
             assertEquals("now", dao.find("ada", "pending1")?.signInId)
+        } finally {
+            room.close()
+        }
+    }
+
+    @Test
+    fun migration89KeepsTheListAndMarksNothingArchived() = runBlocking {
+        create(8) {
+            execSQL(
+                "INSERT INTO conversations(workspaceSlug, id, kind, name, isPrivate, active, position, lastReadSeq, unreadCount, mentionCount)" +
+                    " VALUES('team', 'general', 'CHANNEL', 'general', 0, 1, 0, 42, 3, 1)",
+            )
+        }
+
+        val room = migrated()
+        try {
+            val row = room.conversationDao().observe("team").first().single()
+            assertEquals(listOf("general", false, 42L, 3, 1), listOf(row.id, row.archived, row.lastReadSeq, row.unreadCount, row.mentionCount))
         } finally {
             room.close()
         }

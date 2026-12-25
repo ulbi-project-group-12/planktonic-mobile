@@ -118,7 +118,7 @@ internal data class SavedEdit(val signIn: String, val edit: MessageEdit)
 
 /** Over the field while a message is edited: the way out, and what went wrong. [text] is what the field has. */
 @Composable
-internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageActions) {
+internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageActions, archived: Boolean = false) {
     val fits = FeedViewModel.canSend(text)
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -153,7 +153,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
             )
-            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = fits || text == latest.body) {
+            TextButton(onClick = { actions.onSaveEditOver(text, latest.version) }, enabled = !archived && (fits || text == latest.body)) {
                 Text(stringResource(R.string.feed_edit_overwrite))
             }
         }
@@ -169,7 +169,7 @@ internal fun MessageEditBar(edit: MessageEdit, text: String, actions: MessageAct
             }
         }
         if (edit.problem == EditProblem.GONE) {
-            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = fits && !edit.sendingNew) { Text(stringResource(R.string.feed_edit_send_as_new)) }
+            TextButton(onClick = { actions.onSendEditAsNew(text) }, enabled = !archived && fits && !edit.sendingNew) { Text(stringResource(R.string.feed_edit_send_as_new)) }
         }
     }
 }

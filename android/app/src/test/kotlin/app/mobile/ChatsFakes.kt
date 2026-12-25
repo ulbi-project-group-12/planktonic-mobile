@@ -28,6 +28,7 @@ import app.mobile.data.local.ConversationEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -84,8 +85,11 @@ class FakeConversationDao : ConversationDao() {
     override fun observe(slug: String): Flow<List<ConversationEntity>> =
         rows.map { list -> list.filter { it.workspaceSlug == slug }.sortedBy { it.position } }
 
+    /** Test hook before the first answer of an observed channel: Room has not read the row yet. */
+    var beforeObserveChannel: suspend () -> Unit = {}
+
     override fun observeChannel(channelId: String): Flow<ConversationEntity?> =
-        rows.map { list -> list.firstOrNull { it.id == channelId } }
+        rows.map { list -> list.firstOrNull { it.id == channelId } }.onStart { beforeObserveChannel() }
 
     override suspend fun workspaceRows(slug: String): List<ConversationEntity> {
         beforeRows()

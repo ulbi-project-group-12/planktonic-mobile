@@ -1076,11 +1076,14 @@ class MessageRepository @Inject constructor(
     /** Of the messages stored here; 0 in a loaded channel without any, null in one that was never loaded. */
     private suspend fun newestSeq(channelId: String): Long? = dao.maxSeq(channelId) ?: if (dao.history(channelId) != null) 0 else null
 
-    /** Deletes one of the user's sent messages, optimistically; a refusal brings it back. */
-    suspend fun delete(authorId: String, clientMsgId: String): ChangeResult {
+    /**
+     * Deletes one of the user's sent messages, optimistically; a refusal brings it back. With [localOnly]
+     * only a message that never went out is discarded: one that has since is left alone (UL-834).
+     */
+    suspend fun delete(authorId: String, clientMsgId: String, localOnly: Boolean = false): ChangeResult {
         // Never reached the server (a failed send): it only has to leave the device. In no sign-in, since the
         // session may end right after the tap, and the message would be back with the next one (UL-876).
-        if (deleteUnsent(authorId, clientMsgId)) return ChangeResult.Done
+        if (deleteUnsent(authorId, clientMsgId) || localOnly) return ChangeResult.Done
         return signIns.boundOr(ChangeResult.SignInEnded) {
             val stored = dao.find(authorId, clientMsgId) ?: return@boundOr ChangeResult.Done
             deleteStored(stored, byModerator = false)
