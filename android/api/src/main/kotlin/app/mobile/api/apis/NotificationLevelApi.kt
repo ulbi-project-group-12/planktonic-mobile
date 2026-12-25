@@ -19,7 +19,7 @@ interface NotificationLevelApi {
      * Read the notification level of a channel for the current user
      * 
      * Responses:
-     *  - 200: `ALL` when the user never changed it
+     *  - 200: The level that applies: the channel’s own, else its project’s, else `ALL`; `source` says which
      *  - 400: The channel id failed its contract
      *  - 401: Authentication required
      *  - 404: No such channel
@@ -29,6 +29,22 @@ interface NotificationLevelApi {
      */
     @GET("api/channels/{channelId}/notification-level")
     suspend fun notificationLevelGet(@Path("channelId") channelId: java.util.UUID): NotificationLevelResponse
+
+    /**
+     * DELETE api/channels/{channelId}/notification-level
+     * Remove the channel’s own notification level for the current user
+     * The level of its project applies again, or the default.
+     * Responses:
+     *  - 204: The channel has no level of its own (any more)
+     *  - 400: The channel id failed its contract
+     *  - 401: Authentication required
+     *  - 404: No such channel
+     *
+     * @param channelId 
+     * @return [Unit]
+     */
+    @DELETE("api/channels/{channelId}/notification-level")
+    suspend fun notificationLevelReset(@Path("channelId") channelId: java.util.UUID)
 
     /**
      * PUT api/channels/{channelId}/notification-level

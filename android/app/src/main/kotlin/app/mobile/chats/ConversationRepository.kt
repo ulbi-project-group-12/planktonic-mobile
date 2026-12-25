@@ -48,10 +48,11 @@ data class Conversation(
     val lastReadSeq: Long? = null,
     val unreadCount: Int? = null,
     val mentionCount: Int? = null,
+    val archived: Boolean = false,
 )
 
 /** A conversation that is in a stored list; [unread] is null while its counts are not known. */
-data class Listed(val unread: ChannelUnread?)
+data class Listed(val unread: ChannelUnread?, val archived: Boolean = false)
 
 /** Someone a direct message can be opened with. */
 data class Member(val userId: String, val name: String)
@@ -156,9 +157,9 @@ class ConversationRepository @Inject constructor(
     fun observeUnread(channelId: String): Flow<ChannelUnread?> =
         dao.observeChannel(channelId).map { it?.unread }.distinctUntilChanged()
 
-    /** Null while no stored list has the conversation, whatever is known of its counts. */
+    /** Null while no stored list has the conversation, whatever is known of its counts. An archived one is listed here. */
     fun observeListed(channelId: String): Flow<Listed?> =
-        dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread) } }.distinctUntilChanged()
+        dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread, it.archived) } }.distinctUntilChanged()
 
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
@@ -192,7 +193,7 @@ class ConversationRepository @Inject constructor(
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
-                    list.filter { it.archivedAt == null && it.type in CHANNEL_TYPES }.map { channel ->
+                    list.filter { it.type in CHANNEL_TYPES }.map { channel ->
                         Conversation(
                             id = channel.id.toString(),
                             kind = ConversationKind.CHANNEL,
@@ -203,6 +204,7 @@ class ConversationRepository @Inject constructor(
                             lastReadSeq = readSeq(channel.lastReadSeq),
                             unreadCount = channel.unreadCount,
                             mentionCount = channel.mentionCount,
+                            archived = channel.archivedAt != null,
                         )
                     }
                 }
@@ -514,6 +516,7 @@ class ConversationRepository @Inject constructor(
             lastReadSeq = row.lastReadSeq,
             unreadCount = row.unreadCount,
             mentionCount = row.mentionCount,
+            archived = row.archived,
         )
 
         fun Conversation.toEntity(slug: String, position: Int) = ConversationEntity(
@@ -529,6 +532,7 @@ class ConversationRepository @Inject constructor(
             lastReadSeq = lastReadSeq,
             unreadCount = unreadCount,
             mentionCount = mentionCount,
+            archived = archived,
         )
     }
 }

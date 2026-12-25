@@ -12,8 +12,8 @@ import javax.inject.Singleton
  * once it has worked. Outside Room, since it is Room that failed, and for the next process too.
  *
  * A note only says what to ask about. Before `RealtimeSync` deletes by one it asks the server again, so nothing
- * here has to say how sure the removal was. Only the server takes a note away without a deletion, with an
- * answer to a request that was sent after it ([drop], [returned]).
+ * here has to say how sure the removal was. Only the server takes a note away without a deletion, with the
+ * answer to a read that was sent after it ([drop], [returned]).
  *
  * [file] null: the notes end with the process.
  */
@@ -47,7 +47,7 @@ class PendingRemovals(private val file: SecretFile? = null) {
 
     /**
      * A leave is about to be asked for: the server may take it and the answer be lost, or the process end (UL-941).
-     * Until [release] no answer drops the note and nothing is asked about it: the server may not have come to
+     * Until [release] no read or list drops the note and nothing is asked about it: the server may not have come to
      * the leave yet, and still say "in the group".
      */
     @Synchronized
@@ -73,7 +73,7 @@ class PendingRemovals(private val file: SecretFile? = null) {
     /** Nothing when a later removal has replaced [note]. */
     fun drop(note: Note) = remove { it === note }
 
-    /** An answer names [channelIds]; [asked] are the notes from when it was asked for: a later one it says nothing about. */
+    /** The answer to a read names [channelIds]; [asked] are the notes from when it was asked for: a later one it says nothing about. */
     fun returned(asked: List<Note>, channelIds: List<String>) {
         if (asked.isNotEmpty()) remove { it in asked && !it.held && it.isOf(channelIds) }
     }

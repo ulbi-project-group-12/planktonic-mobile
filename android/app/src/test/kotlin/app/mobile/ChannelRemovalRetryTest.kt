@@ -526,6 +526,24 @@ class ChannelRemovalRetryTest {
         messageDao.deleteChannelFailure = null
     }
 
+    /** Its answer came while the server was asked about the one before it. */
+    @Test
+    fun aNoteThatIsGoneByItsTurnIsNotAskedAbout() = runRetryTest {
+        val app = process()
+        app.removals.note(tokens.signIns.currentId!!, listOf(lost, other))
+        val release = CompletableDeferred<Unit>()
+        messagesApi.beforeList = { _, _, _ -> release.await() }
+        app.start()
+        runCurrent()
+        val before = questions()
+        app.removals.returned(app.removals.notes, listOf(other))
+
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals(before, questions())
+    }
+
     @Test
     fun signOutBeforeTheRetryLeavesNothingToRepeat() = runRetryTest {
         val app = process()
@@ -661,6 +679,53 @@ class ChannelRemovalRetryTest {
         assertFalse(app.sync.removeMembership(lost) { false })
         assertNotNull(app.removals.of(lost))
         assertEquals(3, stored().size)
+    }
+
+    /** The comparison refused, and the disk kept the note: what goes then is what `channel:removed` takes, and only when the user is out. */
+    @Test
+    fun aRefusedRemovalWhoseNoteStayedOnTheDiskEndsAsTheServerSays() {
+        suspend fun ChannelRemovalRetryTest.refused(scope: TestScope): Process = with(scope) {
+            val app = process()
+            app.loaded()
+            assertFalse(app.sync.removeMembership(lost) { false.also { preferences.fails = true } })
+            assertNull(app.removals.of(lost))
+            preferences.fails = false
+            restarted().also { assertNotNull(it.removals.of(lost)) }
+        }
+
+        fun ChannelRemovalRetryTest.left() = listOf(messageDao.messages.value, messageDao.history.value, conversationDao.rows.value)
+
+        lateinit var removed: List<Any>
+        with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.loaded()
+                serverSaysOut()
+                app.removed(lost)
+                runCurrent()
+                removed = left()
+            }
+        }
+        with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val next = refused(this)
+                serverSaysOut()
+                next.start()
+                runCurrent()
+                assertEquals(removed, left())
+                assertFalse("the chat stays with its draft", lost in next.departed)
+            }
+        }
+        with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val next = refused(this)
+                next.start()
+                runCurrent()
+                assertEquals(3, stored().size)
+                assertEquals(1, conversationDao.rows.value.size)
+                assertTrue(next.removals.notes.isEmpty())
+            }
+        }
     }
 
     /** One that Room kept from being cleared would else stand in for the note of this sign-in. */

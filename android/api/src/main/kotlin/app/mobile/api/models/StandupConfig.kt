@@ -43,7 +43,7 @@ import kotlinx.serialization.Contextual
 data class StandupConfig (
 
     @Contextual @SerialName(value = "channelId")
-    val channelId: java.util.UUID,
+    val channelId: java.util.UUID?,
 
     @SerialName(value = "days")
     val days: kotlin.collections.List<kotlin.Int>,

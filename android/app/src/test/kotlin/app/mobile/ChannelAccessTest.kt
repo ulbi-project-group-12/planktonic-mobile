@@ -4,6 +4,8 @@ import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelMarkReadRequest
+import app.mobile.api.models.MessagesCreateRequest
+import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.TokenRefresher
@@ -56,7 +58,8 @@ class ChannelAccessTest {
                         }
                         repeat(length) { input.read() }
                         onRequest()
-                        socket.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                        val body = if (status.startsWith("204")) "" else "Content-Type: application/json\r\nContent-Length: 2\r\n"
+                        socket.getOutputStream().write("HTTP/1.1 $status\r\n${body}Connection: close\r\n\r\n${if (body.isEmpty()) "" else "{}"}".toByteArray())
                     }
                 } catch (_: IOException) {
                     // Closed, by the test or by the client.
@@ -146,5 +149,47 @@ class ChannelAccessTest {
         status = "200 OK"
         noted(messages, "GET /api/channels/$channel/messages", ask)
         assertNull(removals.of(channel.toString()))
+    }
+
+    /** Only a read says that the user can read there: the server may accept a write, or repeat its answer, on another ground. */
+    @Test
+    fun onlyAReadTakesARemovalBack() {
+        val messages = session.create(MessagesApi::class.java)
+        val message = UUID.randomUUID()
+        val path = "/api/channels/$channel"
+        val writes = mapOf<String, suspend MessagesApi.() -> Unit>(
+            "POST $path/messages" to { messagesCreate(channel, MessagesCreateRequest(clientMsgId = UUID.randomUUID(), body = "hi")) },
+            "PATCH $path/messages/$message" to { messagesUpdate(channel, message, MessagesUpdateRequest(body = "hi", version = 1)) },
+            "DELETE $path/messages/$message" to { messagesDelete(channel, message) },
+        )
+        removals.note("1", listOf(channel.toString()))
+        for ((route, write) in writes) {
+            assertEquals("a running question sees it: $route", 1, noted(messages, route, write))
+            assertNotNull(route, removals.of(channel.toString()))
+        }
+        noted(session.create(ReadStateApi::class.java), "POST $path/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) }
+        assertNotNull("read mark", removals.of(channel.toString()))
+
+        noted(messages, "GET $path/messages") { messagesList(channel) }
+        assertNull(removals.of(channel.toString()))
+    }
+
+    /** By either client: the process may end before the deletion. */
+    @Test
+    fun theAnswerToALeaveKeepsTheNoteForTheNextProcess() {
+        val preferences = FakePreferences()
+        val removals = PendingRemovals(preferences.file("channels"))
+        val clients = listOf(
+            AppModule.singleShotRetrofit(configuration, base, store, refresher),
+            AppModule.sessionRetrofit(configuration, base, store, refresher, access, removals),
+        )
+        status = "204 No Content"
+        removals.note("1", listOf(channel.toString()))
+        for (client in clients) {
+            noted(channels(client), "POST /api/workspaces/team/channels/$channel/leave") { channelLeave("team", channel) }
+        }
+
+        preferences.restart()
+        assertNotNull(PendingRemovals(preferences.file("channels")).of(channel.toString()))
     }
 }

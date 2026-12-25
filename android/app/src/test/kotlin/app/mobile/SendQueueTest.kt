@@ -228,6 +228,25 @@ class SendQueueTest {
         assertEquals(listOf("later"), api.server.map { it.body })
     }
 
+    /** The send route's 400 is a union (a failed contract, or a code of its own): the status refuses, whichever it is. */
+    @Test
+    fun everyShapeOfA400RefusesTheMessageAndKeepsItsText() = runTest {
+        val bodies = listOf(
+            """{"statusCode":400,"code":"validation.failed","message":"Validation failed","issues":[{"path":"body","code":"validation.too_long"}]}""",
+            """{"statusCode":400,"code":"message.something_new","message":"x"}""",
+        )
+        val messages = repository(FakeMessageDao(), FakeSendScheduler())
+        for ((index, body) in bodies.withIndex()) {
+            api.createFailure = { httpError(400, body) }
+            messages.send(channel, "text $index")
+            assertEquals(Result.success(), worker(messages, attempt = 0).doWork())
+        }
+        val stored = messages.observe(channel).first()
+        assertEquals(listOf("text 0", "text 1"), stored.map { it.body })
+        assertEquals(listOf(MessageStatus.FAILED, MessageStatus.FAILED), stored.map { it.status })
+        assertEquals("each is asked for once", listOf("text 0", "text 1"), api.createRequests.map { it.body })
+    }
+
     @Test
     fun aFailureOfRoomDuringAPassIsTriedAgain() = runTest {
         val dao = FakeMessageDao()

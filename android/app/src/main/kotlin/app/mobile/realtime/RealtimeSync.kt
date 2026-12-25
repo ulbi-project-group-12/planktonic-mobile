@@ -442,7 +442,7 @@ class RealtimeSync @Inject constructor(
         for (note in removals.notes) {
             if (note.held) continue
             try {
-                signIns.boundOr(Unit) { if (note.signInId == signIns.currentId) retryRemoval(note) }
+                signIns.boundOr(Unit) { if (note.signInId == signIns.currentId && removals.of(note.channelId) === note) retryRemoval(note) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

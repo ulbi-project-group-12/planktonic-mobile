@@ -307,6 +307,19 @@ struct OutboxRetryTests {
         #expect(device.app.unsent(World.random).map(\.delivery) == [.failed])
     }
 
+    /// The send route's 400 is a union (a failed contract, or a code of its own): the status refuses,
+    /// whichever it is, and the text stays.
+    @Test(arguments: [OutboxServer.Fault.invalid, .unknownCode])
+    func everyShapeOfA400RefusesTheMessageAndKeepsItsText(_ fault: OutboxServer.Fault) async throws {
+        let device = await Device.started()
+        await device.server.fail([fault], in: World.general)
+        _ = try #require(device.app.feed().send("kept text").id)
+        #expect(await until { device.app.unsent().map(\.delivery) == [.failed] })
+        #expect(device.app.unsent().map(\.body) == ["kept text"])
+        #expect(await device.server.posts.count == 1)
+        #expect(device.clock.waiting == 0)
+    }
+
     /// A refresh rotates the pair within the sign-in: its key, and so its messages, stay.
     @Test func aTokenRefreshKeepsTheSignInAcrossARestart() async throws {
         let device = await Device.started()

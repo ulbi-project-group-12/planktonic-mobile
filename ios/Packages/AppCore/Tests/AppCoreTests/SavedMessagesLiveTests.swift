@@ -1249,6 +1249,8 @@ struct SavedMessagesLiveListTests {
         try await first.value
         #expect(store.queueRemoved(savedMessageID(4)))
 
+        // Released before the second write arrives, it would be held for good.
+        try await savedEventually { await backend.isHolding }
         await backend.release()
         try await second.value
         #expect(!store.queueRemoved(savedMessageID(4)))

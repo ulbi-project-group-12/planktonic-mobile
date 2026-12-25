@@ -29,6 +29,7 @@ src/main/kotlin/app/mobile/api/apis/NotificationsApi.kt
 src/main/kotlin/app/mobile/api/apis/PasskeyApi.kt
 src/main/kotlin/app/mobile/api/apis/PasswordResetApi.kt
 src/main/kotlin/app/mobile/api/apis/PinsApi.kt
+src/main/kotlin/app/mobile/api/apis/ProjectNotificationLevelApi.kt
 src/main/kotlin/app/mobile/api/apis/PushApi.kt
 src/main/kotlin/app/mobile/api/apis/PushDevicesApi.kt
 src/main/kotlin/app/mobile/api/apis/ReactionsApi.kt
@@ -50,6 +51,7 @@ src/main/kotlin/app/mobile/api/apis/ThreadsApi.kt
 src/main/kotlin/app/mobile/api/apis/TwoFactorApi.kt
 src/main/kotlin/app/mobile/api/apis/UsersApi.kt
 src/main/kotlin/app/mobile/api/apis/VoiceApi.kt
+src/main/kotlin/app/mobile/api/apis/WebProvidersApi.kt
 src/main/kotlin/app/mobile/api/apis/WorkHoursApi.kt
 src/main/kotlin/app/mobile/api/apis/WorkspaceApi.kt
 src/main/kotlin/app/mobile/api/apis/WorkspaceOwnershipApi.kt
@@ -269,12 +271,16 @@ src/main/kotlin/app/mobile/api/models/MobileConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatform.kt
 src/main/kotlin/app/mobile/api/models/MobilePlatformConfig.kt
 src/main/kotlin/app/mobile/api/models/NativeTokenPair.kt
+src/main/kotlin/app/mobile/api/models/NotificationGetUnreadCount200Response.kt
 src/main/kotlin/app/mobile/api/models/NotificationLevelResponse.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200Response.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInner.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerActor.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerMessage.kt
 src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerMessageChannel.kt
+src/main/kotlin/app/mobile/api/models/NotificationList200ResponseItemsInnerTask.kt
+src/main/kotlin/app/mobile/api/models/NotificationMarkAllRead200Response.kt
+src/main/kotlin/app/mobile/api/models/NotificationMarkRead200Response.kt
 src/main/kotlin/app/mobile/api/models/Passkey.kt
 src/main/kotlin/app/mobile/api/models/PasskeyCreationOptions.kt
 src/main/kotlin/app/mobile/api/models/PasskeyCreationOptionsAuthenticatorSelection.kt
@@ -360,6 +366,7 @@ src/main/kotlin/app/mobile/api/models/ThreadsList200ResponseRepliesInner.kt
 src/main/kotlin/app/mobile/api/models/TokenPair.kt
 src/main/kotlin/app/mobile/api/models/UsersUpdateMeRequest.kt
 src/main/kotlin/app/mobile/api/models/VoiceTokenResponse.kt
+src/main/kotlin/app/mobile/api/models/WebSignInProvidersResponse.kt
 src/main/kotlin/app/mobile/api/models/WorkHoursGet200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkHoursGet200ResponseWorkHours.kt
 src/main/kotlin/app/mobile/api/models/WorkHoursSetRequest.kt

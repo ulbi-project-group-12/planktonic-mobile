@@ -197,8 +197,12 @@ public final class MessageSearch {
     /// out afterwards.
     @ObservationIgnored public private(set) var retired = false
 
-    public init(client: Client, workspaceSlug: String) {
+    /// Told of the channels of the hits, also when nobody needs those any more.
+    @ObservationIgnored private let seen: @MainActor ([String]) -> Void
+
+    public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
         self.client = client
+        self.seen = seen
         self.workspaceSlug = workspaceSlug
     }
 
@@ -348,10 +352,7 @@ public final class MessageSearch {
         }
         guard !retired else { return }
         do {
-            let page = try await client.searchMessages(
-                path: .init(slug: workspaceSlug),
-                query: Self.requestQuery(query, cursor: nil, filters: filters)
-            ).ok.body.json
+            let page = try await page(query, cursor: nil, filters: filters)
             guard started == generation, !retired else { return }
             hits = page.items.compactMap(Self.hit).filter(admits)
             approximate = page.approximate
@@ -372,10 +373,7 @@ public final class MessageSearch {
         }
         guard !retired else { return }
         do {
-            let page = try await client.searchMessages(
-                path: .init(slug: workspaceSlug),
-                query: Self.requestQuery(query, cursor: cursor, filters: filters)
-            ).ok.body.json
+            let page = try await page(query, cursor: cursor, filters: filters)
             guard started == generation, !retired else { return }
             hits = Self.appending(page.items.compactMap(Self.hit).filter(admits), to: hits ?? [])
             nextCursor = page.nextCursor
@@ -384,6 +382,16 @@ public final class MessageSearch {
             guard started == generation, !retired else { return }
             moreFailed = true
         }
+    }
+
+    private func page(
+        _ query: String, cursor: String?, filters: SearchFilters
+    ) async throws -> Operations.SearchMessages.Output.Ok.Body.JsonPayload {
+        let page = try await client.searchMessages(
+            path: .init(slug: workspaceSlug), query: Self.requestQuery(query, cursor: cursor, filters: filters)
+        ).ok.body.json
+        seen(page.items.map(\.channel.id))
+        return page
     }
 
     private func admits(_ hit: SearchHit) -> Bool {

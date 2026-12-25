@@ -607,6 +607,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "message.not_found")
     MESSAGE_PERIOD_NOT_FOUND("message.not_found"),
 
+    @SerialName(value = "notification.not_found")
+    NOTIFICATION_PERIOD_NOT_FOUND("notification.not_found"),
+
     @SerialName(value = "message.edit_forbidden")
     MESSAGE_PERIOD_EDIT_FORBIDDEN("message.edit_forbidden"),
 

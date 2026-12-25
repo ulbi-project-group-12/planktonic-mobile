@@ -142,10 +142,20 @@ Versions without a path in their filter leave its links to the browser.
   logged.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
-  `GET …/projects/:key/channels`, archived ones left out), then direct messages and groups — and the
+  `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
   chats tab shows them under sticky section headers. The list refreshes when the workspace changes,
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
   too, never polling.
+- **Archived channels** (UL-834): they are stored (`ConversationEntity.archived`, schema 9) and not
+  listed. An open one, from a notification or archived while open, is named with "Archived" under the
+  name and stays readable, with its unread state and read marks. The composer keeps the typed text and
+  the attached files, takes nothing more and says why; edit and delete are not offered (an own message that never went out can
+  still be discarded, on the device only, but not sent again until a restore; a picker's answer that is
+  here before the stored mark waits for it), and
+  `FeedViewModel` refuses them too, without counting a refused tap as writing (UL-938). A message that
+  was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
+  the file can go after a restore. A list read that shows the channel restored undoes all of it.
+  `channel:removed` deletes the row, and the name with it.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
   make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed
@@ -181,12 +191,12 @@ Versions without a path in their filter leave its links to the browser.
   Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the
   server has said `channel.not_found` again, and under the locks and the comparison of a leave; without a clear answer
   the messages stay and the note waits. The request to leave is never repeated. Only the server drops a note without
-  deleting: an answer of the channel or a list with it that was asked for after the note. Writing there and live events
-  do not, since the chat may still be open and an event late; one that comes while the server is asked makes the app
-  ask again the next time. A note belongs to its sign-in and goes with it.
+  deleting: a successful read (GET) of the channel or a list with it that was asked for after the note. Writing there,
+  the server's answer to a write and live events do not, since the chat may still be open and an event late; one that
+  comes while the server is asked makes the app ask again the next time. A note belongs to its sign-in and goes with it.
   A leave is noted before its request (UL-941) and the note stays unless the leave worked or the server says "in the
   group", so one whose answer was lost, or whose process ended, is asked about in the same way. While the leave is out
-  its note is held: no answer drops it, since the server may not have come to the leave yet.
+  its note is held: no read or list drops it, since the server may not have come to the leave yet.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

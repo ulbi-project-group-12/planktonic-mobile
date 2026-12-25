@@ -110,6 +110,14 @@ struct RealtimePin: Decodable, Sendable {
 }
 
 private struct MessageEvent: Decodable { let message: RealtimeMessage }
+/// What every event from inside a channel has in one of three places.
+private struct EventInChannel: Decodable {
+    struct Part: Decodable { let channelId: String }
+    let channelId: String?
+    let message: Part?
+    let pin: Part?
+    var id: String? { channelId ?? message?.channelId ?? pin?.channelId }
+}
 private struct PinAddedEventPayload: Decodable { let pin: RealtimePin }
 private struct PinRemovedEventPayload: Decodable {
     let channelId: String
@@ -223,6 +231,11 @@ public final class RealtimeStore {
                 token: token, refreshToken: refreshToken, status: partial.status, connected: partial.connected,
                 event: partial.event)
             return RealtimeSocket(url: url, connector: connector, hooks: hooks, timing: timing)
+        }
+        // Events buffered for a removed channel can never be applied: keeping them would only hold the
+        // flush task polling. Ones whose list is still loading stay buffered.
+        directory.forgotten = { [weak self] gone in
+            self?.pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
         }
     }
 
@@ -472,6 +485,12 @@ public final class RealtimeStore {
 
     func handle(_ event: SocketEvent) async {
         if let userID = currentUserID() { flushPendingMessages(userID: userID) }
+        // From inside a channel, so the reader is in it. The others only say that a list has changed.
+        if !event.name.hasPrefix("channel:"), event.name != "direct-messages:changed",
+            let id = (try? event.argument(EventInChannel.self))?.id
+        {
+            directory.noteSeen([id])
+        }
         switch event.name {
         case "message:new":
             guard let message = try? event.argument(MessageEvent.self).message, let feed = message.feedMessage,
@@ -534,10 +553,6 @@ public final class RealtimeStore {
             guard let removed = try? event.argument(ChannelsRemovedEvent.self) else { return }
             directory.savedMessagesList?.forget(channels: removed.channelIds)
             directory.forget(channels: removed.channelIds)
-            // Events buffered for a removed channel can never be applied: keeping them would
-            // only hold the flush task polling. Ones whose list is still loading stay buffered.
-            let gone = Set(removed.channelIds.map { $0.lowercased() })
-            pendingMessages.removeAll { gone.contains($0.channelID.lowercased()) }
             await reloadLists()
         case "direct-messages:changed", "channel:updated", "channel:changed":
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug

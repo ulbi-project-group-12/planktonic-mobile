@@ -931,6 +931,7 @@ extension Components {
             case message_clientMsgIdReused = "message.client_msg_id_reused"
             case message_sendForbidden = "message.send_forbidden"
             case message_notFound = "message.not_found"
+            case notification_notFound = "notification.not_found"
             case message_editForbidden = "message.edit_forbidden"
             case message_deleteForbidden = "message.delete_forbidden"
             case message_versionConflict = "message.version_conflict"
@@ -1130,15 +1131,23 @@ extension Components {
         public struct NotificationLevelResponse: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/NotificationLevelResponse/level`.
             public var level: Swift.String
+            /// - Remark: Generated from `#/components/schemas/NotificationLevelResponse/source`.
+            public var source: Swift.String
             /// Creates a new `NotificationLevelResponse`.
             ///
             /// - Parameters:
             ///   - level:
-            public init(level: Swift.String) {
+            ///   - source:
+            public init(
+                level: Swift.String,
+                source: Swift.String
+            ) {
                 self.level = level
+                self.source = source
             }
             public enum CodingKeys: String, CodingKey {
                 case level
+                case source
             }
         }
         /// - Remark: Generated from `#/components/schemas/Passkey`.
@@ -1915,7 +1924,7 @@ extension Components {
         /// - Remark: Generated from `#/components/schemas/StandupConfig`.
         public struct StandupConfig: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/StandupConfig/channelId`.
-            public var channelId: Swift.String
+            public var channelId: Swift.String?
             /// - Remark: Generated from `#/components/schemas/StandupConfig/days`.
             public var days: [Swift.Int]
             /// - Remark: Generated from `#/components/schemas/StandupConfig/enabled`.
@@ -1964,7 +1973,7 @@ extension Components {
             ///   - tz:
             ///   - updatedAt:
             public init(
-                channelId: Swift.String,
+                channelId: Swift.String? = nil,
                 days: [Swift.Int],
                 enabled: Swift.Bool,
                 localTime: Swift.String,
@@ -2374,6 +2383,35 @@ extension Components {
                 case room
                 case token
                 case url
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/WebSignInProvidersResponse`.
+        public struct WebSignInProvidersResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/WebSignInProvidersResponse/apple`.
+            public var apple: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/WebSignInProvidersResponse/appleWebRedirectUri`.
+            public var appleWebRedirectUri: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/WebSignInProvidersResponse/google`.
+            public var google: Swift.Bool
+            /// Creates a new `WebSignInProvidersResponse`.
+            ///
+            /// - Parameters:
+            ///   - apple:
+            ///   - appleWebRedirectUri:
+            ///   - google:
+            public init(
+                apple: Swift.Bool,
+                appleWebRedirectUri: Swift.String? = nil,
+                google: Swift.Bool
+            ) {
+                self.apple = apple
+                self.appleWebRedirectUri = appleWebRedirectUri
+                self.google = google
+            }
+            public enum CodingKeys: String, CodingKey {
+                case apple
+                case appleWebRedirectUri
+                case google
             }
         }
     }

@@ -105,8 +105,11 @@ enum class UploadFailureReason(val retry: Boolean) {
     /** The copy could not be written: the device is full. */
     NO_SPACE(true),
 
-    /** The channel does not take files from this user (403, 404). */
-    FORBIDDEN(false),
+    /**
+     * The channel does not take files from this user (403, 404). A retry, unlike on the web: an archived
+     * channel says so too (UL-834), and the file, maybe a photo's only copy, is wanted after the restore.
+     */
+    FORBIDDEN(true),
     RATE_LIMITED(true),
 
     /** The storage refused the link, a fresh one too. */

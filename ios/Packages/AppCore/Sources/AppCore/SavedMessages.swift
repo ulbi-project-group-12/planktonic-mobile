@@ -289,6 +289,8 @@ public final class SavedMessagesList {
     /// Where a removal goes: the channel's own write queue, shared with its feed whether or not
     /// the feed exists.
     private let channelSaves: @MainActor (String) -> ChannelSavedMessages
+    /// Told of the channels of the entries, also when nobody needs those any more.
+    @ObservationIgnored private let seen: @MainActor ([String]) -> Void
     private var generation = 0
     /// When each removal settled, in [SavedOrder]: a read that started before that may still carry
     /// the entry and must not bring it back; a read that started after it is the truth (the
@@ -322,9 +324,11 @@ public final class SavedMessagesList {
 
     public init(
         client: Client, workspaceSlug: String,
-        channelSaves: @escaping @MainActor (String) -> ChannelSavedMessages
+        channelSaves: @escaping @MainActor (String) -> ChannelSavedMessages,
+        seen: @escaping @MainActor ([String]) -> Void = { _ in }
     ) {
         self.client = client
+        self.seen = seen
         self.workspaceSlug = workspaceSlug
         self.channelSaves = channelSaves
     }
@@ -341,7 +345,7 @@ public final class SavedMessagesList {
         defer { if started == generation { loading = false } }
         async let members: Void = loadNames()
         do {
-            let page = try await client.savedMessageList(path: .init(slug: workspaceSlug), query: .init()).ok.body.json
+            let page = try await page(.init())
             guard started == generation, !retired else {
                 await members
                 return
@@ -357,6 +361,14 @@ public final class SavedMessagesList {
         await members
     }
 
+    private func page(
+        _ query: Operations.SavedMessageList.Input.Query
+    ) async throws -> Operations.SavedMessageList.Output.Ok.Body.JsonPayload {
+        let page = try await client.savedMessageList(path: .init(slug: workspaceSlug), query: query).ok.body.json
+        seen(page.items.map(\.message.channelId))
+        return page
+    }
+
     /// The next, older page. A reload started meanwhile wins: its answer replaces this one.
     public func loadMore() async {
         // A refresh replaces the pages: a page read from the old cursor must not follow it.
@@ -366,9 +378,7 @@ public final class SavedMessagesList {
         loadingMore = true
         defer { loadingMore = false }
         do {
-            let page = try await client.savedMessageList(
-                path: .init(slug: workspaceSlug), query: .init(cursor: cursor)
-            ).ok.body.json
+            let page = try await page(.init(cursor: cursor))
             guard started == generation, !retired else { return }
             // Appended to the list as it is now: a removal that failed meanwhile has put its entry back.
             let older = liveAdjusted(page.items, readAt: readAt, current: items ?? [])
@@ -420,10 +430,7 @@ public final class SavedMessagesList {
         var fetchedPages = 0
         do {
             while fetchedPages < pageCount {
-                let page = try await client.savedMessageList(
-                    path: .init(slug: workspaceSlug),
-                    query: .init(cursor: cursor, limit: String(Self.pageLimit))
-                ).ok.body.json
+                let page = try await page(.init(cursor: cursor, limit: String(Self.pageLimit)))
                 guard started == generation, !retired else { return }
                 rawPages.append(page.items)
                 cursor = page.nextCursor
