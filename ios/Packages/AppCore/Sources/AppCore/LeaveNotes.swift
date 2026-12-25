@@ -59,7 +59,8 @@ final class LeaveNotes {
         }
         guard let stored else { return }
         owed.formUnion(stored.owed ?? [])
-        guard stored.signIn == signIn, stored.accountId.caseInsensitiveCompare(accountID) == .orderedSame else { return }
+        guard stored.signIn == signIn, stored.accountId.caseInsensitiveCompare(accountID) == .orderedSame
+        else { return }
         add(stored.channels)
     }
 
@@ -118,7 +119,8 @@ final class LeaveNotes {
     func write() {
         let isEmpty = notes.isEmpty && owed.isEmpty
         let now = StoredLeaveNotes(
-            signIn: signIn, accountId: accountID, channels: notes.mapValues(\.messages), owed: owed.isEmpty ? nil : owed)
+            signIn: signIn, accountId: accountID, channels: notes.mapValues(\.messages),
+            owed: owed.isEmpty ? nil : owed)
         guard !retired, !isUnreadable, !isStored || stored != (isEmpty ? nil : now) else { return }
         do {
             try storage?.saveLeaveNotes(isEmpty ? nil : now)
