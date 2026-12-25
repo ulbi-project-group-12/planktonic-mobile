@@ -65,6 +65,8 @@ class FeedFailedJumpTest {
         conversations.refresh("team")
         val viewModel = FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }, CoroutineScope(SupervisorJob() + Dispatchers.Main))
         viewModel.open(channel, "visit")
+        viewModel.noteShown()
+        viewModel.setReadingActive(true)
         backgroundScope.launch { viewModel.items.collect {} }
         advanceUntilIdle()
         return viewModel
@@ -327,6 +329,127 @@ class FeedFailedJumpTest {
         conversations.refresh("team")
         advanceUntilIdle()
 
+        assertComingBackStays(viewModel)
+    }
+
+    /** The message of the failed jump is loaded, and the list has not moved. */
+    private fun TestScope.loadedAbove(viewModel: FeedViewModel) {
+        while (195L !in shown(viewModel)) {
+            viewModel.loadOlder()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun aMessageUnderTheViewerIsReachedOnlyWhenTheViewerCloses() = runTest {
+        val viewModel = opened()
+        failedJump(viewModel)
+        loadedAbove(viewModel)
+
+        viewModel.setFeedCovered(true)
+        viewModel.noteVisibleSeqs(setOf(194L, 195L, 196L))
+        runCurrent()
+        assertTrue(viewModel.syncFailed.value)
+
+        viewModel.setFeedCovered(false)
+        runCurrent()
+        assertFalse(viewModel.syncFailed.value)
+        assertComingBackStays(viewModel)
+    }
+
+    @Test
+    fun aMessageUnderTheUnreadBarIsNotReached() = runTest {
+        val viewModel = opened()
+        failedJump(viewModel)
+        loadedAbove(viewModel)
+
+        viewModel.noteVisibleSeqs(setOf(196L, 197L), first = 195)
+        runCurrent()
+
+        assertTrue(viewModel.syncFailed.value)
+        assertComingBackJumpsTo(viewModel, 195)
+    }
+
+    @Test
+    fun theRowsFromBeforeTheJumpDoNotReachItsMessage() = runTest {
+        val viewModel = opened()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(99L, 100L, 101L))
+
+        // The list has not told what is on screen since.
+        failWindows()
+        viewModel.jumpTo(100)
+        advanceUntilIdle()
+        api.listFailureFor = null
+
+        assertTrue(viewModel.syncFailed.value)
+        assertComingBackJumpsTo(viewModel, 100)
+    }
+
+    @Test
+    fun aRepeatedJumpToALoadedMessageKeepsTheErrorOfTheEnd() = runTest {
+        val viewModel = opened()
+        realtime.state.value = ConnectionState.OFFLINE
+        api.listFailure = { IOException("offline") }
+        viewModel.jumpTo(195)
+        advanceUntilIdle()
+        api.listFailure = null
+        loadedAbove(viewModel)
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(195L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.syncFailed.value)
+
+        // "Retry" reads the newest page now.
+        assertComingBackStays(viewModel)
+    }
+
+    /** The screen goes while a message is on its way to the queue and a jump loads. */
+    private fun TestScope.sentWithoutAScreen(viewModel: FeedViewModel): CompletableDeferred<Unit> {
+        val window = holdWindows()
+        val stored = CompletableDeferred<Unit>()
+        viewModel.jumpTo(100)
+        runCurrent()
+        dao.afterUpsert = { stored.await() }
+        viewModel.send("hello")
+        runCurrent()
+        viewModel.noteHidden()
+        dao.afterUpsert = {}
+        api.listArgs.clear()
+        stored.complete(Unit)
+        runCurrent()
+        assertEquals(1, dao.messages.value.count { it.body == "hello" })
+        assertEquals(emptyList<Triple<String?, String?, String?>>(), api.listArgs)
+        return window
+    }
+
+    @Test
+    fun aMessageStoredAfterTheScreenClosedReadsNothing() = runTest {
+        val viewModel = opened(lastReadSeq = 40)
+        sentWithoutAScreen(viewModel).complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(emptyList<Triple<String?, String?, String?>>(), api.listArgs)
+        // The next visit starts anew, at its first unread message.
+        viewModel.open(channel, "next visit")
+        viewModel.noteShown()
+        advanceUntilIdle()
+        assertEquals(41L, viewModel.jumpSeq.value)
+    }
+
+    @Test
+    fun aMessageStoredDuringARotationLeadsToTheEnd() = runTest {
+        val viewModel = opened()
+        val window = sentWithoutAScreen(viewModel)
+        viewModel.open(channel, "visit")
+        viewModel.noteShown()
+        window.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.jumpSeq.value)
+        assertFalse(viewModel.windowActive.value)
         assertComingBackStays(viewModel)
     }
 

@@ -409,6 +409,9 @@ class FeedViewModel @Inject constructor(
     private var offScreen = false
     private var rereadOwed = false
 
+    /** An own message was stored between two screens: the next one of the same visit goes to the end. */
+    private var endOwed = false
+
     /** The one check of the rows on screen ([checkVisible]), among the [rereads]. */
     private var visibleCheck: Job? = null
 
@@ -956,8 +959,7 @@ class FeedViewModel @Inject constructor(
             if (range?.contains(target) == true) {
                 if (isCurrent(id, generation)) {
                     commitLocalJump(id, generation, target)
-                    // Only this jump's own error goes; any other one stays.
-                    if (syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = false)
+                    clearJumpError()
                 }
                 return isCurrent(id, generation)
             }
@@ -1239,7 +1241,21 @@ class FeedViewModel @Inject constructor(
      */
     private fun endFailedJump() {
         failedJump = null
+        clearJumpError()
+    }
+
+    /** Only the jump's own error goes, and it stays as an ordinary one while the newest page is still to be read. */
+    private fun clearJumpError() {
         if (syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = !endReadInstead && !runIsCurrent)
+    }
+
+    /**
+     * The reader has the message of a failed jump in front of them. Under the viewer, a dialog or the unread
+     * bar they have not seen it; and the rows from before a navigation are not on screen any more.
+     */
+    private fun endReachedJump() {
+        val seq = failedJump?.seq ?: return
+        if (canRead() && readersPlace != null && seq in visibleSeqs) endFailedJump()
     }
 
     /** With [retried], the error of the failed jump stays until its next try has an answer. */
@@ -1250,6 +1266,7 @@ class FeedViewModel @Inject constructor(
         loadingOlderState.value = false
         loadingNewerState.value = false
         if (retried) failedJump = null else endFailedJump()
+        endOwed = false
         missedArrivalSeq = null
         if (suppressReads) {
             readersPlace = null
@@ -1321,11 +1338,11 @@ class FeedViewModel @Inject constructor(
         firstVisibleSeq = nextFirst
         readersPlace = nextFirst?.let { SeqRange(it, maxOf(it, next.maxOrNull() ?: it)) }
         next.maxOrNull()?.let(::moveReaderTo)
-        if (failedJump?.let { readersPlace?.contains(it.seq) } == true) endFailedJump()
         val removed = visibleSeqs - next
         val added = next - visibleSeqs
         visibleSeqs.removeAll(removed)
         visibleSeqs.addAll(added)
+        endReachedJump()
         val tracker = ensureReadTracker()
         removed.forEach { seq -> tracker?.update(seq, onScreen = false) }
         added.forEach { seq -> tracker?.update(seq, onScreen = true) }
@@ -1351,6 +1368,7 @@ class FeedViewModel @Inject constructor(
 
     private fun updateReadingActivity() {
         readTracker?.setActive(canRead())
+        endReachedJump()
     }
 
     /** The rows on screen are really in front of the reader. */
@@ -1575,6 +1593,7 @@ class FeedViewModel @Inject constructor(
     fun noteShown() {
         screens += 1
         offScreen = false
+        if (endOwed) jumpToLatest()
         if (rereadOwed && connection.value == ConnectionState.CONNECTED) channel.value?.let(::rereadChannelLater)
         checkVisibleLater()
     }
@@ -2057,7 +2076,9 @@ class FeedViewModel @Inject constructor(
         // The list goes to the end of the stored rows at once, also when the newest page cannot be read.
         if (windowState.value == null) ownSendTokenState.value += 1
         // A jump still loading, the reader's own or a repeated one, must not take them away again.
-        if (windowState.value != null || navigationLoadingState.value) jumpToLatest()
+        if (windowState.value == null && !navigationLoadingState.value) return
+        // Without a screen nothing new is read: the reader may have left for good.
+        if (offScreen) endOwed = true else jumpToLatest()
     }
 
     fun retry(item: FeedItem) {
