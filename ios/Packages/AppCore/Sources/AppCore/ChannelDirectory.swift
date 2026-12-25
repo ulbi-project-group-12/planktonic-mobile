@@ -165,6 +165,7 @@ public final class ChannelDirectory {
     private var generation = 0
     /// Bumped when the workspace or the session ends: a load from before says nothing about now.
     @ObservationIgnored private var scope = 0
+    @ObservationIgnored private(set) lazy var lostChannels = LostChannels(directory: self, clock: clock)
 
     public init(
         client: SessionClient, outbox: (@MainActor () -> Outbox?)? = nil, uploads: UploadSupport = UploadSupport(),
@@ -203,6 +204,9 @@ public final class ChannelDirectory {
             startWantedReload()
         }
         let started = generation
+        // Also after a failure: the channels have their own answers.
+        defer { if started == generation { lostChannels.ask() } }
+        let askedAt = SavedOrder.next()
         let requestedAt = eventClock
         if workspaceSlug != slug {
             // Never show one workspace's channels under another's name.
@@ -229,7 +233,11 @@ public final class ChannelDirectory {
             let client = self.client
             let sightings = sessionClient.sightings
             async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
-            async let directMessages = answered { try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json }
+            async let directMessages = answered {
+                let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
+                await sightings.note(list.map(\.channelId))
+                return list
+            }
             async let groups = answered {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
@@ -245,6 +253,7 @@ public final class ChannelDirectory {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
+                            await sightings.note(answer.map(\.id))
                             let answeredAt = await self.noteAnswer()
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
                             return (
@@ -350,6 +359,8 @@ public final class ChannelDirectory {
                 listed.enumerated().map { ($1.id, channels[$0]?.answeredAt ?? projectsAnsweredAt) },
                 uniquingKeysWith: { first, _ in first })
             let listedIDs = Set(listedNow.map { $0.lowercased() })
+            outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
+            lostChannels.noteMissing(lost.map { $0.lowercased() })
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -364,7 +375,8 @@ public final class ChannelDirectory {
             }
             // An archived channel is still listed and stays as it is.
             // A missing channel may be back in the next answer, so its feed only waits, with the
-            // draft and the unsent messages. `channel:removed` ends it.
+            // draft and the unsent messages. `channel:removed` ends it, or the server's word about the
+            // channel (`LostChannels`).
             for id in lost.map({ $0.lowercased() }) {
                 unavailable.insert(id)
                 feeds[id]?.suspend()
@@ -430,6 +442,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
@@ -471,11 +484,13 @@ public final class ChannelDirectory {
     /// listed again before the socket is back.
     func noteDisconnected() {
         disconnected = true
+        lostChannels.noteDisconnected()
         for feed in feeds.values { feed.noteDisconnected() }
     }
 
     func noteReconnected() {
         disconnected = false
+        lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
     }
 
@@ -764,6 +779,70 @@ public final class ChannelDirectory {
         }
     }
 
+    /// The channels to ask the server about, see `LostChannels`. A channel being left has its own question.
+    var possiblyLost: Set<String> {
+        guard let outbox = outbox?() else { return [] }
+        var ids = outbox.notes.channels
+        // Until the lists of a workspace are there, nothing is missing from them.
+        if let workspaceSlug, loadedSlug == workspaceSlug {
+            ids.formUnion(outbox.channels.subtracting(listedIDs))
+            ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
+        } else {
+            ids.formUnion(outbox.overdueChannels)
+        }
+        return ids.filter { !outbox.notes.isLeaving($0) }
+    }
+
+    private var listedIDs: Set<String> {
+        Set((filterChannels.values.joined().map(\.id) + conversations.map(\.id)).map { $0.lowercased() })
+    }
+
+    var questionsHeldUntil: ContinuousClock.Instant? { outbox?()?.questionsHeldUntil }
+
+    func retryNotes() { outbox?()?.retryNotes() }
+
+    /// The profile has been answered: there is a connection, and what is unsent is known.
+    public func askAboutLostChannels() { lostChannels.askNow() }
+
+    /// The answer counts only for the membership it was asked about, as in a leave.
+    func askWhetherLost(_ id: String) async -> LostChannels.Answer {
+        guard let queue = outbox?(), possiblyLost.contains(id) else { return .settled }
+        let (asked, note, askedAt) = (membership(of: id), queue.notes.number(of: id), SavedOrder.next())
+        let notices = sightings.notices(in: id)
+        let reading = await queue.read(id)
+        guard queue === outbox?() else { return .none }
+        // An answer from before the note there is now says nothing about it.
+        let isSameNote = queue.notes.number(of: id) == note && !queue.notes.isLeaving(id)
+        switch reading {
+        case .offline: return .none
+        case .unclear: return .unclear
+        case .limited: return .limited
+        case .readable:
+            queue.noteReadable([id], askedAt: askedAt)
+            return isSameNote ? .readable : .unclear
+        case .lost:
+            let isSameMembership = membership(of: id) == asked && sightings.notices(in: id) == notices
+            guard isSameMembership, isSameNote else { return .unclear }
+            let isListed = listedIDs.contains(id)
+            savedMessagesList?.forget(channels: [id])
+            forget(channels: [id])
+            if isListed { requestReload() }
+            return .settled
+        }
+    }
+
+    /// False until the profile has loaded: what is unsent here is not known yet, so the question could not name
+    /// it, and a leave could be neither noted nor cleaned up after.
+    var knowsUnsent: Bool { outbox == nil || outbox?() != nil }
+
+    /// A leave of the group is about to be asked for: noted on the device first. Nil when the sign-in of
+    /// [ticket] is over, whose leave goes nowhere.
+    func leaveBegan(_ channelID: String, _ ticket: RequestTicket) -> Outbox? {
+        guard isSameSignIn(ticket), let queue = outbox?() else { return nil }
+        queue.leaveBegan(channelID)
+        return queue
+    }
+
     /// What a screen's requests belong to (UL-624): the sign-in and the workspace's lists of the
     /// moment it opened. Its client can send under no later sign-in.
     struct RequestTicket {
@@ -910,8 +989,9 @@ public final class ChannelDirectory {
     }
 
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
-    /// the channel again, what the reader wrote, sent, retried or attached, and an answer that let them in. The server
-    /// sends no event for a return.
+    /// the channel again, what the reader wrote, sent, retried or attached, and an answer or an event from
+    /// inside that shows them in. The server's events for a return itself (after a rejoin of the workspace, or
+    /// into a project) are not here: see `ChannelSightings.notices`.
     struct Membership: Equatable {
         fileprivate let removal: Int
         fileprivate let listings: Int
@@ -934,6 +1014,8 @@ public final class ChannelDirectory {
                     && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
+
+    var sightings: ChannelSightings { sessionClient.sightings }
 
     /// The server showed something of these channels to the reader: see `ChannelSightings`.
     var noteSeen: @MainActor ([String]) -> Void {
@@ -982,6 +1064,7 @@ public final class ChannelDirectory {
     public func reset() {
         generation += 1
         scope += 1
+        lostChannels.reset()
         retireSavedState()
         retireFeeds()
         conversationNames = [:]

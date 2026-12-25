@@ -37,7 +37,8 @@ private actor ChannelServer {
     var newest: Int { rows.last?.seq ?? 0 }
     var unread: Int { rows.count { $0.seq > pointer && $0.author != ada } }
     var posts: Int { asked.count { $0.hasPrefix("POST ") && $0.hasSuffix("/messages") } }
-    var pages: Int { asked.count { $0.hasPrefix("GET ") && $0.contains("/messages") } }
+    /// Not the question whether the channel is lost (UL-945).
+    var pages: Int { asked.count { $0.hasPrefix("GET ") && $0.contains("/messages") && !$0.hasSuffix("?limit=1") } }
 
     @discardableResult func post(_ count: Int = 1, by author: String = grace) -> Int {
         for _ in 0..<count {

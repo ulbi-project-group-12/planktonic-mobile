@@ -107,12 +107,18 @@ public final class GroupAbout: Identifiable {
     ///
     /// An answer that a change overtook decides nothing, except that a "yes" always keeps everything.
     /// Whatever shows the reader in the group is a change too: see `ChannelSightings`.
+    ///
+    /// The leave is noted on the device before the POST (UL-945). Unless it ends with the group gone, or with a
+    /// "yes" to a question asked meanwhile, the server is asked again later: see `LostChannels`.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
+        // Nothing is asked for: Retry asks the question anew, with what is unsent.
+        guard directory.knowsUnsent || !directory.isSameSignIn(ticket) else { return leaveFailed = true }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
         unsentSince = nil
+        let queue = directory.leaveBegan(channelID, ticket)
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup
@@ -120,19 +126,23 @@ public final class GroupAbout: Identifiable {
         var isPlainLeave = post.accepted && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         // Once for an answer that is not clear, and once more for one that a change overtook.
         var checks = 0
+        var readAt: Int?
         while checks < 2, directory.membership(of: channelID) != asked || (checks == 0 && inGroup == nil) {
             checks += 1
             asked = directory.membership(of: channelID)
+            readAt = SavedOrder.next()
             inGroup = await isInGroup()
             // Nothing goes, whatever came since. The answer is itself a change, also for a leave of another window.
             if inGroup == true { break }
             isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
+        queue?.leaveEnded(channelID, readableAt: inGroup == true ? readAt : nil)
         guard directory.isSameSignIn(ticket) else { return }
         // From the last answer to the deletion nothing is awaited.
         let isOut = inGroup == false && directory.membership(of: channelID) == asked
         guard isOut || (inGroup != true && isPlainLeave) else {
             leaveFailed = true
+            directory.lostChannels.askLater(about: channelID.lowercased())
             return
         }
         left = true

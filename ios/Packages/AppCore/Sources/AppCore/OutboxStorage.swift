@@ -130,15 +130,21 @@ public protocol OutboxStorage: Sendable {
     /// Nil when there is none or it cannot be read: the server answers 429 again then.
     func loadLimit() -> SendLimit?
     func saveLimit(_ limit: SendLimit) throws
-    /// Nobody is signed in: removes what is no record (damaged and half-written files, the limit), and the
-    /// marks once no record is left. A file that cannot be read stays.
+    /// Nil when there are none; throws when they are there and cannot be read.
+    func loadLeaveNotes() throws -> StoredLeaveNotes?
+    /// Nil: none are left.
+    func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws
+    /// Nobody is signed in: removes what is no record (damaged and half-written files, the limit, the notes),
+    /// and the marks once no record is left. A file that cannot be read stays.
     func tidy() throws
 }
 
 extension OutboxStorage {
-    /// A storage without the limit (tests): it holds only while the app runs.
+    /// A storage without the limit and the notes (tests): they hold only while the app runs.
     public func loadLimit() -> SendLimit? { nil }
     public func saveLimit(_ limit: SendLimit) throws {}
+    public func loadLeaveNotes() throws -> StoredLeaveNotes? { nil }
+    public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {}
 }
 
 /// What the end of a session leaves (UL-875). A record names its author and its sign-in, so the end has
@@ -146,7 +152,7 @@ extension OutboxStorage {
 ///
 /// The one rule for deleting a record, whoever is signed in. It takes evidence about that record:
 /// - its id is marked: deleted by its author, in a channel taken away, confirmed by the server, or there
-///   when its author signed out;
+///   when its author signed out; or it is owed a mark (`StoredLeaveNotes.owed`);
 /// - it can be read and names a sign-in that its person signed out of (`RevokedMessages.signedOut`);
 /// - it can be read and says that its sign-in ended 30 days ago (`Outbox.keptFor`).
 /// No time says what a sign-out covers: a record of any later sign-in names another key, whatever the
@@ -205,11 +211,13 @@ extension OutboxStorage {
     /// At every start, sign-in and end of a session: applies the rule above, and notes the time on records
     /// whose sign-in is over. [signIn]: the current one, nil when signed out; never when that is not
     /// known. [accountID]: its person, once known. Returns the records that are left, from one reading, so
-    /// that none is shown that the rule has not seen, and whether there are marks that cannot be read.
+    /// that none is shown that the rule has not seen, whether they are all that could still go out, and whether
+    /// there are marks that cannot be read. They are not all when a record could not be read, or when only the
+    /// leave notes still say that one of them must go (UL-945).
     @discardableResult
     func settle(
         signIn: String?, accountID: String? = nil, now: Date = .now
-    ) -> (records: [StoredMessage], marksUnreadable: Bool) {
+    ) -> (records: [StoredMessage], complete: Bool, marksUnreadable: Bool) {
         var stored: RevokedMessages?
         var marksUnreadable = false
         do {
@@ -224,6 +232,8 @@ extension OutboxStorage {
             }
         }
         var marks = stored ?? .none
+        let owed = (try? loadLeaveNotes())?.owed ?? []
+        marks.clientMsgIds.formUnion(owed)
         // A mark goes only once its record is gone: deleted now, or not there at all. A reading does not
         // name the records it could not read.
         marks.clientMsgIds = marks.clientMsgIds.filter { (try? delete($0)) == nil }
@@ -271,8 +281,11 @@ extension OutboxStorage {
             if marks.signedOut?.isEmpty == true { marks.signedOut = nil }
             if marks != stored ?? .none { try? saveRevoked(marks) }
         }
-        if signIn == nil { try? tidy() }
-        return (left, marksUnreadable)
+        // Only the notes still say that a record must go: nobody may give them up.
+        let open = marks.clientMsgIds.intersection(owed)
+        let isOwing = !open.isEmpty && !open.isSubset(of: (try? loadRevoked())?.clientMsgIds ?? [])
+        if signIn == nil, !isOwing { try? tidy() }
+        return (left, complete && !isOwing, marksUnreadable)
     }
 }
 
@@ -362,14 +375,16 @@ public struct OutboxFiles: OutboxStorage {
     /// Not `.json`: `load` never reads it as a message.
     private var revokedFile: URL { directory.appending(path: "revoked.marks", directoryHint: .notDirectory) }
 
-    public func loadRevoked() throws -> RevokedMessages? {
+    public func loadRevoked() throws -> RevokedMessages? { try stored(RevokedMessages.self, in: revokedFile) }
+
+    private func stored<Content: Decodable>(_ type: Content.Type, in file: URL) throws -> Content? {
         let data: Data
         do {
-            data = try Data(contentsOf: revokedFile)
+            data = try Data(contentsOf: file)
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         }
-        return try JSONDecoder().decode(RevokedMessages.self, from: data)
+        return try JSONDecoder().decode(type, from: data)
     }
 
     public func saveRevoked(_ revoked: RevokedMessages) throws {
@@ -386,6 +401,18 @@ public struct OutboxFiles: OutboxStorage {
 
     public func saveLimit(_ limit: SendLimit) throws {
         try write(JSONEncoder().encode(limit), to: limitFile)
+    }
+
+    /// Not `.json` either.
+    private var notesFile: URL { directory.appending(path: "leaves.notes", directoryHint: .notDirectory) }
+
+    public func loadLeaveNotes() throws -> StoredLeaveNotes? {
+        try stored(StoredLeaveNotes.self, in: notesFile)
+    }
+
+    public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
+        guard let notes else { return try remove(notesFile) }
+        try write(JSONEncoder().encode(notes), to: notesFile)
     }
 
     public func tidy() throws {

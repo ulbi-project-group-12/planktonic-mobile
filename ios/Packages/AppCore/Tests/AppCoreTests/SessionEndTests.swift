@@ -454,7 +454,8 @@ struct SessionEndTests {
         await device.app.forceOut()
         await signIn("ada", on: device)
         #expect(await until { !device.files.contains { $0.clientMsgId == stored } })
-        #expect(shown(on: device).map(\.body) == ["no channel"])
+        // The lost one goes with the server's word (UL-945).
+        #expect(await until { self.shown(on: device).map(\.body) == (lost ? [] : ["no channel"]) })
     }
 
     /// Without a connection one request is enough: the next answer of the profile starts again.
@@ -471,7 +472,8 @@ struct SessionEndTests {
     }
 
     /// Nobody can see it there: it goes thirty days after the end, and only then. Whether the search is over,
-    /// or had no place to start at, changes nothing.
+    /// or had no place to start at, changes nothing. Without the lists, which would ask sooner (UL-945). Once
+    /// the server has said that the channel is lost, a newer message goes with it.
     @Test(arguments: [(29.0, true), (31.0, false)], [false, true])
     func aMessageOfALostChannelDoesNotStayForGood(age: (days: Double, there: Bool), placed: Bool) async throws {
         let device = await Device.started()
@@ -496,8 +498,9 @@ struct SessionEndTests {
             try device.app.storage.save(record)
         }
         await device.server.close(World.general)
-        let left = (age.there ? ["lost"] : []) + ["recent", "in sight"]
-        await device.restart()
+        let left = (age.there ? ["lost", "recent"] : []) + ["in sight"]
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
         #expect(await until { device.files.map(\.body) == left })
         await quiet()
         #expect(device.files.map(\.body) == left)

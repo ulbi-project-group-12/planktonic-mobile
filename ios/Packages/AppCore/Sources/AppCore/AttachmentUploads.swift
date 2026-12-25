@@ -131,6 +131,11 @@ public final class AttachmentUploads {
     /// Picked files that were left out, until the list is changed again.
     public private(set) var skipped: SkippedUploads?
 
+    /// The server gave a link for the channel, which it does only for its readers. The path of that request
+    /// does not name the channel. `complete` proves nothing: a file that is done is answered to anybody who
+    /// uploaded it, also once they are out.
+    @ObservationIgnored var onAccess: (@MainActor () -> Void)?
+
     private let client: Client
     private let channelID: String
     private let support: UploadSupport
@@ -316,6 +321,7 @@ public final class AttachmentUploads {
             let issued = try await client.filesCreateUploadUrl(
                 body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
             ).created.body.json
+            onAccess?()
             try Task.checkCancellation()
             guard let url = URL(string: issued.uploadUrl) else { throw UploadFailure(.failed) }
             var request = URLRequest(url: url)

@@ -192,6 +192,9 @@ public final class SessionStore {
     /// Explicit saves in flight right now; the automatic language backfill yields to them.
     private var explicitWritesInFlight = 0
 
+    /// With every profile answer, once the unsent messages are there.
+    @ObservationIgnored public var onProfile: (@MainActor () -> Void)?
+
     public init(
         client: SessionClient, tokens: any TokenStore, outboxStorage: (any OutboxStorage)? = nil,
         attachmentsRoot: URL = AttachmentStore.defaultCacheRoot, uploadsRoot: URL = UploadFiles.defaultRoot,
@@ -592,6 +595,7 @@ public final class SessionStore {
             if signingOut { forgetUnsent() } else { outbox?.resume() }
         }
         outbox?.findStored()
+        onProfile?()
         if attachments?.accountID != user.id {
             attachments?.retire()
             attachments = AttachmentStore(

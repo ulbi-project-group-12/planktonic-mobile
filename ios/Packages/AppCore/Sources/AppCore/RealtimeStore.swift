@@ -392,7 +392,9 @@ public final class RealtimeStore {
         cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
-        if currentUserID() == nil { Task { await loadUser() } }
+        if currentUserID() == nil {
+            Task { await loadUser() }
+        }
         startViewerCheck()
         feedsMissedEvents = true
         await catchUp(attempt: 1)
@@ -530,11 +532,15 @@ public final class RealtimeStore {
 
     func handle(_ event: SocketEvent) async {
         if let userID = currentUserID() { flushPendingMessages(userID: userID) }
-        // From inside a channel, so the reader is in it. The others only say that a list has changed.
-        if !event.name.hasPrefix("channel:"), event.name != "direct-messages:changed",
-            let id = (try? event.argument(EventInChannel.self))?.id
-        {
-            directory.noteSeen([id])
+        let channelID = (try? event.argument(EventInChannel.self))?.id
+        // To readers too, but they only say that a list has changed: the list read for it may fail.
+        let isAboutTheChannel = event.name == "direct-messages:changed" || event.name.hasPrefix("channel:")
+        switch event.name {
+        case "channel:removed": break
+        case "project:added": directory.sightings.noteProjectJoined()
+        case _ where isAboutTheChannel: if let channelID { directory.sightings.noteChange(channelID) }
+        // From inside a channel, so the reader is in it.
+        default: if let channelID { directory.noteSeen([channelID]) }
         }
         switch event.name {
         case "message:new":

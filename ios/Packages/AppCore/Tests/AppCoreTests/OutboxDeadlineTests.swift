@@ -236,12 +236,12 @@ struct OutboxDeadlineTests {
         #expect(device.app.session.outbox?.pausedChannels == [World.general])
     }
 
-    /// `channel:removed` could neither mark nor delete the record: it is stored failed, so after a
+    /// `channel:removed` could neither note, mark nor delete the record: it is stored failed, so after a
     /// restart it waits for the user instead of going out by itself.
     @Test func aRemovedChannelsRecordThatStaysIsNotSentByItself() async throws {
         let device = await Device.started()
         let id = try #require(device.app.feed().enqueue("gone"))
-        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        device.app.storage.faults.withLock { $0.notes = true; $0.delete = true; $0.revoke = true }
         await device.server.close(World.general)
         await device.app.realtime.handle(
             SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
@@ -367,7 +367,7 @@ struct OutboxDeadlineTests {
         #expect(await until { await device.server.rows.map(\.key) == [other, id] })
     }
 
-    /// The record that `channel:removed` could neither mark nor delete keeps no count: a message written
+    /// The record that `channel:removed` could neither note, mark nor delete keeps no count: a message written
     /// there later has all its tries, also after a restart.
     @Test func aRemovedChannelsRecordKeepsNoCount() async throws {
         let device = await Device.started()
@@ -378,7 +378,7 @@ struct OutboxDeadlineTests {
                 body: "old", createdAt: .now, failed: true, retryAt: .now.addingTimeInterval(600),
                 attempts: Outbox.maxAttempts - 1))
         await device.restart()
-        device.app.storage.faults.withLock { $0.delete = true; $0.revoke = true }
+        device.app.storage.faults.withLock { $0.notes = true; $0.delete = true; $0.revoke = true }
         await device.server.close(World.general)
         await device.app.realtime.handle(
             SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(World.general)"]}]"#)!)
