@@ -29,6 +29,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -41,10 +42,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.UUID
+import kotlin.concurrent.thread
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -1052,6 +1055,45 @@ class ChannelRemovalRetryTest {
 
         assertTrue(held.isFailure)
         assertTrue(app.removals.notes.isEmpty())
+    }
+
+    /** The leave is about to be noted when the user signs out, and the next one leaves the same group. */
+    @Test
+    fun aLateLeaveDoesNotReplaceTheNoteOfTheNextSignIn() = runRetryTest {
+        val app = process()
+        var late: Result<Unit>? = null
+        val leaving = thread(start = false) {
+            late = runCatching { runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } } }
+        }
+        val next = synchronized(app.removals) {
+            leaving.start()
+            while (leaving.state != Thread.State.BLOCKED) {
+                check(leaving.isAlive)
+                Thread.sleep(1)
+            }
+            tokens.save(null)
+            tokens.save(Tokens("access-2", "refresh-2"))
+            runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } }
+        }
+        leaving.join()
+
+        assertTrue(late!!.isFailure)
+        assertSame(next, app.removals.notes.single())
+    }
+
+    /** Noted after the sign-out had cleared the notes, and before the session was gone. */
+    @Test
+    fun aNoteOfAnEndedSignInDoesNotStayForEver() = runRetryTest {
+        val app = process()
+        app.removals.note("ended", listOf(lost))
+        app.removals.note(tokens.signIns.currentId!!, listOf(other))
+        messagesApi.listFailure = { IOException("offline") }
+
+        app.start()
+        runCurrent()
+
+        assertEquals(listOf(other), app.removals.notes.map { it.channelId })
+        assertEquals(listOf(other), restarted().removals.notes.map { it.channelId })
     }
 
     @Test

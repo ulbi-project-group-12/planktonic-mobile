@@ -49,9 +49,13 @@ class PendingRemovals(private val file: SecretFile? = null) {
      * A leave is about to be asked for: the server may take it and the answer be lost, or the process end (UL-941).
      * Until [release] no read or list drops the note and nothing is asked about it: the server may not have come to
      * the leave yet, and still say "in the group".
+     *
+     * [signInOfLeave] is asked under the lock and throws when that sign-in is over: a later one notes only under the
+     * same lock, so its note of the channel is never replaced by an older leave.
      */
     @Synchronized
-    fun hold(signInId: String, channelId: String): Note {
+    fun hold(channelId: String, signInOfLeave: () -> String): Note {
+        val signInId = signInOfLeave()
         val note = Note(signInId, channelId)
         note.held = true
         note.overAnother = of(channelId)?.signInId == signInId
@@ -81,6 +85,13 @@ class PendingRemovals(private val file: SecretFile? = null) {
     fun forget(channelIds: List<String>) = remove { it.isOf(channelIds) }
 
     fun clear() = remove { true }
+
+    /** What a leave noted while its sign-in was ending. [current] is asked under the lock, as in [hold]; null: signed out, nothing goes. */
+    @Synchronized
+    fun forgetOthers(current: () -> String?) {
+        val signInId = current() ?: return
+        remove { it.signInId != signInId }
+    }
 
     /** Once more what did not reach the disk. */
     @Synchronized

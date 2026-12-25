@@ -438,6 +438,7 @@ class RealtimeSync @Inject constructor(
      * and an event late. They do not outweigh a later "not found".
      */
     private suspend fun retryRemovals() {
+        removals.forgetOthers { signIns.currentId }
         removals.retryWrite()
         for (note in removals.notes) {
             if (note.held) continue
@@ -469,11 +470,11 @@ class RealtimeSync @Inject constructor(
     }
 
     /** See [PendingRemovals.hold]. Without the sign-in lock, which may be held for long: a note of an ended sign-in does nothing. */
-    fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note {
+    fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note = removals.hold(channelId) {
         val signInId = signIns.currentId.orEmpty()
         // The id is the one of [work] then.
         work.ensureCurrent()
-        return removals.hold(signInId, channelId)
+        signInId
     }
 
     /** See [PendingRemovals.release]. */
