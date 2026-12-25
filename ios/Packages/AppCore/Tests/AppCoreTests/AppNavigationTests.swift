@@ -7,12 +7,12 @@ struct AppNavigationTests {
     @Test func bothLayoutsShowTheSamePlace() {
         let navigation = AppNavigation()
         // iPhone: push a channel in the chats stack.
-        navigation.chatsPath = ["c1"]
+        navigation.chatsPath = [.channel("c1")]
         // iPad (after a rotation or a wider window): the split view reads the same state.
         #expect(navigation.sidebarSelection == .chats)
         #expect(navigation.channelID == "c1")
         // Back on iPhone: the stack is rebuilt from it.
-        #expect(navigation.chatsPath == ["c1"])
+        #expect(navigation.chatsPath == [.channel("c1")])
         navigation.chatsPath = []
         #expect(navigation.channelID == nil)
     }
@@ -72,5 +72,43 @@ struct AppNavigationTests {
 
         navigation.workspaceChanged()
         #expect(navigation.messageTarget == nil)
+    }
+
+    @Test func aThreadIsPushedOverItsChannelAndTheWayBackClosesIt() {
+        let navigation = AppNavigation()
+        navigation.open(channel: "c1")
+        navigation.open(thread: "m1", in: "C1")
+        let target = ThreadTarget(channelID: "C1", rootID: "m1")
+        #expect(navigation.thread == target)
+        #expect(navigation.chatsPath == [.channel("c1"), .thread(target)])
+        navigation.chatsPath = [.channel("c1")]
+        #expect(navigation.thread == nil)
+        #expect(navigation.channelID == "c1")
+        // Not of the channel on screen.
+        navigation.open(thread: "m1", in: "c2")
+        #expect(navigation.thread == nil)
+    }
+
+    @Test func anotherChannelClosesTheThread() {
+        let navigation = AppNavigation()
+        func openThread() {
+            navigation.open(channel: "c1")
+            navigation.open(thread: "m1", in: "c1")
+            #expect(navigation.thread != nil)
+        }
+        openThread()
+        navigation.channelID = "c2"
+        #expect(navigation.thread == nil)
+        openThread()
+        navigation.workspaceChanged()
+        #expect(navigation.thread == nil)
+        openThread()
+        // A message of the same channel: the thread would cover it on a phone.
+        navigation.open(channel: "c1", message: "m2", seq: 2)
+        #expect(navigation.thread == nil)
+        openThread()
+        navigation.section = .search
+        navigation.section = .chats
+        #expect(navigation.thread != nil)
     }
 }

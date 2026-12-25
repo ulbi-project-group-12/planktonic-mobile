@@ -12,6 +12,8 @@ struct ChannelFeedView: View {
     let user: CurrentUser?
     let attachments: AttachmentStore?
     let navigation: AppNavigation
+    /// A thread covers the feed (iPhone); otherwise it stands beside it.
+    let threadCovers: Bool
 
     var body: some View {
         Group {
@@ -19,7 +21,7 @@ struct ChannelFeedView: View {
                 FeedContent(
                     feed: feed, userID: user.id, userName: user.name, unread: directory.unread(for: channelID),
                     archived: directory.isArchived(channelID), directory: directory, attachments: attachments,
-                    navigation: navigation)
+                    navigation: navigation, threadCovers: threadCovers)
                     // A new feed (the channel was removed, then asked for again) loads afresh.
                     .id(ObjectIdentifier(feed))
             } else {
@@ -77,6 +79,7 @@ private struct FeedContent: View {
     let attachments: AttachmentStore?
     /// A saved message to show (UL-605) arrives through here.
     let navigation: AppNavigation
+    let threadCovers: Bool
     @Environment(RealtimeStore.self) private var realtime
     @Environment(\.scenePhase) private var scenePhase
     /// The message kept in place while an older page is put above it.
@@ -105,6 +108,8 @@ private struct FeedContent: View {
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
     @State private var screenID = UUID()
+    /// The visit of this screen has begun: a thread over it only interrupts it.
+    @State private var visited = false
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     /// A downloaded file in Quick Look or the share sheet.
@@ -116,8 +121,11 @@ private struct FeedContent: View {
     /// This screen among those that show the feed.
     private var screen: MessageFeed.ReadingScreen { .init(window: navigation.windowID, id: screenID) }
 
-    /// A sheet over the feed hides it as much as leaving the app does.
-    private var isRead: Bool { scenePhase == .active && !navigation.feedIsCovered }
+    /// A thread stands over the feed.
+    private var underThread: Bool { threadCovers && navigation.thread != nil }
+
+    /// A sheet or a thread over the feed hides it as much as leaving the app does.
+    private var isRead: Bool { scenePhase == .active && !navigation.feedIsCovered && !underThread }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -244,6 +252,12 @@ private struct FeedContent: View {
         .task {
             // The screen can be gone before its task starts.
             guard !Task.isCancelled else { return }
+            if visited, navigation.messageTarget == nil {
+                // Back from a thread: the rows and the place in them are as they were left.
+                await feed.returnToVisit(on: screen)
+                return
+            }
+            visited = true
             // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
             await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID), on: screen)
             // A feed with cached rows reports its opening failure through the banner instead
@@ -297,6 +311,10 @@ private struct FeedContent: View {
             // A failure belongs to the bar instance it was shown in; once nothing is skipped the
             // next appearance starts with the plain action again.
             if gone { markAllFailed = false }
+        }
+        // The thread's column closed (iPad): the focus goes back to where it was opened.
+        .onChange(of: navigation.thread) { old, new in
+            if onScreen, new == nil, let old { voiceOverFocus = .message(old.rootID) }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -385,17 +403,24 @@ private struct FeedContent: View {
                 NewMessagesDivider()
             }
         } message: {
-            MessageRow(
-                message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
-                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
-                attachments: attachments, window: navigation.windowID,
-                openImage: { openImage($0, of: message) },
-                download: { download($0) },
-                menuContent: AnyView(messageMenuItems(for: message)),
-                canRetry: feed.canSend,
-                onRetry: { feed.retry(message.clientMsgId) },
-                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
-                .contextMenu { messageMenuItems(for: message) }
+            VStack(alignment: .leading, spacing: 0) {
+                MessageRow(
+                    message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
+                    pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                    attachments: attachments, window: navigation.windowID,
+                    openImage: { openImage($0, of: message) },
+                    download: { download($0) },
+                    menuContent: AnyView(messageMenuItems(for: message)),
+                    canRetry: feed.canSend,
+                    onRetry: { feed.retry(message.clientMsgId) },
+                    onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
+                    .contextMenu { messageMenuItems(for: message) }
+                if let thread = message.thread, thread.replyCount > 0 {
+                    ThreadLine(thread: thread, name: { $0 == userID ? userName : feed.names[$0] }) {
+                        navigation.open(thread: message.id, in: feed.channelID)
+                    }
+                }
+            }
         }
         .id(message.id)
         .accessibilityFocused($voiceOverFocus, equals: .message(message.id))
@@ -403,7 +428,8 @@ private struct FeedContent: View {
 
     private var lightbox: Binding<AttachmentLightboxSelection?> {
         Binding(
-            get: { attachments?.viewer(in: feed.channelID) },
+            // Under a thread the thread shows it.
+            get: { underThread ? nil : attachments?.viewer(in: feed.channelID) },
             set: { if $0 == nil { attachments?.closeViewer(in: feed.channelID) } })
     }
 
@@ -412,13 +438,8 @@ private struct FeedContent: View {
             in: feed.channelID, messages: feed.messages, canSend: feed.canSend)
     }
 
-    /// Opens one ready image full screen, paging through the ready images of its message.
     private func openImage(_ attachment: FeedAttachment, of message: FeedMessage) {
-        let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
-        // Not while the lists miss the channel: the viewer was closed with its access.
-        guard feed.canSend, let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
-        attachments?.viewer = AttachmentLightboxSelection(
-            channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
+        attachments?.openImage(attachment, of: message, in: feed)
     }
 
     /// Downloads a file card through the sign-in's attachment store, then opens Quick Look when it
@@ -427,14 +448,9 @@ private struct FeedContent: View {
         guard let attachments else { return }
         Task {
             do {
-                let url = try await attachments.download(attachment)
+                let file = try await attachments.downloaded(attachment)
                 // The reader went on: the file is there for the next tap.
-                guard onScreen else { return }
-                guard FileManager.default.fileExists(atPath: url.path) else {
-                    downloadFailed = true
-                    return
-                }
-                filePresentation = DownloadPresentation(url: url, title: attachment.displayName)
+                if onScreen { filePresentation = file }
             } catch {
                 if onScreen, !(error is CancellationError) { downloadFailed = true }
             }
@@ -453,11 +469,7 @@ private struct FeedContent: View {
 
     /// Names mention tokens resolve against: the roster, plus the reader (a conversation's list
     /// may carry only the other people).
-    private var mentionNames: [String: String] {
-        var names = feed.names
-        names[userID.lowercased()] = userName
-        return names
-    }
+    private var mentionNames: [String: String] { feed.mentionNames(readerID: userID, readerName: userName) }
 
     private var pinnedTitle: LocalizedStringKey {
         if feed.pins.count > 0 { return "Pinned (\(feed.pins.count))" }
@@ -566,8 +578,7 @@ private struct FeedContent: View {
     }
 
     private func authorName(for userId: String) -> String {
-        if userId == userID { return String(localized: "You") }
-        return feed.names[userId] ?? String(localized: "Member", comment: "The author of a message whose name is not known")
+        feed.authorName(for: userId, readerID: userID)
     }
 
     private func author(of message: FeedMessage) -> String {
@@ -719,6 +730,37 @@ private struct FeedContent: View {
             // not if the reader has scrolled away meanwhile.
             if let first, anchor == nil || anchor == first { anchor = first }
         }
+    }
+}
+
+extension MessageFeed {
+    func authorName(for id: String, readerID: String) -> String {
+        if id == readerID { return String(localized: "You") }
+        return names[id] ?? String(localized: "Member", comment: "The author of a message whose name is not known")
+    }
+
+    func mentionNames(readerID: String, readerName: String) -> [String: String] {
+        var names = names
+        names[readerID.lowercased()] = readerName
+        return names
+    }
+}
+
+extension AttachmentStore {
+    /// Opens one ready image full screen, paging through the ready images of its message.
+    func openImage(_ attachment: FeedAttachment, of message: FeedMessage, in feed: MessageFeed) {
+        let images = message.attachments.filter { $0.isInlineImage && $0.status == .ready }
+        // Not while the lists miss the channel: the viewer was closed with its access.
+        guard feed.canSend, let seq = message.seq, images.contains(where: { $0.fileId == attachment.fileId }) else { return }
+        viewer = AttachmentLightboxSelection(
+            channelID: feed.channelID, messageID: message.id, seq: seq, images: images, initialFileID: attachment.fileId)
+    }
+
+    /// A downloaded file, ready to be shown.
+    func downloaded(_ attachment: FeedAttachment) async throws -> DownloadPresentation {
+        let url = try await download(attachment)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileNoSuchFile) }
+        return DownloadPresentation(url: url, title: attachment.displayName)
     }
 }
 
@@ -1071,7 +1113,7 @@ private struct FeedFailureText: View {
     }
 }
 
-private struct MessageRow: View {
+struct MessageRow: View {
     let message: FeedMessage
     let author: String
     let names: [String: String]

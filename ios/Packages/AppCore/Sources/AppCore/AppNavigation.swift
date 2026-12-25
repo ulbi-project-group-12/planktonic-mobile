@@ -34,6 +34,12 @@ public struct ThreadTarget: Hashable, Sendable {
     }
 }
 
+/// One screen of the iPhone chats stack above the list.
+public enum ChatsRoute: Hashable, Sendable {
+    case channel(String)
+    case thread(ThreadTarget)
+}
+
 /// One navigation state for both layouts (UL-535): the iPhone `TabView` and the iPad
 /// `NavigationSplitView` draw the same section and channel. Rotating, or a Split View window
 /// crossing the compact/regular width, swaps the layout and keeps the place.
@@ -47,8 +53,13 @@ public final class AppNavigation {
     }
     /// The open channel of the current workspace; nil shows the channel list.
     public var channelID: String? {
-        didSet { if channelID != oldValue { moves += 1 } }
+        didSet {
+            if channelID != oldValue { moves += 1 }
+            if let thread, channelID?.caseInsensitiveCompare(thread.channelID) != .orderedSame { closeThread() }
+        }
     }
+    /// The thread open in that channel: pushed over it on iPhone, a column beside it on iPad.
+    public private(set) var thread: ThreadTarget?
     /// Counts the changes of the two above and every channel or message opened, also in the channel on
     /// screen: a late answer can tell that the reader went elsewhere.
     private(set) var moves = 0
@@ -61,11 +72,33 @@ public final class AppNavigation {
 
     public init() {}
 
-    /// The iPhone chats stack: empty (the list) or the open channel. One level for now; a thread
-    /// (UL-505) will need the whole path kept here.
-    public var chatsPath: [String] {
-        get { channelID.map { [$0] } ?? [] }
-        set { channelID = newValue.last }
+    /// The iPhone chats stack: empty (the list), the open channel, and over it the open thread.
+    public var chatsPath: [ChatsRoute] {
+        get {
+            guard let channelID else { return [] }
+            return [.channel(channelID)] + (thread.map { [.thread($0)] } ?? [])
+        }
+        set {
+            var (channel, thread): (String?, ThreadTarget?)
+            for route in newValue {
+                switch route {
+                case .channel(let id): channel = id
+                case .thread(let target): thread = target
+                }
+            }
+            channelID = channel
+            self.thread = thread
+        }
+    }
+
+    /// Opens the thread of a message of the open channel.
+    public func open(thread rootID: String, in channelID: String) {
+        guard self.channelID?.caseInsensitiveCompare(channelID) == .orderedSame else { return }
+        thread = ThreadTarget(channelID: channelID, rootID: rootID)
+    }
+
+    public func closeThread() {
+        thread = nil
     }
 
     /// The iPad sidebar. A `List` clears its selection at times; a section is always shown.
@@ -78,8 +111,10 @@ public final class AppNavigation {
     public private(set) var messageTarget: MessageTarget?
     private var targetRequests = 0
 
+    /// The reader asked for the channel itself, so a thread over it closes too.
     public func open(channel id: String) {
         moves += 1
+        closeThread()
         section = .chats
         channelID = id
         showsChannelSwitcher = false
