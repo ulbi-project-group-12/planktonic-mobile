@@ -1543,19 +1543,21 @@ struct GroupAboutTests {
 
         let projects = await world.server.hold(projectsPath)
         let groups = await world.server.hold(groupsPath)
+        // Held too, so that the next answer counted is the groups' own.
+        let directs = await world.server.hold(directPath)
         await world.server.update { $0.projectsStatus = rest == .fails ? 500 : 200 }
-        let answers = world.directory.listAnswers
         let reading = Task { await world.load() }
         await projects.arrived.untilRaised()
         await groups.arrived.untilRaised()
+        await directs.arrived.untilRaised()
         await world.server.update { $0.groups = "[]" }
         // A newer load, without the group.
         if rest == .replaced { await world.load() }
         if rest == .ofAnotherWorkspace { await world.directory.load(workspace: "other") }
-        let newer = world.directory.listAnswers - answers
+        let answers = world.directory.listAnswers
         await groups.release.raise()
-        // The direct messages and the groups.
-        while world.directory.listAnswers < answers + newer + (newer == 0 ? 2 : 1) { await Task.yield() }
+        try await savedEventually { world.directory.listAnswers > answers }
+        await directs.release.raise()
         if rest == .fails {
             await projects.release.raise()
             await reading.value
