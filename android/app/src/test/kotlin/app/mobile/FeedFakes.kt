@@ -290,8 +290,11 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     /** Thrown instead of deleting a channel. */
     var deleteChannelFailure: Exception? = null
 
+    /** Only the deletion of this channel fails with [deleteChannelFailure]; null: of any. */
+    var deleteChannelFailureOf: String? = null
+
     override suspend fun deleteChannel(channelId: String) {
-        deleteChannelFailure?.let { throw it }
+        deleteChannelFailure?.takeIf { (deleteChannelFailureOf ?: channelId) == channelId }?.let { throw it }
         super.deleteChannel(channelId)
         afterClear()
     }

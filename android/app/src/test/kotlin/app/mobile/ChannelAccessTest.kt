@@ -4,10 +4,13 @@ import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelMarkReadRequest
+import app.mobile.api.models.MessagesCreateRequest
+import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.TokenRefresher
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.PendingRemovals
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.di.AppModule
@@ -15,6 +18,8 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -29,6 +34,10 @@ class ChannelAccessTest {
 
     @Volatile
     private var status = "200 OK"
+
+    /** Runs while a request is with the server. */
+    @Volatile
+    private var onRequest: () -> Unit = {}
 
     /** Method and path of each request that has come. */
     private val arrived = CopyOnWriteArrayList<String>()
@@ -48,7 +57,9 @@ class ChannelAccessTest {
                             if (line.isEmpty()) break
                         }
                         repeat(length) { input.read() }
-                        socket.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                        onRequest()
+                        val body = if (status.startsWith("204")) "" else "Content-Type: application/json\r\nContent-Length: 2\r\n"
+                        socket.getOutputStream().write("HTTP/1.1 $status\r\n${body}Connection: close\r\n\r\n${if (body.isEmpty()) "" else "{}"}".toByteArray())
                     }
                 } catch (_: IOException) {
                     // Closed, by the test or by the client.
@@ -61,11 +72,12 @@ class ChannelAccessTest {
     fun close() = listener.close()
 
     private val access = ChannelAccess()
+    private val removals = PendingRemovals()
     private val store = signedInStore()
     private val base = OkHttpClient()
     private val configuration = AppConfiguration.Ready(AppEnvironment.DEV, "http://127.0.0.1:${listener.localPort}")
     private val refresher = TokenRefresher(store, AppModule.refreshApi(configuration, base))
-    private val session = AppModule.sessionRetrofit(configuration, base, store, refresher, access)
+    private val session = AppModule.sessionRetrofit(configuration, base, store, refresher, access, removals)
 
     private val channel = UUID.fromString("ABCDEF00-0000-4000-8000-000000000001")
 
@@ -117,5 +129,67 @@ class ChannelAccessTest {
     fun theLeaveItselfDoesNot() {
         val post = AppModule.singleShotRetrofit(configuration, base, store, refresher)
         assertEquals(0, noted(channels(post), "POST /api/workspaces/team/channels/$channel/leave") { channelLeave("team", channel) })
+    }
+
+    /** UL-902. */
+    @Test
+    fun anAnswerTakesAnEarlierRemovalBackButNotOneNotedWhileItWasOut() {
+        val messages = session.create(MessagesApi::class.java)
+        val ask: suspend MessagesApi.() -> Unit = { messagesList(channel) }
+        removals.note("1", listOf(channel.toString().uppercase()))
+        onRequest = { removals.note("1", listOf(channel.toString())) }
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNotNull("asked before the removal", removals.of(channel.toString()))
+
+        onRequest = {}
+        status = "404 Not Found"
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNotNull("refused", removals.of(channel.toString()))
+
+        status = "200 OK"
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNull(removals.of(channel.toString()))
+    }
+
+    /** Only a read says that the user can read there: the server may accept a write, or repeat its answer, on another ground. */
+    @Test
+    fun onlyAReadTakesARemovalBack() {
+        val messages = session.create(MessagesApi::class.java)
+        val message = UUID.randomUUID()
+        val path = "/api/channels/$channel"
+        val writes = mapOf<String, suspend MessagesApi.() -> Unit>(
+            "POST $path/messages" to { messagesCreate(channel, MessagesCreateRequest(clientMsgId = UUID.randomUUID(), body = "hi")) },
+            "PATCH $path/messages/$message" to { messagesUpdate(channel, message, MessagesUpdateRequest(body = "hi", version = 1)) },
+            "DELETE $path/messages/$message" to { messagesDelete(channel, message) },
+        )
+        removals.note("1", listOf(channel.toString()))
+        for ((route, write) in writes) {
+            assertEquals("a running question sees it: $route", 1, noted(messages, route, write))
+            assertNotNull(route, removals.of(channel.toString()))
+        }
+        noted(session.create(ReadStateApi::class.java), "POST $path/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) }
+        assertNotNull("read mark", removals.of(channel.toString()))
+
+        noted(messages, "GET $path/messages") { messagesList(channel) }
+        assertNull(removals.of(channel.toString()))
+    }
+
+    /** By either client: the process may end before the deletion. */
+    @Test
+    fun theAnswerToALeaveKeepsTheNoteForTheNextProcess() {
+        val preferences = FakePreferences()
+        val removals = PendingRemovals(preferences.file("channels"))
+        val clients = listOf(
+            AppModule.singleShotRetrofit(configuration, base, store, refresher),
+            AppModule.sessionRetrofit(configuration, base, store, refresher, access, removals),
+        )
+        status = "204 No Content"
+        removals.note("1", listOf(channel.toString()))
+        for (client in clients) {
+            noted(channels(client), "POST /api/workspaces/team/channels/$channel/leave") { channelLeave("team", channel) }
+        }
+
+        preferences.restart()
+        assertNotNull(PendingRemovals(preferences.file("channels")).of(channel.toString()))
     }
 }

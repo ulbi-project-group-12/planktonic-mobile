@@ -286,6 +286,7 @@ class MessageRepository @Inject constructor(
     private val clock: Clock,
     private val signIns: SignIns,
     private val departed: DepartedChats = DepartedChats(),
+    private val pendingRemovals: PendingRemovals = PendingRemovals(),
 ) : SignOutHook {
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
@@ -1490,13 +1491,14 @@ class MessageRepository @Inject constructor(
      * lists, confirms under it that it is still the membership that was left (false when not: nothing is deleted),
      * and calls the deletion of messages, history and list row, which is one transaction: when it throws, all of it
      * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
-     * a Send waits, and is refused when the user is out.
+     * a Send waits, and is refused when the user is out. [closesChat] false: the user did not ask for it, and the chat
+     * stays with its draft, as after `channel:removed`.
      */
-    suspend fun leaveChannel(channelId: String, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
+    suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
                 if (!removeRow { dao.deleteChannelAndRow(channelId) }) return@withContext false
-                departed.add(channelId)
+                if (closesChat) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
                 true
@@ -1505,6 +1507,22 @@ class MessageRepository @Inject constructor(
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
+    /** Whether the user can read the channel, asked of the server now; null without a clear answer. */
+    suspend fun isReadable(channelId: String): Boolean? = signIns.bound {
+        try {
+            messagesApi { messagesList(UUID.fromString(channelId), limit = "1") }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (error: HttpException) {
+            if (error.isChannelNotFound()) false else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Whether any message of the channel is on the device, sent or not. */
     suspend fun hasStored(channelId: String): Boolean = runMutex.withLock { dao.observe(channelId).first().isNotEmpty() }
 
@@ -1512,9 +1530,12 @@ class MessageRepository @Inject constructor(
     private suspend fun forget(ids: List<String>) {
         ids.forEach { id ->
             countRemoval(id)
-            dao.deleteChannel(id)
-            // At once: the deletion of the next one may throw.
-            forgetState(listOf(id))
+            try {
+                dao.deleteChannel(id)
+            } finally {
+                // Also of rows that stay: whoever is back finds them stale. At once: the deletion of the next one may throw.
+                forgetState(listOf(id))
+            }
         }
     }
 
@@ -1591,6 +1612,8 @@ class MessageRepository @Inject constructor(
         val last = signIns.last
         ended = last?.id
         dao.keepUnsent(now, signIns.signedOut, last?.id)
+        // Nothing of the account is left to remove. When Room fails they stay, and no other sign-in acts on them.
+        pendingRemovals.clear()
         dao.deleteKeptUntil(now - KEPT_FOR_MS)
     }
 

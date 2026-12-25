@@ -40,6 +40,7 @@ import app.mobile.auth.sessionClient
 import app.mobile.auth.singleShotClient
 import app.mobile.chats.ChannelAccess
 import app.mobile.chats.NoteChannelAccess
+import app.mobile.chats.PendingRemovals
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
@@ -202,8 +203,9 @@ object AppModule {
         store: TokenStore,
         refresher: TokenRefresher,
         access: ChannelAccess = ChannelAccess(),
+        removals: PendingRemovals = PendingRemovals(),
     ): SessionRetrofit {
-        val client = sessionClient(base, store, refresher).newBuilder().addInterceptor(NoteChannelAccess(access)).build()
+        val client = sessionClient(base, store, refresher).newBuilder().addInterceptor(NoteChannelAccess(access, removals)).build()
         return SessionRetrofit(retrofit(configuration, SignInCalls(client)))
     }
 

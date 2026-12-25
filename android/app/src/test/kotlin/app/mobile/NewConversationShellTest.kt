@@ -40,6 +40,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** The shell and answers that come late (UL-625): a new conversation, a leave. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -117,7 +118,7 @@ class NewConversationShellTest {
             viewModel.submitNewMessage()
         }
         compose.onNodeWithText("feed of ${idOf("dm:${idOf("user:$open")}")}").assertExists()
-        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns)
+        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext)
     }
 
     /** The user went back from "About channel" to the chat while the leave was out. */

@@ -10,6 +10,7 @@ import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.PendingRemovals
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.workspace.WorkspaceRepository
@@ -53,6 +54,7 @@ class RealtimeSync @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     private val uploads: AttachmentUploads? = null,
     private val random: Random = Random.Default,
+    private val removals: PendingRemovals = PendingRemovals(),
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -91,6 +93,9 @@ class RealtimeSync @Inject constructor(
     /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
     private val owedLists = ConcurrentHashMap<String, Long>()
 
+    /** Something says that the server or Room may answer now, see [retryRemovals]. */
+    private val removalRetries = Channel<Unit>(Channel.CONFLATED)
+
     @Volatile
     private var currentUserId: String? = null
 
@@ -126,7 +131,13 @@ class RealtimeSync @Inject constructor(
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
-        scope.launch { conversations.storedLists.collect(messages::retryRefused) }
+        scope.launch { for (retry in removalRetries) retryRemovals() }
+        scope.launch {
+            conversations.storedLists.collect { listed ->
+                removalRetries.trySend(Unit)
+                messages.retryRefused(listed)
+            }
+        }
         // Room is the invalidation signal: a row added by any list refresh lets waiting events in.
         scope.launch {
             keepCollecting {
@@ -239,6 +250,8 @@ class RealtimeSync @Inject constructor(
         step { messages.resumeSending() }
         step { readListOfConnect() }
         listsServed.value = true
+        // Also when that list could not be read.
+        removalRetries.trySend(Unit)
         step { messages.catchUpAll() }
         step { flushPendingMessages() }
         failure?.let { throw it }
@@ -319,14 +332,27 @@ class RealtimeSync @Inject constructor(
             }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
+                var failure: Exception? = null
+                // Each on its own: one that fails keeps nothing else on the device.
+                suspend fun done(removal: suspend () -> Unit): Boolean = try {
+                    removal()
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failure = failure ?: error
+                    false
+                }
                 counting {
+                    signIns.currentId?.let { removals.note(it, ids) }
                     uploads?.removeChannels(ids)
-                    messages.removeChannels(ids)
-                    conversations.removeChannels(ids)
+                    val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
+                    if (done { conversations.removeChannels(ids) }) removals.forget(emptied)
                     forgetWaiting(ids)
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
                 askForList()
+                failure?.let { throw it }
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
                 val slug = (data["workspaceSlug"] as? JsonPrimitive)?.contentOrNull ?: return
@@ -360,23 +386,31 @@ class RealtimeSync @Inject constructor(
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
-     * first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then.
+     * first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then, and
+     * noted for [retryRemovals].
      */
-    suspend fun removeMembership(channelId: String, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
+    suspend fun removeMembership(channelId: String, closesChat: Boolean = true, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
         var removed = false
         counting {
-            removed = messages.leaveChannel(channelId) { delete ->
+            removed = messages.leaveChannel(channelId, closesChat) { delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
                     confirm = {
+                        // Noted before the comparison: an answer after it that has the channel takes the note away again.
+                        val signInId = signIns.currentId.orEmpty()
+                        val earlier = removals.of(channelId)?.takeIf { it.signInId == signInId }
+                        if (earlier == null) removals.note(signInId, listOf(channelId))
                         val now = membership(channelId)
-                        isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
+                        val left = isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
+                        if (!left && earlier == null) removals.forget(listOf(channelId))
+                        left
                     },
                     deleteRows = delete,
                 )
             }
             if (removed) {
+                removals.forget(listOf(channelId))
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion; from here on nothing is.
                 uploads?.removeChannels(listOf(channelId))
@@ -384,6 +418,53 @@ class RealtimeSync @Inject constructor(
         }
         if (removed) askForList()
         removed
+    }
+
+    /**
+     * Finishes the removals that Room could not (UL-902): at the start, on each connect and after every stored
+     * list. No timer: when Room or the server fails again, the next of these tries again.
+     *
+     * A removal is some time ago by now, and the server sends no event for a return. So the server is asked
+     * for the channel first, each time, and its answer counts only for the [Membership] it was asked about:
+     *
+     * | The server says | Then |
+     * |---|---|
+     * | `channel.not_found`, and nothing has changed since the question | the channel goes, as in a leave |
+     * | `channel.not_found`, but something has changed | nothing is deleted, the note stays for the next time |
+     * | the channel can be read | the messages stay, the note goes |
+     * | nothing clear | nothing is deleted, the note stays |
+     *
+     * What the user writes and live events are such a change, and no more than that: the chat may still be open,
+     * and an event late. They do not outweigh a later "not found".
+     */
+    private suspend fun retryRemovals() {
+        removals.retryWrite()
+        for (note in removals.notes) {
+            try {
+                signIns.boundOr(Unit) { if (note.signInId == signIns.currentId && removals.of(note.channelId) === note) retryRemoval(note) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Room failed again: the note is still there.
+            }
+        }
+    }
+
+    private suspend fun retryRemoval(note: PendingRemovals.Note) {
+        val asked = membership(note.channelId)
+        when (messages.isReadable(note.channelId)) {
+            true -> {
+                removals.drop(note)
+                messages.doubt(note.channelId)
+            }
+            false -> removeMembership(note.channelId, closesChat = false) { now -> now == asked && removals.of(note.channelId) === note }
+            null -> Unit
+        }
+    }
+
+    /** The server cannot be asked under the lock of this call: beside it. */
+    override suspend fun onStart() {
+        removalRetries.trySend(Unit)
     }
 
     /** Whether nothing of the channel is on the device, once a removal that is being handled is through. */

@@ -22,11 +22,21 @@ class ChannelAccess @Inject constructor() {
     }
 }
 
-/** Every request of the session goes through here, so no read of a channel can be forgotten. */
-class NoteChannelAccess(private val access: ChannelAccess) : Interceptor {
+/**
+ * Every request of the session goes through here, so no read of a channel can be forgotten. Any answer of the
+ * channel makes a running question ask again, but only a read (every GET below a channel needs access to it now)
+ * takes a [PendingRemovals.Note] away: an accepted write says that it was accepted, a leave even the opposite.
+ */
+class NoteChannelAccess(private val access: ChannelAccess, private val removals: PendingRemovals) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
+        val asked = removals.notes
         val response = chain.proceed(chain.request())
-        if (response.isSuccessful) CHANNEL.find(chain.request().url.encodedPath)?.let { access.note(it.groupValues[1]) }
+        if (response.isSuccessful) {
+            CHANNEL.find(chain.request().url.encodedPath)?.groupValues?.get(1)?.let { channelId ->
+                access.note(channelId)
+                if (chain.request().method == "GET") removals.returned(asked, listOf(channelId))
+            }
+        }
         return response
     }
 

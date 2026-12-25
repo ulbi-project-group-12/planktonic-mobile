@@ -92,6 +92,7 @@ class ConversationRepository @Inject constructor(
     private val readStateApi: SessionApi<ReadStateApi>,
     private val signIns: SignIns,
     private val access: ChannelAccess = ChannelAccess(),
+    private val removals: PendingRemovals = PendingRemovals(),
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -178,14 +179,18 @@ class ConversationRepository @Inject constructor(
      */
     suspend fun refresh(slug: String) = signIns.bound {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
+        // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
+        val noted = removals.notes
+        fun returned(channelIds: List<UUID>) = removals.returned(noted, channelIds.map { it.toString() })
         val rows = coroutineScope {
-            val directs = async { channelsApi { channelListDirectMessages(slug) } }
+            val directs = async { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } }
             val groups = async {
                 // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
                 channelsApi { channelListGroupConversations(slug) }.onEach { access.note(it.channelId.toString()) }
+                    .also { list -> returned(list.map { it.channelId }) }
             }
             val channels = workspaceApi { projectList(slug) }
-                .map { project -> async { project to channelsApi { channelList(slug, project.key) } } }
+                .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
                     list.filter { it.type in CHANNEL_TYPES }.map { channel ->
