@@ -326,10 +326,14 @@ class RealtimeSync @Inject constructor(
 
     /**
      * What tells one membership of a channel from the next on this device: a removal, a list that has the
-     * channel again, and what the user wrote or attached. The server sends no event for a return.
+     * channel again, a read of it or a list that still has it, and what the user wrote or attached. The
+     * server sends no event for a return.
      */
-    data class Membership(val removals: Int, val listings: Int, val writings: Int, val uploads: Set<String>) {
-        /** Whether removals are all that happened since [earlier]: no sign of a return. */
+    data class Membership(val removals: Int, val listings: Int, val accessProofs: Int, val writings: Int, val uploads: Set<String>) {
+        /**
+         * Whether removals are all that happened since [earlier]: no sign of a return. Not [accessProofs]:
+         * a read or a list can be from before the leave.
+         */
         fun isOnlyRemovedSince(earlier: Membership): Boolean =
             listings == earlier.listings && writings == earlier.writings && earlier.uploads.containsAll(uploads)
     }
@@ -337,6 +341,7 @@ class RealtimeSync @Inject constructor(
     fun membership(channelId: String) = Membership(
         messages.removals(channelId),
         conversations.listings(channelId),
+        messages.accessProofs(channelId),
         messages.writings(channelId),
         uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
     )

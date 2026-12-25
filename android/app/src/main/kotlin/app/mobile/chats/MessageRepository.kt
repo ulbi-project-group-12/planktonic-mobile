@@ -439,8 +439,11 @@ class MessageRepository @Inject constructor(
     /** Under [runMutex]: channels that were opened and could not be loaded; [repair] loads them. */
     private val unopened = mutableSetOf<String>()
 
-    /** Under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
-    private val accessProofs = mutableMapOf<String, Int>()
+    /** Written under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
+    private val accessProofs = ConcurrentHashMap<String, Int>()
+
+    /** Grows when the server let the user read the channel or listed it; starts again after a removal. */
+    fun accessProofs(channelId: String): Int = accessProofs[channelId.lowercase()] ?: 0
 
     /** Channels whose run may lack messages the server has, or that could not be loaded; [repair] reads them. */
     val behind: StateFlow<Set<String>> = behindState.asStateFlow()

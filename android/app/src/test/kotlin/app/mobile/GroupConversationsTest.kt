@@ -1198,11 +1198,12 @@ class GroupConversationsTest {
         assertTrue(departed.ids.value.isEmpty())
     }
 
-    private enum class Between { NOTHING, REMOVED, LISTED, SENT, TYPED }
+    private enum class Between { NOTHING, REMOVED, STILL_LISTED, LISTED, SENT, TYPED }
 
     private suspend fun happens(what: Between) = when (what) {
         Between.NOTHING -> Unit
         Between.REMOVED -> removedByTheServer()
+        Between.STILL_LISTED -> messages.retryRefused(setOf(groupId)) // As the sync does with each stored list.
         Between.LISTED -> returns.first()()
         Between.SENT -> assertEquals(SendResult.Queued, messages.send(groupId, "written since"))
         Between.TYPED -> messages.noteWriting(groupId)
@@ -1210,7 +1211,8 @@ class GroupConversationsTest {
 
     /**
      * What happens while the POST and then the first GET are out, with every answer. The last answer that
-     * nothing overtook decides; without one, a 204 does as long as nothing shows a return.
+     * nothing overtook decides; without one, a 204 does as long as nothing shows a return: a list that still has
+     * the group may be from before the leave.
      */
     @Test
     fun everyOrderOfAnswersAndEvents() = runTest {
@@ -1242,7 +1244,7 @@ class GroupConversationsTest {
                 else -> two.first
             }
             val seen = if (asked == 0) listOf(first) else listOf(first, second)
-            val left = decided == false || (decided == null && n == 0 && seen.all { it == Between.NOTHING || it == Between.REMOVED })
+            val left = decided == false || (decided == null && n == 0 && seen.all { it in setOf(Between.NOTHING, Between.REMOVED, Between.STILL_LISTED) })
             val case = "$first $second post=$n get=${one.first},${two.first}"
             assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
             assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
@@ -1254,6 +1256,35 @@ class GroupConversationsTest {
                 assertEquals(case, seen.withIndex().count { it.value == Between.SENT && it.index > removed }, bodies().count { it == "written since" })
             }
             departed.closed(setOf(groupId))
+            removedByTheServer()
+        }
+    }
+
+    /** The user is back before anything here changed: the group could be read, or a fresh list still has it. */
+    @Test
+    fun anAnswerThatTheServerContradictedMeanwhileIsAskedForAgain() = runTest {
+        backgroundScope.launch { conversations.storedLists.collect(messages::retryRefused) }
+        val signs = mapOf<String, suspend () -> Unit>("read" to { messages.refreshLatest(groupId) }, "list" to { conversations.refresh("team") })
+        for ((name, sign) in signs) {
+            inTheGroup()
+            groupAnswers()
+            val there = channelsApi.byId
+            channelsApi.leave = { throw SocketTimeoutException() }
+            var asked = 0
+            channelsApi.byId = {
+                if (++asked == 1) {
+                    sign()
+                    runCurrent()
+                    throw notFound()
+                }
+                there(it)
+            }
+
+            assertEquals(name, LeaveResult.FAILED, membership.leave("team", groupId))
+
+            assertEquals(name, 2, asked)
+            assertTrue(name, "unsent" in bodies())
+            assertEquals(name, listOf(groupId), listed())
             removedByTheServer()
         }
     }
@@ -1281,6 +1312,23 @@ class GroupConversationsTest {
             messageDao.afterClear = {}
             conversationDao.beforeDelete = {}
         }
+    }
+
+    @Test
+    fun aSendDuringADeletionThatFailsIsStored() = runTest {
+        inTheGroup()
+        lateinit var sending: Deferred<SendResult>
+        conversationDao.beforeDelete = {
+            sending = backgroundScope.async { messages.send(groupId, "just now") }
+            runCurrent()
+            throw IllegalStateException("disk")
+        }
+
+        assertEquals(LeaveResult.FAILED, membership.leave("team", groupId))
+
+        assertEquals(SendResult.Queued, sending.await())
+        assertEquals(listOf("unsent", "just now"), bodies())
+        assertTrue(departed.ids.value.isEmpty())
     }
 
     @Test
