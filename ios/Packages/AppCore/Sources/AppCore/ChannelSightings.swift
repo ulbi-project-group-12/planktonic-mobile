@@ -9,18 +9,36 @@ import OpenAPIRuntime
 /// - a list that has it, also when the rest of the load fails: `ChannelDirectory.load`;
 /// - a conversation opened or made with it: `NewConversation`;
 /// - a found or a saved message of it: `MessageSearch`, `SavedMessagesList`;
-/// - a live event of it: `RealtimeStore`.
+/// - an upload link for it, or a file taken there: `AttachmentUploads`;
+/// - an invitation to a workspace accepted, for every channel, as the answer names none: `WorkspaceStore`;
+/// - a live event from inside it: `RealtimeStore`.
+///
+/// `notices` are apart: events that go to readers, but only say that something around the channel changed.
+/// The app's own leave can cause one, so a leave does not count them. `LostChannels` does: at worst it
+/// asks once more.
 @MainActor
 final class ChannelSightings {
     private var counts: [String: Int] = [:]
+    private var everywhere = 0
+    private var changes: [String: Int] = [:]
+    private var projectsJoined = 0
 
     nonisolated init() {}
 
-    func count(in channelID: String) -> Int { counts[channelID.lowercased()] ?? 0 }
+    func count(in channelID: String) -> Int { (counts[channelID.lowercased()] ?? 0) + everywhere }
 
     func note(_ channelIDs: [String]) {
         for id in channelIDs { counts[id.lowercased(), default: 0] += 1 }
     }
+
+    func noteEverywhere() { everywhere += 1 }
+
+    func notices(in channelID: String) -> Int { (changes[channelID.lowercased()] ?? 0) + projectsJoined }
+
+    func noteChange(_ channelID: String) { changes[channelID.lowercased(), default: 0] += 1 }
+
+    /// The reader came into a project, whose channels the event does not name.
+    func noteProjectJoined() { projectsJoined += 1 }
 }
 
 /// Notes every success of `/channels/:id/…` and `/workspaces/:slug/channels/:id…` but the leave itself,

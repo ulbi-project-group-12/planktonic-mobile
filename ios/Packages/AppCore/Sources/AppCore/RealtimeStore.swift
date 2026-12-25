@@ -532,11 +532,15 @@ public final class RealtimeStore {
 
     func handle(_ event: SocketEvent) async {
         if let userID = currentUserID() { flushPendingMessages(userID: userID) }
-        // From inside a channel, so the reader is in it. The others only say that a list has changed.
-        if !event.name.hasPrefix("channel:"), event.name != "direct-messages:changed",
-            let id = (try? event.argument(EventInChannel.self))?.id
-        {
-            directory.noteSeen([id])
+        let channelID = (try? event.argument(EventInChannel.self))?.id
+        switch event.name {
+        case "channel:removed": break
+        case "project:added": directory.sightings.noteProjectJoined()
+        // To readers too, but they only say that a list has changed: the list read for it may fail.
+        case "direct-messages:changed", _ where event.name.hasPrefix("channel:"):
+            if let channelID { directory.sightings.noteChange(channelID) }
+        // From inside a channel, so the reader is in it.
+        default: if let channelID { directory.noteSeen([channelID]) }
         }
         switch event.name {
         case "message:new":

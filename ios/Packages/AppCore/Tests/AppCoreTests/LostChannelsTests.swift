@@ -951,6 +951,60 @@ struct LostChannelsTests {
         #expect(bodies(device, channel) == ["kept"])
     }
 
+    enum Sign: String, CaseIterable {
+        case direct = "direct-messages:changed", changed = "channel:changed", updated = "channel:updated"
+        case project = "project:added", invitation, uploadLink, fileTaken
+    }
+
+    /// The other signs of a return, while an older "not found" is on its way and the lists fail. One that came
+    /// with the loss itself costs a pause, and then the channel goes.
+    @Test(arguments: Sign.allCases, [true, false]) func aSignMakesTheQuestionAskAgain(sign: Sign, isBack: Bool) async throws {
+        let device = try await world()
+        try await write("kept", in: general, on: device)
+        let feed = device.app.feed(general)
+        if sign == .uploadLink || sign == .fileTaken {
+            // Then a retry asks for a new link, or only says again that the file is there.
+            if sign == .uploadLink { await device.uploadNetwork.answer { put, _ in put == 1 ? 500 : 200 } }
+            await device.server.failComplete(sign == .fileTaken)
+            feed.uploads.attach([.bytes("a.txt")])
+            #expect(await until { feed.uploads.items.first?.state.failure != nil })
+        }
+        await device.server.close(general)
+        let read = await device.server.gate("?limit=1")
+        await device.app.directory.load(workspace: "team")
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        if isBack { await device.server.open(general) }
+        await device.server.failLists(true)
+        await device.server.failConversations(true)
+        switch sign {
+        case .direct, .changed, .updated, .project:
+            let about = sign == .project ? #""projectKey":"BE""# : #""channelId":"\#(general)""#
+            await device.app.realtime.handle(
+                SocketEvent(payload: #"["\#(sign.rawValue)",{"workspaceSlug":"team",\#(about)}]"#)!)
+        case .invitation:
+            let defaults = try #require(UserDefaults(suiteName: "lost-\(UUID().uuidString)"))
+            _ = await WorkspaceStore(client: device.app.api, defaults: defaults).accept(PendingInvite(token: "t"))
+        case .uploadLink, .fileTaken:
+            let issued = await device.server.issuedFiles.count
+            // The answer after the link does not come.
+            let end = sign == .uploadLink ? await device.server.gate("/complete") : nil
+            await device.server.failComplete(false)
+            let before = device.app.directory.membership(of: general)
+            feed.uploads.retry(try #require(feed.uploads.items.first).id)
+            #expect(await until { device.app.directory.membership(of: general) != before })
+            #expect(await device.server.issuedFiles.count == issued + (sign == .uploadLink ? 1 : 0))
+            await end?.release.raise()
+        }
+        await read.release.raise()
+        #expect(await until { !device.app.directory.lostChannels.isAsking })
+        #expect(bodies(device, general) == ["kept"])
+        device.clock.advance(by: LostChannels.firstPause)
+        #expect(await until { await self.reads(device, self.general) == 2 })
+        await idle(device)
+        #expect(bodies(device, general) == (isBack ? ["kept"] : []))
+    }
+
     /// Kept for 30 days, and no list to ask by: `LostChannels` asks about it too, so with the same pauses, and
     /// the same comparison of the membership.
     @Test(arguments: [false, true]) func aMessageKeptForThirtyDaysIsAskedAboutWithoutLists(isBack: Bool) async throws {

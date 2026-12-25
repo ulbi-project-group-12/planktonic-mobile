@@ -211,6 +211,7 @@ public final class WorkspaceStore {
         let started = scope
         do {
             let answer = try await client.inviteAccept(body: .json(.init(token: invite.token))).ok.body.json
+            sessionClient.sightings.noteEverywhere()
             if pendingInvite == invite { pendingInvite = nil }
             guard started == scope else { return nil }
             // Current even if the reload fails; a later list settles it if the slug is missing.

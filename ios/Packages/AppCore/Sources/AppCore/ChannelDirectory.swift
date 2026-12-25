@@ -442,6 +442,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
@@ -807,6 +808,7 @@ public final class ChannelDirectory {
     func askWhetherLost(_ id: String) async -> LostChannels.Answer {
         guard let queue = outbox?(), possiblyLost.contains(id) else { return .settled }
         let (asked, note, askedAt) = (membership(of: id), queue.notes.number(of: id), SavedOrder.next())
+        let notices = sightings.notices(in: id)
         let reading = await queue.read(id)
         guard queue === outbox?() else { return .none }
         switch reading {
@@ -817,7 +819,7 @@ public final class ChannelDirectory {
             queue.noteReadable([id], askedAt: askedAt)
             return .readable
         case .lost:
-            guard membership(of: id) == asked, queue.notes.number(of: id) == note, !queue.notes.isLeaving(id)
+            guard membership(of: id) == asked, sightings.notices(in: id) == notices, queue.notes.number(of: id) == note, !queue.notes.isLeaving(id)
             else { return .unclear }
             let isListed = listedIDs.contains(id)
             savedMessagesList?.forget(channels: [id])
@@ -985,8 +987,9 @@ public final class ChannelDirectory {
     }
 
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
-    /// the channel again, what the reader wrote, sent, retried or attached, and an answer that let them in. The server
-    /// sends no event for a return.
+    /// the channel again, what the reader wrote, sent, retried or attached, and an answer or an event from
+    /// inside that shows them in. The server's events for a return itself (after a rejoin of the workspace, or
+    /// into a project) are not here: see `ChannelSightings.notices`.
     struct Membership: Equatable {
         fileprivate let removal: Int
         fileprivate let listings: Int
@@ -1009,6 +1012,8 @@ public final class ChannelDirectory {
                     && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
+
+    var sightings: ChannelSightings { sessionClient.sightings }
 
     /// The server showed something of these channels to the reader: see `ChannelSightings`.
     var noteSeen: @MainActor ([String]) -> Void {

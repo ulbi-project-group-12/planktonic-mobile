@@ -131,6 +131,10 @@ public final class AttachmentUploads {
     /// Picked files that were left out, until the list is changed again.
     public private(set) var skipped: SkippedUploads?
 
+    /// The server gave a link for the channel, or took a file there, which it does only for its readers. The
+    /// paths of these requests do not name the channel.
+    @ObservationIgnored var onAccess: (@MainActor () -> Void)?
+
     private let client: Client
     private let channelID: String
     private let support: UploadSupport
@@ -316,6 +320,7 @@ public final class AttachmentUploads {
             let issued = try await client.filesCreateUploadUrl(
                 body: .json(.init(channelId: channelID, mime: file.mime, name: file.name, size: file.size))
             ).created.body.json
+            onAccess?()
             try Task.checkCancellation()
             guard let url = URL(string: issued.uploadUrl) else { throw UploadFailure(.failed) }
             var request = URLRequest(url: url)
@@ -348,6 +353,7 @@ public final class AttachmentUploads {
             try Task.checkCancellation()
             do {
                 let file = try await client.filesComplete(path: .init(fileId: id)).ok.body.json
+                onAccess?()
                 try Task.checkCancellation()
                 let status = FeedAttachmentStatus(rawValue: file.status)
                 guard status != .rejected else { throw APIError(status: 409, code: "file.rejected") }
