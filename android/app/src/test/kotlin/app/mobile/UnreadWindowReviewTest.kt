@@ -18,6 +18,7 @@ import app.mobile.workspace.WorkspaceRepository
 import java.io.IOException
 import java.time.OffsetDateTime
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -1592,7 +1593,8 @@ class UnreadWindowReviewTest {
         val page = CompletableDeferred<Unit>()
         api.beforeList = { _, _, _ ->
             reads += Unit
-            check(reads.size < 20) { "a request loop" }
+            // A request loop ends here, for the count of the reads to tell.
+            if (reads.size > 20) awaitCancellation()
         }
         api.afterList = { page.await() }
         val viewModel = opened("200", 0)
@@ -1745,5 +1747,30 @@ class UnreadWindowReviewTest {
         }
 
         assertEquals(202L, viewModel.items.value?.last()?.seq)
+    }
+
+    /** Without a connection the last row is not known to be the end: what is unread past it comes with the reconnect. */
+    @Test
+    fun aFeedThatMayHaveMissedMessagesAsksForNoneByItself() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.seed(200)
+        val viewModel = opened("200", 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        realtime.state.value = ConnectionState.OFFLINE
+        runCurrent()
+        var reads = 0
+        api.beforeList = { _, _, _ -> reads++ }
+
+        api.server += serverMessage(201)
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 1)) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        assertEquals(0, reads)
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(1, reads)
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
     }
 }

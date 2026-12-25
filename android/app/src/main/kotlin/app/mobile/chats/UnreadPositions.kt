@@ -148,13 +148,22 @@ fun newDividerSeq(
 /**
  * Visibility for reading: at least half of the row, or half of the viewport for a taller row. Positions
  * grow from [viewportStart]; the last [coveredEnd] of them lie under the floating unread bar, which
- * hides a part of the row but makes no row count sooner.
+ * hides a part of the row but makes no row count sooner. Less than [line], the height of a line of text,
+ * never counts, unless the row or the viewport itself is lower.
  */
-fun qualifiesForReading(rowStart: Int, rowEnd: Int, viewportStart: Int, viewportEnd: Int, coveredEnd: Int = 0): Boolean {
+fun qualifiesForReading(rowStart: Int, rowEnd: Int, viewportStart: Int, viewportEnd: Int, coveredEnd: Int = 0, line: Int = 0): Boolean {
     val height = viewportEnd - viewportStart
     val rowHeight = rowEnd - rowStart
     if (height <= 0 || rowHeight <= 0) return false
     val shown = minOf(rowEnd, viewportEnd - coveredEnd) - maxOf(rowStart, viewportStart)
+    if (shown < minOf(line, rowHeight, height)) return false
     // In a very low viewport the bar may leave less than half: a row that fills the rest shows all it can.
     return shown > 0 && (shown * 2 >= minOf(rowHeight, height) || shown == height - coveredEnd)
 }
+
+/**
+ * The most that the unread bar may take of a list [viewport] high: half of it, and never the last [line]
+ * of text. So under a bar of any height some place lets every row count ([qualifiesForReading]). 0, no bar
+ * at all, where it would have less than a line for itself: the messages win.
+ */
+fun unreadBarLimit(viewport: Int, line: Int): Int = minOf(viewport / 2, viewport - line).takeIf { it >= line } ?: 0

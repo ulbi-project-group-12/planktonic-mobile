@@ -188,6 +188,7 @@
     <string name="feed_mark_all_read">Отметить прочитанными</string>
     <string name="feed_jumped_to_first_unread">Переход к первому непрочитанному</string>
     <string name="feed_channel_marked_read">Канал отмечен прочитанным</string>
+    <string name="feed_messages_marked_read">Сообщения отмечены прочитанными</string>
     <string name="feed_channel_marked_partly">Отмечено частично. Более новые сообщения не прочитаны.</string>
     <string name="feed_mark_all_failed">Не удалось отметить канал прочитанным.</string>
     <string name="feed_unknown_author">Бывший участник</string>

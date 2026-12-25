@@ -104,7 +104,13 @@ class FakeConversationDao : ConversationDao() {
         return rows.value.filter { it.id == channelId }
     }
 
-    override suspend fun unreadCount(channelId: String): Int? = rows.value.firstOrNull { it.id == channelId }?.unreadCount
+    /** Test hook when only the count of a channel is read. */
+    var beforeUnreadCount: suspend () -> Unit = {}
+
+    override suspend fun unreadCount(channelId: String): Int? {
+        beforeUnreadCount()
+        return rows.value.firstOrNull { it.id == channelId }?.unreadCount
+    }
 
     override suspend fun countedChannels(): List<String> = rows.value.filter { it.unread != null }.map { it.id }.distinct()
 
