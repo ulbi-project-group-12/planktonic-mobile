@@ -440,7 +440,7 @@ struct ThreadComposerTests {
 
     // MARK: pages
 
-    @Test func anOwnReplyPastTheLoadedPagesIsReadUpTo() async {
+    @Test func anOwnReplyPastTheLoadedPagesIsReadUpTo() async throws {
         let world = await ReplyWorld(replies: 160)
         #expect(world.thread.replies.count == 50)
         await world.server.holdReads()
@@ -451,7 +451,8 @@ struct ThreadComposerTests {
         #expect(world.thread.ahead.map(\.threadSeq) == [161])
         #expect(world.thread.hasMore)
         // It takes changes there too.
-        await world.handle(changed(own(161, key: world.thread.ahead[0].message.clientMsgId).edited("mine2")))
+        let key = try #require(world.thread.ahead.first).message.clientMsgId
+        await world.handle(changed(own(161, key: key).edited("mine2")))
         #expect(world.shown.last == "mine2")
         await world.server.release()
         #expect(await world.settles { !world.thread.hasMore })
@@ -484,12 +485,12 @@ struct ThreadComposerTests {
     @Test func aReplySentBeforeTheThreadWasOpenedAgainIsReadUpTo() async {
         let world = await ReplyWorld(replies: 120)
         await world.server.holdWrites()
-        world.send("mine")
+        let id = world.send("mine")
         #expect(await eventually { await world.server.isHolding })
         world.show(nil)
         await world.server.holdReads()
         world.show(rootID)
-        await world.handle(newReply(own(121, key: world.composer.unsent[0].id)))
+        await world.handle(newReply(own(121, key: id)))
         #expect(world.composer.unsent.isEmpty)
         // Hidden until the thread is read.
         #expect(world.shown.isEmpty)
@@ -698,7 +699,7 @@ struct ThreadComposerTests {
         #expect(await eventually { await world.server.posts.map(\.body) == ["one", "two"] })
     }
 
-    @Test func aChannelOutOfTheListsSendsNothing() async {
+    @Test func aChannelOutOfTheListsSendsNothing() async throws {
         let world = await ReplyWorld()
         await world.server.holdWrites()
         world.send("one")
@@ -710,7 +711,7 @@ struct ThreadComposerTests {
         await world.server.release()
         #expect(await world.settles { world.composer.unsent.map(\.delivery) == [.failed] })
         #expect(await world.server.posts.count == 1)
-        world.composer.retry(world.composer.unsent[0].id)
+        world.composer.retry(try #require(world.composer.unsent.first).id)
         #expect(world.composer.unsent.map(\.delivery) == [.failed])
     }
 
@@ -743,6 +744,22 @@ struct ThreadComposerTests {
         world.edit(3, to: "edited")
         #expect(world.directory.membership(of: channel) != before)
         #expect(world.directory.unsent(in: channel).draft)
+    }
+
+    /// After a removal the next feed may take text before a list has the channel again.
+    @Test func aReplyTypedAfterARemovalIsOfTheNextMembership() async throws {
+        let world = await ReplyWorld()
+        let asked = world.directory.membership(of: channel)
+        // Without the event, which reads the lists again; an answer from inside would be a sign too.
+        world.directory.forget(channels: [channel])
+        await world.server.holdReads()
+        #expect(world.directory.membership(of: channel).isOnlyRemoved(since: asked))
+        let feed = try #require(world.directory.feed(for: channel, authorID: ada))
+        feed.showThread(rootID, in: world.window)
+        #expect(world.directory.membership(of: channel).isOnlyRemoved(since: asked))
+        try #require(feed.threadComposers[rootID]).draft = "half"
+        #expect(!world.directory.membership(of: channel).isOnlyRemoved(since: asked))
+        await world.server.release()
     }
 
     // MARK: the field
