@@ -2074,17 +2074,19 @@ class GroupConversationsTest {
         inTheGroup()
         groupAnswers()
         messageDao.observeFailure = IOException("disk")
+        // Or the retries would go on for ever at the end of a test that fails.
+        try {
+            val viewModel = shownInfo()
+            assertNull(viewModel.state.value.unsent)
+            assertTrue(viewModel.state.value.unsentFailed)
 
-        val viewModel = shownInfo()
-        assertNull(viewModel.state.value.unsent)
-        assertTrue(viewModel.state.value.unsentFailed)
-
-        channelsApi.byId = { throw notFound() }
-        viewModel.leave()
-        runCurrent()
-        assertTrue(viewModel.state.value.left)
-        // Or the retries would go on for ever at the end of the test.
-        messageDao.observeFailure = null
+            channelsApi.byId = { throw notFound() }
+            viewModel.leave()
+            runCurrent()
+            assertTrue(viewModel.state.value.left)
+        } finally {
+            messageDao.observeFailure = null
+        }
     }
 
     @Test
@@ -2092,18 +2094,23 @@ class GroupConversationsTest {
         inTheGroup()
         groupAnswers()
         messageDao.observeFailure = IOException("disk")
-        val viewModel = shownInfo()
-        assertTrue(viewModel.state.value.unsentFailed)
+        // Or the retries would go on for ever at the end of a test that fails.
+        try {
+            val viewModel = shownInfo()
+            assertTrue(viewModel.state.value.unsentFailed)
 
-        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
-        messageDao.observeFailure = null
-        // The second pause is twice as long.
-        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS)
-        assertTrue(viewModel.state.value.unsentFailed)
-        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+            messageDao.observeFailure = null
+            // The second pause is twice as long.
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS)
+            assertTrue(viewModel.state.value.unsentFailed)
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
 
-        assertEquals(Unsent(1, false), viewModel.state.value.unsent)
-        assertFalse(viewModel.state.value.unsentFailed)
+            assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+            assertFalse(viewModel.state.value.unsentFailed)
+        } finally {
+            messageDao.observeFailure = null
+        }
     }
 
     /** The model lives as long as the activity: a screen that is not shown is not followed. */
