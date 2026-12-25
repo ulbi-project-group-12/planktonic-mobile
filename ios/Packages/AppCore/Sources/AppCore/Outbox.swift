@@ -96,7 +96,7 @@ public final class Outbox {
     /// The server's answer to files it no longer takes: removed after a week, or attached already.
     private static let filesRefusedCode = "message.attachment_invalid"
     /// Answers about the message itself. After any other failure the next message may still go out.
-    private static let refusals: Set<Int> = [400, 403, 404, 409, 413, 422]
+    static let refusals: Set<Int> = [400, 403, 404, 409, 413, 422]
     /// Attempts before the app gives up and leaves the retry to the user, as on Android (UL-822).
     static let maxAttempts = 8
     /// Doubled after every failed attempt, as on Android: about 20 minutes of trying in all.
@@ -294,6 +294,9 @@ public final class Outbox {
         let left = min(date.timeIntervalSinceNow, savedAt.map(date.timeIntervalSince) ?? .infinity)
         return min(.milliseconds((max(0, left) * 1000).rounded(.up)), atMost)
     }
+
+    /// The user sent or retried a reply in a thread of the channel (UL-988). The reply itself is not here.
+    func noteWriting(in channelID: String) { writings[channelID, default: 0] += 1 }
 
     /// Marks a failed message of [channelID] "sending" again; false when it is not failed (already
     /// on its way), not of that channel or can never go out with its files. The app's own pause ends; the server's time still holds,
