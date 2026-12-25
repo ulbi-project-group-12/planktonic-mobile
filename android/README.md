@@ -162,6 +162,10 @@ Versions without a path in their filter leave its links to the browser.
   (`MessageRepository.leaveChannel`). A tap before the comparison counts at once and stops the leave; what is typed, sent or
   attached after it goes with the chat that closes. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
+  Known limit: when the group itself answers `channel.not_found` and the user is let back in after that answer, the leave still
+  goes through unless a removal, a new listing or something written here shows the change before the comparison. This is accepted:
+  the user pressed Leave and the server said that they are out; a read of the group's messages, or a list that names a group which
+  never left the list here, is not compared.
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.

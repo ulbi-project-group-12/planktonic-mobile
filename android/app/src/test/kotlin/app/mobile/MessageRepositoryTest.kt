@@ -334,6 +334,43 @@ class MessageRepositoryTest {
         assertEquals("the channel was removed", (1L..7L).toList(), unverified())
     }
 
+    /** [channel] was read on this connection, and could not be read since. */
+    private suspend fun readAndBehind() {
+        api.seed(3)
+        repository.noteConnection(ConnectionState.CONNECTED)
+        repository.refreshLatest(channel)
+        api.listFailure = { IOException("offline") }
+        assertTrue(runCatching { repository.catchUp(channel) }.isFailure)
+        assertEquals(setOf(channel), repository.behind.value)
+        assertEquals(setOf(channel), repository.caughtUp.value.keys)
+    }
+
+    @Test
+    fun aChannelDeletedBeforeAnotherFailsIsForgotten() = runTest {
+        readAndBehind()
+        dao.afterClear = { dao.deleteChannelFailure = IOException("disk") }
+
+        assertTrue(runCatching { repository.removeChannels(listOf(channel, "another")) }.isFailure)
+
+        assertTrue(stored().isEmpty())
+        assertTrue(repository.behind.value.isEmpty())
+        assertTrue(repository.caughtUp.value.isEmpty())
+    }
+
+    @Test
+    fun aChannelThatWasLeftIsForgottenOnlyOnceItIsDeleted() = runTest {
+        readAndBehind()
+        dao.deleteChannelFailure = IOException("disk")
+        assertTrue(runCatching { repository.leaveChannel(channel, { true }) { delete -> delete() } }.isFailure)
+        assertEquals(setOf(channel), repository.behind.value)
+
+        dao.deleteChannelFailure = null
+        assertTrue(repository.leaveChannel(channel, { true }) { delete -> delete() })
+
+        assertTrue(repository.behind.value.isEmpty())
+        assertTrue(repository.caughtUp.value.isEmpty())
+    }
+
     @Test
     fun aRemovalAndASignOutForgetWhatWasChecked() = runTest {
         api.seed(3)

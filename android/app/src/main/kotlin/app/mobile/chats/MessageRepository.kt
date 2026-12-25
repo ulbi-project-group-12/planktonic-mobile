@@ -1510,8 +1510,9 @@ class MessageRepository @Inject constructor(
         ids.forEach { id ->
             countRemoval(id)
             dao.deleteChannel(id)
+            // At once: the deletion of the next one may throw.
+            forgetState(listOf(id))
         }
-        forgetState(ids)
     }
 
     /** Under [runMutex]: what is known of these channels beside their rows. */
