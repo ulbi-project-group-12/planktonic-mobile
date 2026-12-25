@@ -30,6 +30,8 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.Member
 import app.mobile.chats.MessageRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import app.mobile.files.UploadItem
 import app.mobile.chats.Unsent
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationKind
@@ -246,6 +248,37 @@ class GroupConversationUiTest {
         compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, viewModel = viewModel) }
 
         compose.waitUntil { closed > 0 }
+        job.cancel()
+    }
+
+    /** UL-939: the model lives on after its screen, the following of the unsent messages does not. */
+    @Test
+    fun unsentStateIsFollowedOnlyWhileAboutChannelIsShown() {
+        val tokens = signedInStore()
+        val workspaceApi = FakeWorkspaceApi().apply { list = { listOf(workspace("team")) } }
+        val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns)
+        val users = FakeCurrentUserDao()
+        val channelsApi = SessionApi<ChannelsApi>(FakeChannelsApi())
+        val conversationDao = FakeConversationDao()
+        val conversations = ConversationRepository(conversationDao, channelsApi, SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+        val messages = MessageRepository(FakeMessageDao(conversationDao), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
+        val job = SupervisorJob()
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
+        val files = MutableStateFlow<Map<String, List<UploadItem>>>(emptyMap())
+        val membership = GroupMembership(channelsApi, channelsApi, sync, messages, tokens.signIns, EmptyCoroutineContext, files)
+        val viewModel = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
+        val shown = mutableStateOf(true)
+
+        compose.setContent { if (shown.value) ChannelInfoRoute("g", title = null, onBack = {}, viewModel = viewModel) }
+        fun followers(count: Int) {
+            compose.waitForIdle()
+            assertEquals(count, files.subscriptionCount.value)
+        }
+        followers(1)
+        shown.value = false
+        followers(0)
+        shown.value = true
+        followers(1)
         job.cancel()
     }
 
