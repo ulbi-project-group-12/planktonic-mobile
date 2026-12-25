@@ -175,7 +175,7 @@ class UnsentRandomTest {
         fun person(): UUID? = store.session.value?.let { UUID.fromString(tokenUserId(it.tokens.accessToken)) }
 
         private val server = object : MessagesApi by FakeMessagesApi() {
-            override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, limit: String?): MessagesList200Response {
+            override suspend fun messagesList(channelId: UUID, afterSeq: String?, beforeSeq: String?, aroundSeq: String?, aroundMessageId: UUID?, limit: String?): MessagesList200Response {
                 yield()
                 if (!calm && random.nextInt(6) == 0) throw IOException("list")
                 val all = delivered.filter { (afterSeq == null || it.seq.toLong() > afterSeq.toLong()) && (beforeSeq == null || it.seq.toLong() < beforeSeq.toLong()) }
