@@ -1,5 +1,6 @@
 package app.mobile.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -48,6 +49,8 @@ data class ConversationEntity(
     val lastReadSeq: Long?,
     val unreadCount: Int?,
     val mentionCount: Int?,
+    /** An archived project channel (UL-834): kept for its own screen, left out of the list. */
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
 ) {
     val unread: ChannelUnread?
         get() {

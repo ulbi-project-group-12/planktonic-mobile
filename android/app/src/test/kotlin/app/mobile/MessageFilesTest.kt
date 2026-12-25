@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.ConversationEntity
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInner
 import app.mobile.auth.SessionApi
@@ -229,21 +231,23 @@ class MessageFilesTest {
 
     private class Composer(val viewModel: FeedViewModel, val uploads: AttachmentUploads, val messages: MessageRepository)
 
-    private suspend fun TestScope.composer(dao: MessageDao = FakeMessageDao()): Composer {
+    private suspend fun TestScope.composer(dao: MessageDao = FakeMessageDao(), conversationDao: FakeConversationDao = FakeConversationDao()): Composer {
         val scope = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
         val messages = repository(dao)
         val uploads = AttachmentUploads(
             SessionApi(filesApi), tokens.signIns, UploadFiles(context, UnconfinedTestDispatcher(testScheduler)), storage, clock, scope, departed,
         )
-        return Composer(viewModel(messages, uploads, scope), uploads, messages)
+        return Composer(viewModel(messages, uploads, scope, conversationDao), uploads, messages)
     }
 
-    private suspend fun viewModel(messages: MessageRepository, uploads: AttachmentUploads, scope: CoroutineScope): FeedViewModel {
+    private suspend fun viewModel(
+        messages: MessageRepository, uploads: AttachmentUploads, scope: CoroutineScope, conversationDao: FakeConversationDao = FakeConversationDao(),
+    ): FeedViewModel {
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
         ).also { it.refresh() }
         val conversations = ConversationRepository(
-            FakeConversationDao(), SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+            conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
         )
         return FeedViewModel(
             messages, workspaces, FakeRealtime(onState = messages::noteConnection), conversations, tokens, clock, scope, attachmentUploads = uploads,
@@ -483,6 +487,30 @@ class MessageFilesTest {
         composer.viewModel.attach(listOf(picked("2.txt")))
         advanceUntilIdle()
         assertEquals("the chat stays open, so its composer works", 1, composer.uploads.of(channel).size)
+    }
+
+    /** An archived channel takes no new file (UL-834); what was attached before stays, a taken photo too. */
+    @Test
+    fun anArchivedChannelTakesNoNewFileAndARefusalIsNotWriting() = runTest {
+        val conversationDao = FakeConversationDao()
+        suspend fun row(archived: Boolean) = conversationDao.insert(
+            listOf(ConversationEntity("team", channel, ConversationKind.CHANNEL, "general", false, true, null, null, 0, 0, 0, 0, archived)),
+        )
+        row(archived = false)
+        val composer = composer(conversationDao = conversationDao)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        row(archived = true)
+        advanceUntilIdle()
+        val writings = composer.messages.writings(channel)
+
+        composer.viewModel.attach(listOf(picked("2.txt")))
+        composer.viewModel.retryUpload(composer.uploads.of(channel).single().id)
+        assertFalse(composer.viewModel.send("with a file"))
+        advanceUntilIdle()
+
+        assertEquals(writings, composer.messages.writings(channel))
+        assertEquals(listOf("1.txt"), composer.uploads.of(channel).map { it.name })
     }
 
     /** What only the screen or an edit has counts as written, too. */

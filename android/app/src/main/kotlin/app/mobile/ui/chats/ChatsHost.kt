@@ -14,7 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  */
 @Composable
 fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
-    val sections by viewModel.sections.collectAsStateWithLifecycle()
+    val list by viewModel.list.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val opened by viewModel.opened.collectAsStateWithLifecycle()
@@ -28,8 +28,9 @@ fun rememberChatsHost(viewModel: ChatsViewModel): ChatsHost {
     }
     return ChatsHost(
         chats = ChatsUi(
-            sections = sections.orEmpty(),
-            refreshing = refreshing || sections == null,
+            sections = list?.sections.orEmpty(),
+            archived = list?.archived.orEmpty(),
+            refreshing = refreshing || list == null,
             syncFailed = syncFailed,
             onRefresh = viewModel::refresh,
             connection = connection,

@@ -5,10 +5,11 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.Tokens
 import app.mobile.chats.Conversation
 import app.mobile.chats.ConversationRepository
+import app.mobile.chats.Listed
+import app.mobile.data.local.ConversationEntity
 import app.mobile.chats.Member
 import app.mobile.chats.OpenResult
 import app.mobile.data.local.ChannelUnread
-import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +26,7 @@ import java.time.OffsetDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConversationRepositoryTest {
+    private val AT = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")
     private val dao = FakeConversationDao()
     private val channelsApi = FakeChannelsApi()
     private val workspaceApi = FakeWorkspaceApi()
@@ -59,7 +61,7 @@ class ConversationRepositoryTest {
     }
 
     @Test
-    fun archivedChannelsAndStrayConversationTypesAreLeftOut() = runTest {
+    fun archivedChannelsAreMarkedAndStrayConversationTypesAreLeftOut() = runTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = {
             listOf(channel("general"), channel("old", archivedAt = OffsetDateTime.parse("2026-11-01T10:00:00Z")), channel("stray", "DM"), channel("later", "FORUM"))
@@ -67,7 +69,7 @@ class ConversationRepositoryTest {
 
         repository.refresh("team")
 
-        assertEquals(listOf("general"), repository.observe("team").first().map { it.name })
+        assertEquals(listOf("general" to false, "old" to true), repository.observe("team").first().map { it.name to it.archived })
     }
 
     @Test
@@ -312,6 +314,55 @@ class ConversationRepositoryTest {
         accountChange.await()
         assertEquals(listOf("account"), order)
         assertEquals(5L, dao.rows.value.single().lastReadSeq)
+    }
+
+    @Test
+    fun anArchivedChannelIsStoredMarkedAndKeepsItsReadState() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general", archivedAt = AT).copy(lastReadSeq = "4", unreadCount = 2, mentionCount = 1)) }
+
+        repository.refresh("team")
+
+        val id = idOf("general").toString()
+        assertEquals(true, repository.observe("team").first().single().archived)
+        assertEquals(Listed(ChannelUnread(4, 2, 1), archived = true), repository.observeListed(id).first())
+        assertEquals(setOf(id), repository.countedChannels())
+    }
+
+    @Test
+    fun aRestoredChannelLosesTheMark() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = { listOf(channel("general", archivedAt = AT)) }
+        repository.refresh("team")
+        channelsApi.channels = { listOf(channel("general")) }
+        repository.refresh("team")
+
+        assertEquals(false, repository.observe("team").first().single().archived)
+    }
+
+    @Test
+    fun aListAskedBeforeTheArchivingAndAnsweredAfterItNeverUnlistsTheChannel() = runTest {
+        workspaceApi.projects = { listOf(project("CORE")) }
+        val held = CompletableDeferred<Unit>()
+        var asked = 0
+        channelsApi.channels = {
+            if (asked++ == 0) {
+                listOf(channel("general")).also { held.await() }
+            } else {
+                listOf(channel("general", archivedAt = AT))
+            }
+        }
+        val id = idOf("general").toString()
+        dao.insert(listOf(ConversationEntity("team", id, ConversationKind.CHANNEL, "general", false, true, "CORE", "Core", 0, 0, 0, 0)))
+        val older = async { repository.refresh("team") }
+        runCurrent()
+        repository.refresh("team")
+        held.complete(Unit)
+        older.await()
+
+        assertEquals(true, repository.observe("team").first().single().archived)
+        // Never gone from a list, so never listed anew.
+        assertEquals(0, repository.listings(id))
     }
 
     @Test

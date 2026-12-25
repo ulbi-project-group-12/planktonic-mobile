@@ -7,6 +7,8 @@ import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MessageRepository
 import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
 import app.mobile.ui.feed.FeedNotice
@@ -70,6 +72,152 @@ class FeedViewModelTest {
     private suspend fun opened(realtime: FakeRealtime = FakeRealtime(onState = messages::noteConnection)): FeedViewModel {
         workspaces.refresh()
         return FeedViewModel(messages, workspaces, realtime, conversations, tokens, Clock { 1_765_000_000_000L }).also { it.open(channel) }
+    }
+
+    private suspend fun row(archived: Boolean) = conversationDao.insert(
+        listOf(ConversationEntity("team", channel, ConversationKind.CHANNEL, "general", false, true, "CORE", "Core", 0, 0, 0, 0, archived)),
+    )
+
+    /** An open feed of the channel, listed, with five messages of which the fifth is the reader's own. */
+    private suspend fun kotlinx.coroutines.test.TestScope.listedFeed(archived: Boolean): FeedViewModel {
+        api.seed(4)
+        api.server += serverMessage(5, author = ME)
+        row(archived)
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        return viewModel
+    }
+
+    private fun FeedViewModel.ownItem() = items.value.orEmpty().single { it.own }
+
+    @Test
+    fun nothingNewIsTakenInAnArchivedChannelAndNoRefusalCountsAsWriting() = runTest {
+        val viewModel = listedFeed(archived = true)
+        assertTrue(viewModel.archived.value)
+        val writings = messages.writings(channel)
+        val shown = viewModel.items.value.orEmpty().size
+
+        assertFalse(viewModel.send("hello"))
+        viewModel.noteDraft()
+        advanceUntilIdle()
+
+        assertEquals(writings, messages.writings(channel))
+        assertEquals(shown, viewModel.items.value.orEmpty().size)
+    }
+
+    @Test
+    fun editAndDeleteAreHiddenAndRefusedInAnArchivedChannel() = runTest {
+        val viewModel = listedFeed(archived = false)
+        val offered = viewModel.ownItem()
+        assertTrue(offered.canEdit)
+        assertTrue(offered.canDelete)
+
+        row(archived = true)
+        advanceUntilIdle()
+        assertFalse(viewModel.ownItem().canEdit)
+        assertFalse(viewModel.ownItem().canDelete)
+        val writings = messages.writings(channel)
+
+        // What a menu or a question that was open before still holds.
+        viewModel.startEdit(offered)
+        viewModel.delete(offered)
+        advanceUntilIdle()
+
+        assertNull(viewModel.editing.value)
+        assertFalse(viewModel.ownItem().deleted)
+        assertEquals(writings, messages.writings(channel))
+    }
+
+    @Test
+    fun anOpenEditKeepsItsTextAndCannotBeSaved() = runTest {
+        val viewModel = listedFeed(archived = false)
+        viewModel.startEdit(viewModel.ownItem())
+        viewModel.setEditText("changed")
+        row(archived = true)
+        advanceUntilIdle()
+        val writings = messages.writings(channel)
+
+        assertFalse(viewModel.saveEdit("changed"))
+        advanceUntilIdle()
+
+        assertEquals("changed", viewModel.editing.value?.text)
+        assertFalse(viewModel.editing.value!!.saving)
+        assertEquals("m5", viewModel.ownItem().body)
+        assertEquals(writings, messages.writings(channel))
+    }
+
+    @Test
+    fun anEditOfADeletedMessageIsNotSentAsNewIntoAnArchivedChannel() = runTest {
+        val viewModel = listedFeed(archived = false)
+        viewModel.startEdit(viewModel.ownItem())
+        viewModel.setEditText("changed")
+        val own = api.server.indexOfFirst { it.seq == "5" }
+        api.server.removeAt(own)
+        viewModel.saveEdit("changed")
+        advanceUntilIdle()
+        assertEquals(app.mobile.ui.feed.EditProblem.GONE, viewModel.editing.value?.problem)
+        row(archived = true)
+        advanceUntilIdle()
+        val writings = messages.writings(channel)
+
+        assertFalse(viewModel.sendEditAsNew("changed"))
+        assertEquals(writings, messages.writings(channel))
+    }
+
+    @Test
+    fun anOpenChannelThatIsArchivedKeepsItsWindow() = runTest {
+        api.seed(300)
+        row(archived = false)
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        val shown = viewModel.items.value
+
+        row(archived = true)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.archived.value)
+        assertTrue(viewModel.windowActive.value)
+        assertEquals(shown?.map { it.seq }, viewModel.items.value?.map { it.seq })
+    }
+
+    @Test
+    fun aRestoredChannelSendsAgain() = runTest {
+        val viewModel = listedFeed(archived = true)
+        row(archived = false)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.archived.value)
+        assertTrue(viewModel.ownItem().canEdit)
+        assertTrue(viewModel.send("back"))
+    }
+
+    @Test
+    fun aChannelLostWhileArchivedStaysClosed() = runTest {
+        val viewModel = listedFeed(archived = true)
+        conversations.removeChannels(listOf(channel))
+        advanceUntilIdle()
+
+        assertTrue(viewModel.archived.value)
+    }
+
+    @Test
+    fun theMarkDoesNotFollowToAnotherChannelOrSignIn() = runTest {
+        val viewModel = listedFeed(archived = true)
+        viewModel.open(UUID.randomUUID().toString())
+        advanceUntilIdle()
+        assertFalse(viewModel.archived.value)
+
+        viewModel.open(channel)
+        advanceUntilIdle()
+        assertTrue(viewModel.archived.value)
+        conversations.removeChannels(listOf(channel))
+        tokens.save(Tokens("other-access", "other-refresh"))
+        advanceUntilIdle()
+        assertFalse(viewModel.archived.value)
     }
 
     @Test

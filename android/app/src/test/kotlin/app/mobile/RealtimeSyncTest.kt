@@ -536,6 +536,25 @@ class RealtimeSyncTest {
     }
 
     @Test
+    fun aReadOnAnotherDeviceReachesAnArchivedChannel() = runSyncTest { sync ->
+        workspaces.refresh()
+        workspaceApi.projects = { listOf(project("CORE")) }
+        channelsApi.channels = {
+            listOf(
+                channel("general", archivedAt = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z"))
+                    .copy(id = CHANNEL, lastReadSeq = "9", unreadCount = 3),
+            )
+        }
+        conversations.refresh("team")
+        runCurrent()
+
+        sync.onEvent("read:updated", readElsewhere(12, unread = 0))
+        runCurrent()
+
+        assertEquals(ChannelUnread(12, 0, 0), conversations.observeUnread(channel).first())
+    }
+
+    @Test
     fun aDoubtfulCountIsSettledByOneListReadAfterAPause() = runSyncTest { sync ->
         val reads = countingLists(lastReadSeq = "9", unreadCount = 3)
         runCurrent()

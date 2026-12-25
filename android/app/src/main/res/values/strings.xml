@@ -117,6 +117,7 @@
     <string name="chats_empty">No conversations yet.</string>
     <string name="chats_select">Select a conversation</string>
     <string name="chats_not_found">Conversation not found</string>
+    <string name="chats_archived">Archived</string>
     <string name="chats_feed_placeholder">Messages arrive with the next version.</string>
     <string name="chats_section_direct">Direct messages</string>
     <string name="chats_private">Private channel</string>
@@ -151,6 +152,7 @@
     <string name="group_leaving">Leaving…</string>
     <string name="group_leave_failed">Couldn’t leave the group conversation. Try again.</string>
     <string name="feed_empty">No messages yet. Write the first one.</string>
+    <string name="feed_archived">This channel is archived. Sending messages is disabled.</string>
     <string name="feed_sync_failed">Could not load new messages.</string>
     <string name="feed_new_divider">New</string>
     <string name="feed_back_to_latest">Back to latest</string>

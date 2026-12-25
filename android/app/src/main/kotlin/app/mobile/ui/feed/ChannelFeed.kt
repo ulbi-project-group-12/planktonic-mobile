@@ -138,6 +138,8 @@ data class FeedUi(
     /** The files attached in the composer (UL-615). */
     val uploads: List<UploadItem> = emptyList(),
     val skippedUploads: SkippedUploads? = null,
+    /** The channel is archived (UL-834). */
+    val archived: Boolean = false,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
@@ -201,6 +203,7 @@ fun ChannelFeedRoute(channelId: String) {
     val attachmentLinks by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
     val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
     val uploads by viewModel.uploads.collectAsStateWithLifecycle()
+    val archived by viewModel.archived.collectAsStateWithLifecycle()
     val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
@@ -212,6 +215,7 @@ fun ChannelFeedRoute(channelId: String) {
             attachmentDownloads = attachmentDownloads,
             uploads = uploads,
             skippedUploads = skippedUploads,
+            archived = archived,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -289,6 +293,8 @@ fun ChannelFeed(
         currentOnFeedCovered(covered)
         onDispose { if (covered) currentOnFeedCovered(false) }
     }
+    // A question asked before the channel was archived has no answer any more.
+    LaunchedEffect(state.archived) { if (state.archived) deleting = null }
     deleting?.let { item ->
         // The names may still be loading: one that comes while the question is open shows in it.
         val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_delete_others_unknown)
@@ -1052,22 +1058,32 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
             editJustEnded = false
         }
     }
-    val canSend = if (editing != null) {
+    val canSend = !state.archived && if (editing != null) {
         editing.canSave() && (editing.isUnchanged(text) || FeedViewModel.canSend(text))
     } else {
         FeedViewModel.canSend(text, uploads) && !editJustEnded
     }
     val sendWaits = sendWaitsText(uploads)
     Column(Modifier.fillMaxWidth()) {
-        if (editing != null) MessageEditBar(editing, edited, actions)
-        if (editing == null) UploadStrip(uploads, state.skippedUploads, uploadActions)
+        // Here and not instead of the field, which keeps what was typed.
+        if (state.archived) {
+            Text(
+                stringResource(R.string.feed_archived),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (editing != null) MessageEditBar(editing, edited, actions, state.archived)
+        if (editing == null) UploadStrip(uploads, state.skippedUploads, uploadActions, state.archived)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            if (editing == null) AttachButton(uploads.size, uploadActions)
+            if (editing == null) AttachButton(uploads.size, uploadActions, enabled = !state.archived)
             OutlinedTextField(
                 value = text,
+                enabled = !state.archived,
                 onValueChange = {
                     if (editing != null) {
                         edited = it

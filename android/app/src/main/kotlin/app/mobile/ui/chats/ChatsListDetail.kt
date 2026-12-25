@@ -64,6 +64,7 @@ data class ChannelRow(
     val active: Boolean = true,
     val unread: Int? = null,
     val mentions: Int? = null,
+    val archived: Boolean = false,
 )
 
 sealed interface SectionTitle {
@@ -83,8 +84,13 @@ data class ChatsUi(
     val syncFailed: Boolean = false,
     val onRefresh: () -> Unit = {},
     val connection: ConnectionState = ConnectionState.CONNECTED,
+    /** Archived channels (UL-834): not in the list, but an open one is named by its row. */
+    val archived: List<ChannelRow> = emptyList(),
 ) {
     val rows: List<ChannelRow> get() = sections.flatMap { it.rows }
+
+    /** The row that names an open conversation, listed or archived (UL-834). */
+    fun rowOf(id: String): ChannelRow? = rows.firstOrNull { it.id == id } ?: archived.firstOrNull { it.id == id }
 }
 
 /** The chats tab's back stack: the list, and at most one open conversation on top. */
@@ -147,7 +153,7 @@ fun ChatsListDetail(
             }
             entry<ChannelKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 ChannelPane(
-                    channel = chats.rows.firstOrNull { it.id == key.id },
+                    channel = chats.rowOf(key.id),
                     // A conversation just created is open before the list has it (UL-625).
                     loading = chats.refreshing,
                     showBack = !twoPane,
@@ -163,7 +169,7 @@ fun ChatsListDetail(
             entry<ChannelInfoKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 info?.invoke(
                     key.id,
-                    chats.rows.firstOrNull { it.id == key.id }?.name,
+                    chats.rowOf(key.id)?.name,
                     // Only this screen: another one may be open by now.
                     { backStack.remove(key) },
                 )
@@ -301,7 +307,15 @@ fun ChannelPane(
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
-            title = { Text(channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = {
+                // One node for a screen reader: an archived channel's name and its mark.
+                Column(Modifier.semantics(mergeDescendants = true) {}) {
+                    Text(channel?.name ?: if (loading) "" else stringResource(R.string.chats_not_found), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (channel?.archived == true) {
+                        Text(stringResource(R.string.chats_archived), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+            },
             navigationIcon = {
                 if (showBack) {
                     IconButton(onClick = onBack) {
