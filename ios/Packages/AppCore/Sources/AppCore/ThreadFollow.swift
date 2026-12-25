@@ -8,9 +8,16 @@ public struct ThreadFollow: Equatable, Sendable {
 
     public init() {}
 
-    /// The list was scrolled or laid out. One that only [grew] took nobody away from the end.
-    public mutating func moved(atEnd: Bool, grew: Bool) {
-        if atEnd { following = true } else if !grew { following = false }
+    /// The list was scrolled, or its content became taller by [growth]. Growing takes nobody away from the
+    /// end, and shrinking brings nobody there. While a page is [loading] nothing does: a reader who asked
+    /// for it keeps their place.
+    public mutating func moved(atEnd: Bool, growth: Double, loading: Bool = false) {
+        guard growth >= 0 else { return }
+        if atEnd {
+            if !loading { following = true }
+        } else if growth == 0 {
+            following = false
+        }
     }
 
     /// The reader asked for the next page: they read on from where they are.

@@ -178,7 +178,7 @@ private struct ThreadContent: View {
             }
             .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
                 guard thread.root != nil else { return }
-                follow.moved(atEnd: new.atEnd, grew: new.height != old.height)
+                follow.moved(atEnd: new.atEnd, growth: new.height - old.height, loading: thread.loadingMore)
                 noteShown()
             }
             .overlay { if thread.root == nil { placeholder } }
@@ -250,12 +250,10 @@ private struct ThreadContent: View {
         .padding(.vertical, 8)
     }
 
-    /// The same place for the button, the wait and the failure, so nothing moves under a finger.
+    /// The button and the wait have the same place, and the failure stands under them, so that its coming
+    /// and going does not move the button under a finger.
     private var more: some View {
         VStack(spacing: 4) {
-            if thread.moreFailed {
-                Text("Couldn't load the thread.").font(.caption).foregroundStyle(.red)
-            }
             Button {
                 follow.stay()
                 continuesAfter = thread.replies.last?.threadSeq
@@ -268,6 +266,9 @@ private struct ThreadContent: View {
                     .contentShape(.rect)
             }
             .disabled(thread.loadingMore)
+            if thread.moreFailed {
+                Text("Couldn't load the thread.").font(.caption).foregroundStyle(.red)
+            }
         }
     }
 

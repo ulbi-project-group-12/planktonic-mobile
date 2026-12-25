@@ -72,9 +72,11 @@ public final class ThreadStore {
 
     /// The first page is wanted: on opening, on "Try again" and after a reconnect.
     private var firstWanted = false
-    /// Pages wanted past the last reply here, and how long each is.
+    /// Pages the reader wants past the last reply here, and how long each is.
     private var pagesWanted = 0
     private var pageLimit = ThreadStore.pageSize
+    /// Pages a catch-up still reads there by itself.
+    private var catchUpPagesLeft = 0
     /// The rows after this number may have missed an edit or a deletion, and new ones may follow.
     private var unverifiedAfter: Int?
     /// The socket is down: its next connection asks for what was missed.
@@ -112,7 +114,8 @@ public final class ThreadStore {
     }
 
     public var loading: Bool { root == nil && failure == nil }
-    public var loadingMore: Bool { pagesWanted > 0 }
+    /// Not while a catch-up waits to try again: the reader can ask at once.
+    public var loadingMore: Bool { pagesWanted > 0 || (catchUpPagesLeft > 0 && !backingOff && !paused) }
 
     private var loadedThrough: Int { replies.last?.threadSeq ?? 0 }
 
@@ -236,8 +239,12 @@ public final class ThreadStore {
     private struct Read {
         let after: Int
         let limit: Int
-        /// Past the last reply, because pages are wanted.
-        var paging = false
+        /// Past the last reply: the reader asked for it, or a catch-up goes on.
+        var paging: Paging?
+    }
+
+    private enum Paging {
+        case reader, catchUp
     }
 
     private var nextRead: Read? {
@@ -245,10 +252,13 @@ public final class ThreadStore {
         guard !retired, !backingOff, feed?.canSend == true else { return nil }
         guard root != nil else { return firstWanted ? Read(after: 0, limit: Self.pageSize) : nil }
         if hasMore, pagesWanted > 0 {
-            return Read(after: loadedThrough, limit: pageLimit, paging: true)
+            return Read(after: loadedThrough, limit: pageLimit, paging: .reader)
         }
         guard !paused else { return nil }
         if let unverifiedAfter { return Read(after: unverifiedAfter, limit: Self.rereadPageSize) }
+        if hasMore, catchUpPagesLeft > 0 {
+            return Read(after: loadedThrough, limit: Self.rereadPageSize, paging: .catchUp)
+        }
         // A live reply past a missed one.
         return !hasMore && newestKnown > loadedThrough
             ? Read(after: loadedThrough, limit: Self.rereadPageSize) : nil
@@ -317,13 +327,18 @@ public final class ThreadStore {
             // Asked for after the newest reply was known: the thread really ends here.
             if !more, newestKnown == knownAtRequest { newestKnown = loadedThrough }
         }
-        if read.paging {
+        switch read.paging {
+        case .reader?:
             moreFailed = false
-            pagesWanted = hasMore ? pagesWanted - 1 : 0
-        } else if wasAtEnd, hasMore {
+            pagesWanted -= 1
+        case .catchUp?:
+            moreFailed = false
+            catchUpPagesLeft -= 1
+        case nil:
             // The reader had the whole thread: a catch-up goes on, within reason.
-            (pagesWanted, pageLimit) = (Self.catchUpPages - 1, Self.rereadPageSize)
+            if wasAtEnd, hasMore { catchUpPagesLeft = Self.catchUpPages - 1 }
         }
+        if !hasMore { (pagesWanted, catchUpPagesLeft) = (0, 0) }
         // A reconnect meanwhile started it over.
         if nothingMissed, unverifiedAfter == read.after {
             unverifiedAfter = more && through < loadedThrough ? through : nil
@@ -346,8 +361,9 @@ public final class ThreadStore {
             // The reconnect asks once more.
             firstWanted = missed
             if !missed { failure = .notLoaded }
-        } else if read.paging {
-            pagesWanted = 0
+        } else if read.paging == .reader {
+            // The reader took over what a catch-up had left.
+            (pagesWanted, catchUpPagesLeft) = (0, 0)
             moreFailed = true
         } else {
             backOff()
@@ -362,7 +378,7 @@ public final class ThreadStore {
         summary = nil
         newestKnown = 0
         firstWanted = false
-        pagesWanted = 0
+        (pagesWanted, catchUpPagesLeft) = (0, 0)
         moreFailed = false
         unverifiedAfter = nil
     }

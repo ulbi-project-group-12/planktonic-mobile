@@ -59,8 +59,10 @@ public final class AppNavigation {
         }
     }
     /// The thread open in that channel: pushed over it on iPhone, a column beside it on iPad.
-    public private(set) var thread: ThreadTarget?
-    /// Counts the changes of the two above and every channel or message opened, also in the channel on
+    public private(set) var thread: ThreadTarget? {
+        didSet { if thread != oldValue { moves += 1 } }
+    }
+    /// Counts the changes of the three above and every channel or message opened, also in the channel on
     /// screen: a late answer can tell that the reader went elsewhere.
     private(set) var moves = 0
     /// ⌘K: jump to a channel.

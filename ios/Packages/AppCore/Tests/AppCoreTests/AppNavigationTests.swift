@@ -102,6 +102,26 @@ struct AppNavigationTests {
         #expect(!navigation.keepsOpen(channel: "c1"))
     }
 
+    /// A group made meanwhile must not take the reader away from the thread (`NewConversation`).
+    @Test func openingAndClosingAThreadIsAMove() {
+        let navigation = AppNavigation()
+        navigation.open(channel: "c1")
+        var moves = navigation.moves
+        func moved() -> Bool {
+            defer { moves = navigation.moves }
+            return navigation.moves > moves
+        }
+        navigation.open(thread: "m1", in: "c1")
+        #expect(moved())
+        navigation.chatsPath = [.channel("c1")]
+        #expect(moved())
+        navigation.chatsPath = [.channel("c1"), .thread(ThreadTarget(channelID: "c1", rootID: "m2"))]
+        #expect(moved())
+        // The stack writes back what it shows: nobody went anywhere.
+        navigation.chatsPath = navigation.chatsPath
+        #expect(!moved())
+    }
+
     @Test func anotherChannelClosesTheThread() {
         let navigation = AppNavigation()
         func openThread() {

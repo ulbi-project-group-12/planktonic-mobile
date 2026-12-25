@@ -174,7 +174,7 @@ private struct FeedContent: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
-            end.moved(atEnd: new.atEnd, grew: new.height != old.height)
+            end.moved(atEnd: new.atEnd, growth: new.height - old.height)
         }
         // A thread line that comes under a message pushes the newest row down: a reader at the very end
         // stays there. `defaultScrollAnchor` only "may" see to that, and `scrollPosition` holds the top.

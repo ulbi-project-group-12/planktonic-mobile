@@ -55,6 +55,7 @@ private actor ThreadServer {
     /// Every page says that more follow.
     var alwaysMore = false
     private var refusal: (Int, String)?
+    private var failsAfter: Int?
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
     /// The most requests that were out at once.
@@ -72,7 +73,9 @@ private actor ThreadServer {
     func refuse(_ status: Int, _ code: String) {
         refusal = (status, #"{"statusCode":\#(status),"code":"\#(code)","message":"no"}"#)
     }
-    func allow() { refusal = nil }
+    /// Pages after [seq] fail, the ones before it do not.
+    func fail(after seq: Int) { failsAfter = seq }
+    func allow() { (refusal, failsAfter) = (nil, nil) }
     func hold() { holding = true }
     func release() {
         holding = false
@@ -87,6 +90,7 @@ private actor ThreadServer {
         let rest = replies.filter { $0.key > after }.sorted { $0.key < $1.key }
         let page = rest.prefix(limit).map(\.value).joined(separator: ",")
         let more = rest.count > limit || alwaysMore
+        if let failsAfter, after >= failsAfter { return (500, "{}") }
         let answer = refusal ?? (200, #"{"root":\#(root),"replies":[\#(page)],"hasMore":\#(more)}"#)
         if holding {
             await withCheckedContinuation {
@@ -550,6 +554,50 @@ struct ThreadStoreTests {
         #expect(await world.server.most == 1)
     }
 
+    /// 2 replies were the whole thread, 898 came meanwhile, and the second page of the catch-up fails.
+    private func catchUpWithAFailedPage() async -> (ThreadWorld, ThreadStore) {
+        let world = await ThreadWorld(replies: 2)
+        let thread = await world.opened()
+        await world.server.post(3...900)
+        await world.server.fail(after: 100)
+        await world.store.connect()
+        #expect(await eventually { await world.reads() == ["0", "0", "100"] })
+        #expect(await eventually { await !thread.loadingMore })
+        return (world, thread)
+    }
+
+    @Test func aFailedPageOfACatchUpIsReadAgainByItself() async {
+        let (world, thread) = await catchUpWithAFailedPage()
+        // Not the reader's failure.
+        #expect(!thread.moreFailed)
+        await quiet()
+        #expect(await world.reads().count == 3)
+        await world.server.allow()
+        world.clock.advance(by: .seconds(1))
+        // The pages it had left, no more.
+        #expect(await eventually { await thread.replies.count == 100 * ThreadStore.catchUpPages })
+        await quiet()
+        #expect(await world.reads() == ["0", "0", "100", "100", "200", "300", "400"])
+        #expect(thread.hasMore)
+        #expect(!thread.loadingMore)
+    }
+
+    @Test func theReaderNeedNotWaitForACatchUp() async {
+        let (world, thread) = await catchUpWithAFailedPage()
+        thread.loadMore()
+        // Now it is the reader's page: it fails for them, and only they ask again.
+        #expect(await eventually { await thread.moreFailed })
+        await world.server.allow()
+        world.clock.advance(by: .seconds(120))
+        await quiet()
+        #expect(await world.reads() == ["0", "0", "100", "100"])
+        #expect(!thread.loadingMore)
+        thread.loadMore()
+        #expect(await eventually { await thread.replies.count == 150 })
+        await quiet()
+        #expect(await world.reads().count == 5)
+    }
+
     @Test func aFailedCatchUpWaitsLongerEachTime() async {
         let world = await ThreadWorld(replies: 2)
         let thread = await world.opened()
@@ -880,23 +928,52 @@ struct ThreadStoreTests {
     @Test func aReaderAwayFromTheEndSeesHowManyAreNew() {
         var follow = ThreadFollow()
         follow.shown(loadedThrough: 2, newestKnown: 2)
-        follow.moved(atEnd: false, grew: false)
+        follow.moved(atEnd: false, growth: 0)
         #expect(follow.newCount(in: [reply(1), reply(2)], newestKnown: 2, readerID: ada) == 0)
         let replies = [reply(1), reply(2), reply(3), reply(4, by: ada)]
         follow.shown(loadedThrough: 4, newestKnown: 5)
         // The fifth is not loaded yet, the fourth is the reader's own.
         #expect(follow.newCount(in: replies, newestKnown: 5, readerID: ada) == 2)
-        follow.moved(atEnd: true, grew: false)
+        follow.moved(atEnd: true, growth: 0)
         follow.shown(loadedThrough: 5, newestKnown: 5)
         #expect(follow.newCount(in: replies, newestKnown: 5, readerID: ada) == 0)
     }
 
+    @Test func aPageTheReaderAskedForLeavesThemWhereTheyAre() {
+        var follow = ThreadFollow()
+        // At the end of a page that failed: the button is there with the error over it.
+        follow.moved(atEnd: true, growth: 0)
+        follow.stay()
+        // The error goes, the list becomes shorter and is moved back into its bounds.
+        follow.moved(atEnd: true, growth: -20, loading: true)
+        #expect(!follow.following)
+        follow.moved(atEnd: true, growth: 0, loading: true)
+        #expect(!follow.following)
+        // The page is in.
+        follow.moved(atEnd: false, growth: 900)
+        #expect(!follow.following)
+        follow.moved(atEnd: true, growth: 0)
+        #expect(follow.following)
+    }
+
+    @Test func aShorterListTakesNobodyToTheEnd() {
+        var follow = ThreadFollow()
+        follow.moved(atEnd: false, growth: 0)
+        follow.moved(atEnd: true, growth: -20)
+        #expect(!follow.following)
+        // Everything fits: that is the end.
+        follow.moved(atEnd: true, growth: 10)
+        #expect(follow.following)
+        follow.moved(atEnd: false, growth: -20)
+        #expect(follow.following)
+    }
+
     @Test func aGrowingListKeepsFollowingUntilTheReaderLeaves() {
         var follow = ThreadFollow()
-        follow.moved(atEnd: true, grew: false)
-        follow.moved(atEnd: false, grew: true)
+        follow.moved(atEnd: true, growth: 0)
+        follow.moved(atEnd: false, growth: 60)
         #expect(follow.following)
-        follow.moved(atEnd: false, grew: false)
+        follow.moved(atEnd: false, growth: 0)
         #expect(!follow.following)
         follow.goToEnd()
         #expect(follow.following)
