@@ -51,10 +51,11 @@ class MessageNotificationsTest {
 
         received(MemoryTokenStore(), "message")
         received(signedInStore(), "something else")
-        assertEquals(0, access.count(channel))
+        assertEquals(0, access.pushes(channel))
 
         received(signedInStore(), "message")
-        assertEquals(1, access.count(channel))
+        assertEquals(1, access.pushes(channel))
+        assertEquals("not for a leave", 0, access.count(channel))
     }
 
     /** The account changes between the last check and the notification: only that one goes (UL-876). */

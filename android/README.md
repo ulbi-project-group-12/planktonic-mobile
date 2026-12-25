@@ -209,7 +209,9 @@ Versions without a path in their filter leave its links to the browser.
   An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a direct message
   opened again, an accepted invitation, an upload link, a push of a message, a live event, a tap, a message, a file; and
   an event that a list changed around the channel, also when the list read for it fails, or that the user came into a
-  project, for which no list is read) deletes nothing and is asked for again. Messages kept for another account are not touched (UL-876).
+  project, for which no list is read) deletes nothing and is asked for again. A leave does not count
+  the pushes and these events: some are still on their way when it has worked. Messages kept for another account are not
+  touched (UL-876).
   - One question at a time, for these and the noted channels alike: after each stored list, on each connect, when a feed
     is refused, and for the noted ones at the start. An answer that is not clear (no connection, a 5xx, a refusal that
     does not name the channel) ends the round; the next one begins with the channels not asked about for longest. That

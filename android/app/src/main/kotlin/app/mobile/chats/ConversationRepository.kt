@@ -167,6 +167,9 @@ class ConversationRepository @Inject constructor(
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
 
+    /** See [ChannelAccess.pushes]. */
+    fun pushes(channelId: String): Int = access.pushes(channelId)
+
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
 

@@ -1360,6 +1360,32 @@ class GroupConversationsTest {
         }
     }
 
+    /** In a busy group pushes are still on their way after the server took the leave: they cost it nothing (UL-889). */
+    @Test
+    fun pushesStillOnTheirWayDoNotFailALeaveThatWorked() = runTest {
+        for (questions in 0..1) {
+            inTheGroup()
+            groupAnswers()
+            var asked = 0
+            channelsApi.leave = {
+                access.notePush(groupId)
+                // Only this one makes the leave ask.
+                if (questions == 1) liveEvent()
+            }
+            channelsApi.byId = {
+                asked++
+                access.notePush(groupId)
+                throw notFound()
+            }
+
+            assertEquals(LeaveResult.LEFT, membership.leave("team", groupId))
+
+            assertEquals(questions, asked)
+            assertGone()
+            departed.closed(setOf(groupId))
+        }
+    }
+
     /** The same while the second GET is out, the last one: no answer comes after it. */
     @Test
     fun everythingThatCanHappenDuringTheLastQuestion() = runTest {

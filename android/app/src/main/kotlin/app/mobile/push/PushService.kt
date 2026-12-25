@@ -34,7 +34,7 @@ class PushService : FirebaseMessagingService() {
         val session = tokens.session.value ?: return
         val channelId = PushExtras.target(message.data::get)?.channelId
         // Only its members get one. At most a question that is out is asked again: a late push keeps no lost channel.
-        channelId?.let(access::note)
+        channelId?.let(access::notePush)
         val notification = message.notification ?: return
         // Some launchers aggregate Notification.number over the active notifications. Ours are
         // one per conversation, so this one carries that conversation's count, never a total twice.

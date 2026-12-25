@@ -291,9 +291,11 @@ class RealtimeSync @Inject constructor(
     /**
      * How often an event said that a list changed around the channel, or that the user came into a project, whose
      * channels it does not name. The list read for the former may fail, and none is read for the latter
-     * ([PROJECT_ADDED]): `LostChannels` asks again. A leave does not count these, see [LIST_EVENTS].
+     * ([PROJECT_ADDED]): `LostChannels` asks again. The pushes of its messages count here too. A leave does not count
+     * any of these, see [LIST_EVENTS] and [ConversationRepository.pushes].
      */
-    internal fun notices(channelId: String): Int = (channelNotices[channelId.lowercase()] ?: 0) + projectsJoined.get()
+    internal fun notices(channelId: String): Int =
+        (channelNotices[channelId.lowercase()] ?: 0) + projectsJoined.get() + conversations.pushes(channelId)
 
     private suspend fun SignedIn.apply(name: String, payload: JsonElement?) {
         val data = payload as? JsonObject ?: return

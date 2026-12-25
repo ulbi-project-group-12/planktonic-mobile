@@ -10,18 +10,29 @@ import javax.inject.Singleton
 /**
  * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".
  * [NoteChannelAccess] counts the answers of the channel's own routes, and [ConversationRepository] each list
- * that has it, stored or not, and a direct message that was opened. An upload link for the channel and a push of
- * one of its messages count too. The answer to a leave itself is none.
+ * that has it, stored or not, and a direct message that was opened. An upload link for the channel counts
+ * too. The answer to a leave itself is none. A push of a message is counted apart ([pushes]).
  */
 @Singleton
 class ChannelAccess @Inject constructor() {
     private val counts = ConcurrentHashMap<String, Int>()
+    private val pushes = ConcurrentHashMap<String, Int>()
     private val everywhere = AtomicInteger()
 
     fun count(channelId: String): Int = (counts[channelId.lowercase()] ?: 0) + everywhere.get()
 
     fun note(channelId: String) {
         counts.merge(channelId.lowercase(), 1, Int::plus)
+    }
+
+    /**
+     * How many pushes of the channel's messages came. In a busy group some are still on their way when a leave has
+     * worked, so only the question about a lost channel counts them, never the leave.
+     */
+    fun pushes(channelId: String): Int = pushes[channelId.lowercase()] ?: 0
+
+    fun notePush(channelId: String) {
+        pushes.merge(channelId.lowercase(), 1, Int::plus)
     }
 
     /** The user came into a workspace, whose channels the answer does not name (UL-889): any may be readable again. */
