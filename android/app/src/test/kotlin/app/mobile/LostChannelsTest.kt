@@ -186,11 +186,14 @@ class LostChannelsTest {
     fun aListWithoutTheChannelHasItAskedAboutAndDeleted() = runLostTest {
         val app = loaded()
         serverSaysOut()
+        var noted: String? = null
+        messageDao.afterClear = { noted = preferences.file("channels").read()?.decodeToString() }
 
         app.conversations.refresh("team")
         runCurrent()
 
         assertGone(app)
+        assertEquals("on the disk before the deletion: the process may end in it", "${tokens.signIns.currentId} $lost", noted)
         assertEquals(listOf(lost), questions)
         assertEquals("an open chat hears of it as of channel:removed", 1, app.messages.removals(lost))
         assertFalse("and stays with its draft", lost in app.departed)
@@ -290,6 +293,8 @@ class LostChannelsTest {
         app.messages.refreshLatest(lost)
         serverSaysOut()
         messagesApi.listFailure = { refusal(404, "channel.not_found") }
+        // The refusal of the feed comes when the list of the connect is long stored.
+        messagesApi.beforeList = { _, _, _ -> delay(1_000) }
 
         app.connect()
         runCurrent()

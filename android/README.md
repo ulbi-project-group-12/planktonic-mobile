@@ -172,7 +172,7 @@ Versions without a path in their filter leave its links to the browser.
   (`MessageRepository.leaveChannel`). A tap counts at once, also the one that opens the camera or a file picker. When the server says "out" to a question asked after
   the tap, the message goes with the chat, as does what is typed, sent or attached after the comparison. `ChannelAccess` counts
   every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; not the answer to
-  the leave itself) and every answered list of groups that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
+  the leave itself) and every answered list that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   They are deleted later then, see "Removals that Room could not finish" below.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
@@ -188,8 +188,8 @@ Versions without a path in their filter leave its links to the browser.
   late answer changes nothing.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
-  Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the
-  server has said `channel.not_found` again, and under the locks and the comparison of a leave; without a clear answer
+  Whatever is left is deleted at the next start, connect or stored list (`realtime/LostChannels.kt`), but only after the
+  server has said again that the channel is lost, and under the locks and the comparison of a leave; without a clear answer
   the messages stay and the note waits. The request to leave is never repeated. Only the server drops a note without
   deleting: a successful read (GET) of the channel or a list with it that was asked for after the note. Writing there,
   the server's answer to a write and live events do not, since the chat may still be open and an event late; one that
@@ -197,6 +197,21 @@ Versions without a path in their filter leave its links to the browser.
   A leave is noted before its request (UL-941) and the note stays unless the leave worked or the server says "in the
   group", so one whose answer was lost, or whose process ended, is asked about in the same way. While the leave is out
   its note is held: no read or list drops it, since the server may not have come to the leave yet.
+- **Channels lost without the event** (UL-889): the user can be removed while the phone is offline or the app closed, and
+  `channel:removed` never comes. `LostChannels` asks the server about every channel that has something on the device
+  (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a connect
+  also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the channel
+  itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code is a loss.
+  Nothing is asked because of a list that failed or that an earlier process stored; an archived channel is listed.
+  What goes is what `channel:removed` removes, through the deletion of a leave (`RealtimeSync.removeMembership`): one
+  transaction, noted before it, repeated when Room refuses. An open chat stays open and empty with its draft, as after the event.
+  An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a live event, a
+  tap, a message, a file) deletes nothing and is asked for again. Messages kept for another account are not touched (UL-876).
+  - One question at a time, for these and the noted channels alike: after each stored list, on each connect, and for the
+    noted ones at the start. Without a clear answer a channel waits 10 s, doubled up to 10 minutes, then the app asks by
+    itself while connected; a connect ends that wait. No connection or a 5xx ends the round, and those not asked yet come
+    first in the next. After a 429 nothing is asked before the server's time. A channel that can be read is left alone
+    for 10 minutes, unless a list has had it since. After a round that deleted something the list is read once.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and
