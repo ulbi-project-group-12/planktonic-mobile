@@ -553,9 +553,6 @@ class FeedViewModel @Inject constructor(
 
     /** The feed went to the end instead of the message, and the newest page was read there. */
     private var endReadInstead = false
-
-    /** The navigation during which the reader wrote a message: should its jump fail, nobody waits for it. */
-    private var writtenDuring: Int? = null
     private var conversationSeen = false
 
     /** The open channel, new with every visit: each one hears anew whether the channel is listed. */
@@ -979,7 +976,7 @@ class FeedViewModel @Inject constructor(
                 } catch (_: Exception) {
                     if (isCurrent(id, generation)) {
                         // The fallback is the end, with the ordinary sync error left visible.
-                        if (writtenDuring != generation) failedJump = FailedJump(target, toFirstUnread)
+                        failedJump = FailedJump(target, toFirstUnread)
                         endReadInstead = false
                         noteSync(failed = true, of = SyncErrorOf.JUMP)
                         windowState.value = null
@@ -991,11 +988,7 @@ class FeedViewModel @Inject constructor(
                         } finally {
                             endRefreshing(refreshing)
                         }
-                        if (isCurrent(id, generation)) {
-                            endReadInstead = ok
-                            // The reader wrote meanwhile: only the end counts now.
-                            if (failedJump == null) noteSync(failed = !ok)
-                        }
+                        if (isCurrent(id, generation)) endReadInstead = ok
                     }
                     return false
                 }
@@ -2060,13 +2053,11 @@ class FeedViewModel @Inject constructor(
 
     /** The reader's own message is stored: it, and not a message they were on the way to, is their place now. */
     private fun returnToEnd() {
-        writtenDuring = navigationGeneration
         endFailedJump()
-        if (windowState.value != null) {
-            jumpToLatest()
-        } else {
-            ownSendTokenState.value += 1
-        }
+        // The list goes to the end of the stored rows at once, also when the newest page cannot be read.
+        if (windowState.value == null) ownSendTokenState.value += 1
+        // A jump still loading, the reader's own or a repeated one, must not take them away again.
+        if (windowState.value != null || navigationLoadingState.value) jumpToLatest()
     }
 
     fun retry(item: FeedItem) {

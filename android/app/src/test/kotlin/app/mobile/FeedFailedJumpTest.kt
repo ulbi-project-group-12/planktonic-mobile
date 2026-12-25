@@ -171,6 +171,72 @@ class FeedFailedJumpTest {
         assertComingBackStays(viewModel)
     }
 
+    /** Sends a message while the page around a target is out, then lets that page come. */
+    private fun TestScope.sendWhileLoading(viewModel: FeedViewModel, release: CompletableDeferred<Unit>) {
+        assertTrue(viewModel.navigationLoading.value)
+        viewModel.send("hello")
+        runCurrent()
+        assertEquals(1, dao.messages.value.count { it.body == "hello" })
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(viewModel.jumpSeq.value)
+        assertFalse(viewModel.windowActive.value)
+        assertFalse(viewModel.navigationLoading.value)
+        assertEquals(1, viewModel.ownSendToken.value)
+    }
+
+    private fun holdWindows() = CompletableDeferred<Unit>().also { release ->
+        api.beforeList = { _, _, around -> if (around != null) release.await() }
+    }
+
+    @Test
+    fun anOwnMessageWrittenDuringTheRepeatedJumpKeepsTheReaderAtTheEnd() = runTest {
+        val viewModel = opened()
+        failedJump(viewModel, seq = 100)
+        val release = holdWindows()
+        viewModel.refresh()
+        runCurrent()
+
+        sendWhileLoading(viewModel, release)
+        assertFalse(viewModel.syncFailed.value)
+        assertComingBackStays(viewModel)
+    }
+
+    @Test
+    fun anOwnMessageWrittenDuringTheReadersOwnJumpKeepsThemAtTheEnd() = runTest {
+        val viewModel = opened()
+        val release = holdWindows()
+        viewModel.jumpTo(100)
+        runCurrent()
+
+        sendWhileLoading(viewModel, release)
+        assertComingBackStays(viewModel)
+    }
+
+    @Test
+    fun anOwnMessageWrittenWhileTheFirstUnreadLoadsKeepsTheReaderAtTheEnd() = runTest {
+        val release = holdWindows()
+        val viewModel = opened(lastReadSeq = 40)
+
+        sendWhileLoading(viewModel, release)
+        assertComingBackStays(viewModel)
+    }
+
+    @Test
+    fun anOwnMessageWrittenDuringAJumpWithoutANetworkStillShowsTheEnd() = runTest {
+        val viewModel = opened()
+        val release = holdWindows()
+        viewModel.jumpTo(100)
+        runCurrent()
+        api.listFailure = { IOException("offline") }
+
+        sendWhileLoading(viewModel, release)
+        assertTrue(viewModel.syncFailed.value)
+        api.listFailure = null
+        assertComingBackStays(viewModel)
+    }
+
     @Test
     fun anOwnMessageWrittenWhileTheEndIsReadInsteadEndsItToo() = runTest {
         val viewModel = opened()
