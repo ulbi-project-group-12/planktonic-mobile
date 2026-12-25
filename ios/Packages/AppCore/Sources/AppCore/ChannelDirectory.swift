@@ -486,7 +486,7 @@ public final class ChannelDirectory {
 
     /// The feed of [channelID] even while the lists miss its channel: an edit or a deletion that
     /// still comes must reach the rows it keeps.
-    func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
+    public func keptFeed(_ channelID: String) -> MessageFeed? { feeds[channelID.lowercased()] }
 
     /// The channel's saved-mark store, made once for the workspace and shared by the feed and
     /// the "Saved" screen. Its own queue therefore survives the feed being closed or recreated.

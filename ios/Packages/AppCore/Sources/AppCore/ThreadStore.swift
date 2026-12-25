@@ -270,7 +270,7 @@ public final class ThreadStore {
             reading = false
             heldChanges = [:]
         }
-        let (missesAtRequest, knownAtRequest) = (misses, newestKnown)
+        let (missesAtRequest, knownAtRequest, grantsAtRequest) = (misses, newestKnown, feed?.grants)
         do {
             let page = try await client.threadsList(
                 path: .init(channelId: channelID, messageId: rootID),
@@ -288,7 +288,7 @@ public final class ThreadStore {
                 nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
         } catch {
             guard !retired else { return }
-            fail(error, of: read)
+            fail(error, of: read, missed: missesAtRequest != misses, outdated: grantsAtRequest != feed?.grants)
         }
     }
 
@@ -330,15 +330,22 @@ public final class ThreadStore {
         }
     }
 
-    private func fail(_ error: any Error, of read: Read) {
+    /// [missed]: a reconnect came since the request. [outdated]: the channel let the reader in since then.
+    private func fail(_ error: any Error, of read: Read, missed: Bool, outdated: Bool) {
         if let api = error.apiError, api.status == 403 || api.status == 404 {
             clear()
             failure = .notAvailable
-            // Not only this message: the channel itself.
-            if api.code != "message.not_found" { feed?.noteRefused() }
+            // An old answer hides the thread, but does not decide: it is asked for again.
+            if missed || outdated {
+                firstWanted = true
+            } else if api.code != "message.not_found" {
+                // Not only this message: the channel itself.
+                feed?.noteRefused()
+            }
         } else if root == nil {
-            firstWanted = false
-            failure = .notLoaded
+            // The reconnect asks once more.
+            firstWanted = missed
+            if !missed { failure = .notLoaded }
         } else if read.paging {
             pagesWanted = 0
             moreFailed = true

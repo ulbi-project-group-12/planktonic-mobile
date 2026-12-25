@@ -1,5 +1,5 @@
-/// Whether an open thread stays at its newest reply, and how many wait below a reader who is not there
-/// (UL-599).
+/// Whether a list stays at its end, and for an open thread how many new replies wait below a reader who
+/// is not there (UL-599).
 public struct ThreadFollow: Equatable, Sendable {
     /// The reader is at the end: a new reply scrolls into view.
     public private(set) var following = false
@@ -31,5 +31,23 @@ public struct ThreadFollow: Equatable, Sendable {
         guard let seen, newestKnown > seen else { return 0 }
         let own = replies.reversed().prefix { $0.threadSeq > seen }.count { $0.message.authorId == readerID }
         return newestKnown - seen - own
+    }
+}
+
+/// The thread lines of the rows of a feed: how many, and between which rows.
+public struct ThreadLines: Equatable, Sendable {
+    public let last: String?
+    private let first: String?
+    private let count: Int
+
+    public init(_ rows: [FeedMessage]) {
+        first = rows.first?.id
+        last = rows.last?.id
+        count = rows.count { ($0.thread?.replyCount ?? 0) > 0 }
+    }
+
+    /// A line came under a row that was there: not with a page of older rows or a new message.
+    public func grew(since old: ThreadLines) -> Bool {
+        first == old.first && last == old.last && count > old.count
     }
 }

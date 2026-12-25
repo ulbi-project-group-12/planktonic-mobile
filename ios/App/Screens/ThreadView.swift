@@ -77,7 +77,8 @@ struct ThreadView: View {
     let covers: Bool
     @Environment(RealtimeStore.self) private var realtime
 
-    private var feed: MessageFeed? { user.flatMap { directory.feed(for: target.channelID, authorID: $0.id) } }
+    /// The one the channel has: a thread never makes another, or a removed channel would come back.
+    private var feed: MessageFeed? { directory.keptFeed(target.channelID) }
 
     var body: some View {
         Group {
@@ -106,6 +107,19 @@ struct ThreadView: View {
             feed?.leftUnderThread(in: navigation.windowID)
             attachments?.channelLeft(target.channelID, window: navigation.windowID)
         }
+    }
+}
+
+/// Where a list is scrolled to, for `ThreadFollow`.
+struct ScrollPlace: Equatable {
+    let atEnd: Bool
+    let height: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        // What a bar over the list covers is not the end.
+        let bottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
+        atEnd = bottom >= geometry.contentSize.height - 40
+        height = geometry.contentSize.height
     }
 }
 
@@ -149,11 +163,6 @@ private struct ThreadContent: View {
     @State private var downloadFailed = false
     @AccessibilityFocusState private var voiceOverFocus: String?
 
-    private struct Place: Equatable {
-        let atEnd: Bool
-        let height: CGFloat
-    }
-
     private var newCount: Int {
         follow.newCount(in: thread.replies, newestKnown: thread.newestKnown, readerID: user.id)
     }
@@ -163,11 +172,7 @@ private struct ThreadContent: View {
             ScrollView {
                 if let root = thread.root { list(root) }
             }
-            .onScrollGeometryChange(for: Place.self) { geometry in
-                Place(
-                    atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 40,
-                    height: geometry.contentSize.height)
-            } action: { old, new in
+            .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
                 guard thread.root != nil else { return }
                 follow.moved(atEnd: new.atEnd, grew: new.height != old.height)
                 noteShown()

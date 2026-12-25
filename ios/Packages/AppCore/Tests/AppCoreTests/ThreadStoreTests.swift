@@ -57,6 +57,8 @@ private actor ThreadServer {
     private var refusal: (Int, String)?
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
+    /// The most requests that were out at once.
+    private(set) var most = 0
     var isHolding: Bool { !held.isEmpty }
 
     init(replies count: Int) {
@@ -86,7 +88,12 @@ private actor ThreadServer {
         let page = rest.prefix(limit).map(\.value).joined(separator: ",")
         let more = rest.count > limit || alwaysMore
         let answer = refusal ?? (200, #"{"root":\#(root),"replies":[\#(page)],"hasMore":\#(more)}"#)
-        if holding { await withCheckedContinuation { held.append($0) } }
+        if holding {
+            await withCheckedContinuation {
+                held.append($0)
+                most = max(most, held.count)
+            }
+        }
         return answer
     }
 }
@@ -101,11 +108,12 @@ private struct ThreadWorld {
     let clock = ManualClock()
     let window = UUID()
 
-    init(replies: Int, messages: String = wireMessage(1), connected: Bool = true) async {
+    init(replies: Int, messages: String = wireMessage(1), connected: Bool = true, windowsFail: Bool = false) async {
         let server = ThreadServer(replies: replies)
         self.server = server
         transport = ScriptedTransport { path, _, _ in
             if path.hasPrefix(repliesPath) { return await server.answer(path) }
+            if windowsFail, path.contains("aroundSeq") { return (500, "{}") }
             if path.hasPrefix(messagesPath) { return (200, #"{"messages":[\#(messages)],"hasMore":false}"#) }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
             if path.hasPrefix("/api/workspaces/team/") { return (200, "[]") }
@@ -518,6 +526,30 @@ struct ThreadStoreTests {
         #expect(await world.reads() == ["0", "0", "0"])
     }
 
+    @Test func aStormOfReconnectsInSeveralWindowsIsOneCatchUpAtATime() async {
+        let world = await ThreadWorld(replies: 2)
+        let thread = await world.opened()
+        for _ in 0..<3 {
+            world.directory.showThread(ThreadTarget(channelID: channel, rootID: rootID), in: UUID())
+        }
+        await world.server.hold()
+        for _ in 0..<20 {
+            world.store.apply(.reconnecting)
+            await world.store.connect()
+        }
+        #expect(await eventually { await world.server.isHolding })
+        await quiet()
+        #expect(await world.server.most == 1)
+        #expect(await world.reads() == ["0", "0"])
+        await world.server.post(3...3)
+        await world.server.release()
+        #expect(await eventually { await seqs(thread) == [1, 2, 3] })
+        await quiet()
+        // The one under way, and one for all the reconnects since.
+        #expect(await world.reads() == ["0", "0", "0"])
+        #expect(await world.server.most == 1)
+    }
+
     @Test func aFailedCatchUpWaitsLongerEachTime() async {
         let world = await ThreadWorld(replies: 2)
         let thread = await world.opened()
@@ -571,6 +603,81 @@ struct ThreadStoreTests {
         #expect(world.feed.accessRefused)
     }
 
+    @Test func onlyAReadOfTheChannelTakesARefusalBack() async {
+        let world = await ThreadWorld(replies: 2)
+        await world.server.refuse(403, "forbidden")
+        let thread = world.open()
+        #expect(await eventually { await world.feed.accessRefused })
+        await world.handle(newReply(3))
+        #expect(world.feed.accessRefused)
+        #expect(thread.root == nil)
+        await world.feed.loadLatest()
+        #expect(!world.feed.accessRefused)
+    }
+
+    @Test func aRefusalOlderThanAReadOfTheChannelDecidesNothing() async {
+        let world = await ThreadWorld(replies: 2)
+        await world.server.refuse(403, "forbidden")
+        await world.server.hold()
+        let thread = world.open()
+        #expect(await eventually { await world.server.isHolding })
+        await world.server.allow()
+        await world.feed.loadLatest()
+        await world.server.release()
+        #expect(await eventually { await thread.root != nil })
+        #expect(!world.feed.accessRefused)
+        #expect(thread.failure == nil)
+        #expect(await world.reads() == ["0", "0"])
+    }
+
+    @Test(arguments: [(403, "forbidden"), (500, "internal")])
+    func anAnswerOlderThanAReconnectIsAskedForAgain(status: Int, code: String) async {
+        let world = await ThreadWorld(replies: 2)
+        await world.server.refuse(status, code)
+        await world.server.hold()
+        let thread = world.open()
+        #expect(await eventually { await world.server.isHolding })
+        await world.server.allow()
+        await world.store.connect()
+        await world.server.release()
+        #expect(await eventually { await thread.root != nil })
+        #expect(!world.feed.accessRefused)
+        #expect(thread.failure == nil)
+    }
+
+    @Test func aRefusalOlderThanAReconnectDecidesNothingBeforeTheChannelIsRead() async {
+        let world = await ThreadWorld(replies: 2)
+        await world.server.refuse(403, "forbidden")
+        await world.server.hold()
+        let thread = world.open()
+        #expect(await eventually { await world.server.isHolding })
+        await world.server.allow()
+        // Connected again, and no read of the channel has come back yet.
+        let grants = world.feed.grants
+        world.feed.noteReconnected()
+        await world.server.release()
+        #expect(await eventually { await thread.root != nil })
+        #expect(world.feed.grants == grants)
+        #expect(!world.feed.accessRefused)
+    }
+
+    @Test func aRefusalKeepsWhatWasNotSent() async {
+        let world = await ThreadWorld(replies: 2)
+        #expect(world.feed.send("mine").id != nil)
+        #expect(await eventually { await world.feed.timeline.last?.delivery == .failed })
+        let lists = await world.transport.count("/api/workspaces/team/projects")
+        await world.server.refuse(403, "forbidden")
+        _ = world.open()
+        #expect(await eventually { await world.feed.accessRefused })
+        // The refusal has the lists read again; they do not name the channel.
+        #expect(await eventually {
+            world.clock.advance(by: .seconds(5))
+            return await world.transport.count("/api/workspaces/team/projects") > lists
+        })
+        await quiet()
+        #expect(world.feed.timeline.last?.body == "mine")
+    }
+
     @Test func aMissingMessageDoesNotAccuseTheChannel() async {
         let world = await ThreadWorld(replies: 2)
         await world.server.refuse(404, "message.not_found")
@@ -607,6 +714,10 @@ struct ThreadStoreTests {
         #expect(world.feed.threads.isEmpty)
         thread.reload()
         await world.handle(newReply(3))
+        // Somebody who still holds the store changes nothing either.
+        thread.receive(
+            ThreadReply(threadSeq: 3, message: reply(3).message),
+            summary: ThreadSummary(replyCount: 3, lastReplyAt: .now, recentReplierIDs: []))
         await quiet()
         #expect(seqs(thread) == [1, 2])
         #expect(await world.reads() == ["0"])
@@ -641,7 +752,67 @@ struct ThreadStoreTests {
         #expect(Array(world.feed.threads.keys) == [messageID(2)])
     }
 
+    // MARK: over the feed on a phone
+
+    private func latestReads(_ world: ThreadWorld) async -> Int { await world.transport.count(messagesPath) }
+
+    @Test func theWayBackFromAThreadOpensNothingAnew() async {
+        let world = await ThreadWorld(replies: 2)
+        let screen = MessageFeed.ReadingScreen(window: world.window)
+        await world.feed.beginVisit(unread: nil, on: screen)
+        world.feed.endVisit(leaving: false, on: screen)
+        let (reads, token) = (await latestReads(world), world.feed.jumpToken)
+        // Rows whose check a reconnect asked for wait while nobody looks.
+        world.store.apply(.reconnecting)
+        world.feed.noteReconnected()
+        await quiet()
+        let checks = "\(messagesPath)?afterSeq=0"
+        #expect(await world.transport.count(checks) == 0)
+        await world.feed.returnToVisit(on: screen)
+        #expect(await eventually { await world.transport.count(checks) == 1 })
+        #expect(await latestReads(world) == reads)
+        #expect(world.feed.jumpToken == token)
+    }
+
+    @Test func theWayBackToAFeedThatNeverOpenedOpensIt() async {
+        let world = await ThreadWorld(replies: 2)
+        let fresh = world.directory.feed(for: messageID(9), authorID: ada)!
+        #expect(!fresh.loadedOnce)
+        await fresh.returnToVisit(on: MessageFeed.ReadingScreen(window: world.window))
+        #expect(fresh.loadedOnce || fresh.loadFailure != nil)
+    }
+
+    @Test func leavingPastTheThreadLeavesTheFeedUnderIt() async {
+        let world = await ThreadWorld(replies: 2, windowsFail: true)
+        let screen = MessageFeed.ReadingScreen(window: world.window)
+        let other = MessageFeed.ReadingScreen(window: UUID())
+        await world.feed.beginVisit(unread: nil, target: 75, on: screen)
+        #expect(world.feed.failedTarget == 75)
+        // Covered by the thread, the channel stays open and keeps the place it could not reach.
+        world.feed.endVisit(leaving: false, on: screen)
+        #expect(world.feed.failedTarget == 75)
+        // Another window's way out is not this one's.
+        world.feed.leftUnderThread(in: other.window)
+        #expect(world.feed.failedTarget == 75)
+        world.feed.leftUnderThread(in: world.window)
+        #expect(world.feed.failedTarget == nil)
+    }
+
     // MARK: following
+
+    @Test func aThreadLineUnderARowThatWasThereMovesTheEnd() {
+        func row(_ id: String, replies: Int? = nil) -> FeedMessage {
+            FeedMessage(
+                id: id, clientMsgId: id, seq: 1, authorId: grace, body: "", createdAt: .now,
+                thread: replies.map { ThreadSummary(replyCount: $0, lastReplyAt: .now, recentReplierIDs: []) })
+        }
+        let before = ThreadLines([row("a"), row("b")])
+        #expect(ThreadLines([row("a"), row("b", replies: 1)]).grew(since: before))
+        // One more reply changes no height; an older page and a new message have their own rules.
+        #expect(!ThreadLines([row("a"), row("b", replies: 2)]).grew(since: ThreadLines([row("a"), row("b", replies: 1)])))
+        #expect(!ThreadLines([row("z", replies: 1), row("a"), row("b")]).grew(since: before))
+        #expect(!ThreadLines([row("a"), row("b", replies: 1), row("c")]).grew(since: before))
+    }
 
     private func reply(_ seq: Int, by author: String = grace) -> ThreadReply {
         ThreadReply(

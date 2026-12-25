@@ -1,27 +1,34 @@
 import SwiftUI
 
-/// One feed row: what stands above the message (the «New» divider) and the message itself. Only the
-/// message is measured, or a half of the two together could pass for a half of the message (UL-805).
-public struct FeedRow<Header: View, Message: View>: View {
+/// One feed row: what stands above the message (the «New» divider), the message itself and what stands
+/// under it (its thread, UL-599). Only the message is measured, or a half of them together could pass
+/// for a half of the message (UL-805).
+public struct FeedRow<Header: View, Message: View, Footer: View>: View {
     private let viewport: FeedViewport?
     private let onShown: (Bool) -> Void
     private let header: Header
     private let message: Message
+    private let footer: Footer
 
     public init(
         viewport: FeedViewport?, onShown: @escaping (Bool) -> Void,
-        @ViewBuilder header: () -> Header, @ViewBuilder message: () -> Message
+        @ViewBuilder header: () -> Header, @ViewBuilder message: () -> Message,
+        @ViewBuilder footer: () -> Footer
     ) {
         self.viewport = viewport
         self.onShown = onShown
         self.header = header()
         self.message = message()
+        self.footer = footer()
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            message.modifier(ShownRow(viewport: viewport, onChange: onShown))
+            VStack(alignment: .leading, spacing: 0) {
+                message.modifier(ShownRow(viewport: viewport, onChange: onShown))
+                footer
+            }
         }
     }
 }

@@ -273,6 +273,8 @@ public final class MessageFeed {
     private var unconfirmedReads = 0
     /// The server refused this channel (403, 404), and has not let the reader in since.
     private(set) var accessRefused = false
+    /// Counts the reads of the channel that succeeded: a refusal asked for before one is an old answer.
+    @ObservationIgnored private(set) var grants = 0
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     /// False while the lists do not name the channel: nothing is sent or marked, and the draft and
@@ -1543,12 +1545,17 @@ public final class MessageFeed {
         let returnsAtRequest = returns
         do {
             let answer = try await request()
-            if returnsAtRequest == returns { accessRefused = false }
+            if returnsAtRequest == returns { noteGranted() }
             return answer
         } catch {
             if let status = error.apiError?.status, status == 403 || status == 404 { noteRefused() }
             throw error
         }
+    }
+
+    private func noteGranted() {
+        accessRefused = false
+        grants += 1
     }
 
     /// The server refused the channel to a mark, a count or a thread.
@@ -2211,7 +2218,7 @@ public final class MessageFeed {
             let seqs = incoming.compactMap(\.seq)
             if askedAt == returns {
                 unverified.subtract(seqs)
-                accessRefused = false
+                noteGranted()
             } else {
                 unverified.formUnion(seqs)
             }

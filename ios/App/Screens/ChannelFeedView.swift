@@ -110,6 +110,8 @@ private struct FeedContent: View {
     @State private var screenID = UUID()
     /// The visit of this screen has begun: a thread over it only interrupts it.
     @State private var visited = false
+    /// Whether the reader is at the very end, also while the content grows.
+    @State private var end = ThreadFollow()
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
     @State private var pinJumpGeneration = 0
     /// A downloaded file in Quick Look or the share sheet.
@@ -173,6 +175,14 @@ private struct FeedContent: View {
         .scrollPosition(id: $anchor, anchor: .top)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
+            end.moved(atEnd: new.atEnd, grew: new.height != old.height)
+        }
+        // A thread line that comes under a message pushes the newest row down: a reader at the very end
+        // stays there. `defaultScrollAnchor` only "may" see to that, and `scrollPosition` holds the top.
+        .onChange(of: ThreadLines(feed.timeline)) { old, new in
+            if new.grew(since: old), end.following, let last = new.last { proxy.scrollTo(last, anchor: .bottom) }
+        }
         // The layout frame leaves out the safe area: the navigation bar, the banner, the composer.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { feedFrame = $0 }
         .background(alignment: .top) {
@@ -403,22 +413,21 @@ private struct FeedContent: View {
                 NewMessagesDivider()
             }
         } message: {
-            VStack(alignment: .leading, spacing: 0) {
-                MessageRow(
-                    message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
-                    pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
-                    attachments: attachments, window: navigation.windowID,
-                    openImage: { openImage($0, of: message) },
-                    download: { download($0) },
-                    menuContent: AnyView(messageMenuItems(for: message)),
-                    canRetry: feed.canSend,
-                    onRetry: { feed.retry(message.clientMsgId) },
-                    onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
-                    .contextMenu { messageMenuItems(for: message) }
-                if let thread = message.thread, thread.replyCount > 0 {
-                    ThreadLine(thread: thread, name: { $0 == userID ? userName : feed.names[$0] }) {
-                        navigation.open(thread: message.id, in: feed.channelID)
-                    }
+            MessageRow(
+                message: message, author: author(of: message), names: mentionNames, currentUserID: userID,
+                pinned: feed.pins.isPinned(message.id), saved: feed.saved.isSaved(message.id),
+                attachments: attachments, window: navigation.windowID,
+                openImage: { openImage($0, of: message) },
+                download: { download($0) },
+                menuContent: AnyView(messageMenuItems(for: message)),
+                canRetry: feed.canSend,
+                onRetry: { feed.retry(message.clientMsgId) },
+                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
+                .contextMenu { messageMenuItems(for: message) }
+        } footer: {
+            if let thread = message.thread, thread.replyCount > 0 {
+                ThreadLine(thread: thread, name: { $0 == userID ? userName : feed.names[$0] }) {
+                    navigation.open(thread: message.id, in: feed.channelID)
                 }
             }
         }
