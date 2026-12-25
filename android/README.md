@@ -213,7 +213,8 @@ Versions without a path in their filter leave its links to the browser.
 - **Reading** (UL-789): the read pointer moves only through an unbroken stretch
   (`chats/ChannelReadTracker.kt`). A message counts after one whole second with at least half of its row
   on screen, in the foreground, with nothing over the feed (a dialog or a sheet takes the window's focus);
-  the reader's own and deleted messages never block. What was seen past a gap is remembered for the
+  the reader's own and deleted messages never block, also those on pages that a jump only read on its way (UL-926).
+  Less than one line of text never counts. What was seen past a gap is remembered for the
   visit and sent when the stretch reaches it, so a jump marks nothing it skipped. Marks go out at most
   twice a second. After a failed one nothing is sent for 2 seconds, doubled by each failure up to 30, then the
   furthest position read goes out; the return to the app or a reconnect sends it at once (UL-838). Each
@@ -222,11 +223,17 @@ Versions without a path in their filter leave its links to the browser.
   with "Go to first unread" and "Mark all read". The second one never passes the newest position proven
   to exist at the press: a message this visit has seen or heard of, or the pointer plus count of the server's
   own last answer (not the count on screen, which may be too high for a moment). It may stop short of the end;
-  TalkBack then says so, and the next press goes on from the end looked up meanwhile. The list shows the exact unread number (iOS does not cap
+  TalkBack then says so, and the next press goes on from the end looked up meanwhile. A failed press is said
+  on the bar, also on one that went and came back, until the next press or until the messages it was about are
+  read (UL-926); a Room failure ends the press like any other. The bar takes at most half of the list and always
+  leaves a line of text; larger text scrolls inside it. Its actions leave the focus in the composer while the
+  reader writes there. The list shows the exact unread number (iOS does not cap
   it) and a `@count` mention pill, both hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),
   centred on the first unread message under a "New" divider frozen where the channel opened (none when
-  everything is read, or while the page starts at that message and what is before it is unknown). When that
+  everything is read, or while the page starts at that message and what is before it is unknown). When there is
+  no such message, only the reader's own ones up to the end, the divider waits for the first unread one from
+  somebody else (UL-926). When the first unread
   message is not in the stored run, a window around its `seq` is kept in memory only
   (`chats/HistoryWindow.kt`): Room holds nothing but the newest gapless run. The window joins Room only
   when their contiguous union is known to reach the live end, and its rows stay on screen until Room's
