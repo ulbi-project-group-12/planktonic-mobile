@@ -1,0 +1,398 @@
+import APIClient
+import Foundation
+import Observation
+import OpenAPIRuntime
+
+/// What the row of a message with replies says about its thread (`ThreadSummary` in
+/// packages/contracts/src/message.ts).
+public struct ThreadSummary: Equatable, Sendable {
+    /// Deleted replies count too, so it only grows.
+    public let replyCount: Int
+    public let lastReplyAt: Date
+    /// Who answered last, the newest first.
+    public let recentReplierIDs: [String]
+
+    public init(replyCount: Int, lastReplyAt: Date, recentReplierIDs: [String]) {
+        self.replyCount = replyCount
+        self.lastReplyAt = lastReplyAt
+        self.recentReplierIDs = recentReplierIDs
+    }
+
+    /// The count never goes back: events of two replies, or an event and an older page, come in any
+    /// order. nil says nothing.
+    static func newer(_ incoming: ThreadSummary?, than held: ThreadSummary?) -> ThreadSummary? {
+        guard let incoming, let held else { return incoming ?? held }
+        return incoming.replyCount >= held.replyCount ? incoming : held
+    }
+}
+
+/// A reply in a thread. It is no message of the channel: it has no `seq` and is never unread there.
+public struct ThreadReply: Equatable, Identifiable, Sendable {
+    /// Its place in the thread: 1, 2, 3… without holes, deleted ones included.
+    public let threadSeq: Int
+    public internal(set) var message: FeedMessage
+
+    public var id: String { message.id }
+}
+
+/// One open thread (UL-599): the root and its replies from the first one on, a page at a time.
+///
+/// One request is out at a time, and `nextRead` alone decides which, so two answers never race. What
+/// comes live meanwhile meets the answer in `land`. The store lives while a window shows the thread.
+@MainActor
+@Observable
+public final class ThreadStore {
+    public enum Failure: Equatable, Sendable {
+        /// The server refused the thread (403, 404).
+        case notAvailable
+        case notLoaded
+    }
+
+    public let channelID: String
+    public let rootID: String
+    /// nil until a read succeeds, and again after a refusal.
+    public private(set) var root: FeedMessage?
+    /// Oldest first, from the first reply on, without holes: one that does not join them is read.
+    public private(set) var replies: [ThreadReply] = []
+    /// Replies follow the last one here.
+    public private(set) var hasMore = false
+    /// Why nothing is shown.
+    public private(set) var failure: Failure?
+    /// The last try to read further failed: the reader can ask again.
+    public private(set) var moreFailed = false
+    /// The number of the newest reply known to exist, loaded or not.
+    public private(set) var newestKnown = 0
+
+    @ObservationIgnored weak var feed: MessageFeed?
+    private let client: Client
+    private let clock: any PauseClock
+    private var retired = false
+    /// The newest summary heard or read. The root can come later than an event about it.
+    private var summary: ThreadSummary?
+
+    /// The first page is wanted: on opening, on "Try again" and after a reconnect.
+    private var firstWanted = false
+    /// Pages wanted past the last reply here, and how long each is.
+    private var pagesWanted = 0
+    private var pageLimit = ThreadStore.pageSize
+    /// The rows after this number may have missed an edit or a deletion, and new ones may follow.
+    private var unverifiedAfter: Int?
+    /// The socket is down: its next connection asks for what was missed.
+    private var paused: Bool
+    /// Bumped when events may have been missed: a page asked for before proves nothing about them.
+    private var misses = 0
+
+    @ObservationIgnored private var runner: Task<Void, Never>?
+    private var reading = false
+    /// Edits and deletions heard while a page is on its way, of messages not shown here: the page may
+    /// be older. One copy for each message.
+    private var heldChanges: [String: FeedMessage] = [:]
+    /// More came than are kept: that page is not used.
+    private var changesLost = false
+    static let heldChangesLimit = 200
+
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    private var backingOff = false
+    private var pause = ThreadStore.firstPause
+    private static let firstPause: Duration = .seconds(1)
+    private static let longestPause: Duration = .seconds(60)
+
+    /// Replies a page has when the reader pages, and when the store reads again by itself.
+    static let pageSize = 50
+    static let rereadPageSize = 100
+    /// Pages of new replies a catch-up reads by itself; further ones wait behind "Load more replies".
+    static let catchUpPages = 5
+
+    init(client: Client, channelID: String, rootID: String, connected: Bool, clock: any PauseClock) {
+        self.client = client
+        self.channelID = channelID
+        self.rootID = rootID
+        self.clock = clock
+        paused = !connected
+    }
+
+    public var loading: Bool { root == nil && failure == nil }
+    public var loadingMore: Bool { pagesWanted > 0 }
+
+    private var loadedThrough: Int { replies.last?.threadSeq ?? 0 }
+
+    // MARK: what the reader asks for
+
+    func open() {
+        firstWanted = true
+        run()
+    }
+
+    /// "Try again", when nothing is shown.
+    public func reload() {
+        guard root == nil else { return }
+        failure = nil
+        firstWanted = true
+        stopBackingOff()
+        run()
+    }
+
+    public func loadMore() { want(pages: 1, of: Self.pageSize) }
+
+    /// Everything up to the newest reply.
+    public func loadToEnd() { want(pages: .max, of: Self.rereadPageSize) }
+
+    private func want(pages: Int, of limit: Int) {
+        guard !retired, hasMore else { return }
+        if pages > pagesWanted { (pagesWanted, pageLimit) = (pages, limit) }
+        moreFailed = false
+        stopBackingOff()
+        run()
+    }
+
+    // MARK: what the feed tells
+
+    func receive(_ reply: ThreadReply, summary: ThreadSummary) {
+        guard !retired else { return }
+        note(summary)
+        take(reply)
+    }
+
+    func apply(changed reply: ThreadReply) {
+        guard !retired else { return }
+        if !take(reply) { hold(reply.message) }
+    }
+
+    /// An edit or the deletion of the root. Its thread outlives it.
+    func applyRoot(_ message: FeedMessage) {
+        guard !retired else { return }
+        guard let root else { return hold(message) }
+        self.root = prepared(message.replacing(root))
+    }
+
+    /// A file of the root settled (`file:ready`).
+    func settleRoot() {
+        if !retired, let root { self.root = prepared(root) }
+    }
+
+    func noteDisconnected() { paused = true }
+
+    func noteReconnected() {
+        paused = false
+        noteMissedEvents()
+    }
+
+    /// Everything here is read again, page by page, then what follows it.
+    func noteMissedEvents() {
+        guard !retired else { return }
+        misses += 1
+        unverifiedAfter = 0
+        if root == nil { firstWanted = true }
+        stopBackingOff()
+        run()
+    }
+
+    /// No window shows the thread, or its feed ended: late answers change nothing.
+    func retire() {
+        retired = true
+        runner?.cancel()
+        retry?.cancel()
+        heldChanges = [:]
+    }
+
+    // MARK: live replies
+
+    /// False when the reply is not among the rows and does not join them.
+    @discardableResult
+    private func take(_ reply: ThreadReply) -> Bool {
+        defer { run() }
+        newestKnown = max(newestKnown, reply.threadSeq)
+        if let index = replies.firstIndex(where: { $0.id == reply.id }) {
+            replies[index].message = reply.message.replacing(replies[index].message)
+            return true
+        }
+        // Past the pages loaded it would stand before the ones that are not.
+        guard root != nil, !hasMore, reply.threadSeq == loadedThrough + 1 else { return false }
+        replies.append(
+            ThreadReply(threadSeq: reply.threadSeq, message: reply.message.replacing(heldChanges[reply.id])))
+        return true
+    }
+
+    private func hold(_ message: FeedMessage) {
+        guard reading, !changesLost else { return }
+        heldChanges[message.id] = message.replacing(heldChanges[message.id])
+        guard heldChanges.count > Self.heldChangesLimit else { return }
+        changesLost = true
+        heldChanges = [:]
+    }
+
+    private func note(_ incoming: ThreadSummary?) {
+        summary = ThreadSummary.newer(incoming, than: summary)
+        root?.thread = summary
+        newestKnown = max(newestKnown, summary?.replyCount ?? 0)
+    }
+
+    private func prepared(_ message: FeedMessage) -> FeedMessage {
+        feed?.applyingKnownSettlements(to: message) ?? message
+    }
+
+    // MARK: reading
+
+    private struct Read {
+        let after: Int
+        let limit: Int
+        /// Past the last reply, because pages are wanted.
+        var paging = false
+    }
+
+    private var nextRead: Read? {
+        // While the lists miss the channel nothing is asked; the feed tells when it is back.
+        guard !retired, !backingOff, feed?.canSend == true else { return nil }
+        guard root != nil else { return firstWanted ? Read(after: 0, limit: Self.pageSize) : nil }
+        if hasMore, pagesWanted > 0 {
+            return Read(after: loadedThrough, limit: pageLimit, paging: true)
+        }
+        guard !paused else { return nil }
+        if let unverifiedAfter { return Read(after: unverifiedAfter, limit: Self.rereadPageSize) }
+        // A live reply past a missed one.
+        return !hasMore && newestKnown > loadedThrough
+            ? Read(after: loadedThrough, limit: Self.rereadPageSize) : nil
+    }
+
+    private func run() {
+        guard runner == nil, nextRead != nil else { return }
+        runner = Task { [weak self] in
+            while !Task.isCancelled, let self, let read = self.nextRead { await self.perform(read) }
+            self?.runner = nil
+        }
+    }
+
+    private func perform(_ read: Read) async {
+        reading = true
+        heldChanges = [:]
+        changesLost = false
+        defer {
+            reading = false
+            heldChanges = [:]
+        }
+        let (missesAtRequest, knownAtRequest) = (misses, newestKnown)
+        do {
+            let page = try await client.threadsList(
+                path: .init(channelId: channelID, messageId: rootID),
+                query: .init(afterThreadSeq: String(read.after), limit: String(read.limit))
+            ).ok.body.json
+            guard !retired else { return }
+            guard !changesLost, var root = FeedMessage(page.root) else { return backOff() }
+            root.thread = page.root.thread.map {
+                ThreadSummary(
+                    replyCount: $0.replyCount, lastReplyAt: $0.lastReplyAt, recentReplierIDs: $0.recentReplierIds)
+            }
+            pause = Self.firstPause
+            land(
+                root, page.replies.map(ThreadReply.init), more: page.hasMore, of: read,
+                nothingMissed: missesAtRequest == misses, knownAtRequest: knownAtRequest)
+        } catch {
+            guard !retired else { return }
+            fail(error, of: read)
+        }
+    }
+
+    private func land(
+        _ root: FeedMessage, _ page: [ThreadReply], more: Bool, of read: Read, nothingMissed: Bool, knownAtRequest: Int
+    ) {
+        let wasAtEnd = self.root != nil && !hasMore
+        firstWanted = false
+        failure = nil
+        self.root = prepared(root.replacing(heldChanges[rootID]).replacing(self.root))
+        note(root.thread)
+        if let summary { feed?.noteThread(summary, rootID: rootID) }
+
+        var byID = Dictionary(replies.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        for reply in page {
+            let message = reply.message.replacing(heldChanges[reply.id]).replacing(byID[reply.id]?.message)
+            byID[reply.id] = ThreadReply(threadSeq: reply.threadSeq, message: message)
+        }
+        replies = byID.values.sorted { $0.threadSeq < $1.threadSeq }
+
+        let through = page.last?.threadSeq ?? read.after
+        // A page that brings nothing ends the thread, whatever it says: asking on would never end.
+        let more = more && through > read.after
+        if through >= loadedThrough {
+            hasMore = more
+            // Asked for after the newest reply was known: the thread really ends here.
+            if !more, newestKnown == knownAtRequest { newestKnown = loadedThrough }
+        }
+        if read.paging {
+            moreFailed = false
+            pagesWanted = hasMore ? pagesWanted - 1 : 0
+        } else if wasAtEnd, hasMore {
+            // The reader had the whole thread: a catch-up goes on, within reason.
+            (pagesWanted, pageLimit) = (Self.catchUpPages - 1, Self.rereadPageSize)
+        }
+        // A reconnect meanwhile started it over.
+        if nothingMissed, unverifiedAfter == read.after {
+            unverifiedAfter = more && through < loadedThrough ? through : nil
+        }
+    }
+
+    private func fail(_ error: any Error, of read: Read) {
+        if let api = error.apiError, api.status == 403 || api.status == 404 {
+            clear()
+            failure = .notAvailable
+            // Not only this message: the channel itself.
+            if api.code != "message.not_found" { feed?.noteRefused() }
+        } else if root == nil {
+            firstWanted = false
+            failure = .notLoaded
+        } else if read.paging {
+            pagesWanted = 0
+            moreFailed = true
+        } else {
+            backOff()
+        }
+    }
+
+    /// Refused: nothing of the thread shows again until a read succeeds.
+    private func clear() {
+        root = nil
+        replies = []
+        hasMore = false
+        summary = nil
+        newestKnown = 0
+        firstWanted = false
+        pagesWanted = 0
+        moreFailed = false
+        unverifiedAfter = nil
+    }
+
+    /// The same read again after a pause that doubles until one succeeds.
+    private func backOff() {
+        let due = clock.now + pause
+        pause = min(pause * 2, Self.longestPause)
+        backingOff = true
+        retry?.cancel()
+        retry = Task { [weak self, clock] in
+            await clock.pause(until: due)
+            guard !Task.isCancelled, let self else { return }
+            self.backingOff = false
+            self.run()
+        }
+    }
+
+    private func stopBackingOff() {
+        retry?.cancel()
+        backingOff = false
+    }
+}
+
+extension Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload: RESTMessage {}
+extension Operations.ThreadsList.Output.Ok.Body.JsonPayload.RootPayload.AttachmentsPayloadPayload:
+    RESTMessageAttachment
+{}
+
+extension ThreadReply {
+    fileprivate init(_ payload: Operations.ThreadsList.Output.Ok.Body.JsonPayload.RepliesPayloadPayload) {
+        self.init(
+            threadSeq: payload.threadSeq,
+            message: FeedMessage(
+                id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: nil, authorId: payload.authorId,
+                body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
+                deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
+                version: payload.version))
+    }
+}

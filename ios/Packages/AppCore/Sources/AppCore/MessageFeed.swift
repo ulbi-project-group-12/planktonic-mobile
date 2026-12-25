@@ -36,22 +36,27 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     public let markdown: MessageMarkdown
     /// Files sent with the message, in the server's order.
     public let attachments: [FeedAttachment]
+    /// Its thread, once somebody replied (UL-599). Only a history read and `thread:reply:new` bring it:
+    /// nil in any other copy means "not told", never "no replies".
+    public internal(set) var thread: ThreadSummary?
 
     public init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
-        delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = []
+        delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = [],
+        thread: ThreadSummary? = nil
     ) {
         self.init(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
             editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: delivery,
-            version: version, attachments: attachments, markdown: MessageMarkdown(deletedAt == nil ? body : ""))
+            version: version, attachments: attachments, thread: thread,
+            markdown: MessageMarkdown(deletedAt == nil ? body : ""))
     }
 
     private init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date?, deletedAt: Date?, deletedByModerator: Bool, delivery: Delivery, version: Int,
-        attachments: [FeedAttachment], markdown: MessageMarkdown
+        attachments: [FeedAttachment], thread: ThreadSummary?, markdown: MessageMarkdown
     ) {
         self.id = id
         self.clientMsgId = clientMsgId
@@ -65,6 +70,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.delivery = delivery
         self.version = version
         self.attachments = attachments
+        self.thread = thread
         self.markdown = markdown
     }
 
@@ -76,7 +82,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         FeedMessage(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
             editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: .sending,
-            version: version, attachments: attachments, markdown: markdown)
+            version: version, attachments: attachments, thread: thread, markdown: markdown)
     }
 
     /// The row while the user's own deletion has no answer.
@@ -84,7 +90,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         FeedMessage(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: "", createdAt: createdAt,
             editedAt: editedAt, deletedAt: date, deletedByModerator: byModerator, delivery: .sending,
-            version: version, attachments: attachments, markdown: MessageMarkdown(""))
+            version: version, attachments: attachments, thread: thread, markdown: MessageMarkdown(""))
     }
 
     /// The same message with another attachment list; delivery is this device's state, not part
@@ -94,8 +100,19 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body,
             createdAt: createdAt, editedAt: editedAt, deletedAt: deletedAt,
             deletedByModerator: deletedByModerator, delivery: delivery, version: version,
-            attachments: attachments)
+            attachments: attachments, thread: thread)
         return copy
+    }
+
+    /// The copy to keep of this one, just read or heard, and the one already [held]. The higher version
+    /// wins and a tombstone is final; of equal copies this one stays. The thread summary goes by its own
+    /// rule, whichever copy wins.
+    func replacing(_ held: FeedMessage?) -> FeedMessage {
+        guard let held else { return self }
+        let stale = held.version > version || (held.deletedAt != nil && deletedAt == nil)
+        var kept = stale ? held : self
+        kept.thread = ThreadSummary.newer(thread, than: held.thread)
+        return kept
     }
 }
 
@@ -171,6 +188,10 @@ public final class MessageFeed {
     public let changes: MessageChanges
     /// The files attached in the composer (UL-614), kept like the draft.
     public let uploads: AttachmentUploads
+    /// The threads some window shows (UL-599), by root id. They end with the feed.
+    public private(set) var threads: [String: ThreadStore] = [:]
+    /// Which thread each window shows.
+    @ObservationIgnored private var shownThreads: [UUID: String] = [:]
     /// The unsent messages of the sign-in, this channel's among them.
     let unsent: Outbox
     /// The load that a stored message of this device asked for.
@@ -190,7 +211,9 @@ public final class MessageFeed {
     /// Live edits and deletions of messages not shown yet, kept so a page on its way (read
     /// before the change) cannot bring the old copy back. Applied when that id arrives.
     private var pendingChanges: [String: FeedMessage] = [:]
-    /// Smaller in tests.
+    /// The same for the summaries of `thread:reply:new`: a page read before the reply counts less.
+    private var pendingSummaries: [String: ThreadSummary] = [:]
+    /// Of each of the two. Smaller in tests.
     @ObservationIgnored var pendingChangesLimit = 500
     /// `file:ready` settlements, remembered by file id because the worker can finish before the
     /// row carrying the attachment arrives (UL-616). Bounded like pendingChanges.
@@ -249,7 +272,7 @@ public final class MessageFeed {
     /// Messages of other people read here that the server's count still has.
     private var unconfirmedReads = 0
     /// The server refused this channel (403, 404), and has not let the reader in since.
-    private var accessRefused = false
+    private(set) var accessRefused = false
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     /// False while the lists do not name the channel: nothing is sent or marked, and the draft and
@@ -994,12 +1017,14 @@ public final class MessageFeed {
         verificationPaused = false
         returns += 1
         unverified = Set(messages.compactMap(\.seq))
+        for thread in threads.values { thread.noteReconnected() }
     }
 
     /// The socket went down: the next connection reads every row again.
     func noteDisconnected() {
         cancelVerification()
         verificationPaused = true
+        for thread in threads.values { thread.noteDisconnected() }
     }
 
     /// An answer still on its way is dropped. The rows stay unverified while they are shown.
@@ -1184,8 +1209,69 @@ public final class MessageFeed {
         endVisits(1, leaving: leaving)
     }
 
+    /// The reader is back from a screen that covered the feed (a thread on a phone): the rows and the
+    /// place in them stay. Nothing opens anew, unless a jump was under way.
+    public func returnToVisit(on screen: ReadingScreen) async {
+        guard !Task.isCancelled else { return }
+        guard loadedOnce, destination == nil else { return await beginVisit(unread: nil, on: screen) }
+        visits += 1
+        visitors[screen] = true
+        // Rows whose check waited for a visit.
+        checkEnd()
+    }
+
+    /// [window] went elsewhere from the thread over this feed, whose screen had only been covered.
+    public func leftUnderThread(in window: UUID) { leave(window) }
+
+    // MARK: threads
+
+    /// [window] shows the thread of [rootID] now, or none (nil). A thread that no window shows ends, and
+    /// is read afresh when it is opened again.
+    func showThread(_ rootID: String?, in window: UUID) {
+        shownThreads[window] = retired ? nil : rootID
+        let shown = Set(shownThreads.values)
+        for (id, thread) in threads where !shown.contains(id) {
+            thread.retire()
+            threads[id] = nil
+        }
+        guard let rootID, !retired, threads[rootID] == nil else { return }
+        let thread = ThreadStore(
+            client: client, channelID: channelID, rootID: rootID, connected: !verificationPaused, clock: clock)
+        thread.feed = self
+        threads[rootID] = thread
+        thread.open()
+    }
+
+    /// `thread:reply:new`. A reply has no `seq`: it touches neither the rows nor what is unread.
+    func receive(_ reply: ThreadReply, summary: ThreadSummary, rootID: String) {
+        guard !retired else { return }
+        noteThread(summary, rootID: rootID)
+        threads[rootID]?.receive(reply, summary: summary)
+    }
+
+    /// The thread of a message as a read or an event has it.
+    func noteThread(_ summary: ThreadSummary, rootID: String) {
+        guard !retired else { return }
+        if let index = messages.firstIndex(where: { $0.id == rootID }) {
+            let newest = ThreadSummary.newer(summary, than: messages[index].thread)
+            if messages[index].thread != newest { messages[index].thread = newest }
+            return
+        }
+        if pendingSummaries[rootID] == nil, pendingSummaries.count >= pendingChangesLimit {
+            pendingSummaries.removeAll()
+            // As for the changes: the rows of a page on its way are read again.
+            returns += 1
+        }
+        pendingSummaries[rootID] = ThreadSummary.newer(summary, than: pendingSummaries[rootID])
+    }
+
     /// The window is gone, and its screens may not have said so, or not that the reader left.
     func windowClosed(_ window: UUID) {
+        showThread(nil, in: window)
+        leave(window)
+    }
+
+    private func leave(_ window: UUID) {
         readingEnded(inWindow: window)
         let gone = visitors.filter { $0.key.window == window }
         for screen in gone.keys { visitors[screen] = nil }
@@ -1222,6 +1308,7 @@ public final class MessageFeed {
         available = true
         returns += 1
         unverified = Set(messages.compactMap(\.seq))
+        for thread in threads.values { thread.noteMissedEvents() }
         // Off screen nothing is fetched: the next visit loads the newest page anyway.
         guard visits > 0 else { return }
         pins.refetch()
@@ -1248,6 +1335,9 @@ public final class MessageFeed {
             }
         }
         retired = true
+        for thread in threads.values { thread.retire() }
+        threads = [:]
+        shownThreads = [:]
         unsent.detach(self)
         uploads.retire()
         changes.retire()
@@ -1456,18 +1546,22 @@ public final class MessageFeed {
             if returnsAtRequest == returns { accessRefused = false }
             return answer
         } catch {
-            if !retired, let status = error.apiError?.status, status == 403 || status == 404 {
-                accessRefused = true
-                // A press under way ends here: its answers bring no bar back.
-                presses += 1
-                markAllLeftSome = false
-                uncountedEnd = nil
-                // Pages asked for before the refusal do not take it back.
-                returns += 1
-                onDoubt(nil)
-            }
+            if let status = error.apiError?.status, status == 403 || status == 404 { noteRefused() }
             throw error
         }
+    }
+
+    /// The server refused the channel to a mark, a count or a thread.
+    func noteRefused() {
+        guard !retired else { return }
+        accessRefused = true
+        // A press under way ends here: its answers bring no bar back.
+        presses += 1
+        markAllLeftSome = false
+        uncountedEnd = nil
+        // Pages asked for before the refusal do not take it back.
+        returns += 1
+        onDoubt(nil)
     }
 
     /// What the bar over the feed says; nil: there is nothing to say.
@@ -1713,6 +1807,7 @@ public final class MessageFeed {
     public func settleAttachment(fileID: String, messageID: String, settlement: AttachmentSettlement) {
         guard !retired else { return }
         attachmentSettlements.remember(settlement, for: fileID)
+        threads[messageID]?.settleRoot()
         guard let messageIndex = messages.firstIndex(where: { $0.id == messageID }) else { return }
         let message = messages[messageIndex]
         guard let attachmentIndex = message.attachments.firstIndex(where: { $0.fileId == fileID }),
@@ -1735,7 +1830,7 @@ public final class MessageFeed {
         }
     }
 
-    private func applyingKnownSettlements(to message: FeedMessage) -> FeedMessage {
+    func applyingKnownSettlements(to message: FeedMessage) -> FeedMessage {
         var attachments = message.attachments
         var changed = false
         for index in attachments.indices {
@@ -1752,6 +1847,7 @@ public final class MessageFeed {
     /// An edit or a deletion that arrived live (`message:updated`, `message:deleted`): the shown
     /// copy is replaced in place; a message not loaded is left to its page.
     public func replace(_ message: FeedMessage) {
+        threads[message.id]?.applyRoot(message)
         guard messages.contains(where: { $0.id == message.id }) else {
             if let kept = pendingChanges[message.id], kept.version >= message.version { return }
             if pendingChanges.count >= pendingChangesLimit {
@@ -2087,9 +2183,7 @@ public final class MessageFeed {
         cancelVerification()
         let shown = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         messages = []
-        merge(
-            page.map { row in shown[row.id].flatMap { $0.version > row.version ? $0 : nil } ?? row },
-            askedAt: askedAt)
+        merge(page.map { $0.replacing(shown[$0.id]) }, askedAt: askedAt)
     }
 
     /// Adds [incoming] by `seq`, a stored message replacing its older copy (same id). [askedAt]:
@@ -2098,12 +2192,11 @@ public final class MessageFeed {
         var byID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for var message in incoming {
             rememberSettledImages(of: message)
-            if let change = pendingChanges.removeValue(forKey: message.id), change.version > message.version {
-                message = change
-            }
+            message = message.replacing(pendingChanges.removeValue(forKey: message.id))
+            message.thread = ThreadSummary.newer(
+                pendingSummaries.removeValue(forKey: message.id), than: message.thread)
             message = applyingKnownSettlements(to: message)
-            if let shown = byID[message.id], shown.version > message.version { continue }
-            byID[message.id] = message
+            byID[message.id] = message.replacing(byID[message.id])
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
                 readTracker?.noteOwn(seq: seq)
             }
@@ -2144,7 +2237,11 @@ public final class MessageFeed {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version, attachments: attachments(payload.attachments))
+            version: payload.version, attachments: attachments(payload.attachments),
+            thread: payload.thread.map {
+                ThreadSummary(
+                    replyCount: $0.replyCount, lastReplyAt: $0.lastReplyAt, recentReplierIDs: $0.recentReplierIds)
+            })
     }
 
     private nonisolated static func attachments(

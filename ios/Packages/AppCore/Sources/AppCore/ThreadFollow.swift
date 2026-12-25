@@ -1,0 +1,35 @@
+/// Whether an open thread stays at its newest reply, and how many wait below a reader who is not there
+/// (UL-599).
+public struct ThreadFollow: Equatable, Sendable {
+    /// The reader is at the end: a new reply scrolls into view.
+    public private(set) var following = false
+    /// The newest reply that was on screen, or that the thread had when it opened: no news.
+    private var seen: Int?
+
+    public init() {}
+
+    /// The list was scrolled or laid out. One that only [grew] took nobody away from the end.
+    public mutating func moved(atEnd: Bool, grew: Bool) {
+        if atEnd { following = true } else if !grew { following = false }
+    }
+
+    /// The reader asked for the next page: they read on from where they are.
+    public mutating func stay() { following = false }
+
+    /// The reader asked for the newest reply.
+    public mutating func goToEnd() { following = true }
+
+    /// The thread is on screen as it is now.
+    public mutating func shown(loadedThrough: Int, newestKnown: Int) {
+        guard let seen else { return self.seen = newestKnown }
+        if following { self.seen = max(seen, loadedThrough) }
+    }
+
+    /// New replies the reader has not come to. Own ones, written elsewhere, are none; whose a reply is
+    /// that is not loaded is not known.
+    public func newCount(in replies: [ThreadReply], newestKnown: Int, readerID: String) -> Int {
+        guard let seen, newestKnown > seen else { return 0 }
+        let own = replies.reversed().prefix { $0.threadSeq > seen }.count { $0.message.authorId == readerID }
+        return newestKnown - seen - own
+    }
+}

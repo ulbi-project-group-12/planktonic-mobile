@@ -105,6 +105,8 @@ public final class ChannelDirectory {
     /// above keep everyone, so history written by a since-deactivated member still resolves.
     @ObservationIgnored private var conversationMembers: [String: [MentionCandidate]] = [:]
     @ObservationIgnored private var feeds: [String: MessageFeed] = [:]
+    /// The thread open in each window (UL-599). An entry goes with its channel.
+    private var shownThreads: [UUID: ThreadTarget] = [:]
     /// The socket is down: also for a feed made meanwhile.
     @ObservationIgnored private var disconnected = false
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
@@ -445,8 +447,23 @@ public final class ChannelDirectory {
         for feed in feeds.values { feed.noteAppReturned() }
     }
 
+    /// The thread [window] shows, as long as its channel is there. It becomes nil by itself when the
+    /// channel is removed: the window closes the thread then.
+    public func shownThread(in window: UUID) -> ThreadTarget? { shownThreads[window] }
+
+    /// [window] opened [thread], or closed the one it had (nil). False: there is no such channel here.
+    @discardableResult
+    public func showThread(_ thread: ThreadTarget?, in window: UUID) -> Bool {
+        let id = thread?.channelID.lowercased()
+        for (channelID, feed) in feeds { feed.showThread(channelID == id ? thread?.rootID : nil, in: window) }
+        let found = id.map { feeds[$0] != nil } ?? true
+        shownThreads[window] = found ? thread : nil
+        return found
+    }
+
     /// The window is gone, and its screens may not have said so.
     public func windowClosed(_ window: UUID) {
+        shownThreads[window] = nil
         for feed in feeds.values { feed.windowClosed(window) }
     }
 
@@ -731,6 +748,7 @@ public final class ChannelDirectory {
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
         search?.keepFilters(within: filterChannels)
+        shownThreads = shownThreads.filter { !lost.contains($0.value.channelID.lowercased()) }
         for channelID in channels {
             let id = channelID.lowercased()
             unavailable.insert(id)
@@ -986,6 +1004,7 @@ public final class ChannelDirectory {
     private func retireFeeds() {
         for feed in feeds.values { feed.retire() }
         feeds = [:]
+        shownThreads = [:]
         unavailable = []
         removed = []
     }

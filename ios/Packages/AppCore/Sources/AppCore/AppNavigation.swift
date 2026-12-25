@@ -23,6 +23,17 @@ public struct MessageTarget: Equatable, Sendable {
     }
 }
 
+/// The thread of a message (UL-599).
+public struct ThreadTarget: Hashable, Sendable {
+    public let channelID: String
+    public let rootID: String
+
+    public init(channelID: String, rootID: String) {
+        self.channelID = channelID
+        self.rootID = rootID
+    }
+}
+
 /// One navigation state for both layouts (UL-535): the iPhone `TabView` and the iPad
 /// `NavigationSplitView` draw the same section and channel. Rotating, or a Split View window
 /// crossing the compact/regular width, swaps the layout and keeps the place.
