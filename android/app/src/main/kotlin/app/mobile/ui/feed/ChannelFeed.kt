@@ -294,7 +294,7 @@ fun ChannelFeed(
         onDispose { if (covered) currentOnFeedCovered(false) }
     }
     // A question asked before the channel was archived has no answer any more.
-    LaunchedEffect(state.archived) { if (state.archived) deleting = null }
+    LaunchedEffect(state.archived) { if (state.archived && deleting?.status != MessageStatus.FAILED) deleting = null }
     deleting?.let { item ->
         // The names may still be loading: one that comes while the question is open shows in it.
         val author = (state.items?.firstOrNull { it.key == item.key } ?: item).authorName ?: stringResource(R.string.feed_delete_others_unknown)

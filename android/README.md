@@ -149,9 +149,10 @@ Versions without a path in their filter leave its links to the browser.
 - **Archived channels** (UL-834): they are stored (`ConversationEntity.archived`, schema 9) and not
   listed. An open one, from a notification or archived while open, is named with "Archived" under the
   name and stays readable, with its unread state and read marks. The composer keeps the typed text and
-  the attached files, takes nothing more and says why; edit and delete are not offered, and
+  the attached files, takes nothing more and says why; edit and delete are not offered (an own message that never went out can still be discarded), and
   `FeedViewModel` refuses them too, without counting a refused tap as writing (UL-938). A message that
-  was waiting to be sent stays "not sent". A list read that shows the channel restored undoes all of it.
+  was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
+  the file can go after a restore. A list read that shows the channel restored undoes all of it.
   `channel:removed` deletes the row, and the name with it.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49

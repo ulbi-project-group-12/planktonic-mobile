@@ -114,8 +114,9 @@ data class FeedItem(
     /** A tap sends a message again that did not go out. */
     val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
 
-    /** Delete also takes back a message that never went out. */
-    val canDelete: Boolean get() = !archived && !deleted && if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
+    /** Delete also takes back a message that never went out, in an archived channel too: that stays on the device. */
+    val canDelete: Boolean get() = !deleted && (!archived || status == MessageStatus.FAILED) &&
+        if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
 
 /** The read mark's sign-in is over, or its answer says no position. */
@@ -2302,7 +2303,7 @@ class FeedViewModel @Inject constructor(
     }
 
     fun delete(item: FeedItem) {
-        if (archivedState.value || !item.canDelete) return
+        if (!item.canDelete || (archivedState.value && item.status != MessageStatus.FAILED)) return
         // Its text is not saved yet: the edit has to end first.
         if (editState.value?.key == item.key) return
         val byModerator = !item.own

@@ -33,6 +33,7 @@ import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -511,6 +512,82 @@ class MessageFilesTest {
 
         assertEquals(writings, composer.messages.writings(channel))
         assertEquals(listOf("1.txt"), composer.uploads.of(channel).map { it.name })
+    }
+
+    /** The api refuses uploads while a channel is archived (UL-834): the files, a photo's only copy, wait for the restore. */
+    @Test
+    fun filesRefusedWhileArchivedCanBeSentAfterTheRestore() = runTest {
+        val conversationDao = FakeConversationDao()
+        suspend fun row(archived: Boolean) = conversationDao.insert(
+            listOf(ConversationEntity("team", channel, ConversationKind.CHANNEL, "general", false, true, null, null, 0, 0, 0, 0, archived)),
+        )
+        row(archived = false)
+        val composer = composer(conversationDao = conversationDao)
+        val held = CompletableDeferred<Unit>()
+        storage.answer = { _, _ -> held.await() }
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        val photo = composer.viewModel.newPhoto()!!.apply { writeText("photo") }
+        row(archived = true)
+        advanceUntilIdle()
+        val create = filesApi.createAnswer
+        val complete = filesApi.completeAnswer
+        filesApi.createAnswer = { throw httpError(403, """{"code":"file.upload_forbidden"}""") }
+        filesApi.completeAnswer = { throw httpError(403, """{"code":"file.upload_forbidden"}""") }
+        composer.viewModel.attachPhoto(photo.path, taken = true)
+        held.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, composer.uploads.of(channel).count { it.state is UploadState.Failed })
+        filesApi.createAnswer = create
+        filesApi.completeAnswer = complete
+        row(archived = false)
+        advanceUntilIdle()
+
+        composer.uploads.of(channel).forEach { composer.viewModel.retryUpload(it.id) }
+        advanceUntilIdle()
+
+        assertTrue(composer.viewModel.send("text"))
+    }
+
+    /** Where the person really may not upload, a Retry asks once and the chip can still be taken off. */
+    @Test
+    fun aRefusedUploadAsksOncePerRetryAndSendingWithoutItStillWorks() = runTest {
+        val composer = composer()
+        var asked = 0
+        filesApi.createAnswer = { asked++; throw httpError(403, """{"code":"file.upload_forbidden"}""") }
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        assertEquals(1, asked)
+
+        composer.viewModel.retryUpload(composer.uploads.of(channel).single().id)
+        advanceUntilIdle()
+        advanceTimeBy(600_000)
+
+        assertEquals(2, asked)
+        composer.viewModel.removeUpload(composer.uploads.of(channel).single().id)
+        assertTrue(composer.viewModel.send("without it"))
+    }
+
+    /** An archived channel (UL-834) still lets the user discard what never went out. */
+    @Test
+    fun anUnsentMessageCanBeDiscardedInAnArchivedChannel() = runTest {
+        val conversationDao = FakeConversationDao()
+        conversationDao.insert(
+            listOf(ConversationEntity("team", channel, ConversationKind.CHANNEL, "general", false, true, null, null, 0, 0, 0, 0, true)),
+        )
+        val dao = FakeMessageDao()
+        val composer = composer(dao, conversationDao)
+        composer.messages.send(channel, "failed")
+        dao.messages.value.single().let { dao.setStatus(it.authorId, it.clientMsgId, MessageStatus.FAILED) }
+        advanceUntilIdle()
+        val failed = composer.viewModel.items.value.orEmpty().single()
+        assertTrue(failed.archived)
+        assertTrue(failed.canDelete)
+
+        composer.viewModel.delete(failed)
+        advanceUntilIdle()
+
+        assertTrue(dao.messages.value.isEmpty())
     }
 
     /** What only the screen or an edit has counts as written, too. */

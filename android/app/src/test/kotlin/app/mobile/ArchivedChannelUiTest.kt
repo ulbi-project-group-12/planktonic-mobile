@@ -158,6 +158,19 @@ class ArchivedChannelUiTest {
     }
 
     @Test
+    fun aQuestionAboutAnUnsentMessageStaysWhenTheChannelIsArchived() {
+        val own = FeedItem("me", "m1", "Me", "mine", 1L, false, false, false, MessageStatus.FAILED, seq = null, own = true)
+        ui = FeedUi(listOf(own))
+        feed()
+        compose.onNodeWithText("mine").performTouchInput { longClick() }
+        compose.onNodeWithText("Delete").performClick()
+
+        ui = ui.copy(items = listOf(own.copy(archived = true)), archived = true)
+
+        compose.onNodeWithText("Delete this message?").assertIsDisplayed()
+    }
+
+    @Test
     fun anOpenEditCannotBeSaved() {
         ui = FeedUi(emptyList(), editing = MessageEdit(1, "c1", "me", "m1", "s1", 1, "stored", 1, "changed"))
         feed()
