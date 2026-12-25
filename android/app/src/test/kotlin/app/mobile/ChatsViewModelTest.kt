@@ -63,7 +63,7 @@ class ChatsViewModelTest {
         channelsApi.directMessages = { listOf(directMessage("Ada")) }
 
         val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
-        backgroundScope.launch { viewModel.sections.collect {} }
+        backgroundScope.launch { viewModel.list.collect {} }
         advanceUntilIdle()
 
         assertEquals(
@@ -75,10 +75,27 @@ class ChatsViewModelTest {
                     listOf(ChannelRow(idOf("dm:Ada").toString(), "Ada", kind = ConversationKind.DIRECT, unread = 0, mentions = 0)),
                 ),
             ),
-            viewModel.sections.value,
+            viewModel.list.value?.sections,
         )
         assertFalse(viewModel.refreshing.value)
         assertFalse(viewModel.syncFailed.value)
+    }
+
+    @Test
+    fun archivedChannelsAreNotListedButStayNamed() = runTest {
+        signedInto("team")
+        workspaceApi.projects = { listOf(project("CORE"), project("OLD")) }
+        val at = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z")
+        channelsApi.channels = { key ->
+            if (key == "CORE") listOf(channel("general")) else listOf(channel("history", archivedAt = at))
+        }
+        val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
+        backgroundScope.launch { viewModel.list.collect {} }
+        advanceUntilIdle()
+
+        val list = checkNotNull(viewModel.list.value)
+        assertEquals(listOf("project:CORE"), list.sections.map { it.key })
+        assertEquals(listOf("history" to true), list.archived.map { it.name to it.archived })
     }
 
     @Test
@@ -87,14 +104,14 @@ class ChatsViewModelTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
         val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
-        backgroundScope.launch { viewModel.sections.collect {} }
+        backgroundScope.launch { viewModel.list.collect {} }
         advanceUntilIdle()
 
         channelsApi.channels = { listOf(channel("design")) }
         currentWorkspace.set("other")
         advanceUntilIdle()
 
-        assertEquals(listOf("design"), viewModel.sections.value?.flatMap { it.rows }?.map { it.name })
+        assertEquals(listOf("design"), viewModel.list.value?.sections?.flatMap { it.rows }?.map { it.name })
     }
 
     @Test
@@ -103,7 +120,7 @@ class ChatsViewModelTest {
         workspaceApi.projects = { listOf(project("CORE")) }
         channelsApi.channels = { listOf(channel("general")) }
         val viewModel = ChatsViewModel(workspaces, conversations, FakeRealtime(), PendingPushOpen(), signedInStore().signIns, newGroups(), DepartedChats())
-        backgroundScope.launch { viewModel.sections.collect {} }
+        backgroundScope.launch { viewModel.list.collect {} }
         advanceUntilIdle()
 
         workspaceApi.projects = { throw IOException("offline") }
@@ -111,7 +128,7 @@ class ChatsViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.syncFailed.value)
-        assertEquals(listOf("general"), viewModel.sections.value?.flatMap { it.rows }?.map { it.name })
+        assertEquals(listOf("general"), viewModel.list.value?.sections?.flatMap { it.rows }?.map { it.name })
 
         workspaceApi.projects = { listOf(project("CORE")) }
         viewModel.refresh()

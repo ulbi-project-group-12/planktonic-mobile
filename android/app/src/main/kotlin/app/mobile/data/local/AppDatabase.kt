@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,6 +64,13 @@ abstract class AppDatabase : RoomDatabase() {
                         "`status` TEXT NOT NULL, `attachmentsJson` TEXT, `writtenAfterSeq` INTEGER, `keptAt` INTEGER, `signInId` TEXT, " +
                         "PRIMARY KEY(`authorId`, `clientMsgId`))",
                 )
+            }
+        }
+
+        /** Version 9 keeps archived channels, marked (UL-834): the next list read says which they are. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

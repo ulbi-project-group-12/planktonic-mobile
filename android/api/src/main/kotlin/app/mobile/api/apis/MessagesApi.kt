@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 
 import app.mobile.api.models.AdminAudit400Response
 import app.mobile.api.models.AdminAudit403Response
+import app.mobile.api.models.AuthTwoFactorRecoveryCancel400Response
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesForwardRequest
 import app.mobile.api.models.MessagesList200Response
@@ -23,7 +24,7 @@ interface MessagesApi {
      * 
      * Responses:
      *  - 201: The stored message, new or retried
-     *  - 400: The channel id or the body failed its contract, or a file cannot be attached
+     *  - 400: The channel id or the body failed its contract, or a file cannot be attached (`message.attachment_invalid`)
      *  - 403: Sending to this channel is forbidden
      *  - 404: No such channel
      *  - 409: clientMsgId was already used in another channel
@@ -79,17 +80,18 @@ interface MessagesApi {
      * Responses:
      *  - 200: One page of the channel, oldest first
      *  - 400: The channel id or the query failed its contract
-     *  - 404: No such channel
+     *  - 404: No such channel, or no such message in it (aroundMessageId)
      *
      * @param channelId 
      * @param afterSeq  (optional)
      * @param beforeSeq  (optional)
      * @param aroundSeq  (optional)
+     * @param aroundMessageId  (optional)
      * @param limit  (optional)
      * @return [MessagesList200Response]
      */
     @GET("api/channels/{channelId}/messages")
-    suspend fun messagesList(@Path("channelId") channelId: java.util.UUID, @Query("afterSeq") afterSeq: kotlin.String? = null, @Query("beforeSeq") beforeSeq: kotlin.String? = null, @Query("aroundSeq") aroundSeq: kotlin.String? = null, @Query("limit") limit: kotlin.String? = null): MessagesList200Response
+    suspend fun messagesList(@Path("channelId") channelId: java.util.UUID, @Query("afterSeq") afterSeq: kotlin.String? = null, @Query("beforeSeq") beforeSeq: kotlin.String? = null, @Query("aroundSeq") aroundSeq: kotlin.String? = null, @Query("aroundMessageId") aroundMessageId: java.util.UUID? = null, @Query("limit") limit: kotlin.String? = null): MessagesList200Response
 
     /**
      * PATCH api/channels/{channelId}/messages/{messageId}

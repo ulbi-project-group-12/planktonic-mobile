@@ -102,18 +102,21 @@ data class FeedItem(
     val version: Int = 1,
     /** Somebody else's, and the reader may delete it (UL-613). */
     val canModerate: Boolean = false,
+    /** Its channel is archived (UL-834): nothing of it changes. */
+    val archived: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
 
     /** The menu's edit (UL-519): the user's own message, on the server, not deleted. */
-    val canEdit: Boolean get() = own && status == MessageStatus.SENT && !deleted
+    val canEdit: Boolean get() = !archived && own && status == MessageStatus.SENT && !deleted
 
     /** A tap sends a message again that did not go out. */
-    val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
+    val canRetry: Boolean get() = !archived && status == MessageStatus.FAILED && !filesInvalid
 
-    /** Delete also takes back a message that never went out. */
-    val canDelete: Boolean get() = !deleted && if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
+    /** Delete also takes back a message that never went out, in an archived channel too: that stays on the device. */
+    val canDelete: Boolean get() = !deleted && (!archived || status == MessageStatus.FAILED) &&
+        if (own) status != MessageStatus.PENDING else canModerate && status == MessageStatus.SENT
 }
 
 /** The read mark's sign-in is over, or its answer says no position. */
@@ -264,8 +267,16 @@ class FeedViewModel @Inject constructor(
 
     private val moderation = ModerationRight(viewModelScope, ::readModeration)
 
+    private val archivedState = MutableStateFlow(false)
+
+    /** The open channel is archived (UL-834): readable, and takes nothing new. */
+    val archived: StateFlow<Boolean> = archivedState.asStateFlow()
+
+    /** The channel whose stored row has been read: until then [archivedState] says nothing of it. */
+    private val markedChannel = MutableStateFlow<String?>(null)
+
     /** Who reads, once known, and whether they moderate here. */
-    private val reader = combine(messages.observeCurrentUserId(), moderation.held) { me, moderates -> me to moderates }
+    private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState) { me, moderates, archived -> Triple(me, moderates, archived) }
 
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
@@ -281,7 +292,7 @@ class FeedViewModel @Inject constructor(
                 val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
-                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, (me, moderates), shownWindow, own ->
+                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, (me, moderates, archived), shownWindow, own ->
                     val (rows, settlements) = stored
                     val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
@@ -306,7 +317,7 @@ class FeedViewModel @Inject constructor(
                             row.seq?.takeIf { row.deleted || row.authorId.equals(me, ignoreCase = true) }
                         })
                     }
-                    val feedItems = shown.map { it.toItem(authors, me, moderates) }
+                    val feedItems = shown.map { it.toItem(authors, me, moderates, archived) }
                     loadedItems = id to feedItems
                     if (id == channel.value) noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
                     refreshUnreadAbove(feedItems)
@@ -552,13 +563,19 @@ class FeedViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            visits.flatMapLatest { visit -> visit?.let { conversations.observeListed(it.first) } ?: flowOf(null) }.collect { listed ->
+            visits.flatMapLatest { visit ->
+                visit?.let { (id) -> conversations.observeListed(id).map { id to it } } ?: flowOf(null)
+            }.collect { read ->
+                val listed = read?.second
                 if (listed != null) {
                     conversationSeen = true
+                    // A row that goes keeps the last word: a lost archived channel does not open up again.
+                    archivedState.value = listed.archived
                 } else if (conversationSeen) {
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
                 }
+                if (read != null) markedChannel.value = read.first
                 updateReadState(listed?.unread)
             }
         }
@@ -644,6 +661,7 @@ class FeedViewModel @Inject constructor(
                 if (watchedSignIn != null && signIn != watchedSignIn) {
                     // Whose rows are the reader's own has changed.
                     loadedItems = null
+                    archivedState.value = false
                     clearNavigationState()
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
@@ -789,6 +807,7 @@ class FeedViewModel @Inject constructor(
         noteSync(failed = false)
         retryJumpSeq = null
         conversationSeen = false
+        if (switching) archivedState.value = false
         visitSignIn = tokens.session.value?.signIn
         channel.value = channelId
         visits.value = channelId to Any()
@@ -1917,6 +1936,7 @@ class FeedViewModel @Inject constructor(
     /** False when [text] cannot be sent (blank or too long), so the composer keeps it. */
     fun send(text: String): Boolean {
         val id = channel.value ?: return false
+        if (archivedState.value) return false
         if (text.length > MESSAGE_BODY_MAX_LENGTH || (text.isBlank() && attachmentUploads?.of(id).isNullOrEmpty())) return false
         // Before the files are taken: a removal from here on stops the message.
         val pressed = messages.press(id)
@@ -1950,6 +1970,17 @@ class FeedViewModel @Inject constructor(
     fun attach(picked: List<Uri>) {
         val id = channel.value ?: return
         if (picked.isEmpty()) return
+        if (markedChannel.value == id) return attachMarked(id, picked)
+        // After process death the answer can be here before Room: it waits to learn whether the channel takes it.
+        val signIn = tokens.session.value?.signIn
+        viewModelScope.launch {
+            markedChannel.first { it == id }
+            if (tokens.session.value?.signIn == signIn) attachMarked(id, picked)
+        }
+    }
+
+    private fun attachMarked(id: String, picked: List<Uri>) {
+        if (archivedState.value) return
         messages.noteWriting(id)
         noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
     }
@@ -1977,6 +2008,7 @@ class FeedViewModel @Inject constructor(
 
     fun retryUpload(uploadId: String) {
         val id = channel.value ?: return
+        if (archivedState.value) return
         messages.noteWriting(id)
         attachmentUploads?.retry(id, uploadId)
     }
@@ -1990,6 +2022,7 @@ class FeedViewModel @Inject constructor(
 
     /** The user typed in the composer, whose text only the screen has, or is about to pick a file for it: a leave asked for before is not about it (UL-938). */
     fun noteDraft() {
+        if (archivedState.value) return
         channel.value?.let(messages::noteWriting)
     }
 
@@ -2012,7 +2045,8 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
-        if (!item.canRetry) return
+        // The item may be older than the mark.
+        if (archivedState.value || !item.canRetry) return
         channel.value?.let(messages::noteWriting)
         writing {
             try {
@@ -2027,7 +2061,7 @@ class FeedViewModel @Inject constructor(
 
     /** Not while another edit is open: its text would be lost. */
     fun startEdit(item: FeedItem) {
-        if (!item.canEdit || item.id == null || editState.value != null) return
+        if (archivedState.value || !item.canEdit || item.id == null || editState.value != null) return
         val edit = MessageEdit(
             token = ++editTokens, channelId = channel.value ?: return, authorId = item.authorId, clientMsgId = item.clientMsgId,
             id = item.id, seq = item.seq, original = item.body, version = item.version, text = item.body,
@@ -2059,7 +2093,7 @@ class FeedViewModel @Inject constructor(
      */
     fun saveEdit(text: String, reviewed: Int? = null): Boolean {
         var edit = editState.value ?: return false
-        if (!edit.canSave(reviewed)) return false
+        if (archivedState.value || !edit.canSave(reviewed)) return false
         if (reviewed != null) {
             // Another copy than the one on screen at the press was never seen.
             val latest = edit.latest?.takeIf { it.version == reviewed } ?: return false
@@ -2215,7 +2249,7 @@ class FeedViewModel @Inject constructor(
      */
     fun sendEditAsNew(text: String): Boolean {
         val edit = editState.value ?: return false
-        if (edit.problem != EditProblem.GONE || !canSend(text)) return false
+        if (archivedState.value || edit.problem != EditProblem.GONE || !canSend(text)) return false
         if (edit.sendingNew) return false
         // The same text again is the same message, should the one before be stored after all.
         val new = edit.newMessage?.takeIf { it.text == text } ?: NewMessage(Uuid7.generate(clock.now()).toString(), text)
@@ -2288,7 +2322,7 @@ class FeedViewModel @Inject constructor(
     }
 
     fun delete(item: FeedItem) {
-        if (!item.canDelete) return
+        if (!item.canDelete || (archivedState.value && item.status != MessageStatus.FAILED)) return
         // Its text is not saved yet: the edit has to end first.
         if (editState.value?.key == item.key) return
         val byModerator = !item.own
@@ -2298,7 +2332,9 @@ class FeedViewModel @Inject constructor(
             return
         }
         channel.value?.let(messages::noteWriting)
-        val inWindow = windowEntity(item.key)
+        // In an archived channel only what never went out is discarded, whatever it has become since.
+        val localOnly = archivedState.value
+        val inWindow = if (localOnly) null else windowEntity(item.key)
         val asked = place()
         val visit = activeVisitId
         changes.launch {
@@ -2312,7 +2348,7 @@ class FeedViewModel @Inject constructor(
                 } else if (byModerator) {
                     result = messages.deleteAsModerator(item.authorId, item.clientMsgId)
                 } else {
-                    result = messages.delete(item.authorId, item.clientMsgId)
+                    result = messages.delete(item.authorId, item.clientMsgId, localOnly)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2420,7 +2456,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?, moderates: Boolean) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?, moderates: Boolean, archived: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2437,6 +2473,7 @@ class FeedViewModel @Inject constructor(
             id = id,
             version = version,
             canModerate = moderates && me != null && authorId != me,
+            archived = archived,
         )
     }
 }

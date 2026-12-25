@@ -93,6 +93,7 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         afterSeq: String?,
         beforeSeq: String?,
         aroundSeq: String?,
+        aroundMessageId: UUID?,
         limit: String?,
     ): MessagesList200Response {
         listArgs += Triple(afterSeq, beforeSeq, aroundSeq)

@@ -160,7 +160,7 @@ actor OutboxServer {
         var createdAt = "2026-12-10T10:00:00.000Z"
     }
 
-    enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused }
+    enum Fault: Sendable, CaseIterable { case unavailable, offline, cancelled, answerLost, cancelledAfter, limited, refused, invalid, unknownCode }
 
     private(set) var rows: [Row] = []
     /// Every message request that arrived.
@@ -355,6 +355,9 @@ actor OutboxServer {
         case .offline?: throw URLError(.notConnectedToInternet)
         case .cancelled?: throw CancellationError()
         case .refused?: return (400, #"{"statusCode":400,"message":"Bad request"}"#)
+        case .invalid?:
+            return (400, #"{"statusCode":400,"code":"validation.failed","message":"Validation failed","issues":[{"path":"body","code":"validation.too_long"}]}"#)
+        case .unknownCode?: return (400, #"{"statusCode":400,"code":"message.something_new","message":"x"}"#)
         case .limited?:
             if holdingLimit {
                 holdingLimit = false

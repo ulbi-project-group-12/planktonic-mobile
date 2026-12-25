@@ -94,7 +94,7 @@ data class UploadActions(
 
 /** The attach button and its menu: the system's photo picker, the camera, the system's file picker. */
 @Composable
-internal fun AttachButton(attached: Int, actions: UploadActions) {
+internal fun AttachButton(attached: Int, actions: UploadActions, enabled: Boolean = true) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<Int?>(null) }
@@ -137,10 +137,10 @@ internal fun AttachButton(attached: Int, actions: UploadActions) {
     }
 
     Box {
-        IconButton(onClick = { if (free > 0) menu = true else actions.full() }) {
+        IconButton(onClick = { if (free > 0) menu = true else actions.full() }, enabled = enabled) {
             Icon(painterResource(R.drawable.ic_attach), contentDescription = stringResource(R.string.upload_attach))
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(expanded = menu && enabled, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(stringResource(R.string.upload_from_gallery)) }, onClick = {
                 open {
                     val kinds = ActivityResultContracts.PickVisualMedia.ImageAndVideo
@@ -177,7 +177,7 @@ internal fun AttachButton(attached: Int, actions: UploadActions) {
  * Retry finds nothing to remove (the web's UL-863).
  */
 @Composable
-internal fun UploadStrip(uploads: List<UploadItem>, skipped: SkippedUploads?, actions: UploadActions) {
+internal fun UploadStrip(uploads: List<UploadItem>, skipped: SkippedUploads?, actions: UploadActions, archived: Boolean = false) {
     if (skipped != null) {
         val text = if (skipped.count > 0) {
             stringResource(R.string.upload_too_many, MESSAGE_ATTACHMENTS_MAX, skipped.count)
@@ -214,15 +214,15 @@ internal fun UploadStrip(uploads: List<UploadItem>, skipped: SkippedUploads?, ac
         contentPadding = PaddingValues(horizontal = 16.dp),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
     ) {
-        items(uploads, key = { it.id }) { UploadChip(it, actions, onRemove = remove) }
+        items(uploads, key = { it.id }) { UploadChip(it, actions, onRemove = remove, archived = archived) }
     }
 }
 
 @Composable
-private fun UploadChip(item: UploadItem, actions: UploadActions, onRemove: (String) -> Unit) {
+private fun UploadChip(item: UploadItem, actions: UploadActions, onRemove: (String) -> Unit, archived: Boolean) {
     val failure = (item.state as? UploadState.Failed)?.failure
     val seconds = rememberSecondsUntil(failure?.retryAt)
-    val canRetry = failure != null && failure.reason.retry && seconds == 0
+    val canRetry = !archived && failure != null && failure.reason.retry && seconds == 0
     val name = if (item.name.isEmpty()) stringResource(R.string.upload_unnamed) else AttachmentDownloader.sanitiseFileName(item.name)
     val size = item.size?.let { Formatter.formatShortFileSize(LocalContext.current, it) }
     val status = when (val state = item.state) {

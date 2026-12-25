@@ -51,6 +51,16 @@
         }
       }
     },
+    "About channel": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "О канале"
+          }
+        }
+      }
+    },
     "Address": {
       "localizations": {
         "ru": {
@@ -97,6 +107,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Архив"
+          }
+        }
+      }
+    },
+    "Are you sure you want to leave this group conversation?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы уверены, что хотите выйти из групповой переписки?"
           }
         }
       }
@@ -201,6 +221,16 @@
         }
       }
     },
+    "Choose two to %lld people from this workspace.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите от двух до %lld участников пространства."
+          }
+        }
+      }
+    },
     "Close": {
       "localizations": {
         "ru": {
@@ -291,6 +321,36 @@
         }
       }
     },
+    "Could not create the group conversation.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать групповую переписку."
+          }
+        }
+      }
+    },
+    "Could not load the participants.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить участников."
+          }
+        }
+      }
+    },
+    "Could not load workspace members.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить список участников."
+          }
+        }
+      }
+    },
     "Couldn't delete the message from this device.": {
       "localizations": {
         "ru": {
@@ -351,6 +411,16 @@
         }
       }
     },
+    "Couldn’t leave the group conversation. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выйти из групповой переписки. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "Create": {
       "localizations": {
         "ru": {
@@ -381,6 +451,16 @@
         }
       }
     },
+    "Create group": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать группу"
+          }
+        }
+      }
+    },
     "Create one, or open an invitation link from a colleague.": {
       "localizations": {
         "ru": {
@@ -391,12 +471,32 @@
         }
       }
     },
+    "Creating…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создаём…"
+          }
+        }
+      }
+    },
     "Dark": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Тёмная"
+          }
+        }
+      }
+    },
+    "Deactivated": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Деактивирован"
           }
         }
       }
@@ -631,6 +731,36 @@
         }
       }
     },
+    "Leave": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти"
+          }
+        }
+      }
+    },
+    "Leave group": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти из группы"
+          }
+        }
+      }
+    },
+    "Leaving…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выходим…"
+          }
+        }
+      }
+    },
     "Letters, pushes and the interface use this language. The interface fully applies the next time the app opens.": {
       "localizations": {
         "ru": {
@@ -782,6 +912,23 @@
         }
       }
     },
+    "newMessage.send": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Написать"
+          }
+        }
+      }
+    },
     "No account yet? Register": {
       "localizations": {
         "ru": {
@@ -828,6 +975,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сообщений пока нет"
+          }
+        }
+      }
+    },
+    "No one found.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Никого не найдено."
           }
         }
       }
@@ -888,6 +1045,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открывает сообщение в канале"
+          }
+        }
+      }
+    },
+    "Participants": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Участники"
           }
         }
       }
@@ -1048,6 +1215,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Поиск"
+          }
+        }
+      }
+    },
+    "Search people": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск людей"
           }
         }
       }
@@ -1252,6 +1429,16 @@
         }
       }
     },
+    "The conversation may have been created. Check the list before trying again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возможно, переписка уже создана. Прежде чем пробовать снова, проверьте список."
+          }
+        }
+      }
+    },
     "The email addresses of this GitHub account belong to more than one account here, so we can’t tell which one to sign in to. Sign in another way and link GitHub in the settings.": {
       "localizations": {
         "ru": {
@@ -1328,6 +1515,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тема"
+          }
+        }
+      }
+    },
+    "There is no one else in this workspace yet.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этом пространстве пока больше никого нет."
           }
         }
       }
@@ -1958,6 +2155,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этом канале нельзя закреплять и откреплять сообщения."
+          }
+        }
+      }
+    },
+    "You cannot write to this person.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этому человеку нельзя написать."
           }
         }
       }
@@ -2600,6 +2807,130 @@
           "stringUnit": {
             "state": "translated",
             "value": "Завершить"
+          }
+        }
+      }
+    },
+    "You’ll lose access to the conversation and its message history. Only a new group conversation can bring you back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После выхода вы потеряете доступ к переписке и её истории. Вернуться можно только в новую групповую переписку."
+          }
+        }
+      }
+    },
+    "%lld unsent messages in this group will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent message in this group will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unsent messages in this group will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленное сообщение в этой группе."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены %lld неотправленных сообщения в этой группе."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленных сообщений в этой группе."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будет удалено %lld неотправленного сообщения в этой группе."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your draft and %lld unsent messages in this group will be deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent message in this group will be deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Your draft and %lld unsent messages in this group will be deleted."
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленное сообщение в этой группе."
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщения в этой группе."
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленных сообщений в этой группе."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Будут удалены черновик и %lld неотправленного сообщения в этой группе."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Your unsent draft in this group will be deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неотправленный черновик в этой группе будет удалён."
           }
         }
       }

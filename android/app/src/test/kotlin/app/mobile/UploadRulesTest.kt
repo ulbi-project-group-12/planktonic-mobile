@@ -92,7 +92,7 @@ class UploadRulesTest {
         assertEquals("unknown code", UploadFailureReason.FAILED, reason(418, "file.something_new"))
         assertEquals(UploadFailureReason.NETWORK, uploadFailureOf(IOException(), 0).reason)
         assertEquals(
-            setOf("NO_SPACE", "RATE_LIMITED", "EXPIRED", "NETWORK", "FAILED"),
+            setOf("NO_SPACE", "FORBIDDEN", "RATE_LIMITED", "EXPIRED", "NETWORK", "FAILED"),
             UploadFailureReason.entries.filter { it.retry }.map { it.name }.toSet(),
         )
     }

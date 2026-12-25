@@ -142,10 +142,20 @@ Versions without a path in their filter leave its links to the browser.
   logged.
 - **Channels and direct messages** (UL-516): `chats/ConversationRepository.kt` caches each
   workspace's conversations in Room — the channels of every project (`GET …/projects`, then
-  `GET …/projects/:key/channels`, archived ones left out), then direct messages and groups — and the
+  `GET …/projects/:key/channels`, archived ones marked), then direct messages and groups — and the
   chats tab shows them under sticky section headers. The list refreshes when the workspace changes,
   when the app returns to the foreground and on a pull; realtime events (UL-518) will refresh it
   too, never polling.
+- **Archived channels** (UL-834): they are stored (`ConversationEntity.archived`, schema 9) and not
+  listed. An open one, from a notification or archived while open, is named with "Archived" under the
+  name and stays readable, with its unread state and read marks. The composer keeps the typed text and
+  the attached files, takes nothing more and says why; edit and delete are not offered (an own message that never went out can
+  still be discarded, on the device only, but not sent again until a restore; a picker's answer that is
+  here before the stored mark waits for it), and
+  `FeedViewModel` refuses them too, without counting a refused tap as writing (UL-938). A message that
+  was waiting to be sent stays "not sent". An upload the api refused (403, 404) offers Retry, so that
+  the file can go after a restore. A list read that shows the channel restored undoes all of it.
+  `channel:removed` deletes the row, and the name with it.
 - **New message and group conversations** (UL-625): the sheet lists the workspace's people without the
   user, with a search. One person ticked opens the direct message (`POST …/direct-messages`), two to 49
   make a new group (`POST …/group-conversations`). While that request is out the sheet cannot be closed
