@@ -3549,6 +3549,16 @@
         }
       }
     },
+    "Some are still unread": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть непрочитанные"
+          }
+        }
+      }
+    },
     "Some messages are still unread.": {
       "localizations": {
         "ru": {

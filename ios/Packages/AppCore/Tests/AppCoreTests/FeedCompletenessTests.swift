@@ -61,6 +61,9 @@ private actor ChannelServer {
     func hide(_ seq: Int) { hidden.insert(seq) }
     func read(through seq: Int) { pointer = max(pointer, seq) }
     func list(_ listed: Bool) { self.listed = listed }
+    /// Marks answer 403.
+    private var refusing = false
+    func refuseMarks(_ refusing: Bool) { self.refusing = refusing }
     func count(tooHighBy surplus: Int) { self.surplus = surplus }
     /// The next [times] requests whose path contains [part] answer 503.
     func fail(_ part: String, times: Int) { failures.append((part, times)) }
@@ -124,6 +127,7 @@ private actor ChannelServer {
             return (200, #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"\#(pointer)","unreadCount":\#(unread + surplus),"mentionCount":0}]"#)
         }
         if path.hasSuffix("/read") {
+            if refusing { return (403, #"{"statusCode":403,"message":"Forbidden"}"#) }
             let seq = body.firstMatch(of: /"seq"\s*:\s*"(\d+)"/).flatMap { Int($0.output.1) } ?? 0
             read(through: min(seq, newest))
             return (200, #"{"channelId":"\#(channel)","lastReadSeq":"\#(pointer)","unreadCount":\#(unread),"mentionCount":0}"#)
@@ -581,6 +585,29 @@ struct FeedCompletenessTests {
         await store.connect()
         #expect(seqs(feed) == [1, 2, 3])
         #expect(await pass(upTo: 10) { seqs(feed) == [1, 2, 3, 4, 5] })
+    }
+
+    /// A window that was rotated closes: of its two screens one had gone before. The other window
+    /// still watches the end (UL-942).
+    @Test func aRotatedWindowThatClosesCountsAsOne() async {
+        let feed = await open()
+        let window = UUID()
+        let (old, new, other) = (
+            MessageFeed.ReadingScreen(window: window), MessageFeed.ReadingScreen(window: window),
+            MessageFeed.ReadingScreen(window: UUID()))
+        for screen in [old, other, new] { await feed.beginVisit(unread: nil, on: screen) }
+        feed.endVisit()
+        feed.endVisit(leaving: false, on: old)
+        feed.windowClosed(window)
+        await server.post()
+        await directory.load(workspace: "team")
+        #expect(await pass(upTo: 5) { seqs(feed) == [1, 2, 3, 4] })
+        // Once that one is closed too, nobody does.
+        feed.windowClosed(other.window)
+        await server.post()
+        await directory.load(workspace: "team")
+        await pass(seconds: 5)
+        #expect(seqs(feed) == [1, 2, 3, 4])
     }
 
     @Test func aFeedNobodyLooksAtAsksForNothing() async {
@@ -1963,6 +1990,223 @@ struct FeedCompletenessTests {
         await server.post()
         await directory.load(workspace: "team")
         #expect(await pass(upTo: 3) { seqs(feed) == Array(1...5) })
+    }
+
+    // MARK: "Mark all read" (UL-927)
+
+    private var marks: Int { get async { await server.asked.count { $0.hasSuffix("/read") } } }
+
+    /// 4 and [last] are from somebody else, the reader's own ones between them came from another device
+    /// without their events. The count of 2 alone proves 5.
+    private func openWithLostOwnMessages(_ own: Int = 4) async -> (feed: MessageFeed, last: Int) {
+        let feed = await open()
+        await server.post()
+        await server.post(own, by: ada)
+        let last = await server.post()
+        await directory.load(workspace: "team")
+        #expect(feed.unreadCount == 2)
+        return (feed, last)
+    }
+
+    @Test(arguments: [4, 130]) func onePressClearsTheCountInAtMostTwoRequests(own: Int) async {
+        let (feed, last) = await openWithLostOwnMessages(own)
+        #expect(await feed.markAllRead().value == .all)
+        #expect(await marks == 2)
+        #expect(await server.pointer == last)
+        #expect(directory.totalUnreadCount == 0)
+        #expect(feed.unreadBar == nil)
+    }
+
+    /// Posted while the first mark or the look for the end is on its way.
+    @Test(arguments: ["/read", "afterSeq"]) func theSecondMarkNeverPassesThePress(during part: String) async {
+        let (feed, last) = await openWithLostOwnMessages()
+        let held = await server.hold(part)
+        let marking = feed.markAllRead()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.post(2, by: ada)
+        await server.post()
+        await held.release.raise()
+        #expect(await marking.value == .partly)
+        #expect(await marks == 2)
+        #expect(await server.pointer == last)
+        #expect(feed.unreadBar == .left(1))
+        // The next press covers it.
+        #expect(await feed.markAllRead().value == .all)
+        #expect(await server.unread == 0)
+    }
+
+    enum PressEnd: CaseIterable { case signOut, removed, notListed }
+
+    @Test(arguments: PressEnd.allCases, ["/read", "afterSeq"])
+    func aPressEndsWithItsChannel(end: PressEnd, during part: String) async {
+        let (feed, _) = await openWithLostOwnMessages()
+        let held = await server.hold(part)
+        let marking = feed.markAllRead()
+        #expect(await eventually { await held.reached.raised == 1 })
+        switch end {
+        case .signOut: directory.reset()
+        case .removed: directory.forget(channels: [channel])
+        case .notListed:
+            await server.list(false)
+            await directory.load(workspace: "team")
+        }
+        let pages = await server.pages
+        await held.release.raise()
+        _ = await marking.value
+        await quiet(rounds: 10)
+        #expect(await marks == 1)
+        #expect(await server.pages == pages)
+        #expect(await server.pointer == 5)
+        #expect(feed.unreadBar == nil)
+    }
+
+    /// Two windows: the second press goes on alone.
+    @Test func aNewerPressTakesOver() async {
+        let (feed, last) = await openWithLostOwnMessages()
+        let first = await server.hold("/read")
+        let older = feed.markAllRead()
+        #expect(await eventually { await first.reached.raised == 1 })
+        let second = await server.hold("/read")
+        let newer = feed.markAllRead()
+        #expect(await eventually { await second.reached.raised == 1 })
+        let pages = await server.pages
+        await first.release.raise()
+        #expect(await older.value == .partly)
+        #expect(await marks == 2)
+        #expect(await server.pages == pages)
+        #expect(await server.pointer == 5)
+        await second.release.raise()
+        #expect(await newer.value == .all)
+        #expect(await marks == 3)
+        #expect(await server.pointer == last)
+    }
+
+    /// The same while the older press looks for its end.
+    @Test func aNewerPressTakesOverDuringTheLook() async {
+        let (feed, last) = await openWithLostOwnMessages()
+        let look = await server.hold("afterSeq")
+        let older = feed.markAllRead()
+        #expect(await eventually { await look.reached.raised == 1 })
+        let next = await server.hold("afterSeq")
+        let newer = feed.markAllRead()
+        #expect(await eventually { await next.reached.raised == 1 })
+        await look.release.raise()
+        #expect(await older.value == .partly)
+        // The first mark of each.
+        #expect(await marks == 2)
+        await next.release.raise()
+        #expect(await newer.value == .all)
+        #expect(await server.pointer == last)
+    }
+
+    /// And while it looks for the newest message from a window.
+    @Test func aNewerPressTakesOverDuringTheLookup() async {
+        let feed = await open(200, read: 100)
+        #expect(await feed.jumpTo(seq: 75))
+        let look = await server.hold("limit=1")
+        let older = feed.markAllRead()
+        #expect(await eventually { await look.reached.raised == 1 })
+        let next = await server.hold("limit=1")
+        let newer = feed.markAllRead()
+        #expect(await eventually { await next.reached.raised == 1 })
+        await look.release.raise()
+        #expect(await older.value == .partly)
+        #expect(await marks == 0)
+        await next.release.raise()
+        #expect(await newer.value == .all)
+        #expect(await marks == 1)
+    }
+
+    /// The first mark is in and the look for the rest fails: the bar stays, and the next press goes on.
+    @Test func aPressWhoseLookFailsCanBeRepeated() async {
+        let (feed, last) = await openWithLostOwnMessages()
+        await server.fail("afterSeq", times: 1)
+        #expect(await feed.markAllRead().value == .failed)
+        #expect(feed.unreadBar == .left(1))
+        #expect(await feed.markAllRead().value == .all)
+        #expect(await server.pointer == last)
+        #expect(feed.unreadBar == nil)
+    }
+
+    /// The list has seen 201 and counts nothing: there is no number to wait for.
+    @Test func aListThatCountsNothingEndsTheBar() async {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 75))
+        await server.post()
+        await server.count(tooHighBy: -1)
+        #expect(await feed.markAllRead().value == .partly)
+        #expect(feed.unreadBar == .uncounted)
+        #expect(await pass(upTo: 10) { feed.unreadBar == nil })
+        #expect(await server.pointer == 200)
+    }
+
+    /// The reader leaves before or after the answer: the next visit starts without the bar of that press.
+    @Test(arguments: [false, true]) func whatAPressLeftBelongsToItsVisit(answered: Bool) async {
+        let feed = await open(3, read: 2)
+        let held = await server.hold("/read")
+        let marking = feed.markAllRead()
+        #expect(await eventually { await held.reached.raised == 1 })
+        if !answered { feed.endVisit() }
+        await server.post()
+        await arrive(4)
+        await held.release.raise()
+        #expect(await marking.value == .partly)
+        if answered {
+            #expect(feed.unreadBar == .left(1))
+            feed.endVisit()
+        }
+        #expect(feed.unreadCount == 1)
+        #expect(feed.unreadBar == nil)
+    }
+
+    /// In a window with nothing unread, the lookup of the press finds 201: no event and no count told
+    /// of it. The bar says so without a number, and the next list settles it.
+    @Test(arguments: [false, true]) func theBarStaysWithoutANumberAfterAPartialMark(own: Bool) async {
+        let feed = await open(200)
+        #expect(await feed.jumpTo(seq: 75))
+        await server.post(1, by: own ? ada : grace)
+        #expect(await feed.markAllRead().value == .partly)
+        #expect(await marks == 0)
+        #expect(feed.unreadCount == 0)
+        #expect(feed.unreadBar == .uncounted)
+        // The lists fail once: still nothing says more.
+        await server.fail("/projects", times: 1)
+        await pass(seconds: 2)
+        #expect(feed.unreadBar == .uncounted)
+        #expect(await pass(upTo: 10) { feed.unreadBar != .uncounted })
+        #expect(feed.unreadBar == (own ? nil : .left(1)))
+        #expect(directory.totalUnreadCount == (own ? 0 : 1))
+        // Later messages are no part of what was left.
+        if !own { #expect(await feed.markAllRead().value == .all) }
+        #expect(feed.unreadBar == nil)
+        let next = await server.post()
+        await arrive(next)
+        #expect(feed.unreadCount == 1)
+        #expect(feed.unreadBar == nil)
+    }
+
+    /// The server refuses the channel: no bar until it lets the reader in again, whatever a page asked
+    /// for before the refusal says.
+    @Test func aRefusedPressLeavesNoBar() async {
+        let feed = await open(3, read: 1)
+        await server.post()
+        let loads = await server.asked.count { $0.hasSuffix("/projects/BE/channels") }
+        feed.noteVisible(seq: 3)
+        #expect(feed.unreadBar == .above(1))
+        let late = await server.hold("/messages")
+        let page = Task { await feed.loadLatest() }
+        #expect(await eventually { await late.reached.raised == 1 })
+        await server.refuseMarks(true)
+        #expect(await feed.markAllRead().value == .failed)
+        #expect(feed.unreadBar == nil)
+        await late.release.raise()
+        _ = await page.value
+        #expect(feed.unreadBar == nil)
+        // The lists are asked what became of it.
+        #expect(await pass(upTo: 5) { await server.asked.count { $0.hasSuffix("/projects/BE/channels") } > loads })
+        await server.refuseMarks(false)
+        #expect(await feed.loadLatest())
+        #expect(feed.unreadBar == .above(1))
     }
 
     // MARK: 9. a jump is not lost silently (UL-892)

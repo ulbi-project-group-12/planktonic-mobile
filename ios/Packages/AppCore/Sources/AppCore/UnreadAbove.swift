@@ -153,7 +153,8 @@ public struct UnreadAboveCounter: Sendable {
         return low
     }
 
-    public func count(firstVisibleSeq: Int64?, readThroughSeq: Int64?) -> Int {
+    /// [readHere]: messages of other people up to [readThroughSeq] that the total still counts.
+    public func count(firstVisibleSeq: Int64?, readThroughSeq: Int64?, readHere: Int = 0) -> Int {
         guard let unread, let firstUnread, let firstVisibleSeq else { return 0 }
         let pointer = unread.lastReadSeq
         let next = max(readThroughSeq ?? 0, pointer) + 1
@@ -163,12 +164,56 @@ public struct UnreadAboveCounter: Sendable {
         // seq is gapless: as many rows as positions means there is no hole.
         let loadedAbove = Self.count(loadedSeqs, before: firstVisibleSeq) - Self.count(loadedSeqs, before: next)
         if Int64(loadedAbove) == firstVisibleSeq - next { return provenAbove }
-        guard let below = foreignFromEnd[firstVisibleSeq] else {
-            return max(provenAbove, unread.unreadCount)
-        }
-        let totalThroughNext = foreignFromEnd[next] ?? unread.unreadCount
+        // The rows read may be gone from the page; the total has them until the server's answer.
+        let total = max(0, unread.unreadCount - readHere)
+        guard let below = foreignFromEnd[firstVisibleSeq] else { return max(provenAbove, total) }
+        let totalThroughNext = foreignFromEnd[next] ?? total
         return max(provenAbove, totalThroughNext - below)
     }
+}
+
+/// Looks for the last message that a server count of unread messages has.
+struct CountedEnd {
+    /// Everything up to here was there at the count.
+    private(set) var end: Int64
+    /// Messages of other people still to be found.
+    private(set) var left: Int
+    private let me: String
+
+    init(_ proven: ProvenUnread, currentUserID: String) {
+        end = proven.pointer
+        left = proven.count
+        me = currentUserID.lowercased()
+    }
+
+    /// Goes on over the ascending [rows] after `end`. A position without a row may be anybody's: it
+    /// ends the walk or, with [holes], counts as somebody else's, so that `end` is never too far.
+    mutating func pass(_ rows: some Sequence<SeqAuthorship>, holes: Bool) {
+        for row in rows where left > 0 && row.seq > end {
+            let missing = row.seq - end - 1
+            if missing > 0 {
+                guard holes else { return }
+                guard missing < left else {
+                    end += Int64(left)
+                    left = 0
+                    return
+                }
+                left -= Int(missing)
+            }
+            end = row.seq
+            if row.authorId.lowercased() != me { left -= 1 }
+        }
+    }
+}
+
+/// What the unread bar says.
+public enum UnreadBar: Equatable, Sendable {
+    /// So many were skipped above the screen.
+    case above(Int)
+    /// So many are left after "Mark all read".
+    case left(Int)
+    /// Something is left after it, and no count has it yet.
+    case uncounted
 }
 
 /// The seq above which the frozen «New» divider stands. Own rows immediately after the pointer

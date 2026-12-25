@@ -426,7 +426,9 @@ public final class ChannelDirectory {
                     channelID: channelID, lastReadSeq: state.lastReadSeq, unreadCount: state.unreadCount,
                     mentionCount: state.mentionCount, requestedAt: requestedAt)
             },
+            onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
         if unavailable.contains(id) { feed.suspend() }
         if disconnected { feed.noteDisconnected() }
@@ -603,15 +605,36 @@ public final class ChannelDirectory {
         let change = ledgers[id, default: UnreadLedger()]
             .message(seq, mentionsReader: mentionsReader, at: eventClock)
         if change != .none { publishUnread(id) }
-        if change == .uncertain || ledgers[id]?.mayBeTooLow == true { settleCounts() }
+        // A hole below makes the change uncertain by itself.
+        if change == .uncertain { settleCounts() }
     }
 
     /// The counters of one channel, to its row and its open feed.
     private func publishUnread(_ id: String) {
         guard let ledger = ledgers[id], let state = ledger.state else { return }
-        feeds[id]?.noteProvenEnd(ledger.provenEnd)
         updateListUnread(channelID: id, count: state.unreadCount, mentions: state.mentionCount)
-        feeds[id]?.updateReadState(state)
+        guard let feed = feeds[id] else { return }
+        feed.noteProvenEnd(ledger.provenEnd)
+        feed.updateReadState(state)
+        tellFacts(of: ledger, to: feed)
+    }
+
+    private func tellFacts(of ledger: UnreadLedger, to feed: MessageFeed) {
+        feed.noteFacts(
+            provenEnd: ledger.provenEnd, provenUnread: ledger.provenUnread, doubtful: ledger.mayBeTooLow)
+    }
+
+    /// For tests: the live records kept for the channel.
+    func recordCount(of channelID: String) -> Int { ledgers[channelID.lowercased()]?.recordCount ?? 0 }
+
+    /// The feed found a message at [newest] that no event and no count told of, or the server refused
+    /// the channel (nil): the lists are asked.
+    private func noteDoubt(_ id: String, newest: Int64?) {
+        guard let newest else { return settleCounts() }
+        eventClock += 1
+        ledgers[id]?.heard(of: newest, at: eventClock)
+        publishUnread(id)
+        if ledgers[id]?.mayBeTooLow == true { settleCounts() }
     }
 
     /// A count may be wrong: one reload settles it, after a pause that collects what else comes.

@@ -604,6 +604,24 @@ struct ChannelDirectoryTests {
         #expect(feed.unreadState == directory.unread(for: general))
     }
 
+    /// 13 came before the mark was sent, so its answer has counted it: with 12 unknown, only the moment
+    /// of the request says so.
+    @Test func applyReadPassesRequestedAt() async {
+        for seen in [true, false] {
+            let release = Flag()
+            await release.raise()
+            let transport = markServer(listed: 1, left: 1, asked: Flag(), release: release)
+            let clock = ManualClock()
+            let directory = ChannelDirectory(client: client(transport, signedIn()), clock: clock)
+            await directory.load(workspace: "team")
+            directory.applyMessage(channelID: general, seq: 13, own: false)
+            #expect(directory.unread(for: general)?.unreadCount == 2)
+            directory.applyRead(
+                channelID: general, lastReadSeq: 10, unreadCount: 1, mentionCount: 0, requestedAt: seen ? 1 : 0)
+            #expect(directory.unread(for: general) == ChannelUnread(lastReadSeq: 10, unreadCount: seen ? 1 : 2))
+        }
+    }
+
     /// 13 is handled after the press and before its work starts (UL-805).
     @Test func markAllReadStopsAtWhatWasThereAtThePressItself() async {
         let release = Flag()

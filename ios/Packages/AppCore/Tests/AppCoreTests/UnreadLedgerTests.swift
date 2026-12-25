@@ -82,8 +82,9 @@ private struct UnreadModel {
     var wantedAt: Int?
     var listTick = 0
 
-    mutating func note(_ change: UnreadLedger.Change) {
-        guard change == .uncertain || ledger.mayBeTooLow else { return }
+    /// [own]: as in the directory, only an own message has to look at the holes beside its change.
+    mutating func note(_ change: UnreadLedger.Change, own: Bool = true) {
+        guard change == .uncertain || (own && ledger.mayBeTooLow) else { return }
         ticks += 1
         wantedAt = ticks
     }
@@ -110,12 +111,12 @@ private struct UnreadModel {
             heard = max(heard, seq)
         case .message(let seq, own: false):
             clock += 1
-            note(ledger.message(seq, at: clock))
+            note(ledger.message(seq, at: clock), own: false)
             told.insert(seq)
             heard = max(heard, seq)
         case .mention(let seq):
             clock += 1
-            note(ledger.message(seq, mentionsReader: true, at: clock))
+            note(ledger.message(seq, mentionsReader: true, at: clock), own: false)
             told.insert(seq)
             toldMentions.insert(seq)
             heard = max(heard, seq)
@@ -289,11 +290,13 @@ struct UnreadLedgerTests {
 
     /// Events are lost and lists fail, in any order: a count that is too low always says so, which
     /// is what asks for the list. And one answer to a later request ends the doubt.
-    @Test(arguments: [false, true]) func lostEventsNeverLeaveACountSilentlyTooLow(shuffled: Bool) {
+    @Test(arguments: [false, true], [500, 4])
+    func lostEventsNeverLeaveACountSilentlyTooLow(shuffled: Bool, records: Int) {
         var low = 0
         for seed in UInt64(1)...3000 {
             var random = SeededGenerator(state: seed)
             var model = UnreadModel()
+            model.ledger.recordLimit = records
             for step in 0..<80 {
                 model.lossyStep(shuffled: shuffled, using: &random)
                 guard model.isTooLow else { continue }
@@ -347,12 +350,14 @@ struct UnreadLedgerTests {
     /// Whatever the order, the own events lost and the lists that failed: once everything on its way
     /// has arrived, either the count is the server's or the ledger has asked for one more list, and
     /// that one settles it (UL-805).
-    @Test(arguments: [false, true], [false, true])
-    func aCountThatDiffersFromTheServersAlwaysAsksForAList(shuffled: Bool, legacy: Bool) {
+    @Test(arguments: [false, true], [(false, 500), (true, 500), (false, 4), (true, 4)])
+    func aCountThatDiffersFromTheServersAlwaysAsksForAList(shuffled: Bool, kind: (legacy: Bool, records: Int)) {
+        let legacy = kind.legacy
         var (asked, high) = (0, 0)
         for seed in UInt64(1)...4000 {
             var random = SeededGenerator(state: seed)
             var model = UnreadModel()
+            model.ledger.recordLimit = kind.records
             model.requestList()
             model.listAnswer = model.answer()
             model.applyList()
@@ -456,6 +461,77 @@ struct UnreadLedgerTests {
         #expect(listed.mayBeTooLow)
         _ = listed.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 9), requestedAt: 4)
         #expect(!listed.mayBeTooLow)
+    }
+
+    /// The answer of a mark at the pointer known already: more was counted there than before.
+    @Test func aGreaterCountAtTheSamePointerSettles() {
+        var known = ledger(9, 1)
+        #expect(known.read(through: 9, unreadCount: 3, mentionCount: 1, requestedAt: 0) == .exact)
+        #expect(known.state == ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1))
+        #expect(known.provenEnd == 12)
+        // The same or a smaller count is no newer.
+        #expect(known.read(through: 9, unreadCount: 3, mentionCount: 0, requestedAt: 0) == .none)
+        #expect(known.read(through: 9, unreadCount: 2, mentionCount: 0, requestedAt: 0) == .none)
+        #expect(known.state == ChannelUnread(lastReadSeq: 9, unreadCount: 3, mentionCount: 1))
+    }
+
+    /// Nobody opens the channel: its records stay few, and what they no longer say is in doubt.
+    @Test func droppedRecordsLeaveTheCountInDoubtUntilAList() {
+        var ledger = ledger(9, 0)
+        ledger.recordLimit = 10
+        for seq in Int64(10)...19 { #expect(ledger.message(seq, at: Int(seq)) == .exact) }
+        #expect(!ledger.mayBeTooLow)
+        #expect(ledger.message(20, at: 20) == .uncertain)
+        #expect(ledger.recordCount == 5)
+        #expect(ledger.mayBeTooLow)
+        #expect(ledger.state?.unreadCount == 11)
+        // The second event of a dropped message counts nothing twice and closes no hole.
+        #expect(ledger.message(12, at: 21) == .none)
+        #expect(ledger.message(12, mentionsReader: true, at: 22) == .uncertain)
+        #expect(ledger.ownMessage(13, at: 23) == .blocked)
+        #expect(ledger.state == ChannelUnread(lastReadSeq: 9, unreadCount: 11, mentionCount: 1))
+        #expect(ledger.recordCount == 5)
+        #expect(ledger.mayBeTooLow)
+        _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 11, mentionCount: 1), requestedAt: 23)
+        #expect(!ledger.mayBeTooLow)
+        #expect(ledger.state == ChannelUnread(lastReadSeq: 9, unreadCount: 11, mentionCount: 1))
+        for seq in Int64(21)...5000 {
+            _ = ledger.message(seq, mentionsReader: true, at: Int(seq) + 10)
+            _ = ledger.ownMessage(seq + 10000, at: Int(seq) + 10)
+            #expect(ledger.recordCount <= 21)
+            if ledger.recordCount > 21 { return }
+        }
+    }
+
+    /// Dropped by an event that changes no count: the change says so all the same.
+    @Test func recordsDroppedWithoutAChangeAreInDoubtToo() {
+        // The list has counted 10...59.
+        var counted = ledger(9, 50)
+        counted.recordLimit = 10
+        for seq in Int64(10)...19 { #expect(counted.message(seq, at: Int(seq)) == .none) }
+        #expect(counted.message(20, at: 20) == .uncertain)
+        // An event of a message read long ago.
+        var late = ledger(9, 0)
+        late.recordLimit = 10
+        for seq in Int64(10)...19 { _ = late.message(seq, at: Int(seq)) }
+        #expect(late.message(5, at: 20) == .uncertain)
+        #expect(late.mayBeTooLow)
+    }
+
+    /// A page showed 12, and no event or count told of it.
+    @Test func aPositionOnlyAPageToldOfIsInDoubtUntilAList() {
+        var ledger = ledger(9, 0)
+        ledger.heard(of: 12, at: 1)
+        #expect(ledger.state?.unreadCount == 0)
+        #expect(ledger.mayBeTooLow && ledger.provenEnd == 12)
+        // A list asked for before says nothing about it.
+        _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 0), requestedAt: 0)
+        #expect(ledger.mayBeTooLow)
+        _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 1), requestedAt: 1)
+        #expect(!ledger.mayBeTooLow && ledger.state?.unreadCount == 1)
+        // Its event comes late.
+        #expect(ledger.message(12, at: 2) == .none)
+        #expect(ledger.state?.unreadCount == 1)
     }
 
     private func run(shuffled: Bool, ownEventsLost: Bool, legacy: Bool) {

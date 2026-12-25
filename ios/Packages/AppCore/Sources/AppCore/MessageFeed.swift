@@ -233,6 +233,23 @@ public final class MessageFeed {
     /// stays when a jump replaces the rows, and "Mark all read" goes no further than it was when
     /// pressed. 0: nothing is known.
     private var provenEnd: Int64 = 0
+    /// What the server has counted. A press of "Mark all read" may go as far as that proves, past
+    /// `provenEnd` when the reader's own messages lie between.
+    private var provenUnread = ProvenUnread()
+    /// The last press of "Mark all read".
+    private var presses = 0
+    /// How often the reader left the channel: what a press left is told to the visit it was made in.
+    private var leaves = 0
+    /// "Mark all read" left something unread: the bar stays until that is read too, even when it lies
+    /// below the rows shown.
+    private var markAllLeftSome = false
+    /// A position that only the lookup of a press told of, while the count is 0: the next list says
+    /// whether it is unread.
+    private var uncountedEnd: Int64?
+    /// Messages of other people read here that the server's count still has.
+    private var unconfirmedReads = 0
+    /// The server refused this channel (403, 404), and has not let the reader in since.
+    private var accessRefused = false
     /// Signed out, another workspace, or access lost: this feed sends and applies no marks.
     private var retired = false
     /// False while the lists do not name the channel: nothing is sent or marked, and the draft and
@@ -253,7 +270,8 @@ public final class MessageFeed {
     /// Events went past this feed, and no page has made up for them yet.
     private var behind = false
     /// How many times changes may have gone past this feed: the channel came back to the lists, the
-    /// socket connected again, or more changes came than `pendingChanges` holds.
+    /// socket connected again, the server refused the channel, or more changes came than
+    /// `pendingChanges` holds.
     private var returns = 0
     /// Loaded rows read before the last return: an edit or a deletion since may not have come here.
     private var unverified: Set<Int64> = []
@@ -275,6 +293,7 @@ public final class MessageFeed {
     private let clock: any PauseClock
     private let eventClock: @MainActor () -> Int
     private let onRead: @MainActor (ChannelUnread, _ requestedAt: Int) -> Void
+    private let onDoubt: @MainActor (_ newest: Int64?) -> Void
 
     public init(
         client: Client, workspaceSlug: String, channelID: String, authorID: String,
@@ -285,6 +304,7 @@ public final class MessageFeed {
         clock: any PauseClock = SystemPauseClock(),
         eventClock: @escaping @MainActor () -> Int = { 0 },
         onRead: @escaping @MainActor (ChannelUnread, _ requestedAt: Int) -> Void = { _, _ in },
+        onDoubt: @escaping @MainActor (_ newest: Int64?) -> Void = { _ in },
         onChanged: @escaping @MainActor (FeedMessage) -> Void = { _ in }
     ) {
         self.client = client
@@ -310,11 +330,13 @@ public final class MessageFeed {
         readThroughSeq = unread?.lastReadSeq ?? 0
         // So many unread messages need as many positions above the pointer. That holds for a count
         // the server named; the directory's own can be too high, so it says what is proven.
+        provenUnread = unread.map { ProvenUnread(pointer: $0.lastReadSeq, count: $0.unreadCount) } ?? ProvenUnread()
         self.provenEnd = provenEnd ?? unread.map { $0.lastReadSeq + Int64($0.unreadCount) } ?? 0
         self.readPause = readPause
         self.clock = clock
         self.eventClock = eventClock
         self.onRead = onRead
+        self.onDoubt = onDoubt
         readTracker = makeReadTracker()
         unsent.attach(self)
         changes.feed = self
@@ -447,8 +469,9 @@ public final class MessageFeed {
         }
         if visitedBefore { grantAttachmentSettlingRound() }
         visitedBefore = true
-        // A channel opens at its newest row; a window says otherwise below.
-        followsEnd = true
+        // A channel opens at its newest row; a window says otherwise below. Another window on it stays
+        // where its reader is.
+        if let screen { followEnd(on: screen) } else { followsEnd = true }
         // Rows seen beyond a gap are per-visit memory: a new visit starts with a clean stretch.
         restartReading()
         // The marks and the menu read these lists; a slow answer must not hold the feed.
@@ -807,7 +830,24 @@ public final class MessageFeed {
             mentionCount = state.mentionCount
         }
         readTracker?.setReadThrough(state.lastReadSeq)
+        unconfirmedReads = readTracker?.unconfirmedReads ?? 0
+        if let end = uncountedEnd, end <= state.lastReadSeq { uncountedEnd = nil }
+        forgetWhatWasLeft()
         checkEnd()
+    }
+
+    /// The directory's facts of the channel. Not [doubtful]: its count has every position known.
+    func noteFacts(provenEnd: Int64, provenUnread: ProvenUnread, doubtful: Bool) {
+        noteProvenEnd(provenEnd)
+        self.provenUnread = provenUnread
+        guard !doubtful else { return }
+        uncountedEnd = nil
+        forgetWhatWasLeft()
+    }
+
+    /// Nothing is left of what "Mark all read" left: later messages are no part of it.
+    private func forgetWhatWasLeft() {
+        if unreadCount == 0, uncountedEnd == nil { markAllLeftSome = false }
     }
 
     /// The server has counted again: that deserves a new look, even if it is the same number.
@@ -1138,6 +1178,8 @@ public final class MessageFeed {
         if let screen {
             guard visitors[screen] == true else { return }
             visitors[screen] = leaving ? nil : false
+            // A rotation's old screen can have gone after the new one came: it holds nothing any more.
+            if leaving { visitors = visitors.filter { $0.value || $0.key.window != screen.window } }
         }
         endVisits(1, leaving: leaving)
     }
@@ -1159,6 +1201,9 @@ public final class MessageFeed {
             if leaving {
                 endDestination()
                 readTracker?.leave()
+                leaves += 1
+                markAllLeftSome = false
+                uncountedEnd = nil
             }
         }
         checkEnd()
@@ -1236,7 +1281,9 @@ public final class MessageFeed {
                 try await self.postReadMark(seq)
             },
             onReadThrough: { [weak self] seq in
-                self?.readThroughSeq = seq
+                guard let self else { return }
+                self.readThroughSeq = seq
+                self.unconfirmedReads = self.readTracker?.unconfirmedReads ?? 0
             },
             canRetry: Self.canRetryMark)
     }
@@ -1252,11 +1299,18 @@ public final class MessageFeed {
     func postReadMark(_ seq: Int64) async throws {
         guard canSend else { throw CancellationError() }
         let requestedAt = eventClock()
-        let answer = try await client.channelMarkRead(
-            path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
-        ).ok.body.json
+        let answer = try await reading { [client, channelID] in
+            try await client.channelMarkRead(
+                path: .init(channelId: channelID), body: .json(.init(seq: String(seq)))
+            ).ok.body.json
+        }
         guard !retired, let pointer = Int64(answer.lastReadSeq) else { return }
         noteProvenEnd(pointer + Int64(answer.unreadCount))
+        if pointer > provenUnread.pointer {
+            provenUnread = ProvenUnread(pointer: pointer, count: answer.unreadCount)
+        } else if pointer == provenUnread.pointer {
+            provenUnread.count = max(provenUnread.count, answer.unreadCount)
+        }
         let state = ChannelUnread(
             lastReadSeq: pointer, unreadCount: answer.unreadCount, mentionCount: answer.mentionCount)
         // `read:updated` can bring the same pointer first, and messages counted since then are not
@@ -1294,29 +1348,133 @@ public final class MessageFeed {
     /// work starts is not covered.
     @discardableResult
     public func markAllRead() -> Task<MarkAllOutcome, Never> {
-        let bound = provenEnd
-        return Task { await markRead(through: bound) }
+        presses += 1
+        let press = Press(number: presses, leaves: leaves, end: provenEnd, unread: provenUnread)
+        return Task { await markRead(press) }
     }
 
-    private func markRead(through bound: Int64) async -> MarkAllOutcome {
+    /// What was known to exist when the reader pressed.
+    private struct Press {
+        let number: Int
+        let leaves: Int
+        let end: Int64
+        let unread: ProvenUnread
+    }
+
+    private func markRead(_ press: Press) async -> MarkAllOutcome {
         do {
-            var end = bound
-            var newest = bound
+            guard canSend else { throw CancellationError() }
+            var end = press.end
+            var newest = end
             if !loadedOnce || hasNewer {
-                let page = try await client.messagesList(
-                    path: .init(channelId: channelID), query: .init(limit: "1")
-                ).ok.body.json
+                let page = try await reading { [client, channelID] in
+                    try await client.messagesList(
+                        path: .init(channelId: channelID), query: .init(limit: "1")
+                    ).ok.body.json
+                }
+                guard canSend else { throw CancellationError() }
+                // The newer press looks for its end itself.
+                guard press.number == presses else { return outcomeNow }
                 newest = page.messages.compactMap { Self.message($0)?.seq }.last ?? 0
                 noteProvenEnd(newest)
-                end = min(bound, newest)
+                end = min(end, newest)
             }
-            guard end > (lastReadSeq ?? 0) else { return unreadCount == 0 && newest <= end ? .all : .partly }
-            try await postReadMark(end)
-            // The answer counts what came since the press as well.
-            return unreadCount == 0 ? .all : .partly
+            if end > (lastReadSeq ?? 0) {
+                try await postReadMark(end)
+                // The answer counts what came since the press as well.
+                noteLeft(by: press)
+            } else {
+                noteLeft(by: press, uncounted: newest > max(end, lastReadSeq ?? 0) ? newest : nil)
+            }
+            if unreadCount > 0 { try await markWhatTheCountProves(press, marked: end) }
+            return outcomeNow
         } catch {
             return .failed
         }
+    }
+
+    private var outcomeNow: MarkAllOutcome { unreadCount == 0 && uncountedEnd == nil ? .all : .partly }
+
+    /// The first mark went as far as the known positions. The reader's own messages without events
+    /// push what the server had counted further, and the rows say how far: one more mark, unless the
+    /// reader pressed again.
+    private func markWhatTheCountProves(_ press: Press, marked: Int64) async throws {
+        guard press.number == presses else { return }
+        let end = try await self.end(of: press.unread)
+        guard press.number == presses, end > max(marked, lastReadSeq ?? 0) else { return }
+        try await postReadMark(end)
+        noteLeft(by: press)
+    }
+
+    /// Requests that one press may make to find its end, and the rows of each.
+    private static let endPages = 10
+    private static let endPageSize = 100
+
+    /// The position of the last message that [proven] counts: it and all below it were there at that
+    /// count. Authors and positions never change, so rows read later say the same.
+    private func end(of proven: ProvenUnread) async throws -> Int64 {
+        var walk = CountedEnd(proven, currentUserID: authorID)
+        walk.pass(seqAuthorships.drop { $0.seq <= proven.pointer }, holes: false)
+        for _ in 0..<Self.endPages where walk.left > 0 && canSend {
+            let after = walk.end
+            let page = try await reading { [client, channelID] in
+                try await client.messagesList(
+                    path: .init(channelId: channelID),
+                    query: .init(afterSeq: String(after), limit: String(Self.endPageSize))
+                ).ok.body.json
+            }
+            walk.pass(page.messages.compactMap(Self.message).compactMap { message in
+                message.seq.map { SeqAuthorship(seq: $0, authorId: message.authorId) }
+            }, holes: true)
+            if !page.hasMore { break }
+        }
+        return walk.end
+    }
+
+    /// What the last mark left unread. [uncounted]: a position that no count has yet; the next list
+    /// settles it.
+    private func noteLeft(by press: Press, uncounted end: Int64? = nil) {
+        if press.leaves == leaves, press.number == presses {
+            uncountedEnd = unreadCount == 0 ? end : nil
+            markAllLeftSome = unreadCount > 0 || uncountedEnd != nil
+        }
+        if let end { onDoubt(end) }
+    }
+
+    /// Tells whether the server let the reader in. After a refusal the bar is gone until an answer to a
+    /// later request, and the lists are asked what became of the channel.
+    private func reading<Answer: Sendable>(
+        _ request: @Sendable () async throws -> Answer
+    ) async throws -> Answer {
+        let returnsAtRequest = returns
+        do {
+            let answer = try await request()
+            if returnsAtRequest == returns { accessRefused = false }
+            return answer
+        } catch {
+            if !retired, let status = error.apiError?.status, status == 403 || status == 404 {
+                accessRefused = true
+                markAllLeftSome = false
+                uncountedEnd = nil
+                // Pages asked for before the refusal do not take it back.
+                returns += 1
+                onDoubt(nil)
+            }
+            throw error
+        }
+    }
+
+    /// What the bar over the feed says; nil: there is nothing to say.
+    public var unreadBar: UnreadBar? {
+        guard canSend, !accessRefused else { return nil }
+        let above = UnreadAboveCounter(
+            unread: unreadState, messages: seqAuthorships, currentUserID: authorID,
+            liveReachesEnd: loadedOnce && !hasNewer
+        ).count(firstVisibleSeq: firstVisibleSeq, readThroughSeq: readThroughSeq, readHere: unconfirmedReads)
+        if above > 0 { return .above(above) }
+        guard markAllLeftSome else { return nil }
+        if unreadCount > unconfirmedReads { return .left(unreadCount - unconfirmedReads) }
+        return uncountedEnd.map { $0 > readThroughSeq } == true ? .uncounted : nil
     }
 
     /// Where "go to the first unread" leads, and whether that row is already loaded. Rows read in
@@ -1952,7 +2110,12 @@ public final class MessageFeed {
         let loadedSeqs = Set(messages.compactMap(\.seq))
         if let askedAt {
             let seqs = incoming.compactMap(\.seq)
-            if askedAt == returns { unverified.subtract(seqs) } else { unverified.formUnion(seqs) }
+            if askedAt == returns {
+                unverified.subtract(seqs)
+                accessRefused = false
+            } else {
+                unverified.formUnion(seqs)
+            }
         }
         unverified.formIntersection(loadedSeqs)
         verifyRows()

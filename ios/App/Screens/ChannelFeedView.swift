@@ -98,9 +98,6 @@ private struct FeedContent: View {
     @State private var failedJumpSeq: Int64?
     @State private var markingAllRead = false
     @State private var markAllFailed = false
-    /// The last "Mark all read" left something unread: the bar stays until that is read too, even
-    /// when it lies below the window shown.
-    @State private var markAllLeftSome = false
     /// The scroll view between its bars, in global coordinates; nil until it is laid out.
     @State private var feedFrame: CGRect?
     /// The unread bar's height, measured on a hidden copy so it is known before the bar shows.
@@ -192,7 +189,7 @@ private struct FeedContent: View {
             }
         }
         .overlay(alignment: .top) {
-            if unreadBarCount > 0 {
+            if feed.unreadBar != nil {
                 unreadBar(using: proxy)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -296,13 +293,10 @@ private struct FeedContent: View {
             feed.endVisit(leaving: leaving, on: screen)
             if leaving { attachments?.channelLeft(feed.channelID, window: navigation.windowID) }
         }
-        .onChange(of: feed.unreadCount) { _, count in
-            if count == 0 { markAllLeftSome = false }
-        }
-        .onChange(of: unreadBarCount) { _, count in
+        .onChange(of: feed.unreadBar == nil) { _, gone in
             // A failure belongs to the bar instance it was shown in; once nothing is skipped the
             // next appearance starts with the plain action again.
-            if count == 0 { markAllFailed = false }
+            if gone { markAllFailed = false }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -328,7 +322,7 @@ private struct FeedContent: View {
 
     private func unreadBar(using proxy: ScrollViewProxy) -> some View {
         UnreadAboveBar(
-            count: unreadBarCount, above: unreadAboveCount > 0, failed: markAllFailed, working: markingAllRead,
+            bar: feed.unreadBar, failed: markAllFailed, working: markingAllRead,
             onGo: { goToFirstUnread(using: proxy) }, onMarkAll: markWholeChannelRead)
             .padding(.horizontal, 10)
             .padding(.top, 6)
@@ -338,7 +332,7 @@ private struct FeedContent: View {
     private var viewport: FeedViewport? {
         feedFrame.map {
             FeedViewport(
-                top: $0.minY, bottom: $0.maxY, coveredTop: unreadBarCount > 0 ? unreadBarHeight : 0)
+                top: $0.minY, bottom: $0.maxY, coveredTop: feed.unreadBar == nil ? 0 : unreadBarHeight)
         }
     }
 
@@ -492,21 +486,6 @@ private struct FeedContent: View {
         }
     }
 
-    /// Skipped unread positions above the first row on screen. The pure counter gets the feed's
-    /// loaded authorship facts; it never treats the server's count as a seq distance.
-    private var unreadAboveCount: Int {
-        UnreadAboveCounter(
-            unread: feed.unreadState, messages: feed.seqAuthorships, currentUserID: userID,
-            liveReachesEnd: feed.loadedOnce && !feed.hasNewer
-        ).count(firstVisibleSeq: feed.firstVisibleSeq, readThroughSeq: feed.readThroughSeq)
-    }
-
-    /// What the bar shows: the messages skipped above, or what "Mark all read" left.
-    private var unreadBarCount: Int {
-        let above = unreadAboveCount
-        return above > 0 || !markAllLeftSome ? above : feed.unreadCount
-    }
-
     /// Opens the first foreign unread position. Rows this visit has already read count through
     /// the local frontier before the server confirms them. Already loaded rows are scrolled to in
     /// place; only a position outside the shown history opens a window, so live arrivals keep
@@ -552,7 +531,10 @@ private struct FeedContent: View {
             let outcome = await marking.value
             markingAllRead = false
             markAllFailed = outcome == .failed
-            if outcome != .failed { markAllLeftSome = outcome == .partly && feed.unreadCount > 0 }
+            if outcome == .failed, feed.unreadBar == nil, onScreen {
+                // The channel refused the reader: the bar that would say so is gone.
+                announce(String(localized: "Couldn't mark the channel read."))
+            }
             if outcome == .partly, onScreen {
                 // The bar stays, and the focus with it.
                 announce(String(localized: "Some messages are still unread."))
@@ -957,9 +939,8 @@ private struct NewMessagesDivider: View {
 /// the whole channel read. It is an overlay rather than an inset, so it never steals feed height
 /// and pushes the newest row off screen.
 private struct UnreadAboveBar: View {
-    let count: Int
-    /// False when they lie below what is shown.
-    let above: Bool
+    /// Nil while nothing is to be said: the hidden copy is measured then.
+    let bar: UnreadBar?
     let failed: Bool
     let working: Bool
     let onGo: () -> Void
@@ -989,7 +970,7 @@ private struct UnreadAboveBar: View {
 
     private var label: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(above ? "\(count) unread above" : "\(count) still unread")
+            title
                 .font(.caption.weight(.semibold))
             if failed {
                 Text("Couldn't mark the channel read.")
@@ -998,6 +979,17 @@ private struct UnreadAboveBar: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var title: some View {
+        switch bar {
+        case .above(let count): Text("\(count) unread above")
+        case .left(let count): Text("\(count) still unread")
+        case .uncounted:
+            Text("Some are still unread")
+                .accessibilityLabel("Some messages are still unread.")
+        case nil: Text("\(0) unread above")
+        }
     }
 
     private var actions: some View {
@@ -1009,13 +1001,16 @@ private struct UnreadAboveBar: View {
         }
     }
 
-    private var goButton: some View {
-        Button(action: onGo) {
-            Label("Go to first unread", systemImage: "arrow.up")
+    /// Not without a count: then nothing says where the first one is.
+    @ViewBuilder private var goButton: some View {
+        if bar != .uncounted {
+            Button(action: onGo) {
+                Label("Go to first unread", systemImage: "arrow.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityHint("Opens the first unread message")
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .accessibilityHint("Opens the first unread message")
     }
 
     private var markButton: some View {
