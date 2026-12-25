@@ -33,7 +33,6 @@ import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -391,6 +391,29 @@ class MessageFilesTest {
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
         )
         return RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
+    }
+
+    /** Lost without a connection: a file alone is enough to ask about the channel (UL-889). */
+    @Test
+    fun aFileInAChannelThatNoListHasGoesOnceTheServerSaysOut() = runTest {
+        val composer = composer()
+        val conversations = conversations(FakeConversationDao())
+        leaving(composer, conversations = conversations)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        workspaceApi.projects = { emptyList() }
+
+        conversations.refresh("team")
+        runCurrent()
+        assertEquals("it can be read", 1, composer.uploads.of(channel).size)
+        assertEquals(listOf(channel), api.accessQuestions)
+
+        advanceTimeBy(600_001)
+        api.accessAnswer = { httpError(404, """{"code":"channel.not_found"}""") }
+        conversations.refresh("team")
+        runCurrent()
+        assertTrue(composer.uploads.of(channel).isEmpty())
+        assertFalse("the chat stays open, as after channel:removed", channel in departed)
     }
 
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */

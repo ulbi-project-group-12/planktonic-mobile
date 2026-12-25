@@ -345,6 +345,8 @@ class ChannelRemovalRetryTest {
     fun aLaterListWithTheChannelKeepsTheMessagesWhateverTheServerSaysThen() = runRetryTest {
         val app = process()
         app.lostWithoutDeletion()
+        // What the first lists asked for is over.
+        runCurrent()
         messageDao.deleteChannelFailure = null
         listing(lost)
         val before = questions()
@@ -394,7 +396,7 @@ class ChannelRemovalRetryTest {
         assertTrue(app.conversations.observe("team").first().isEmpty())
     }
 
-    /** A 404 of a proxy, a 5xx, no network: nothing is deleted, and the next occasion asks again. */
+    /** A 404 of a proxy, a 5xx, no network: nothing is deleted, and the next occasion after a pause asks again. */
     @Test
     fun withoutAClearAnswerNothingIsDeleted() = runRetryTest {
         val app = process()
@@ -406,6 +408,7 @@ class ChannelRemovalRetryTest {
             runCurrent()
             assertEquals("$unclear", 3, stored().size)
             assertNotNull("$unclear", app.removals.of(lost))
+            testScheduler.advanceTimeBy(600_000)
         }
         messagesApi.listFailure = ::notFound
 
@@ -565,6 +568,7 @@ class ChannelRemovalRetryTest {
         messageDao.deleteChannelFailure = null
         tokens.save(null)
         tokens.save(Tokens("access-2", "refresh-2"))
+        listing(lost)
         val before = questions()
 
         val next = restarted()
@@ -1101,6 +1105,10 @@ class ChannelRemovalRetryTest {
         val app = process()
         app.loaded()
         app.messages.send(other, "there")
+        // What the first list asked for is over.
+        listing(lost, other)
+        app.conversations.refresh("team")
+        runCurrent()
         channelsApi.leave = { throw IOException("offline") }
         channelsApi.byId = { throw IOException("offline") }
         app.membership.leave("team", lost)

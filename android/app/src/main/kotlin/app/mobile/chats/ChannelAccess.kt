@@ -9,7 +9,7 @@ import javax.inject.Singleton
 /**
  * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".
  * [NoteChannelAccess] counts the answers of the channel's own routes, and [ConversationRepository] each list
- * of groups that has it, stored or not. The answer to a leave itself is none.
+ * that has it, stored or not. The answer to a leave itself is none.
  */
 @Singleton
 class ChannelAccess @Inject constructor() {

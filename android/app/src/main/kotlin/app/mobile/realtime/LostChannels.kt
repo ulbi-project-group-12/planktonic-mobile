@@ -1,0 +1,213 @@
+package app.mobile.realtime
+
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
+import app.mobile.auth.SignedIn
+import app.mobile.chats.ChannelAnswer
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.PendingRemovals
+import app.mobile.files.AttachmentUploads
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * Asks the server about the channels that the user may have lost, one at a time, and deletes those that it says are
+ * lost, as `channel:removed` does ([RealtimeSync.removeMembership]):
+ * - the noted ones ([PendingRemovals]): removals that Room could not finish (UL-902), leaves without a clear answer (UL-941);
+ * - those with something on the device that no stored list has: the removal was missed without a connection (UL-889);
+ * - those with something on the device whose feed the server refuses, also when an older list still has them, as that
+ *   of a workspace which is not open.
+ *
+ * All of these are only reasons to ask. The server sends no event for a return, so its answer counts only for the
+ * [RealtimeSync.Membership] it was asked about:
+ *
+ * | The server says | Then |
+ * |---|---|
+ * | [ChannelAnswer.Lost], and nothing has changed since the question | the channel goes, as in a leave |
+ * | [ChannelAnswer.Lost], but something has changed | nothing is deleted, a note stays, asked again |
+ * | [ChannelAnswer.Readable] | the messages stay, a note goes |
+ * | anything else | nothing is deleted, a note stays, asked again |
+ *
+ * What the user writes and live events are such a change, and no more than that: the chat may still be open,
+ * and an event late. They do not outweigh a later "not found".
+ *
+ * Asked at the start (the noted ones), on each connect and after every stored list. A channel without a clear answer
+ * waits [FIRST_PAUSE_MS] first and [LONGEST_PAUSE_MS] at most, and is then asked about without another occasion while
+ * connected; a connect ends that wait. One that can be read is left alone for [LONGEST_PAUSE_MS], unless a list has had
+ * it since. When Room fails the next occasion tries again. After a 429 nothing is asked before the server's time.
+ */
+internal class LostChannels(
+    private val sync: RealtimeSync,
+    private val messages: MessageRepository,
+    private val conversations: ConversationRepository,
+    private val uploads: AttachmentUploads?,
+    private val removals: PendingRemovals,
+    private val signIns: SignIns,
+    private val scope: CoroutineScope,
+    private val connected: Flow<Boolean>,
+) {
+    /** A channel's wait. It is over at once when a list has the channel again: [listings] is from the question. */
+    private class Pause(val length: Long, val listings: Int, val readable: Boolean) {
+        @Volatile
+        var over = false
+        var end: Job? = null
+    }
+
+    /** As it was when its turn was planned. */
+    private class Candidate(val id: String, val noted: Boolean, val removals: Int, val listings: Int)
+
+    private val occasions = Channel<Unit>(Channel.CONFLATED)
+
+    /** By lowercase id. Guards itself and [limit]; nothing under it suspends. */
+    private val pauses = mutableMapOf<String, Pause>()
+
+    /** Runs until the server's time after a 429: its limit is the user's, not a channel's. */
+    private var limit: Job? = null
+
+    fun ask() {
+        occasions.trySend(Unit)
+    }
+
+    /** What did not answer may do so now. The server's own time is not over by that. */
+    fun noteConnected() {
+        synchronized(pauses) { drop { !it.readable } }
+        ask()
+    }
+
+    /** With the locks of a sign-out. */
+    fun reset() = synchronized(pauses) {
+        drop { true }
+        limit?.cancel()
+        limit = null
+    }
+
+    /** Never returns: the one that asks. */
+    suspend fun run() {
+        for (occasion in occasions) {
+            removals.forgetOthers { signIns.currentId }
+            removals.retryWrite()
+            signIns.boundOr(Unit) { askAll() }
+        }
+    }
+
+    private suspend fun SignedIn.askAll() {
+        var removed = false
+        for (candidate in due()) {
+            val asked = sync.membership(candidate.id)
+            try {
+                val note = removals.of(candidate.id)
+                val current = if (candidate.noted) note != null else candidate.removals == asked.removals && candidate.listings == asked.listings
+                if (!current || note?.held == true) continue
+                val answer = messages.askAccess(candidate.id)
+                if (answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false) { now -> now == asked && isAsAsked(candidate.id, note) }) {
+                    removed = true
+                    continue
+                }
+                if (answer == ChannelAnswer.Readable && note != null) {
+                    removals.drop(note)
+                    messages.doubt(candidate.id)
+                }
+                pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
+                if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs ?: FIRST_PAUSE_MS)
+                // The next channel would hear the same.
+                if (answer is ChannelAnswer.Limited || answer == ChannelAnswer.NoAnswer) break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (ended: SignInChangedException) {
+                throw ended
+            } catch (_: Exception) {
+                // Room failed: the channel is noted by now, for the next occasion.
+            }
+        }
+        // Once for all of them. A list read before may still be on its way and bring a channel back.
+        if (removed) sync.askForList()
+    }
+
+    /**
+     * Under the locks of the deletion, which has noted a channel without a note by now. A leave that began meanwhile has
+     * its own answer to wait for.
+     */
+    private fun isAsAsked(channelId: String, note: PendingRemovals.Note?): Boolean {
+        val now = removals.of(channelId)
+        return if (note != null) now === note else now?.held != true
+    }
+
+    /** Whom to ask about now: first those that have waited least, so one that never answers holds up no other. */
+    private suspend fun due(): List<Candidate> {
+        if (synchronized(pauses) { limit != null }) return emptyList()
+        val noted = removals.notes.filterNot { it.held }.map { it.channelId }
+        val known = noted.mapTo(mutableSetOf()) { it.lowercase() }
+        val missing = try {
+            missing().filter { known.add(it.lowercase()) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Room failed: the notes are not in it.
+            emptyList()
+        }
+        fun candidate(id: String, noted: Boolean) = Candidate(id, noted, messages.removals(id), conversations.listings(id))
+        val candidates = noted.map { candidate(it, noted = true) } + missing.map { candidate(it, noted = false) }
+        return synchronized(pauses) {
+            fun waiting(candidate: Candidate) = pauses[candidate.id.lowercase()]?.takeIf { it.listings == candidate.listings }
+            candidates.filter { waiting(it)?.over != false }.sortedBy { waiting(it)?.length ?: 0 }
+        }
+    }
+
+    private suspend fun missing(): List<String> {
+        val stored = messages.storedChannels() + uploads?.items?.value.orEmpty().filterValues { it.isNotEmpty() }.keys
+        val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
+        // The lists of an earlier process say nothing about now.
+        val listed = if (conversations.hasListAnswer()) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
+        return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
+    }
+
+    private suspend fun SignedIn.pause(channelId: String, listings: Int, readable: Boolean) = write {
+        val key = channelId.lowercase()
+        synchronized(pauses) {
+            val last = pauses[key]?.takeIf { it.listings == listings && !it.readable }
+            last?.end?.cancel()
+            val length = if (readable) LONGEST_PAUSE_MS else last?.let { minOf(it.length * 2, LONGEST_PAUSE_MS) } ?: FIRST_PAUSE_MS
+            val next = Pause(length, listings, readable)
+            pauses.put(key, next)?.end?.cancel()
+            next.end = scope.launch {
+                delay(length)
+                next.over = true
+                if (!readable) askOnceConnected()
+            }
+        }
+    }
+
+    private suspend fun SignedIn.limit(length: Long) = write {
+        synchronized(pauses) {
+            limit?.cancel()
+            limit = scope.launch {
+                delay(length)
+                synchronized(pauses) { limit = null }
+                askOnceConnected()
+            }
+        }
+    }
+
+    private suspend fun askOnceConnected() {
+        connected.first { it }
+        ask()
+    }
+
+    /** Under the lock of [pauses]. */
+    private fun drop(which: (Pause) -> Boolean) {
+        pauses.values.filter(which).forEach { it.end?.cancel() }
+        pauses.values.removeAll(which)
+    }
+
+    companion object {
+        const val FIRST_PAUSE_MS = 10_000L
+        const val LONGEST_PAUSE_MS = 600_000L
+    }
+}

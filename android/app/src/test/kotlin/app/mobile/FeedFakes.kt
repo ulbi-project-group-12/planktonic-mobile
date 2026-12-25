@@ -84,6 +84,12 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
     /** (afterSeq, beforeSeq, aroundSeq) of every list request. */
     val listArgs = mutableListOf<Triple<String?, String?, String?>>()
 
+    /** The channels of those that only ask whether the channel can be read (`LostChannels`). */
+    val accessQuestions = mutableListOf<String>()
+
+    /** What such a question ends with instead of the messages. */
+    var accessAnswer: suspend (channelId: String) -> Throwable? = { null }
+
     fun seed(count: Int) {
         server += (1L..count).map { serverMessage(it) }
     }
@@ -97,6 +103,10 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
         limit: String?,
     ): MessagesList200Response {
         listArgs += Triple(afterSeq, beforeSeq, aroundSeq)
+        if (limit == "1") {
+            accessQuestions += channelId.toString()
+            accessAnswer(channelId.toString())?.let { throw it }
+        }
         beforeList?.invoke(afterSeq, beforeSeq, aroundSeq)
         listFailureFor?.invoke(afterSeq, beforeSeq, aroundSeq)?.let { throw it }
         listFailure?.let { throw it() }
@@ -352,6 +362,17 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     override suspend fun history(channelId: String): ChannelHistoryEntity? = history.value[channelId].also { afterHistory() }
 
     override suspend fun loadedChannels(): List<String> = history.value.keys.toList()
+
+    /** Thrown when the channels on the device are asked for. */
+    var storedChannelsFailure: Exception? = null
+
+    override suspend fun storedChannels(): List<String> {
+        storedChannelsFailure?.let { throw it }
+        return (messages.value.map { it.channelId } + history.value.keys).distinct()
+    }
+
+    override suspend fun channelsWithUnsentOfOthers(signIn: String): List<String> =
+        unsent().filter { it.signInId != null && it.signInId != signIn }.map { it.channelId }.distinct()
 
     override suspend fun seqs(channelId: String): List<Long> {
         beforeSeqs(channelId)

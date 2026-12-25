@@ -173,6 +173,12 @@ class ConversationRepository @Inject constructor(
     /** The channels whose read state is on the device, of every stored workspace. */
     suspend fun countedChannels(): Set<String> = dao.countedChannels().toSet()
 
+    /** The channels in the stored lists of every workspace, archived ones too. */
+    suspend fun listedChannels(): Set<String> = dao.listedChannels().toSet()
+
+    /** Whether a list has been read and stored since the start or the sign-in: until then the stored ones are old. */
+    suspend fun hasListAnswer(): Boolean = unreadLock.withLock { answeredRequests.isNotEmpty() }
+
     /**
      * Replaces the workspace's stored list with the server's; throws when a request fails or the
      * sign-in changed meanwhile: then the list is another account's, and it is dropped.
@@ -181,14 +187,14 @@ class ConversationRepository @Inject constructor(
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
-        fun returned(channelIds: List<UUID>) = removals.returned(noted, channelIds.map { it.toString() })
+        fun returned(channelIds: List<UUID>) {
+            // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
+            channelIds.forEach { access.note(it.toString()) }
+            removals.returned(noted, channelIds.map { it.toString() })
+        }
         val rows = coroutineScope {
             val directs = async { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } }
-            val groups = async {
-                // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
-                channelsApi { channelListGroupConversations(slug) }.onEach { access.note(it.channelId.toString()) }
-                    .also { list -> returned(list.map { it.channelId }) }
-            }
+            val groups = async { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } }
             val channels = workspaceApi { projectList(slug) }
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()

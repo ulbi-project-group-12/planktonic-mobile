@@ -93,9 +93,6 @@ class RealtimeSync @Inject constructor(
     /** Per workspace, the read that failed or is missing: only one that started later makes up for it. */
     private val owedLists = ConcurrentHashMap<String, Long>()
 
-    /** Something says that the server or Room may answer now, see [retryRemovals]. */
-    private val removalRetries = Channel<Unit>(Channel.CONFLATED)
-
     @Volatile
     private var currentUserId: String? = null
 
@@ -107,6 +104,9 @@ class RealtimeSync @Inject constructor(
      * connection is lost. What is asked for meanwhile waits, and the read of the next connect covers it.
      */
     private val listsServed = MutableStateFlow(false)
+
+    /** Told whenever the server or Room may answer now. */
+    private val lostChannels = LostChannels(this, messages, conversations, uploads, removals, signIns, scope, connected)
 
     init {
         // Beside the connection, not in it: a slow list must hold up neither the next event nor the
@@ -131,10 +131,10 @@ class RealtimeSync @Inject constructor(
         scope.launch { conversations.countSettlementRequests.collect { settlements.trySend(Unit) } }
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
-        scope.launch { for (retry in removalRetries) retryRemovals() }
+        scope.launch { lostChannels.run() }
         scope.launch {
             conversations.storedLists.collect { listed ->
-                removalRetries.trySend(Unit)
+                lostChannels.ask()
                 messages.retryRefused(listed)
             }
         }
@@ -251,8 +251,10 @@ class RealtimeSync @Inject constructor(
         step { readListOfConnect() }
         listsServed.value = true
         // Also when that list could not be read.
-        removalRetries.trySend(Unit)
+        lostChannels.noteConnected()
         step { messages.catchUpAll() }
+        // It reads the feeds of every workspace, and the lists of the others are old.
+        if (messages.refused.value.isNotEmpty()) lostChannels.ask()
         step { flushPendingMessages() }
         failure?.let { throw it }
     }
@@ -387,7 +389,7 @@ class RealtimeSync @Inject constructor(
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
      * first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then, and
-     * noted for [retryRemovals].
+     * noted for [LostChannels].
      */
     suspend fun removeMembership(channelId: String, closesChat: Boolean = true, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
         var removed = false
@@ -416,58 +418,13 @@ class RealtimeSync @Inject constructor(
                 uploads?.removeChannels(listOf(channelId))
             }
         }
-        if (removed) askForList()
+        // Without a leave it is [LostChannels], which asks once for all it removes.
+        if (removed && closesChat) askForList()
         removed
     }
 
-    /**
-     * Finishes the removals that Room could not (UL-902), and the leaves without a clear answer (UL-941): at the start, on each connect and after every stored
-     * list. No timer: when Room or the server fails again, the next of these tries again.
-     *
-     * A removal is some time ago by now, and the server sends no event for a return. So the server is asked
-     * for the channel first, each time, and its answer counts only for the [Membership] it was asked about:
-     *
-     * | The server says | Then |
-     * |---|---|
-     * | `channel.not_found`, and nothing has changed since the question | the channel goes, as in a leave |
-     * | `channel.not_found`, but something has changed | nothing is deleted, the note stays for the next time |
-     * | the channel can be read | the messages stay, the note goes |
-     * | nothing clear | nothing is deleted, the note stays |
-     *
-     * What the user writes and live events are such a change, and no more than that: the chat may still be open,
-     * and an event late. They do not outweigh a later "not found".
-     */
-    private suspend fun retryRemovals() {
-        removals.forgetOthers { signIns.currentId }
-        removals.retryWrite()
-        for (note in removals.notes) {
-            if (note.held) continue
-            try {
-                signIns.boundOr(Unit) { if (note.signInId == signIns.currentId && removals.of(note.channelId) === note) retryRemoval(note) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Room failed again: the note is still there.
-            }
-        }
-    }
-
-    private suspend fun retryRemoval(note: PendingRemovals.Note) {
-        val asked = membership(note.channelId)
-        when (messages.isReadable(note.channelId)) {
-            true -> {
-                removals.drop(note)
-                messages.doubt(note.channelId)
-            }
-            false -> removeMembership(note.channelId, closesChat = false) { now -> now == asked && removals.of(note.channelId) === note }
-            null -> Unit
-        }
-    }
-
     /** The server cannot be asked under the lock of this call: beside it. */
-    override suspend fun onStart() {
-        removalRetries.trySend(Unit)
-    }
+    override suspend fun onStart() = lostChannels.ask()
 
     /** See [PendingRemovals.hold]. Without the sign-in lock, which may be held for long: a note of an ended sign-in does nothing. */
     fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note = removals.hold(channelId) {
@@ -552,7 +509,7 @@ class RealtimeSync @Inject constructor(
     /** A failed read or a doubtful count waits for a list of [slug]. */
     private suspend fun owesList(slug: String): Boolean = owedLists.containsKey(slug) || conversations.needsSettling(slug)
 
-    private fun askForList() = listRequests.update { it + 1 }
+    internal fun askForList() = listRequests.update { it + 1 }
 
     /** The read that begins now, or that nobody needs, is for the first [requests] of [listRequests]. */
     private fun coverRequests(requests: Long) = coveredRequests.update { maxOf(it, requests) }
@@ -719,6 +676,7 @@ class RealtimeSync @Inject constructor(
 
     override suspend fun onSignOut() {
         currentUserId = null
+        lostChannels.reset()
         owedLists.clear()
         pendingLock.withLock {
             pendingMessages.clear()

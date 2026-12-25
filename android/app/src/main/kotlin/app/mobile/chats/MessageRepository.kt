@@ -103,6 +103,23 @@ sealed interface ChangeResult {
 }
 
 /** Whether a wire message is new or a change to one already shown. */
+/** What the server says of a channel when a read of it is asked for, see `LostChannels`. */
+sealed interface ChannelAnswer {
+    data object Readable : ChannelAnswer
+
+    /** The user is not in it: a member never gets this from a read, of an archived channel either. */
+    data object Lost : ChannelAnswer
+
+    /** A refusal that is not about this channel, as a proxy's 404. */
+    data object Unclear : ChannelAnswer
+
+    /** No connection or a server that is down: nothing about any channel. */
+    data object NoAnswer : ChannelAnswer
+
+    /** Too many requests of this user, whatever the channel. */
+    data class Limited(val retryAfterMs: Long?) : ChannelAnswer
+}
+
 enum class LiveMessageKind { NEW, UPDATED, DELETED }
 
 /** A message as it arrived on the realtime connection. */
@@ -1507,20 +1524,38 @@ class MessageRepository @Inject constructor(
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
 
-    /** Whether the user can read the channel, asked of the server now; null without a clear answer. */
-    suspend fun isReadable(channelId: String): Boolean? = signIns.bound {
+    /** What the server says now of the user's access to the channel, by a read of it. */
+    suspend fun askAccess(channelId: String): ChannelAnswer = signIns.bound {
         try {
             messagesApi { messagesList(UUID.fromString(channelId), limit = "1") }
-            true
+            ChannelAnswer.Readable
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            if (error.isChannelNotFound()) false else null
+            val refusal = UploadApiException.of(error)
+            when {
+                refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
+                refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Lost
+                refusal.status == 429 -> ChannelAnswer.Limited(refusal.retryAfterMs)
+                refusal.status == 408 || refusal.status >= 500 -> ChannelAnswer.NoAnswer
+                else -> ChannelAnswer.Unclear
+            }
+        } catch (_: IOException) {
+            ChannelAnswer.NoAnswer
         } catch (_: Exception) {
-            null
+            ChannelAnswer.Unclear
         }
+    }
+
+    /**
+     * The channels with anything of them on the device. Without those where a message of another sign-in waits to be put
+     * aside, since Room failed at that ([onStart]): what the user loses there must not take it along (UL-876).
+     */
+    suspend fun storedChannels(): Set<String> {
+        val signIn = signIns.currentId ?: return emptySet()
+        return dao.storedChannels().toSet() - dao.channelsWithUnsentOfOthers(signIn).toSet()
     }
 
     /** Whether any message of the channel is on the device, sent or not. */

@@ -561,14 +561,15 @@ class FeedRacesTest {
                     messages.refreshLatest(channel)
                     api.server += serverMessage(api.server.size + 1L)
                     var reads = 0
+                    api.accessQuestions.clear()
                     api.listFailure = { reads++; httpError(code) }
                     runCatching { messages.catchUpAll() }
                     advanceTimeBy(500_000)
-                    assertEquals("no read soon after the refusal", 1, reads)
+                    assertEquals("no read soon after the refusal", 1, reads - api.accessQuestions.size)
                     listed = false
                     sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
                     advanceTimeBy(60_000)
-                    assertEquals("nor for a list without it", 1, reads)
+                    assertEquals("nor for a list without it", 1, reads - api.accessQuestions.size)
 
                     api.listFailure = null
                     listed = true
@@ -692,12 +693,13 @@ class FeedRacesTest {
             api.seed(3)
             messages.refreshLatest(channel)
             var reads = 0
+            api.accessQuestions.clear()
             api.listFailure = { reads++; httpError(403) }
             runCatching { messages.catchUpAll() }
             sync.onEvent("channel:changed", buildJsonObject { put("workspaceSlug", "team") })
             advanceTimeBy(60_000)
             assertEquals("the list was read", listOf("random"), conversations.observe("team").first().map { it.name })
-            assertEquals("no read after the refusal", 1, reads)
+            assertEquals("no read of the feed after the refusal", 1, reads - api.accessQuestions.size)
         } finally {
             job.cancel()
         }

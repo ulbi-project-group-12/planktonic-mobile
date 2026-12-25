@@ -1,0 +1,724 @@
+package app.mobile
+
+import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.auth.SessionApi
+import app.mobile.auth.Tokens
+import app.mobile.chats.ChannelAccess
+import app.mobile.chats.ConversationRepository
+import app.mobile.chats.DepartedChats
+import app.mobile.chats.GroupMembership
+import app.mobile.chats.MessageRepository
+import app.mobile.chats.PendingRemovals
+import app.mobile.data.Clock
+import app.mobile.data.local.CurrentUserEntity
+import app.mobile.data.local.KeptMessageEntity
+import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.MessageStatus
+import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.RealtimeSync
+import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.WorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.UUID
+import kotlin.coroutines.EmptyCoroutineContext
+
+/** A channel lost while the phone was offline leaves it once the server says so, and only then (UL-889). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class LostChannelsTest {
+    // What outlives a process.
+    private val conversationDao = FakeConversationDao()
+    private val messageDao = FakeMessageDao(conversationDao)
+    private val preferences = FakePreferences()
+    private val tokens = signedInStore()
+    private val users = FakeCurrentUserDao().apply {
+        user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
+    }
+
+    // The server.
+    private val messagesApi = FakeMessagesApi()
+    private val channelsApi = FakeChannelsApi()
+    private val workspaceApi = FakeWorkspaceApi().apply {
+        list = { listOf(workspace("team")) }
+        projects = { listOf(project("CORE")) }
+    }
+    private var lists = 0
+
+    private val lost = CHANNEL.toString()
+    private val questions get() = messagesApi.accessQuestions
+
+    /** The app from its start to its end. */
+    private inner class Process(scope: CoroutineScope) {
+        val removals = PendingRemovals(preferences.file("channels"))
+        val departed = DepartedChats()
+        val access = ChannelAccess()
+        val messages = MessageRepository(
+            messageDao, SessionApi(messagesApi), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 1_765_000_000_000L },
+            tokens.signIns, departed, removals,
+        )
+        val conversations = ConversationRepository(
+            conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
+            access, removals,
+        )
+        val workspaces = WorkspaceRepository(
+            FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+        )
+        val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, removals = removals)
+        val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext)
+
+        suspend fun start() {
+            workspaces.refresh()
+            tokens.signIns.change {
+                messages.onStart()
+                sync.onStart()
+            }
+        }
+
+        suspend fun connect() {
+            runCatching { sync.onConnected() }
+            sync.onState(ConnectionState.CONNECTED)
+        }
+
+        suspend fun signOut() = tokens.signIns.change {
+            sync.onSignOut()
+            conversations.onSignOut()
+            messages.onSignOut()
+            tokens.save(null)
+        }
+    }
+
+    private var job = SupervisorJob()
+
+    private fun TestScope.process(): Process {
+        job.cancel()
+        job = SupervisorJob()
+        preferences.restart()
+        return Process(CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+    }
+
+    private fun runLostTest(test: suspend TestScope.() -> Unit) = runTest {
+        try {
+            test()
+        } finally {
+            job.cancel()
+        }
+    }
+
+    private fun refusal(status: Int, code: String) = httpError(status, """{"code":"$code"}""")
+
+    private fun listing(vararg ids: String) {
+        channelsApi.channels = {
+            lists++
+            ids.map { channel("general").copy(id = UUID.fromString(it)) }
+        }
+    }
+
+    private fun serverSaysOut() {
+        listing()
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+    }
+
+    private fun stored(channelId: String = lost) = messageDao.messages.value.filter { it.channelId == channelId }
+
+    /** The channel is listed with two messages of the server and one that waits to be sent. */
+    private suspend fun TestScope.loaded(): Process {
+        val app = process()
+        app.start()
+        listing(lost)
+        app.conversations.refresh("team")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        app.messages.send(lost, "unsent")
+        runCurrent()
+        assertEquals("nothing to ask about", emptyList<String>(), questions)
+        return app
+    }
+
+    /** With messages of this device only, in channels that no list has. */
+    private suspend fun TestScope.withUnlisted(count: Int): Pair<Process, List<String>> {
+        val app = process()
+        app.start()
+        val ids = (1..count).map { idOf("lost $it").toString() }
+        ids.forEach { app.messages.send(it, "unsent") }
+        listing()
+        runCurrent()
+        return app to ids
+    }
+
+    private fun assertGone(app: Process) {
+        assertTrue(stored().isEmpty())
+        assertTrue(messageDao.history.value.isEmpty())
+        assertTrue(conversationDao.rows.value.isEmpty())
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    private suspend fun Process.live(seq: Long) {
+        val message = Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), serverMessage(seq))
+        sync.onEvent("message:new", buildJsonObject { put("message", message) })
+    }
+
+    // Occasions.
+
+    @Test
+    fun aListWithoutTheChannelHasItAskedAboutAndDeleted() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertGone(app)
+        assertEquals(listOf(lost), questions)
+        assertEquals("an open chat hears of it as of channel:removed", 1, app.messages.removals(lost))
+        assertFalse("and stays with its draft", lost in app.departed)
+    }
+
+    @Test
+    fun aChannelLostWhileTheAppWasClosedGoesWithTheConnect() = runLostTest {
+        loaded()
+        serverSaysOut()
+
+        val next = process()
+        next.start()
+        runCurrent()
+        assertEquals("the list of the last process is no reason", emptyList<String>(), questions)
+        next.connect()
+        runCurrent()
+
+        assertGone(next)
+        assertEquals(1, questions.size)
+    }
+
+    /** The list was stored, and the process ended before or during the question: nothing says so but the rows. */
+    @Test
+    fun aProcessThatEndsDuringTheQuestionLeavesItToTheNext() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        messagesApi.accessAnswer = { awaitCancellation() }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        val next = process()
+        next.start()
+        serverSaysOut()
+        channelsApi.channels = { throw IOException("offline") }
+        next.connect()
+        runCurrent()
+        assertEquals("no list yet", 1, questions.size)
+        assertEquals(3, stored().size)
+
+        listing()
+        next.conversations.refresh("team")
+        runCurrent()
+        assertGone(next)
+    }
+
+    @Test
+    fun aListThatFailsAsksAndDeletesNothing() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        // The projects' lists answer without the channel, and another one fails.
+        channelsApi.beforeGroups = {
+            delay(1)
+            throw IOException("timeout")
+        }
+
+        runCatching { app.conversations.refresh("team") }
+        app.connect()
+        runCurrent()
+
+        assertEquals(emptyList<String>(), questions)
+        assertEquals(3, stored().size)
+    }
+
+    @Test
+    fun anArchivedChannelIsListedAndNotAskedAbout() = runLostTest {
+        val app = loaded()
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, archivedAt = java.time.OffsetDateTime.parse("2026-12-01T00:00:00Z"))) }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(emptyList<String>(), questions)
+        assertEquals(3, stored().size)
+    }
+
+    @Test
+    fun theListOfAnotherWorkspaceIsNoReasonToAsk() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+
+        app.conversations.refresh("other")
+        runCurrent()
+
+        assertEquals(emptyList<String>(), questions)
+        assertEquals(3, stored().size)
+    }
+
+    /** Its list is read when that workspace is opened, but its feed on every connect. */
+    @Test
+    fun aLostChannelOfAWorkspaceThatIsNotOpenGoesWithTheConnect() = runLostTest {
+        val app = process()
+        app.start()
+        listing(lost)
+        app.conversations.refresh("other")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        serverSaysOut()
+        messagesApi.listFailure = { refusal(404, "channel.not_found") }
+
+        app.connect()
+        runCurrent()
+
+        assertGone(app)
+    }
+
+    // Answers.
+
+    @Test
+    fun onlyAnAnswerAboutTheChannelProvesTheLoss() {
+        val answers = mapOf<String, Pair<Throwable?, Boolean>>(
+            "channel.not_found" to (refusal(404, "channel.not_found") to true),
+            "403 of the channel" to (refusal(403, "channel.read_forbidden") to true),
+            "readable" to (null to false),
+            "404 of a proxy" to (httpError(404, "<html>") to false),
+            "404 of something else" to (refusal(404, "workspace.not_found") to false),
+            "403 without a code" to (httpError(403) to false),
+            "403 of something else" to (refusal(403, "auth.forbidden") to false),
+            "409 of the channel" to (refusal(409, "channel.archived") to false),
+            "429" to (refusal(429, "request.rate_limited") to false),
+            "503" to (httpError(503) to false),
+            "no connection" to (IOException("offline") to false),
+        )
+        for ((name, answer) in answers) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                listing()
+                messagesApi.accessAnswer = { answer.first }
+
+                app.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals(name, if (answer.second) 0 else 3, stored().size)
+                assertEquals(name, 1, questions.size)
+                assertTrue(name, app.removals.notes.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun aReadableChannelIsLeftAloneForAWhile() = runLostTest {
+        val app = loaded()
+        listing()
+        app.connect()
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        repeat(5) {
+            app.conversations.refresh("team")
+            advanceTimeBy(100_000)
+        }
+        app.connect()
+        runCurrent()
+        assertEquals(1, questions.size)
+        assertEquals(3, stored().size)
+
+        advanceTimeBy(100_001)
+        assertEquals("not by itself", 1, questions.size)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(2, questions.size)
+    }
+
+    @Test
+    fun aChannelListedSinceItCouldBeReadIsAskedAboutAtOnce() = runLostTest {
+        val app = loaded()
+        listing()
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+        // Back, and gone again before anything was asked in between.
+        listing(lost)
+        app.conversations.refresh("team")
+        serverSaysOut()
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertGone(app)
+    }
+
+    // No storm.
+
+    @Test
+    fun anUnclearAnswerIsAskedForAgainWithGrowingPauses() = runLostTest {
+        val app = loaded()
+        app.connect()
+        listing()
+        val start = testScheduler.currentTime
+        val asked = mutableListOf<Long>()
+        messagesApi.accessAnswer = {
+            asked += (testScheduler.currentTime - start) / 1000
+            httpError(404)
+        }
+        app.conversations.refresh("team")
+        // Lists in between do not hurry it.
+        repeat(200) {
+            advanceTimeBy(9_000)
+            app.conversations.refresh("team")
+        }
+        assertEquals(listOf(0L, 10, 30, 70, 150, 310, 630, 1230), asked)
+
+        app.connect()
+        runCurrent()
+        assertEquals("a connect may help", 9, asked.size)
+
+        serverSaysOut()
+        advanceTimeBy(10_001)
+        assertGone(app)
+    }
+
+    @Test
+    fun nothingIsAskedWithoutAConnectionOnceItWasLost() = runLostTest {
+        val app = loaded()
+        app.connect()
+        listing()
+        messagesApi.accessAnswer = { httpError(404) }
+        app.conversations.refresh("team")
+        runCurrent()
+        app.sync.onState(ConnectionState.OFFLINE)
+
+        advanceTimeBy(3_600_000)
+        assertEquals(1, questions.size)
+
+        serverSaysOut()
+        app.connect()
+        runCurrent()
+        assertGone(app)
+    }
+
+    /** The server's limit is the user's: neither another channel nor a connect or a list is a reason to go on. */
+    @Test
+    fun afterTooManyRequestsNothingIsAskedBeforeTheServersTime() = runLostTest {
+        val (app, ids) = withUnlisted(3)
+        app.connect()
+        advanceTimeBy(600_001)
+        questions.clear()
+        messagesApi.accessAnswer = { httpError(429, """{"code":"request.rate_limited","retryAfterMs":120000}""") }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+        serverSaysOut()
+
+        advanceTimeBy(60_000)
+        app.connect()
+        app.conversations.refresh("team")
+        advanceTimeBy(59_000)
+        assertEquals(1, questions.size)
+
+        advanceTimeBy(1_001)
+        assertEquals(ids.toSet(), questions.drop(1).toSet())
+        assertTrue(messageDao.messages.value.isEmpty())
+    }
+
+    @Test
+    fun withoutAnAnswerOneQuestionIsEnoughAndTheOthersComeFirstNextTime() = runLostTest {
+        val (app, _) = withUnlisted(3)
+        app.sync.onState(ConnectionState.CONNECTED)
+        messagesApi.accessAnswer = { id -> if (id == questions.first()) IOException("timeout") else refusal(404, "channel.not_found") }
+
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        advanceTimeBy(10_001)
+        assertEquals("the one that never answers holds up no other", 1, messageDao.messages.value.size)
+    }
+
+    @Test
+    fun aHundredLostChannelsAreAskedAboutOneByOneWithOneListForAll() = runLostTest {
+        val (app, ids) = withUnlisted(100)
+        app.sync.onState(ConnectionState.CONNECTED)
+        app.sync.onConnected()
+        runCurrent()
+        questions.clear()
+        advanceTimeBy(600_001)
+        var out = 0
+        var most = 0
+        messagesApi.accessAnswer = {
+            most = maxOf(most, ++out)
+            yield()
+            out--
+            refusal(404, "channel.not_found")
+        }
+        lists = 0
+
+        app.conversations.refresh("team")
+        advanceTimeBy(60_000)
+
+        assertTrue(messageDao.messages.value.isEmpty())
+        assertEquals(ids.sorted(), questions.sorted())
+        assertEquals("at one time", 1, most)
+        assertEquals("the one above and one after them", 2, lists)
+    }
+
+    // An answer that something overtook.
+
+    private fun overtaken(goesLater: Boolean, change: suspend Process.() -> Unit) = runLostTest {
+        val app = loaded()
+        app.connect()
+        runCurrent()
+        serverSaysOut()
+        val release = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { release.await().let { refusal(404, "channel.not_found") } }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        app.change()
+        release.complete(Unit)
+        runCurrent()
+
+        assertTrue("nothing goes by the old answer", stored().any { it.body == "unsent" })
+        assertEquals(0, app.messages.removals(lost))
+        advanceTimeBy(10_001)
+        assertEquals("a later answer decides", goesLater, stored().isEmpty())
+        assertEquals(if (goesLater) 2 else 1, questions.size)
+    }
+
+    @Test
+    fun typingDuringTheQuestion() = overtaken(goesLater = true) { messages.noteWriting(lost) }
+
+    @Test
+    fun aMessageWrittenDuringTheQuestion() = overtaken(goesLater = true) { messages.send(lost, "written") }
+
+    @Test
+    fun aLiveMessageDuringTheQuestion() = overtaken(goesLater = true) { live(3) }
+
+    @Test
+    fun aListThatHasTheChannelAgainDuringTheQuestion() = overtaken(goesLater = false) {
+        listing(lost)
+        conversations.refresh("team")
+    }
+
+    /** Another list of the same refresh fails, so nothing of it is stored. */
+    @Test
+    fun aListThatIsNotStoredDuringTheQuestion() = overtaken(goesLater = true) {
+        listing(lost)
+        channelsApi.beforeGroups = {
+            delay(1)
+            throw IOException("timeout")
+        }
+        assertTrue(runCatching { conversations.refresh("team") }.isFailure)
+    }
+
+    /** The leave has its own answer to wait for, and its own way to close the chat. */
+    @Test
+    fun aLeaveThatIsOutIsNotOvertakenByAQuestion() {
+        for (first in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                val question = CompletableDeferred<Unit>()
+                messagesApi.accessAnswer = { question.await().let { refusal(404, "channel.not_found") } }
+                val answer = CompletableDeferred<Unit>()
+                channelsApi.leave = { answer.await() }
+                suspend fun leave() = launch { app.membership.leave("team", lost) }.also { runCurrent() }
+
+                val leaving = if (first) leave() else null
+                app.conversations.refresh("team")
+                runCurrent()
+                assertEquals("$first", if (first) 0 else 1, questions.size)
+                val left = leaving ?: leave()
+                question.complete(Unit)
+                runCurrent()
+                assertEquals("$first", 3, stored().size)
+
+                answer.complete(Unit)
+                left.join()
+                assertGone(app)
+                assertTrue("$first", lost in app.departed)
+            }
+        }
+    }
+
+    // A return.
+
+    @Test
+    fun whatIsWrittenAfterAReturnStays() = runLostTest {
+        val app = loaded()
+        app.connect()
+        serverSaysOut()
+        app.conversations.refresh("team")
+        runCurrent()
+        assertGone(app)
+        listing(lost)
+        messagesApi.accessAnswer = { null }
+        app.conversations.refresh("team")
+        app.messages.send(lost, "back")
+
+        app.connect()
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(listOf("back"), stored().filter { it.seq == null }.map { it.body })
+        assertEquals(1, questions.size)
+    }
+
+    /** The removal was handled while the question was out: what is written after it is of the next membership. */
+    @Test
+    fun aRemovalAndAReturnDuringTheQuestion() = runLostTest {
+        val app = loaded()
+        listing()
+        val release = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { release.await().let { refusal(404, "channel.not_found") } }
+        app.conversations.refresh("team")
+        runCurrent()
+        app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+        listing(lost)
+        app.conversations.refresh("team")
+        app.messages.send(lost, "back")
+
+        release.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("back"), stored().map { it.body })
+    }
+
+    // Accounts.
+
+    @Test
+    fun aSignOutDuringTheQuestionDeletesNothingOfTheNextUser() = runLostTest {
+        val app = loaded()
+        app.connect()
+        serverSaysOut()
+        val release = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { release.await().let { refusal(404, "channel.not_found") } }
+        app.conversations.refresh("team")
+        runCurrent()
+        app.signOut()
+        tokens.save(Tokens("access-2", "refresh-2"))
+        val theirs = row("theirs", signIn = tokens.signIns.currentId)
+        messageDao.upsert(listOf(theirs))
+
+        release.complete(Unit)
+        advanceTimeBy(60_000)
+
+        assertEquals(listOf(theirs), stored())
+        assertEquals("their first list has not come", 1, questions.size)
+    }
+
+    /** Neither a pause nor the limit of one user holds up the next. */
+    @Test
+    fun theNextUserIsAskedForAtOnce() {
+        for (answer in listOf(null, httpError(404), httpError(429, """{"retryAfterMs":3600000}"""))) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                listing()
+                messagesApi.accessAnswer = { answer }
+                app.conversations.refresh("team")
+                runCurrent()
+                app.signOut()
+                tokens.save(Tokens("access-2", "refresh-2"))
+                messageDao.upsert(listOf(row("theirs", signIn = tokens.signIns.currentId)))
+                serverSaysOut()
+
+                app.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals("$answer", 2, questions.size)
+                assertTrue("$answer", stored().isEmpty())
+            }
+        }
+    }
+
+    /** They wait for their author (UL-876), aside or, when Room failed at that, still among the messages. */
+    @Test
+    fun theMessagesOfAnotherAccountStay() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        val aside = row("aside", signIn = "before")
+        messageDao.upsertKept(listOf(KeptMessageEntity(aside)))
+        val other = idOf("other").toString()
+        val notYet = row("not yet aside", signIn = "before").copy(channelId = other)
+        messageDao.upsert(listOf(notYet))
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(stored().isEmpty())
+        assertEquals(listOf(aside), messageDao.kept.value)
+        assertEquals(listOf(notYet), stored(other))
+        assertEquals(listOf(lost), questions)
+    }
+
+    private fun row(id: String, signIn: String?) = MessageEntity(
+        authorId = idOf("user:Ada").toString(), clientMsgId = id, channelId = lost, id = null, seq = null, body = id, createdAt = 1,
+        editedAt = null, deleted = false, deletedByModerator = false, version = 1, status = MessageStatus.FAILED, signInId = signIn,
+    )
+
+    // The device.
+
+    @Test
+    fun aDeletionThatRoomRefusesIsNotedAndRepeated() {
+        for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                messageDao.deleteChannelFailure = IOException("disk full")
+                app.conversations.refresh("team")
+                runCurrent()
+                assertEquals("all or nothing", 3, stored().size)
+                assertNotNull(app.removals.of(lost))
+                assertEquals(0, app.messages.removals(lost))
+                messageDao.deleteChannelFailure = null
+
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertGone(next)
+            }
+        }
+    }
+
+    @Test
+    fun aRoomThatCannotSayWhatIsStoredHoldsUpNoNote() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        messageDao.storedChannelsFailure = IOException("disk")
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(emptyList<String>(), questions)
+        app.removals.note(tokens.signIns.currentId!!, listOf(lost))
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertGone(app)
+        assertTrue(app.conversations.observe("team").first().isEmpty())
+    }
+}

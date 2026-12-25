@@ -8,6 +8,7 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.ChannelHistoryEntity
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
+import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import kotlinx.coroutines.runBlocking
@@ -42,6 +43,22 @@ class MessageDaoTransactionTest {
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
         assertThrows(SQLiteException::class.java) { runBlocking { dao.replaceSentUpTo(1, listOf(row(2)), history) } }
         assertEquals(listOf(1L), runBlocking { dao.seqs("general") })
+    }
+
+    /** What `LostChannels` looks for; messages kept for their author are of no channel here (UL-889). */
+    @Test
+    fun theChannelsOnTheDeviceAreThoseOfMessagesAndFeeds() = runBlocking {
+        fun unsent(channel: String, signIn: String?) =
+            row(1).copy(clientMsgId = "to $channel", id = null, seq = null, channelId = channel, status = MessageStatus.FAILED, signInId = signIn)
+        dao.upsertWithHistory(listOf(row(1), row(2)), ChannelHistoryEntity("general", hasMoreBefore = true))
+        dao.upsertHistory(ChannelHistoryEntity("empty", hasMoreBefore = false))
+        dao.upsert(listOf(unsent("mine", "now"), unsent("old", null), unsent("theirs", "before")))
+        dao.upsertKept(listOf(KeptMessageEntity(unsent("kept", "before"))))
+
+        assertEquals(setOf("general", "empty", "mine", "old", "theirs"), dao.storedChannels().toSet())
+        assertEquals(listOf("theirs"), dao.channelsWithUnsentOfOthers("now"))
+        dao.deleteChannelAndRow("kept")
+        assertEquals(1, dao.allKept().size)
     }
 
     /** A leave that could not delete everything keeps the unsent messages (UL-938). */

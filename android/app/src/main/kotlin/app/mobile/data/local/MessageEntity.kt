@@ -153,6 +153,14 @@ abstract class MessageDao {
     @Query("SELECT channelId FROM channel_history")
     abstract suspend fun loadedChannels(): List<String>
 
+    /** Every channel with a message or a loaded feed here; `kept_messages` are nobody's channel. */
+    @Query("SELECT channelId FROM messages UNION SELECT channelId FROM channel_history")
+    abstract suspend fun storedChannels(): List<String>
+
+    /** Unsent messages that [putAsideOthers] would take: it has failed so far. */
+    @Query("SELECT DISTINCT channelId FROM messages WHERE status != 'SENT' AND signInId IS NOT NULL AND signInId != :signIn")
+    abstract suspend fun channelsWithUnsentOfOthers(signIn: String): List<String>
+
     /** The server seqs stored for a channel, ascending. */
     @Query("SELECT seq FROM messages WHERE channelId = :channelId AND seq IS NOT NULL ORDER BY seq")
     abstract suspend fun seqs(channelId: String): List<Long>
