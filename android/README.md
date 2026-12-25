@@ -186,6 +186,13 @@ Versions without a path in their filter leave its links to the browser.
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
   A workspace switch closes "About channel" and a request for a new conversation; after a sign-out a
   late answer changes nothing.
+- **Unsent messages and the leave** (UL-939): the question names what a leave deletes, before the usual text. Unsent
+  messages are the rows of the channel that are not `SENT` (queued, failed, being sent), as `MessageRepository` lets the
+  signed-in user read them (`GroupMembership.observeUnsent`). The draft is the text in the composer, an open edit or a
+  chosen file. Android keeps no draft beyond the screen's saved state, so the composer notes in the saved state of the
+  shell that it holds text (`ui/feed/ComposerDrafts.kt`). All of it follows changes while the dialog is open. When Room
+  cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
+  Only groups can be left in the app.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
   Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the

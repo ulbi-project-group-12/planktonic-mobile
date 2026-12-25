@@ -25,6 +25,16 @@ import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.main.MainScaffold
+import app.mobile.ui.feed.hasComposerDraft
+import app.mobile.ui.chats.SectionTitle
+import app.mobile.ui.chats.ChatsUi
+import app.mobile.ui.chats.ChannelSection
+import app.mobile.ui.chats.ChannelRow
+import app.mobile.data.local.ConversationKind
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
 import app.mobile.ui.feed.FeedViewModel
 import app.mobile.ui.theme.AppTheme
 import app.mobile.workspace.PendingInvite
@@ -89,6 +99,45 @@ class FeedRouteTest {
 
     @After
     fun clear() = compose.runOnUiThread { owner.viewModelStore.clear() }
+
+    /** UL-939: "About channel" covers the composer, and still knows that it holds text. */
+    @Test
+    fun aDraftIsKnownWhileAboutChannelCoversTheComposer() {
+        val id = CHANNEL.toString()
+        val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(id, "Ada", kind = ConversationKind.GROUP)))))
+        compose.setContent {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                AppTheme {
+                    MainScaffold(
+                        chats = chats,
+                        profile = {},
+                        openedChannel = id,
+                        conversation = { ChannelFeedRoute(it) },
+                        channelInfo = { channel, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(channel)}") } },
+                    )
+                }
+            }
+        }
+        fun about() {
+            compose.onNodeWithContentDescription("About channel").performClick()
+            compose.waitForIdle()
+        }
+        fun back(text: String) {
+            compose.onNodeWithText(text).performClick()
+            compose.waitForIdle()
+        }
+        about()
+        back("draft: false")
+
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        about()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        back("draft: true")
+
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        about()
+        compose.onNodeWithText("draft: false").assertExists()
+    }
 
     /** A leave that was asked for before must not take the draft (UL-938). */
     @Test

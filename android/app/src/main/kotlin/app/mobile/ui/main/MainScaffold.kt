@@ -18,6 +18,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,8 @@ import app.mobile.ui.chats.ChatsUi
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.removeChannel
+import app.mobile.ui.feed.LocalComposerDrafts
+import app.mobile.ui.feed.rememberComposerDrafts
 
 /** The four top-level destinations (UL-536). */
 enum class Destination(@StringRes val label: Int, @DrawableRes val icon: Int) {
@@ -77,6 +80,8 @@ fun MainScaffold(
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
+    // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
+    val drafts = rememberComposerDrafts()
     LaunchedEffect(openedChannel) {
         val id = openedChannel ?: return@LaunchedEffect
         destination = Destination.CHATS
@@ -124,15 +129,17 @@ fun MainScaffold(
             )
         },
     ) {
-        when (destination) {
-            Destination.CHATS -> if (workspaceSwitcher != null) {
-                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo)
-            } else {
-                ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo)
+        CompositionLocalProvider(LocalComposerDrafts provides drafts) {
+            when (destination) {
+                Destination.CHATS -> if (workspaceSwitcher != null) {
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo)
+                } else {
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo)
+                }
+                Destination.TASKS -> ComingSoon(Destination.TASKS)
+                Destination.SEARCH -> ComingSoon(Destination.SEARCH)
+                Destination.PROFILE -> profile()
             }
-            Destination.TASKS -> ComingSoon(Destination.TASKS)
-            Destination.SEARCH -> ComingSoon(Destination.SEARCH)
-            Destination.PROFILE -> profile()
         }
     }
 }
