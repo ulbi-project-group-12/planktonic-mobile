@@ -412,6 +412,8 @@ public final class Outbox {
 
     /// Once more what the device refused: the notes, and the messages they are for.
     func retryNotes() {
+        // The entries are gone then, but not because their messages were forgotten.
+        guard !retired else { return }
         notes.write()
         for (channelID, ids) in stuck {
             let left = ids.filter { id in
@@ -452,7 +454,11 @@ public final class Outbox {
     /// The channels with unsent messages.
     var channels: Set<String> { Set(entries.map(\.channelID)) }
 
-    enum Reading { case readable, lost, unclear, offline }
+    enum Reading: Equatable {
+        case readable, lost, unclear, offline
+        /// A 429, with the server's wait in seconds.
+        case limited(Double?)
+    }
 
     /// What the server says of the channel itself. A 403 or 404 that does not name the channel is a proxy's, or
     /// about the account.
@@ -462,6 +468,7 @@ public final class Outbox {
             return .readable
         } catch {
             guard let api = error.apiError else { return error.isOffline ? .offline : .unclear }
+            if api.status == 429 { return .limited(api.retryAfter) }
             let isLost =
                 (api.status == 404 && api.code == "channel.not_found")
                 || (api.status == 403 && api.code?.hasPrefix("channel.") == true)

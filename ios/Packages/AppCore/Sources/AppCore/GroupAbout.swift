@@ -112,6 +112,8 @@ public final class GroupAbout: Identifiable {
     /// "yes" to a question asked meanwhile, the server is asked again later: see `LostChannels`.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
+        // Nothing is asked for: Retry asks the question anew, with what is unsent.
+        guard directory.knowsUnsent || !directory.isSameSignIn(ticket) else { return leaveFailed = true }
         leaving = true
         defer { leaving = false }
         leaveFailed = false

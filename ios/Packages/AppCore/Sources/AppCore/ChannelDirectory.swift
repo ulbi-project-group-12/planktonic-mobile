@@ -781,6 +781,7 @@ public final class ChannelDirectory {
         switch reading {
         case .offline: return .none
         case .unclear: return .unclear
+        case .limited(let wait): return .limited(wait)
         case .readable:
             queue.noteReadable([id], askedAt: askedAt)
             return .readable
@@ -795,6 +796,10 @@ public final class ChannelDirectory {
             return queue.notes.number(of: id) == nil ? .settled : .unclear
         }
     }
+
+    /// False until the profile has loaded: what is unsent here is not known yet, so the question could not name
+    /// it, and a leave could be neither noted nor cleaned up after.
+    var knowsUnsent: Bool { outbox == nil || outbox?() != nil }
 
     /// A leave of the group is about to be asked for: noted on the device first. Nil when the sign-in of
     /// [ticket] is over, whose leave goes nowhere.

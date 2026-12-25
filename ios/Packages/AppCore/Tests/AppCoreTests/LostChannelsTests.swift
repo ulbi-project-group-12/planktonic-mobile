@@ -321,6 +321,25 @@ struct LostChannelsTests {
         #expect(bodies(device, group) == ["unsent"])
     }
 
+    /// The limit is the user's: the other channels wait too, and a connect does not end it.
+    @Test func aSendLimitHoldsEveryQuestion() async throws {
+        let device = try await world()
+        for channel in [general, World.random] {
+            try await write("lost", in: channel, on: device)
+            await device.server.close(channel)
+        }
+        await device.server.answerReads((429, #"{"statusCode":429,"message":"No","retryAfterMs":60000}"#))
+        await load(device)
+        #expect(await device.server.reads == [general])
+        await device.server.answerReads(nil)
+        device.clock.advance(by: .seconds(59))
+        await load(device)
+        await connect(device)
+        #expect(await device.server.reads == [general])
+        device.clock.advance(by: .seconds(1))
+        #expect(await until { self.bodies(device, self.general) + self.bodies(device, World.random) == [] })
+    }
+
     /// Without a connection the other channels do not ask either.
     @Test func withoutAConnectionOneQuestionIsEnough() async throws {
         let device = try await world()
@@ -431,6 +450,80 @@ struct LostChannelsTests {
         await connect(device)
         #expect(await until { self.bodies(device, self.group).isEmpty })
         #expect(await until { self.notes(device).isEmpty })
+    }
+
+    /// The device could not write the kept message at the start, and the server ends the session while a second
+    /// leave asks for the group: "yes, in the group" deletes nothing of what waits for its author.
+    @Test func aLateYesAfterTheSessionEndDeletesNothing() async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        await device.restart(online: false)
+        device.app.storage.faults.withLock { $0.save = true }
+        await device.open()
+        await idle(device)
+        #expect(notes(device) == [group])
+        let post = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await post.arrived.untilRaised()
+        let question = await device.server.gate("/channels/\(group)")
+        await post.release.raise()
+        await question.arrived.untilRaised()
+        try #require(await question.arrived.raised > 0)
+        device.app.storage.faults.withLock { $0 = .init() }
+        await device.app.forceOut()
+        await question.release.raise()
+        await leave.value
+        #expect(bodies(device, group) == ["unsent"])
+        await device.app.signIn("ada")
+        #expect(device.app.unsent(group).map(\.body) == ["unsent"])
+    }
+
+    /// Nothing unsent is there to tell the two sign-ins apart.
+    @Test func aLateAnswerRemovesNothingInTheNextSignIn() async throws {
+        let device = await Device.started()
+        await device.server.makeGroup()
+        await load(device)
+        try await loseLeave(on: device)
+        let read = await device.server.gate("?limit=1")
+        device.clock.advance(by: LostChannels.firstPause)
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.app.forceOut()
+        await device.app.signIn("grace")
+        let removals = device.app.directory.removalCount
+        await read.release.raise()
+        await quiet()
+        #expect(device.app.directory.removalCount == removals)
+        #expect(!device.app.directory.isRemoved(group))
+    }
+
+    /// The lists have never loaded: nothing is missing from them.
+    @Test func withoutListsNothingIsMissing() async throws {
+        let device = try await world()
+        try await write("kept", in: general, on: device)
+        await device.server.failLists(true)
+        await device.restart()
+        await idle(device)
+        await connect(device)
+        #expect(await device.server.reads.isEmpty)
+    }
+
+    /// The question could not name the unsent messages, and nothing could be noted.
+    @Test func aLeaveBeforeTheProfileIsNotSent() async throws {
+        let device = try await world()
+        await device.restart(online: false)
+        await load(device)
+        #expect(device.app.session.outbox == nil)
+        let about = try about(device)
+        await about.leave(closing: AppNavigation(), told: about.unsent())
+        #expect(about.leaveFailed && !about.left)
+        #expect(await device.server.leaves == 0)
+        await device.app.session.refreshProfile()
+        #expect(about.unsent().messages == 1)
+        await about.leave(closing: AppNavigation(), told: about.unsent())
+        #expect(about.left)
+        #expect(device.files.isEmpty)
     }
 
     enum End: CaseIterable { case signOut, ended, endedDuringLeave, endedDuringQuestion }
