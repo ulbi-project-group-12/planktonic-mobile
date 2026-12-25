@@ -181,6 +181,7 @@ struct OutboxChaosTests {
             await check()
         }
         level = 0; apply()
+        device.startFaults = .init()
         for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
         await device.server.heal()
         device.keychain.locked.withLock { $0 = false }
