@@ -1303,6 +1303,17 @@ class FeedUnreadUiTest {
         assertEquals("nothing covers the row", setOf(6L), seen)
         assertTrue("nor is there space for a bar above the oldest row", runCatching { compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6) }.isFailure)
 
+        // A bar that went in the higher list and is due again in the low one covers nothing either.
+        val due = ui.unreadAbove
+        for ((height, bar) in listOf(600.dp to due, 600.dp to null, LOW_LIST_SCREEN to null, LOW_LIST_SCREEN to due)) {
+            compose.runOnIdle {
+                screenHeight = height
+                ui = ui.copy(unreadAbove = bar)
+            }
+            compose.waitForIdle()
+        }
+        assertEquals("nothing covers the row", setOf(6L), seen)
+
         compose.runOnIdle { screenHeight = 600.dp }
         compose.waitForIdle()
         compose.onNodeWithText("Could not mark the channel read.").assertIsDisplayed()
