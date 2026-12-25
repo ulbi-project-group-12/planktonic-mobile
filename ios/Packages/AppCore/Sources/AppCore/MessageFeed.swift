@@ -236,7 +236,7 @@ public final class MessageFeed {
     /// What the server has counted. A press of "Mark all read" may go as far as that proves, past
     /// `provenEnd` when the reader's own messages lie between.
     private var provenUnread = ProvenUnread()
-    /// The last press of "Mark all read".
+    /// The number of the last press of "Mark all read"; a refusal takes one too, and so ends the press.
     private var presses = 0
     /// How often the reader left the channel: what a press left is told to the visit it was made in.
     private var leaves = 0
@@ -1391,7 +1391,9 @@ public final class MessageFeed {
             if unreadCount > 0 { try await markWhatTheCountProves(press, marked: end) }
             return outcomeNow
         } catch {
-            return canSend && !accessRefused ? .failed : .refused
+            guard canSend, !accessRefused else { return .refused }
+            // The newer press goes on, and says how it ends.
+            return press.number == presses ? .failed : outcomeNow
         }
     }
 
@@ -1402,7 +1404,7 @@ public final class MessageFeed {
     /// reader pressed again.
     private func markWhatTheCountProves(_ press: Press, marked: Int64) async throws {
         guard press.number == presses else { return }
-        let end = try await self.end(of: press.unread)
+        let end = try await self.end(of: press)
         guard press.number == presses, end > max(marked, lastReadSeq ?? 0) else { return }
         try await postReadMark(end)
         noteLeft(by: press)
@@ -1412,12 +1414,12 @@ public final class MessageFeed {
     private static let endPages = 10
     private static let endPageSize = 100
 
-    /// The position of the last message that [proven] counts: it and all below it were there at that
-    /// count. Authors and positions never change, so rows read later say the same.
-    private func end(of proven: ProvenUnread) async throws -> Int64 {
-        var walk = CountedEnd(proven, currentUserID: authorID)
-        walk.pass(seqAuthorships.drop { $0.seq <= proven.pointer }, holes: false)
-        for _ in 0..<Self.endPages where walk.left > 0 && canSend {
+    /// The position of the last message that the count before [press] has: it and all below it were
+    /// there at that count. Authors and positions never change, so rows read later say the same.
+    private func end(of press: Press) async throws -> Int64 {
+        var walk = CountedEnd(press.unread, currentUserID: authorID)
+        walk.pass(seqAuthorships.drop { $0.seq <= press.unread.pointer }, holes: false)
+        for _ in 0..<Self.endPages where walk.left > 0 && canSend && press.number == presses {
             let after = walk.end
             let page = try await reading { [client, channelID] in
                 try await client.messagesList(
@@ -1456,6 +1458,8 @@ public final class MessageFeed {
         } catch {
             if !retired, let status = error.apiError?.status, status == 403 || status == 404 {
                 accessRefused = true
+                // A press under way ends here: its answers bring no bar back.
+                presses += 1
                 markAllLeftSome = false
                 uncountedEnd = nil
                 // Pages asked for before the refusal do not take it back.

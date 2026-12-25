@@ -125,6 +125,8 @@ struct UnreadLedger: Equatable, Sendable {
         guard first || firstMention, let state, seq > state.lastReadSeq else {
             return dropped ? .uncertain : .none
         }
+        // The mention of a dropped message may be counted already: the list says.
+        guard !forgotten else { return .uncertain }
         var unread = state.unreadCount
         let covered = seq <= max(coveredThrough, forgottenThrough)
         if first, !covered, unread < ceiling(above: state.lastReadSeq) { unread += 1 }

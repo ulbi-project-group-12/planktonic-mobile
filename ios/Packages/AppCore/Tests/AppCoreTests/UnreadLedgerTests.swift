@@ -487,9 +487,10 @@ struct UnreadLedgerTests {
         #expect(ledger.state?.unreadCount == 11)
         // The second event of a dropped message counts nothing twice and closes no hole.
         #expect(ledger.message(12, at: 21) == .none)
+        // Its mention may be counted already: only a list can tell.
         #expect(ledger.message(12, mentionsReader: true, at: 22) == .uncertain)
         #expect(ledger.ownMessage(13, at: 23) == .blocked)
-        #expect(ledger.state == ChannelUnread(lastReadSeq: 9, unreadCount: 11, mentionCount: 1))
+        #expect(ledger.state == ChannelUnread(lastReadSeq: 9, unreadCount: 11))
         #expect(ledger.recordCount == 5)
         #expect(ledger.mayBeTooLow)
         _ = ledger.loaded(ChannelUnread(lastReadSeq: 9, unreadCount: 11, mentionCount: 1), requestedAt: 23)

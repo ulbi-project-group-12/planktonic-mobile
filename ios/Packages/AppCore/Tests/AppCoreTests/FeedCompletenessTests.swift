@@ -2099,6 +2099,43 @@ struct FeedCompletenessTests {
         #expect(await server.pointer == last)
     }
 
+    /// The older press asks for no further page, and a request of its that fails is no failure: the
+    /// newer one goes on.
+    @Test(arguments: [false, true]) func anOlderPressStopsItsLook(fails: Bool) async {
+        let (feed, last) = await openWithLostOwnMessages(250)
+        let look = await server.hold("afterSeq", failing: fails)
+        let older = feed.markAllRead()
+        #expect(await eventually { await look.reached.raised == 1 })
+        let mark = await server.hold("/read")
+        let newer = feed.markAllRead()
+        #expect(await eventually { await mark.reached.raised == 1 })
+        let pages = await server.pages
+        await look.release.raise()
+        #expect(await older.value == .partly)
+        #expect(await server.pages == pages)
+        await mark.release.raise()
+        #expect(await newer.value == .all)
+        #expect(await server.pointer == last)
+    }
+
+    /// The press's mark went through, but another one is refused before its answer comes. Once the
+    /// server lets the reader in again, nothing of that press is shown.
+    @Test func aRefusalEndsThePress() async {
+        let feed = await open(3, read: 1)
+        let held = await server.hold("/read")
+        let marking = feed.markAllRead()
+        #expect(await eventually { await held.reached.raised == 1 })
+        await server.post()
+        await arrive(4)
+        await server.refuseMarks(true)
+        try? await feed.postReadMark(3)
+        await held.release.raise()
+        _ = await marking.value
+        #expect(feed.unreadCount == 1)
+        #expect(await feed.loadLatest())
+        #expect(feed.unreadBar == nil)
+    }
+
     /// And while it looks for the newest message from a window.
     @Test func aNewerPressTakesOverDuringTheLookup() async {
         let feed = await open(200, read: 100)
