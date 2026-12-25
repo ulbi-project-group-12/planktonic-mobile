@@ -1057,6 +1057,15 @@ class ChannelRemovalRetryTest {
         assertTrue(app.removals.notes.isEmpty())
     }
 
+    /**
+     * At the lock of the notes, which the caller has. BLOCKED alone may be any other lock, such as one of the class
+     * loader, before the leave has even taken its sign-in.
+     */
+    private fun Thread.waitsToHold(): Boolean {
+        val at = stackTrace.firstOrNull() ?: return false
+        return at.className == PendingRemovals::class.java.name && at.methodName == "hold" && state == Thread.State.BLOCKED
+    }
+
     /** The leave is about to be noted when the user signs out, and the next one leaves the same group. */
     @Test
     fun aLateLeaveDoesNotReplaceTheNoteOfTheNextSignIn() = runRetryTest {
@@ -1067,9 +1076,9 @@ class ChannelRemovalRetryTest {
         }
         val next = synchronized(app.removals) {
             leaving.start()
-            while (leaving.state != Thread.State.BLOCKED) {
+            while (!leaving.waitsToHold()) {
                 check(leaving.isAlive)
-                Thread.sleep(1)
+                Thread.yield()
             }
             tokens.save(null)
             tokens.save(Tokens("access-2", "refresh-2"))
