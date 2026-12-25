@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AppCore
@@ -729,7 +730,9 @@ struct LostChannelsTests {
         await device.restart()
         await idle(device)
         #expect(await until { self.notes(device) == (out ? [] : [self.group]) })
-        if !out {
+        if out {
+            #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: waiting + ".json").path()))
+        } else {
             #expect(try device.app.storage.files.loadLeaveNotes()?.channels[group] == [waiting])
             try lock(waiting + ".json", false, on: device)
         }
@@ -795,6 +798,8 @@ struct LostChannelsTests {
         if hold == .write { device.app.storage.faults.withLock { $0.save = true } }
         await device.open()
         await load(device)
+        // Not for a new note either.
+        try await loseLeave(.neverArrived, on: device)
         #expect(throws: (any Error).self) { try device.app.storage.files.loadLeaveNotes() }
         if hold == .record { try lock(waiting + ".json", false, on: device) }
         for _ in 0..<2 {
@@ -829,6 +834,35 @@ struct LostChannelsTests {
         #expect(bodies(device, general) == ["retried"])
         #expect(await until { self.bodies(device, self.group).isEmpty })
         #expect(owed(device).isEmpty)
+    }
+
+    /// The notes cannot be read when the records are, and can a moment later.
+    @Test func whatIsOwedIsNeitherShownNorSentAtAStart() async throws {
+        final class SecondNotes: OutboxStorage {
+            let inner: OutboxFiles
+            let readings = Mutex(0)
+            init(_ inner: OutboxFiles) { self.inner = inner }
+            func scan() -> (records: [StoredMessage], complete: Bool) { inner.scan() }
+            func save(_ message: StoredMessage) throws { try inner.save(message) }
+            func delete(_ clientMsgId: String) throws { try inner.delete(clientMsgId) }
+            func loadRevoked() throws -> RevokedMessages? { try inner.loadRevoked() }
+            func saveRevoked(_ revoked: RevokedMessages) throws { try inner.saveRevoked(revoked) }
+            func loadLeaveNotes() throws -> StoredLeaveNotes? {
+                guard readings.withLock({ $0 += 1; return $0 }) > 1 else { throw CocoaError(.fileReadUnknown) }
+                return try inner.loadLeaveNotes()
+            }
+            func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws { try inner.saveLeaveNotes(notes) }
+            func tidy() throws { try inner.tidy() }
+        }
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        let key = try #require(device.app.tokens.session?.key)
+        device.app.life.end()
+        let files = OutboxFiles(directory: device.directory)
+        try files.saveLeaveNotes(StoredLeaveNotes(signIn: key, accountId: World.ada, channels: [:], owed: [waiting]))
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: SecondNotes(files))
+        #expect(outbox.messages(in: group).map(\.body) == ["unsent"])
+        #expect(files.load().map(\.body) == ["unsent"])
     }
 
     /// A file of before `owed`.
