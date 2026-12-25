@@ -31,9 +31,16 @@ public struct MessageTarget: Equatable, Sendable {
 public final class AppNavigation {
     /// Tells this window from the app's others.
     public let windowID = UUID()
-    public var section: AppSection = .chats
+    public var section: AppSection = .chats {
+        didSet { if section != oldValue { moves += 1 } }
+    }
     /// The open channel of the current workspace; nil shows the channel list.
-    public var channelID: String?
+    public var channelID: String? {
+        didSet { if channelID != oldValue { moves += 1 } }
+    }
+    /// Counts the changes of the two above and every channel or message opened, also in the channel on
+    /// screen: a late answer can tell that the reader went elsewhere.
+    private(set) var moves = 0
     /// ⌘K: jump to a channel.
     public var showsChannelSwitcher = false
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
@@ -61,6 +68,7 @@ public final class AppNavigation {
     private var targetRequests = 0
 
     public func open(channel id: String) {
+        moves += 1
         section = .chats
         channelID = id
         showsChannelSwitcher = false

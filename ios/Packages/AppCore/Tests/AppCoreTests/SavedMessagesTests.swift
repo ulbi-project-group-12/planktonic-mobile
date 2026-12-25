@@ -127,13 +127,19 @@ struct SavedWaitTimedOut: Error {}
 
 /// Waits for [condition], but never forever. A timeout throws, so the test ends there and does
 /// not go on to await a task that may never finish.
+///
+/// Time alone says nothing here: every test shares the main actor, and on a busy CI machine one turn of
+/// it takes over a second, so ten seconds can be six turns. What is awaited needs its turns too, so
+/// it is given up only once both have passed: the time, and turns enough for any of these waits.
 @MainActor
 func savedEventually(
     _ condition: @MainActor () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
-    while ContinuousClock.now < deadline {
+    var turns = 0
+    while turns < 50 || ContinuousClock.now < deadline {
         if await condition() { return }
+        turns += 1
         await Task.yield()
     }
     Issue.record("The awaited state was not reached", sourceLocation: sourceLocation)
