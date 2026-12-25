@@ -6,7 +6,8 @@ import OpenAPIRuntime
 /// (UL-624). Every such answer is noted the moment it arrives, whoever asked, whenever they did, and
 /// whatever becomes of it later:
 /// - a success inside the channel, a leave's own question too: `ChannelSightingsMiddleware`;
-/// - a list of groups that has it: `ChannelDirectory.load`;
+/// - a list that has it, also when the rest of the load fails: `ChannelDirectory.load`;
+/// - a conversation opened or made with it: `NewConversation`;
 /// - a found or a saved message of it: `MessageSearch`, `SavedMessagesList`;
 /// - a live event of it: `RealtimeStore`.
 @MainActor

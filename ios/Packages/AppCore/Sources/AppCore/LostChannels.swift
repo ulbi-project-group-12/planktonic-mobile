@@ -54,6 +54,11 @@ final class LostChannels {
 
     func ask() {
         directory?.retryNotes()
+        askNow()
+    }
+
+    /// At the start, leaves the notes alone: ones that could not be read a moment ago get more time.
+    func askNow() {
         guard pass == nil else { return again = true }
         guard !due.isEmpty else { return schedule() }
         pass = Task { [weak self] in await self?.run() }

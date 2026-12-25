@@ -233,7 +233,11 @@ public final class ChannelDirectory {
             let client = self.client
             let sightings = sessionClient.sightings
             async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
-            async let directMessages = answered { try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json }
+            async let directMessages = answered {
+                let list = try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json
+                await sightings.note(list.map(\.channelId))
+                return list
+            }
             async let groups = answered {
                 let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
                 await sightings.note(list.map(\.channelId))
@@ -249,6 +253,7 @@ public final class ChannelDirectory {
                         do {
                             let answer = try await client.channelList(path: .init(slug: slug, key: project.key))
                                 .ok.body.json
+                            await sightings.note(answer.map(\.id))
                             let answeredAt = await self.noteAnswer()
                             let archived = answer.compactMap { $0.archivedAt == nil ? nil : $0.id.lowercased() }
                             return (
@@ -781,6 +786,8 @@ public final class ChannelDirectory {
         if let workspaceSlug, loadedSlug == workspaceSlug {
             ids.formUnion(outbox.channels.subtracting(listedIDs))
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
+        } else {
+            ids.formUnion(outbox.overdueChannels)
         }
         return ids.filter { !outbox.notes.isLeaving($0) }
     }
@@ -792,6 +799,9 @@ public final class ChannelDirectory {
     var questionsHeldUntil: ContinuousClock.Instant? { outbox?()?.questionsHeldUntil }
 
     func retryNotes() { outbox?()?.retryNotes() }
+
+    /// The profile has been answered: there is a connection, and what is unsent is known.
+    public func askAboutLostChannels() { lostChannels.askNow() }
 
     /// The answer counts only for the membership it was asked about, as in a leave.
     func askWhetherLost(_ id: String) async -> LostChannels.Answer {

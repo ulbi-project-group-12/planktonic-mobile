@@ -16,6 +16,8 @@ enum World {
     static let side = "0190f5c4-0000-7000-8000-0000000000c3"
     /// In "team", listed once the test has made it (UL-945).
     static let group = "0190f5c4-0000-7000-8000-0000000000e1"
+    /// In "team", Ada's with Grace, listed once the test has made it (UL-945).
+    static let direct = "0190f5c4-0000-7000-8000-0000000000d1"
     static let channels = [general: "team", random: "team", side: "side"]
 }
 
@@ -226,6 +228,8 @@ actor OutboxServer {
     private var hasGroup = false
     private var archived: Set<String> = []
     private var listFails = false
+    private var hasDirect = false
+    private var conversationsFail = false
     private var detailFails = false
     /// What a question about a lost channel gets instead of its true answer.
     private var reading: (Int, String)?
@@ -234,6 +238,8 @@ actor OutboxServer {
     private var gates: [(part: String, arrived: Flag, release: Flag)] = []
 
     func makeGroup() { hasGroup = true }
+    func makeDirect() { hasDirect = true }
+    func failConversations(_ fails: Bool) { conversationsFail = fails }
     func leave(_ how: Leave) { leave = how }
     func archive(_ channel: String) { archived.insert(channel) }
     func failLists(_ fails: Bool) { listFails = fails }
@@ -375,6 +381,14 @@ actor OutboxServer {
             if detailFails { return Self.unavailable }
             if closed.contains(parts[4]) { return Self.missing }
             return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
+        case "workspaces" where parts.count == 4 && parts.last == "members":
+            return (200, #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#)
+        case "workspaces" where parts.last == "direct-messages" && method == "POST":
+            return (200, #"{"channelId":"\#(World.direct)"}"#)
+        case "workspaces" where parts.last == "direct-messages" || parts.last == "group-conversations" && conversationsFail:
+            if conversationsFail { return Self.unavailable }
+            guard parts[2] == "team", hasDirect, !closed.contains(World.direct) else { return (200, "[]") }
+            return (200, #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
         case "workspaces" where parts.last == "group-conversations" && parts[2] == "team" && hasGroup && !closed.contains(World.group):
             return (200, #"[{"channelId":"\#(World.group)","participants":[{"userId":"\#(World.grace)","name":"Grace","active":true}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
         case "workspaces" where parts.last == "projects" && listFails: return Self.unavailable
@@ -511,6 +525,7 @@ final class Device {
             directory = ChannelDirectory(
                 client: api, outbox: { session.outbox },
                 uploads: UploadSupport(root: device.uploadsRoot, network: device.uploadNetwork), clock: device.clock)
+            session.onProfile = { [weak directory] in directory?.askAboutLostChannels() }
             realtime = RealtimeStore(
                 apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
                 currentUserID: { session.user?.id }, loadUser: { await session.refreshProfile() },

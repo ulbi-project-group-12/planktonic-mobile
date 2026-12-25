@@ -883,23 +883,106 @@ struct LostChannelsTests {
         #expect(device.app.directory.possiblyLost == [group])
     }
 
-    /// Longer than a day too, whoever met the limit: `LostChannels` or the check of kept messages.
-    @Test(arguments: [false, true]) func nobodyAsksBeforeTheServersTime(metByTheCheck: Bool) async throws {
+    /// Longer than a day too.
+    @Test func nobodyAsksBeforeTheServersTime() async throws {
         let device = try await world()
         try await write("lost", in: general, on: device)
         await device.server.close(general)
         await device.server.limit(body: "", header: "200000")
         await device.server.answerReads((429, #"{"statusCode":429,"message":"No"}"#))
-        if metByTheCheck { #expect(await device.app.session.outbox?.read(general) == .limited) }
         await load(device)
         #expect(await reads(device, general) == 1)
         await device.server.answerReads(nil)
         device.clock.advance(by: .seconds(199_999))
         await connect(device)
-        #expect(await device.app.session.outbox?.read(general) == .limited)
         #expect(await reads(device, general) == 1)
         device.clock.advance(by: .seconds(1))
         #expect(await until { self.bodies(device, self.general).isEmpty })
+    }
+
+    enum Entry: CaseIterable { case post, directList, channelList }
+
+    /// An answer that lets the reader in, while an older "not found" is on its way. What comes after it fails or
+    /// is still out, so nothing but that answer tells.
+    @Test(arguments: Entry.allCases) func anyAnswerThatLetsTheReaderInCounts(entry: Entry) async throws {
+        let device = try await world()
+        let channel = entry == .channelList ? general : World.direct
+        await device.server.makeDirect()
+        await load(device)
+        try await write("kept", in: channel, on: device)
+        device.app.feed(channel).draft = "typed"
+        await device.server.close(channel)
+        let read = await device.server.gate("?limit=1")
+        let first = Task { await device.app.directory.load(workspace: "team") }
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await first.value
+        await device.server.open(channel)
+        let before = device.app.directory.membership(of: channel)
+        // The part of the lists that would tell as well does not come.
+        var rest: (arrived: Flag, release: Flag)?
+        var act = Task {}
+        switch entry {
+        case .post:
+            await device.server.failLists(true)
+            await device.server.failConversations(true)
+            let model = try #require(
+                NewConversation(
+                    directory: device.app.directory, currentSlug: { "team" }, currentUserID: { World.ada },
+                    clock: device.clock))
+            await model.load()
+            model.toggle(World.grace)
+            try #require(model.canSubmit)
+            rest = await device.server.gate("/projects")
+            act = Task { _ = await model.submit(opening: AppNavigation()) }
+        case .directList, .channelList:
+            rest = await device.server.gate(entry == .directList ? "/projects" : "/direct-messages")
+            act = Task { await device.app.directory.load(workspace: "team") }
+        }
+        await rest?.arrived.untilRaised()
+        #expect(await until { device.app.directory.membership(of: channel) != before })
+        await device.server.answerReads((503, "{}"))
+        await read.release.raise()
+        await idle(device)
+        #expect(bodies(device, channel) == ["kept"])
+        #expect(device.app.feed(channel).draft == "typed")
+        await rest?.release.raise()
+        await act.value
+        #expect(bodies(device, channel) == ["kept"])
+    }
+
+    /// Kept for 30 days, and no list to ask by: `LostChannels` asks about it too, so with the same pauses, and
+    /// the same comparison of the membership.
+    @Test(arguments: [false, true]) func aMessageKeptForThirtyDaysIsAskedAboutWithoutLists(isBack: Bool) async throws {
+        let device = try await world()
+        try await write("old", in: general, on: device)
+        for var record in device.files where record.channelId == general {
+            record.keptSince = .now.addingTimeInterval(-Outbox.keptFor - 60)
+            try device.app.storage.save(record)
+        }
+        await device.server.close(general)
+        await device.server.answerReads((429, #"{"statusCode":429,"message":"No"}"#))
+        await device.server.limit(body: "", header: "60")
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        await idle(device)
+        #expect(await device.server.reads == [general])
+        await device.server.answerReads(nil)
+        device.clock.advance(by: .seconds(59))
+        await device.app.session.refreshProfile()
+        await idle(device)
+        #expect(await device.server.reads == [general])
+        // Nobody has to come back for the rest.
+        let read = await device.server.gate("?limit=1")
+        device.clock.advance(by: .seconds(1))
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.open(general)
+        if isBack { device.app.directory.noteSeen([general]) }
+        await read.release.raise()
+        await idle(device)
+        #expect(bodies(device, general) == (isBack ? ["old"] : []))
+        #expect(bodies(device, group) == ["unsent"])
     }
 
     // MARK: two windows

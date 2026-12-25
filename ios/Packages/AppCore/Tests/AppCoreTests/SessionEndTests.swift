@@ -472,7 +472,8 @@ struct SessionEndTests {
     }
 
     /// Nobody can see it there: it goes thirty days after the end, and only then. Whether the search is over,
-    /// or had no place to start at, changes nothing. Without the lists, which would ask sooner (UL-945).
+    /// or had no place to start at, changes nothing. Without the lists, which would ask sooner (UL-945). Once
+    /// the server has said that the channel is lost, a newer message goes with it.
     @Test(arguments: [(29.0, true), (31.0, false)], [false, true])
     func aMessageOfALostChannelDoesNotStayForGood(age: (days: Double, there: Bool), placed: Bool) async throws {
         let device = await Device.started()
@@ -497,7 +498,7 @@ struct SessionEndTests {
             try device.app.storage.save(record)
         }
         await device.server.close(World.general)
-        let left = (age.there ? ["lost"] : []) + ["recent", "in sight"]
+        let left = (age.there ? ["lost", "recent"] : []) + ["in sight"]
         await device.restart(online: false)
         await device.app.session.refreshProfile()
         #expect(await until { device.files.map(\.body) == left })

@@ -30,6 +30,8 @@ private final class Model {
     var workspace = "team"
     /// Removed by the user, by the loss of the channel or by the sign-out: never seen again.
     var gone: Set<String> = []
+    /// By message of a channel confirmed as lost: the send requests it may have had by now.
+    var mostPosts: [String: Int] = [:]
     /// The disk failed, and the user or the model knows it: may be lost, may come back.
     var unsure: Set<String> = []
     /// Sent although the device could not store it (UL-822): only these may be lost with the app.
@@ -60,7 +62,7 @@ private final class Model {
             log.append("restart")
             await check()
             loseUnstored()
-            await device.restart(workspace: workspace)
+            await restart()
             // It ended on the way in.
             if app.session.user == nil { await enter() }
         }
@@ -137,7 +139,7 @@ private final class Model {
         #expect(allUnsent().isEmpty)
         // The app may have ended on the way out, or may end now.
         if app.life.over || chance(30) {
-            await device.restart(workspace: workspace)
+            await restart()
             // It ended before the session did. The messages may be gone already: that comes first.
             if app.session.user != nil {
                 if byPerson { unsure.formUnion(own) }
@@ -160,6 +162,8 @@ private final class Model {
         await device.server.close(channel)
         let there = Set(app.unsent(channel).map(\.clientMsgId))
         let byEvent = chance(50)
+        let next = app.unsent(channel).first { $0.delivery == .sending }?.clientMsgId
+        let isSending = app.session.outbox?.busyChannels.contains(channel) == true
         let reads = await device.server.reads.count { $0 == channel }
         if byEvent {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
@@ -176,12 +180,23 @@ private final class Model {
                 unsure.formUnion(there)
             } else {
                 gone.formUnion(there)
+                // One per channel may still be on its way.
+                let onItsWay = isSending ? 1 : 0
+                for key in there { mostPosts[key] = await posts(key) + (key == next ? onItsWay : 0) }
             }
         }
         if chance(50) { await device.settle() }
         noteFailed()
         await device.server.open(channel)
         await app.directory.load(workspace: workspace)
+    }
+
+    private func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
+
+    /// The app has ended: nothing of it is on its way any more.
+    private func restart() async {
+        for key in mostPosts.keys { mostPosts[key] = await posts(key) }
+        await device.restart(workspace: workspace)
     }
 
     private func noteFailed() {
@@ -202,6 +217,7 @@ private final class Model {
             let message = byKey[post.key]
             #expect(message?.author == post.author && message?.channel == post.channel && message?.body == post.body, context)
         }
+        for (key, most) in mostPosts { #expect(await posts(key) <= most, "sent after the loss, \(context)") }
         // In sight once, where it was written, and only by its author.
         #expect(inSight.count == unsent.count, context)
         for (channel, message) in unsent {
@@ -241,7 +257,7 @@ private final class Model {
         await device.server.release()
         await check()
         loseUnstored()
-        await device.restart(workspace: workspace)
+        await restart()
         await device.settle()
         await check()
         await sendAll()

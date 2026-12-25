@@ -393,10 +393,7 @@ public final class RealtimeStore {
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
         if currentUserID() == nil {
-            Task {
-                await loadUser()
-                directory.lostChannels.ask()
-            }
+            Task { await loadUser() }
         }
         startViewerCheck()
         feedsMissedEvents = true

@@ -648,10 +648,9 @@ public final class Outbox {
     /// Messages of a session the server ended may be stored there with the answer lost: then they are not
     /// unsent (UL-875). The newest page shows only a recent one, so the messages since each was written
     /// are read, up to the end of that session. Sends nothing. Called with every profile answer, so what
-    /// failed or is not finished goes on then. Then `dropLost`, whatever the search came to.
+    /// failed or is not finished goes on then.
     func findStored() {
-        guard !retired, search == nil, entries.contains(where: { Self.sought($0) || Self.overdue($0) })
-        else { return }
+        guard !retired, search == nil, entries.contains(where: Self.sought) else { return }
         search = Task {
             var channels: [String] = []
             for entry in entries where Self.sought(entry) && !channels.contains(entry.channelID) {
@@ -659,26 +658,14 @@ public final class Outbox {
             }
             var connected = true
             for channelID in channels where connected { connected = await findStored(in: channelID) }
-            if !retired { await dropLost() }
             search = nil
         }
     }
 
-    /// Kept for its author for as long as unseen messages are.
-    private static func overdue(_ entry: Entry) -> Bool {
-        entry.keptSince.map { -$0.timeIntervalSinceNow >= keptFor } ?? false
-    }
-
-    /// Nobody can see what was written in a channel the person has lost since, so it stays no longer than
-    /// unseen messages do, also while no list is there for `LostChannels` to ask by. Only the server's word
-    /// counts: a channel the lists leave out may be back.
-    private func dropLost() async {
-        for channelID in Set(entries.filter(Self.overdue).map(\.channelID)) {
-            // Without an answer the next profile answer asks again; the other channels do not wait.
-            let reading = await read(channelID)
-            guard !retired else { return }
-            if reading == .lost { remove { $0.channelID == channelID && Self.overdue($0) } }
-        }
+    /// The channels with a message kept for its author for as long as unseen ones are. If the channel is
+    /// lost nobody can see it there, so the server is asked also while no list says that anything is missing.
+    var overdueChannels: Set<String> {
+        Set(entries.filter { $0.keptSince.map { -$0.timeIntervalSinceNow >= Self.keptFor } ?? false }.map(\.channelID))
     }
 
     private static func sought(_ entry: Entry) -> Bool { entry.searchUntil != nil && entry.afterSeq != nil }
