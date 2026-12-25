@@ -65,8 +65,8 @@ private struct InitialsCircle: View {
     }
 }
 
-/// An open thread (UL-599): the message, then its replies from the oldest on. Over the feed on iPhone,
-/// in a column beside it on iPad.
+/// An open thread (UL-599): the message, its replies from the oldest on and the field for one (UL-988).
+/// Over the feed on iPhone, in a column beside it on iPad.
 struct ThreadView: View {
     let directory: ChannelDirectory
     let target: ThreadTarget
@@ -82,10 +82,12 @@ struct ThreadView: View {
 
     var body: some View {
         Group {
-            if let user, let feed, let thread = feed.threads[target.rootID] {
+            if let user, let feed, let thread = feed.threads[target.rootID],
+                let composer = feed.threadComposers[target.rootID]
+            {
                 ThreadContent(
-                    thread: thread, feed: feed, user: user, attachments: attachments, navigation: navigation,
-                    covers: covers)
+                    thread: thread, composer: composer, feed: feed, directory: directory, user: user,
+                    attachments: attachments, navigation: navigation, covers: covers)
                     .id(ObjectIdentifier(thread))
             } else {
                 // Until the shell has opened it.
@@ -118,12 +120,15 @@ struct ThreadView: View {
 struct ScrollPlace: Equatable {
     let atEnd: Bool
     let height: CGFloat
+    /// What of the list does not fit above the bars: the keyboard and a taller field add to it.
+    let overflow: CGFloat
 
     init(_ geometry: ScrollGeometry) {
         // What a bar over the list covers is not the end.
         let bottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
         atEnd = bottom >= geometry.contentSize.height - 40
         height = geometry.contentSize.height
+        overflow = height + geometry.contentInsets.bottom - geometry.containerSize.height
     }
 }
 
@@ -154,7 +159,9 @@ private struct ThreadColumnHeader: View {
 
 private struct ThreadContent: View {
     let thread: ThreadStore
+    let composer: ThreadComposer
     let feed: MessageFeed
+    let directory: ChannelDirectory
     let user: CurrentUser
     let attachments: AttachmentStore?
     let navigation: AppNavigation
@@ -165,10 +172,18 @@ private struct ThreadContent: View {
     @State private var continuesAfter: Int?
     @State private var file: DownloadPresentation?
     @State private var downloadFailed = false
+    /// The stored reply whose deletion waits for the confirmation.
+    @State private var deleting: FeedMessage?
+    @FocusState private var composing: Bool
     @AccessibilityFocusState private var voiceOverFocus: String?
 
+    /// The last row, the reader's own unsent reply among them.
+    private var lastID: String? {
+        composer.unsent.last?.id ?? thread.ahead.last?.id ?? thread.replies.last?.id
+    }
+
     private var newCount: Int {
-        follow.newCount(in: thread.replies, newestKnown: thread.newestKnown, readerID: user.id)
+        follow.newCount(in: thread.replies + thread.ahead, newestKnown: thread.newestKnown, readerID: user.id)
     }
 
     var body: some View {
@@ -178,25 +193,48 @@ private struct ThreadContent: View {
             }
             .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { old, new in
                 guard thread.root != nil else { return }
-                follow.moved(atEnd: new.atEnd, growth: new.height - old.height, loading: thread.loadingMore)
+                follow.moved(atEnd: new.atEnd, growth: new.overflow - old.overflow, loading: thread.loadingMore)
+                // The keyboard or a taller field came over the end.
+                if new.height == old.height, new.overflow > old.overflow { followEnd(using: proxy) }
                 noteShown()
             }
+            .scrollDismissesKeyboard(.interactively)
             .overlay { if thread.root == nil { placeholder } }
             .overlay(alignment: .bottom) {
                 if newCount > 0 {
                     pill(using: proxy)
                 }
             }
-            .onChange(of: thread.replies.last?.id) { _, last in
+            .onChange(of: thread.replies.last?.id) { _, _ in
                 if let continuesAfter, let next = thread.replies.first(where: { $0.threadSeq > continuesAfter }) {
                     voiceOverFocus = next.id
                     self.continuesAfter = nil
                 }
-                if follow.following, let last { proxy.scrollTo(last, anchor: .bottom) }
+                followEnd(using: proxy)
                 noteShown()
             }
+            .onChange(of: lastID) { _, _ in followEnd(using: proxy) }
+            .safeAreaInset(edge: .bottom) {
+                if thread.root != nil {
+                    Composer(
+                        feed: feed, thread: composer, directory: directory, navigation: navigation,
+                        focused: $composing, sharesScreen: !covers,
+                        // The reader's own reply leads to the end.
+                        onSent: { id in
+                            follow.goToEnd()
+                            withAnimation { proxy.scrollTo(id, anchor: .bottom) }
+                        },
+                        announce: announce)
+                }
+            }
         }
-        .onChange(of: thread.root == nil, initial: true) { _, _ in noteShown() }
+        .modifier(MessageChangeDialogs(
+            changes: composer.changes, deleting: $deleting,
+            authorName: { feed.authorName(for: $0, readerID: user.id) }, onDelete: delete))
+        .onChange(of: thread.root == nil, initial: true) { _, hidden in
+            if hidden { deleting = nil }
+            noteShown()
+        }
         .onChange(of: newCount) { old, new in
             // Once, not for every reply that follows.
             if old == 0, new > 0 { announce(String(localized: "\(new) new replies")) }
@@ -236,15 +274,13 @@ private struct ThreadContent: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
-            } else if thread.replies.isEmpty, !thread.hasMore {
+            } else if lastID == nil, !thread.hasMore {
                 Text("No replies yet").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(thread.replies) { reply in
-                row(reply.message)
-                    .id(reply.id)
-                    .accessibilityFocused($voiceOverFocus, equals: reply.id)
-            }
+            ForEach(thread.replies) { replyRow($0.message) }
             if thread.hasMore { more }
+            ForEach(thread.ahead) { replyRow($0.message) }
+            ForEach(composer.unsent) { replyRow($0) }
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -293,7 +329,7 @@ private struct ThreadContent: View {
             if thread.hasMore {
                 thread.loadToEnd()
             } else if let last = thread.replies.last {
-                proxy.scrollTo(last.id, anchor: .bottom)
+                followEnd(using: proxy)
                 voiceOverFocus = last.id
             }
             noteShown()
@@ -309,14 +345,50 @@ private struct ThreadContent: View {
         .padding(.bottom, 8)
     }
 
-    /// Reading only: a reply has no menu yet.
-    private func row(_ message: FeedMessage) -> some View {
+    /// A reply as the reader's own change leaves it, with its menu.
+    private func replyRow(_ message: FeedMessage) -> some View {
+        let shown = composer.changes.shown(message)
+        return row(shown, menu: AnyView(menuItems(for: shown)))
+            .contextMenu { menuItems(for: shown) }
+            .id(message.id)
+            .accessibilityFocused($voiceOverFocus, equals: message.id)
+    }
+
+    /// The root has no menu here: the feed has it.
+    private func row(_ message: FeedMessage, menu: AnyView = AnyView(EmptyView())) -> some View {
         MessageRow(
             message: message, author: feed.authorName(for: message.authorId, readerID: user.id),
             names: feed.mentionNames(readerID: user.id, readerName: user.name), currentUserID: user.id,
             pinned: false, saved: false, attachments: attachments, window: navigation.windowID,
             openImage: { attachments?.openImage($0, of: message, in: feed) }, download: download,
-            menuContent: AnyView(EmptyView()), canRetry: false, onRetry: {}, onDiscard: {})
+            menuContent: menu, canRetry: feed.canSend, offersRetry: composer.canRetry(message.id),
+            onRetry: { composer.retry(message.id) }, onDiscard: { composer.discard(message.id) })
+    }
+
+    /// The web's two actions: a reply takes no pins, saves or reactions.
+    @ViewBuilder private func menuItems(for message: FeedMessage) -> some View {
+        let actions = composer.changes.actions(for: message, blocked: directory.composerBlock(for: feed) != nil)
+        if actions.edit {
+            Button { composer.changes.beginEdit(message.id) } label: {
+                Label("Edit", systemImage: "pencil")
+            }
+        }
+        if actions.delete {
+            Button(role: .destructive) { deleting = message } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    /// The composer owns the request, so it goes on when the thread closes.
+    private func delete(_ message: FeedMessage) {
+        Task {
+            if await composer.changes.delete(message) { announce(String(localized: "Message deleted")) }
+        }
+    }
+
+    private func followEnd(using proxy: ScrollViewProxy) {
+        if follow.following, let lastID { proxy.scrollTo(lastID, anchor: .bottom) }
     }
 
     private func noteShown() {
