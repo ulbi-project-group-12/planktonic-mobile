@@ -7,9 +7,6 @@ import OpenAPIRuntime
 /// (UL-624), so what was sent before the channel's last leave is not counted.
 @MainActor
 final class ChannelSightings {
-    /// The question of a leave itself: its answer is read there, and is no sign.
-    @TaskLocal nonisolated static var isAsking = false
-
     private var counts: [String: Int] = [:]
     /// Grows with each leave, of any channel.
     private(set) var leaves = 0
@@ -33,6 +30,12 @@ final class ChannelSightings {
     }
 }
 
+/// The question of a leave itself: its answer is read there, and is no sign. In a type of its own: in
+/// one of the main actor Xcode 26 does not compile the macro.
+enum LeaveQuestion {
+    @TaskLocal static var isAsked = false
+}
+
 /// Notes every success under `/channels/:id/` and of `/workspaces/:slug/channels/:id`, before whoever
 /// asked goes on. A leave itself is `…/channels/:id/leave` and is not noted.
 struct ChannelSightingsMiddleware: ClientMiddleware {
@@ -45,7 +48,7 @@ struct ChannelSightingsMiddleware: ClientMiddleware {
         operationID: String,
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
-        guard !ChannelSightings.isAsking, let id = Self.channelID(in: request.path) else {
+        guard !LeaveQuestion.isAsked, let id = Self.channelID(in: request.path) else {
             return try await next(request, body, baseURL)
         }
         let sentAt = await sightings.leaves

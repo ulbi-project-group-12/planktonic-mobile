@@ -159,8 +159,8 @@ public final class GroupAbout: Identifiable {
     /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
         do {
-            _ = try await ChannelSightings.$isAsking.withValue(true) {
-                try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            try await LeaveQuestion.$isAsked.withValue(true) {
+                _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
             }
             return true
         } catch {
