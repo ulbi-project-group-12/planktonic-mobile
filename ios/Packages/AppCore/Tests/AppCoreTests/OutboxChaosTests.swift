@@ -68,7 +68,7 @@ struct OutboxChaosTests {
         for _ in 0..<50 {
             if device.app.life.over { await restart() }
             let ch = [World.general, World.random].randomElement(using: &rng)!
-            let a = Int.random(in: 0..<31, using: &rng); log.append("\(a)")
+            let a = Int.random(in: 0..<33, using: &rng); log.append("\(a)")
             switch a {
             case 0...6:
                 guard let who = me() else { await enter(); break }
@@ -152,6 +152,19 @@ struct OutboxChaosTests {
                     log.append("break-notes"); try? Data("{".utf8).write(to: device.directory.appending(path: "leaves.notes"))
                 }
             case 30: set(0o600, "leaves.notes")
+            case 31, 32: // The app ends between the note of a confirmed loss and its first record (UL-945).
+                guard me() != nil, !device.app.life.over else { break }
+                await device.settle()
+                let there = device.app.unsent(ch).map(\.clientMsgId)
+                log.append("removed-end")
+                device.app.life.end(after: 1)
+                await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
+                let owed = (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
+                // Never sent by itself; in sight only if the notes stay unreadable.
+                for k in there {
+                    unsure.insert(k)
+                    if owed.contains(k) { frozen[k] = await posts(k) }
+                }
             default: device.app.life.end(after: Int.random(in: 0...10, using: &rng))
             }
             if pct(60) { await device.settle() }

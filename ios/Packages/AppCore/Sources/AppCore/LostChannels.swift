@@ -9,7 +9,7 @@ import Foundation
 /// |---|---|
 /// | `channel.not_found`, and nothing changed since the question | as `channel:removed` |
 /// | the same, but something changed | nothing goes, asked again |
-/// | the channel can be read | nothing goes, and its note is over |
+/// | the channel can be read | nothing goes, and its note is over; a newer note is asked about again |
 /// | anything else, or nothing | nothing goes, asked again |
 ///
 /// Asked after every load of the lists and on every connect, one channel at a time. After an unclear answer

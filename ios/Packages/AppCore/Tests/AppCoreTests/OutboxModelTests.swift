@@ -160,11 +160,15 @@ private final class Model {
     /// The channel goes, for good (the event) or from one list only, and is there again later.
     private func lose(_ channel: String) async {
         await device.server.close(channel)
-        let there = Set(app.unsent(channel).map(\.clientMsgId))
         let byEvent = chance(50)
-        let next = app.unsent(channel).first { $0.delivery == .sending }?.clientMsgId
-        let isSending = app.session.outbox?.busyChannels.contains(channel) == true
         let reads = await device.server.reads.count { $0 == channel }
+        let there = Set(app.unsent(channel).map(\.clientMsgId))
+        // One per channel may be on its way to the device's network: its sender is at work, and no request is out.
+        let queue = app.session.outbox
+        let isSending = queue?.busyChannels.contains(channel) == true && queue?.pausedChannels.contains(channel) == false
+        let next = isSending ? app.unsent(channel).first { $0.delivery == .sending }?.clientMsgId : nil
+        let before = device.server.sends.withLock { $0 }
+        let starting = next.flatMap { before.open[$0, default: 0] == 0 ? $0 : nil }
         if byEvent {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
         } else {
@@ -180,9 +184,10 @@ private final class Model {
                 unsure.formUnion(there)
             } else {
                 gone.formUnion(there)
-                // One per channel may still be on its way.
-                let onItsWay = isSending ? 1 : 0
-                for key in there { mostPosts[key] = await posts(key) + (key == next ? onItsWay : 0) }
+                for key in there {
+                    let left = left(key)
+                    mostPosts[key] = left + (key == starting && left == before.left[key, default: 0] ? 1 : 0)
+                }
             }
         }
         if chance(50) { await device.settle() }
@@ -191,11 +196,14 @@ private final class Model {
         await app.directory.load(workspace: workspace)
     }
 
+    /// The send requests that left the device; `posts` are those that came to the server.
+    private func left(_ key: String) -> Int { device.server.sends.withLock { $0.left[key, default: 0] } }
     private func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
 
-    /// The app has ended: nothing of it is on its way any more.
+    /// The app ends: nothing more of it leaves the device.
     private func restart() async {
-        for key in mostPosts.keys { mostPosts[key] = await posts(key) }
+        device.app.life.end()
+        for key in mostPosts.keys { mostPosts[key] = left(key) }
         await device.restart(workspace: workspace)
     }
 

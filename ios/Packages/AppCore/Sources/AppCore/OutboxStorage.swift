@@ -211,8 +211,9 @@ extension OutboxStorage {
     /// At every start, sign-in and end of a session: applies the rule above, and notes the time on records
     /// whose sign-in is over. [signIn]: the current one, nil when signed out; never when that is not
     /// known. [accountID]: its person, once known. Returns the records that are left, from one reading, so
-    /// that none is shown that the rule has not seen, whether that reading had all of them, and whether there
-    /// are marks that cannot be read.
+    /// that none is shown that the rule has not seen, whether they are all that could still go out, and whether
+    /// there are marks that cannot be read. They are not all when a record could not be read, or when only the
+    /// leave notes still say that one of them must go (UL-945).
     @discardableResult
     func settle(
         signIn: String?, accountID: String? = nil, now: Date = .now
@@ -280,10 +281,11 @@ extension OutboxStorage {
             if marks.signedOut?.isEmpty == true { marks.signedOut = nil }
             if marks != stored ?? .none { try? saveRevoked(marks) }
         }
-        // The notes go too, unless only they still say that a record must.
+        // Only the notes still say that a record must go: nobody may give them up.
         let open = marks.clientMsgIds.intersection(owed)
-        if signIn == nil, open.isEmpty || open.isSubset(of: (try? loadRevoked())?.clientMsgIds ?? []) { try? tidy() }
-        return (left, complete, marksUnreadable)
+        let isOwing = !open.isEmpty && !open.isSubset(of: (try? loadRevoked())?.clientMsgIds ?? [])
+        if signIn == nil, !isOwing { try? tidy() }
+        return (left, complete && !isOwing, marksUnreadable)
     }
 }
 

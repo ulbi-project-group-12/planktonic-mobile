@@ -811,16 +811,17 @@ public final class ChannelDirectory {
         let notices = sightings.notices(in: id)
         let reading = await queue.read(id)
         guard queue === outbox?() else { return .none }
+        // An answer from before the note there is now says nothing about it.
+        let isSameNote = queue.notes.number(of: id) == note && !queue.notes.isLeaving(id)
         switch reading {
         case .offline: return .none
         case .unclear: return .unclear
         case .limited: return .limited
         case .readable:
             queue.noteReadable([id], askedAt: askedAt)
-            return .readable
+            return isSameNote ? .readable : .unclear
         case .lost:
             let isSameMembership = membership(of: id) == asked && sightings.notices(in: id) == notices
-            let isSameNote = queue.notes.number(of: id) == note && !queue.notes.isLeaving(id)
             guard isSameMembership, isSameNote else { return .unclear }
             let isListed = listedIDs.contains(id)
             savedMessagesList?.forget(channels: [id])

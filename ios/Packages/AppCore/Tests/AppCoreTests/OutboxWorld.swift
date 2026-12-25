@@ -235,6 +235,14 @@ actor OutboxServer {
     private var reading: (Int, String)?
     /// The questions whether a channel is lost, in order.
     private(set) var reads: [String] = []
+    /// The send requests of the device, by message.
+    struct Sends {
+        /// That left it, also those that have not come here yet.
+        var left: [String: Int] = [:]
+        /// Without an answer on the device.
+        var open: [String: Int] = [:]
+    }
+    let sends = Mutex(Sends())
     private var gates: [(part: String, arrived: Flag, release: Flag)] = []
 
     func makeGroup() { hasGroup = true }
@@ -357,8 +365,9 @@ actor OutboxServer {
             return (200, meBody.replacingOccurrences(of: World.ada, with: author))
         case "invites": return (200, #"{"workspaceSlug":"team","outcome":"joined"}"#)
         case "files" where parts.last == "upload-url":
-            struct Request: Decodable { let name: String; let mime: String; let size: Int }
+            struct Request: Decodable { let channelId: String; let name: String; let mime: String; let size: Int }
             let request = try JSONDecoder().decode(Request.self, from: body)
+            if closed.contains(request.channelId) { return Self.missing }
             let id = "0190f5c4-0000-7000-8000-" + String(format: "%012d", issuedFiles.count + 1)
             issuedFiles.append(id)
             return (201, UploadAnswers.issued(id, name: request.name, mime: request.mime, size: request.size))
@@ -489,7 +498,15 @@ private struct LifeTransport: ClientTransport {
         if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
         // Two steps of their own: the request leaves, the answer comes. The rest only reads.
         let counted = operationID == Operations.MessagesCreate.id
-        guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
+        struct Sent: Decodable { let clientMsgId: String }
+        let key = counted ? try JSONDecoder().decode(Sent.self, from: data).clientMsgId : ""
+        // Before the step, so that a run that is over has counted all it sent.
+        if counted { server.sends.withLock { ($0.left[key, default: 0], $0.open[key, default: 0]) = ($0.left[key, default: 0] + 1, $0.open[key, default: 0] + 1) } }
+        defer { if counted { server.sends.withLock { $0.open[key]! -= 1 } } }
+        guard counted ? life.step() : !life.over else {
+            if counted { server.sends.withLock { $0.left[key]! -= 1 } }
+            throw URLError(.networkConnectionLost)
+        }
         let (status, answer) = try await server.send(
             request.method.rawValue, request.path ?? "", request.headerFields[.authorization], data)
         guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }

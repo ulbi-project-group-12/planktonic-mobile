@@ -326,6 +326,29 @@ struct LostChannelsTests {
         #expect(bodies(device, group) == ["unsent"])
     }
 
+    /// "In the group" from before a second leave says nothing about that one: it is still asked about by itself.
+    @Test(arguments: [false, true]) func anOlderYesDoesNotEndTheQuestionsOfANewerLeave(connects: Bool) async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        // A list without the group would ask at once.
+        await device.server.failLists(true)
+        await device.server.failConversations(true)
+        let read = await device.server.gate("?limit=1")
+        device.app.realtime.apply(.connected)
+        await device.app.realtime.connected()
+        await read.arrived.untilRaised()
+        try await loseLeave(on: device)
+        if connects { device.app.directory.lostChannels.noteConnected() }
+        await read.release.raise()
+        await idle(device)
+        #expect(await reads(device, group) == 1)
+        #expect(notes(device) == [group])
+        #expect(bodies(device, group) == ["unsent"])
+        device.clock.advance(by: LostChannels.firstPause * 2)
+        #expect(await until { self.bodies(device, self.group).isEmpty })
+        #expect(await reads(device, group) == 2)
+    }
+
     /// The limit is the user's: the other channels wait too, and a connect does not end it.
     @Test func aSendLimitHoldsEveryQuestion() async throws {
         let device = try await world()
@@ -836,31 +859,68 @@ struct LostChannelsTests {
         #expect(owed(device).isEmpty)
     }
 
+    /// The first reading of the notes is that of the records.
+    private final class FlakyNotes: OutboxStorage {
+        let inner: OutboxFiles
+        let failing: ClosedRange<Int>
+        let deletes: Bool
+        let marks: Bool
+        let readings = Mutex(0)
+        init(_ inner: OutboxFiles, failing: ClosedRange<Int>, deletes: Bool = true, marks: Bool = true) {
+            (self.inner, self.failing, self.deletes, self.marks) = (inner, failing, deletes, marks)
+        }
+        func scan() -> (records: [StoredMessage], complete: Bool) { inner.scan() }
+        func save(_ message: StoredMessage) throws { try inner.save(message) }
+        func delete(_ clientMsgId: String) throws {
+            guard deletes else { throw CocoaError(.fileWriteUnknown) }
+            try inner.delete(clientMsgId)
+        }
+        func loadRevoked() throws -> RevokedMessages? { try inner.loadRevoked() }
+        func saveRevoked(_ revoked: RevokedMessages) throws {
+            guard marks else { throw CocoaError(.fileWriteUnknown) }
+            try inner.saveRevoked(revoked)
+        }
+        func loadLeaveNotes() throws -> StoredLeaveNotes? {
+            guard !failing.contains(readings.withLock({ $0 += 1; return $0 })) else { throw CocoaError(.fileReadUnknown) }
+            return try inner.loadLeaveNotes()
+        }
+        func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws { try inner.saveLeaveNotes(notes) }
+        func tidy() throws { try inner.tidy() }
+    }
+
+    /// The app ended before the first deletion, and the next start can neither delete nor mark: the notes, not
+    /// readable any more, stay. A mark does as well as they do.
+    @Test(arguments: [false, true]) func whatOnlyTheNotesSayMustGoKeepsThem(marks: Bool) async throws {
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        let key = try #require(device.app.tokens.session?.key)
+        device.app.life.end(after: 1)
+        await remove(group, on: device)
+        #expect(owed(device).contains(waiting))
+        let posts = await device.server.posts.count
+        let files = OutboxFiles(directory: device.directory)
+        let flaky = FlakyNotes(files, failing: 2...4, deletes: false, marks: marks)
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: flaky)
+        #expect(outbox.messages(in: group).isEmpty)
+        outbox.retryNotes()
+        #expect(flaky.readings.withLock { $0 } == 3)
+        #expect(owed(device).contains(waiting) == !marks)
+        await device.restart()
+        await device.settle()
+        #expect(device.app.unsent(group).isEmpty)
+        #expect(device.files.isEmpty)
+        #expect(await device.server.posts.count == posts)
+    }
+
     /// The notes cannot be read when the records are, and can a moment later.
     @Test func whatIsOwedIsNeitherShownNorSentAtAStart() async throws {
-        final class SecondNotes: OutboxStorage {
-            let inner: OutboxFiles
-            let readings = Mutex(0)
-            init(_ inner: OutboxFiles) { self.inner = inner }
-            func scan() -> (records: [StoredMessage], complete: Bool) { inner.scan() }
-            func save(_ message: StoredMessage) throws { try inner.save(message) }
-            func delete(_ clientMsgId: String) throws { try inner.delete(clientMsgId) }
-            func loadRevoked() throws -> RevokedMessages? { try inner.loadRevoked() }
-            func saveRevoked(_ revoked: RevokedMessages) throws { try inner.saveRevoked(revoked) }
-            func loadLeaveNotes() throws -> StoredLeaveNotes? {
-                guard readings.withLock({ $0 += 1; return $0 }) > 1 else { throw CocoaError(.fileReadUnknown) }
-                return try inner.loadLeaveNotes()
-            }
-            func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws { try inner.saveLeaveNotes(notes) }
-            func tidy() throws { try inner.tidy() }
-        }
         let device = try await world()
         let waiting = try #require(device.app.feed(group).enqueue("waiting"))
         let key = try #require(device.app.tokens.session?.key)
         device.app.life.end()
         let files = OutboxFiles(directory: device.directory)
         try files.saveLeaveNotes(StoredLeaveNotes(signIn: key, accountId: World.ada, channels: [:], owed: [waiting]))
-        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: SecondNotes(files))
+        let outbox = Outbox(client: device.app.client, accountID: World.ada, signIn: key, storage: FlakyNotes(files, failing: 1...1))
         #expect(outbox.messages(in: group).map(\.body) == ["unsent"])
         #expect(files.load().map(\.body) == ["unsent"])
     }
@@ -987,11 +1047,19 @@ struct LostChannelsTests {
         case .uploadLink:
             let before = device.app.directory.membership(of: general)
             feed.uploads.retry(try #require(feed.uploads.items.first).id)
-            #expect(await until { device.app.directory.membership(of: general) != before })
+            // A lost channel gives no link, so that is no sign.
+            if isBack {
+                #expect(await until { device.app.directory.membership(of: general) != before })
+            } else {
+                #expect(await until { feed.uploads.items.first?.state.failure != nil })
+                #expect(device.app.directory.membership(of: general) == before)
+            }
         }
         await read.release.raise()
         #expect(await until { !device.app.directory.lostChannels.isAsking })
-        #expect(bodies(device, general) == ["kept"])
+        let isSign = isBack || sign != .uploadLink
+        #expect(bodies(device, general) == (isSign ? ["kept"] : []))
+        guard isSign else { return }
         device.clock.advance(by: LostChannels.firstPause)
         #expect(await until { await self.reads(device, self.general) == 2 })
         await idle(device)
