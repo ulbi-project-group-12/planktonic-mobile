@@ -99,6 +99,13 @@ class UnreadPositionsTest {
     }
 
     @Test
+    fun aBarWithLessThanALineForItselfIsNone() {
+        assertEquals(0, unreadBarLimit(viewport = 47, line = 24))
+        assertEquals(24, unreadBarLimit(viewport = 48, line = 24))
+        assertEquals(0, unreadBarLimit(viewport = -16, line = 24))
+    }
+
+    @Test
     fun theHighestBarStillLeavesEveryRowAPlaceWhereItIsRead() {
         for (viewport in 1..300) for (line in listOf(1, 20, 60, 150)) {
             val covered = unreadBarLimit(viewport, line)

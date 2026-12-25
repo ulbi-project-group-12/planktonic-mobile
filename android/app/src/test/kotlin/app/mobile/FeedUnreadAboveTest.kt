@@ -681,7 +681,8 @@ class FeedUnreadAboveTest {
 
         assertEquals(false, viewModel.unreadAbove.value?.marking)
         assertEquals("the server took the mark", false, viewModel.unreadAbove.value?.failed)
-        assertEquals("nobody knows that nothing is left", false, viewModel.markAllOutcome.value?.all)
+        assertEquals(true, viewModel.markAllOutcome.value?.ok)
+        assertNull("nobody knows what is left", viewModel.markAllOutcome.value?.all)
 
         // Now the answer of the mark cannot be stored.
         conversationDao.beforeUnreadCount = {}

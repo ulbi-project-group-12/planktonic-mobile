@@ -139,8 +139,8 @@ data class SkippedUploads(val token: Int, val count: Int)
 data class MarkAllOutcome(
     val token: Int,
     val ok: Boolean,
-    /** Nothing is left unread; false when the mark had to stop before messages that still are. */
-    val all: Boolean = ok,
+    /** Nothing is left unread; false when the mark had to stop before messages that still are, null when Room could not say. */
+    val all: Boolean? = ok,
 )
 
 /** A history window on screen; once joined it still covers Room's rows until they contain it. */
@@ -1575,14 +1575,15 @@ class FeedViewModel @Inject constructor(
         if (!runIsCurrent) viewModelScope.launch { learnEnd(id) }
         viewModelScope.launch {
             var ok = false
-            var all = false
+            var all: Boolean? = false
             try {
                 ok = conversations.markRead(id, end, signIn)
+                if (ok) all = null
                 all = ok && (conversations.unreadCount(id) ?: 0) == 0
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // The mark failed, or Room could not say after it what is left: then nobody is told "all".
+                // The mark failed, or Room could not say after it what is left: then nobody is told more than that.
             } finally {
                 // Whatever went wrong, the next press goes out. Not when another visit or account has begun.
                 if (markAllPress === press) {

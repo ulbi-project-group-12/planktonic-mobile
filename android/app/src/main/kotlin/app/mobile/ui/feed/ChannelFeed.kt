@@ -561,6 +561,7 @@ private fun MessageList(
     val jumpedToFirstUnreadText = stringResource(R.string.feed_jumped_to_first_unread)
     val markedReadText = stringResource(R.string.feed_channel_marked_read)
     val markedPartlyText = stringResource(R.string.feed_channel_marked_partly)
+    val markedText = stringResource(R.string.feed_messages_marked_read)
     val markAllFailedText = stringResource(R.string.feed_mark_all_failed)
     var focusKey by remember { mutableStateOf<String?>(null) }
     /** Focus moves once, and only while the action that asked for it is the newest one. */
@@ -585,6 +586,12 @@ private fun MessageList(
     var dividerHeight by remember { mutableIntStateOf(0) }
     // A line of a message, as high as the reader's font size makes it.
     val line = rememberUpdatedState(with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.roundToPx() })
+
+    // In a list too low for both, the bar goes until there is room again: not one that only a screen reader finds.
+    var listHeight by remember { mutableIntStateOf(0) }
+    val barRoom = unreadBarLimit(listHeight - with(LocalDensity.current) { LIST_PADDING.roundToPx() } * 2, line.value)
+    val shownBar = state.unreadAbove?.takeIf { barRoom > 0 }
+    val currentShownBar by rememberUpdatedState(shownBar)
 
     val composed = remember { ComposedRows() }
     SideEffect {
@@ -632,16 +639,21 @@ private fun MessageList(
     LaunchedEffect(state.markAllOutcome) {
         val outcome = state.markAllOutcome?.takeIf { it.token != announcedMarkAll } ?: return@LaunchedEffect
         announcedMarkAll = outcome.token
-        if (outcome.ok && !outcome.all && state.unreadAbove != null) {
+        val text = when (outcome.all) {
+            true -> markedReadText
+            false -> markedPartlyText
+            null -> markedText
+        }
+        if (outcome.ok && outcome.all != true && shownBar != null) {
             // The bar stays for the rest, and so does the focus.
-            announceAction(markedPartlyText)
+            announceAction(text)
         } else if (outcome.ok) {
             // The bar and its focused button go; the row at the top takes the focus.
             focusKey = listState.layoutInfo.visibleItemsInfo
                 .mapNotNull { info -> (info.key as? String)?.takeIf(seqsByKey.value::containsKey)?.let { it to info.offset } }
                 .maxByOrNull { it.second }?.first
             focusWanted = true
-            announceAction(if (outcome.all) markedReadText else markedPartlyText)
+            announceAction(text)
         } else {
             announceAction(markAllFailedText)
         }
@@ -660,7 +672,7 @@ private fun MessageList(
             val endVisible = newest?.key == null || listState.layoutInfo.visibleItemsInfo.any { it.key == newest.key }
             val newerVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == "newer" }
             // The bar floats over the visual top, where the reversed list ends.
-            val coveredEnd = if (currentState.value.unreadAbove != null) unreadBarHeight else 0
+            val coveredEnd = if (currentShownBar != null) unreadBarHeight else 0
             val seqsOf = { rows: List<LazyListItemInfo> -> rows.mapNotNull { info -> (info.key as? String)?.let(seqsByKey.value::get) }.toSet() }
             val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, line.value, coveredEnd))
             // It decides whether there is a bar, so the bar's own height must not change it: the bar
@@ -727,7 +739,7 @@ private fun MessageList(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onSizeChanged { listHeight = it.height }) {
         LazyColumn(
             state = listState,
             reverseLayout = true,
@@ -789,7 +801,7 @@ private fun MessageList(
                     }
                 }
             }
-            if (state.unreadAbove != null) {
+            if (shownBar != null) {
                 item(key = "unread-above-space") {
                     // The bar floats over the visual top. This end space lets even the oldest row
                     // scroll out from under it instead of taking height away from the newest row.
@@ -816,7 +828,7 @@ private fun MessageList(
                 },
             )
         }
-        state.unreadAbove?.let { unread ->
+        shownBar?.let { unread ->
             UnreadAboveBar(
                 unread,
                 onJumpToFirstUnread = onJumpToFirstUnread,

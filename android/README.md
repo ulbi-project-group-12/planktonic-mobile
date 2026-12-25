@@ -226,7 +226,7 @@ Versions without a path in their filter leave its links to the browser.
   TalkBack then says so, and the next press goes on from the end looked up meanwhile. A failed press is said
   on the bar, also on one that went and came back, until the next press or until the messages it was about are
   read (UL-926); a Room failure ends the press like any other. The bar takes at most half of the list and always
-  leaves a line of text; larger text scrolls inside it. Its actions leave the focus in the composer while the
+  leaves a line of text; larger text scrolls inside it, and a list too low for a line of each has no bar until it grows. Its actions leave the focus in the composer while the
   reader writes there. The list shows the exact unread number (iOS does not cap
   it) and a `@count` mention pill, both hidden at zero and spoken by TalkBack with English/Russian plurals.
 - **Unread window** (UL-780): every entry of a channel starts a fresh visit (rotation does not),

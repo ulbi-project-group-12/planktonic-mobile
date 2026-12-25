@@ -163,6 +163,7 @@ fun qualifiesForReading(rowStart: Int, rowEnd: Int, viewportStart: Int, viewport
 
 /**
  * The most that the unread bar may take of a list [viewport] high: half of it, and never the last [line]
- * of text. So under a bar of any height some place lets every row count ([qualifiesForReading]).
+ * of text. So under a bar of any height some place lets every row count ([qualifiesForReading]). 0, no bar
+ * at all, where it would have less than a line for itself: the messages win.
  */
-fun unreadBarLimit(viewport: Int, line: Int): Int = minOf(viewport / 2, viewport - line).coerceAtLeast(0)
+fun unreadBarLimit(viewport: Int, line: Int): Int = minOf(viewport / 2, viewport - line).takeIf { it >= line } ?: 0

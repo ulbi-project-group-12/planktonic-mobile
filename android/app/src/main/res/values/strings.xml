@@ -168,6 +168,7 @@
     <string name="feed_mark_all_read">Mark all read</string>
     <string name="feed_jumped_to_first_unread">Jumped to the first unread message</string>
     <string name="feed_channel_marked_read">Channel marked as read</string>
+    <string name="feed_messages_marked_read">Messages marked as read</string>
     <string name="feed_channel_marked_partly">Marked as read in part. Newer messages are still unread.</string>
     <string name="feed_mark_all_failed">Could not mark the channel read.</string>
     <string name="feed_unknown_author">Former member</string>
