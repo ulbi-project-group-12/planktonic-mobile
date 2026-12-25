@@ -500,13 +500,15 @@ private struct LifeTransport: ClientTransport {
         let counted = operationID == Operations.MessagesCreate.id
         struct Sent: Decodable { let clientMsgId: String }
         let key = counted ? try JSONDecoder().decode(Sent.self, from: data).clientMsgId : ""
-        // Before the step, so that a run that is over has counted all it sent.
-        if counted { server.sends.withLock { ($0.left[key, default: 0], $0.open[key, default: 0]) = ($0.left[key, default: 0] + 1, $0.open[key, default: 0] + 1) } }
+        // Counted with its step, so that once a run is over the count has all it sent and nothing else.
+        let leaves = counted ? server.sends.withLock { sends in
+            guard life.step() else { return false }
+            sends.left[key, default: 0] += 1
+            sends.open[key, default: 0] += 1
+            return true
+        } : !life.over
+        guard leaves else { throw URLError(.networkConnectionLost) }
         defer { if counted { server.sends.withLock { $0.open[key]! -= 1 } } }
-        guard counted ? life.step() : !life.over else {
-            if counted { server.sends.withLock { $0.left[key]! -= 1 } }
-            throw URLError(.networkConnectionLost)
-        }
         let (status, answer) = try await server.send(
             request.method.rawValue, request.path ?? "", request.headerFields[.authorization], data)
         guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
