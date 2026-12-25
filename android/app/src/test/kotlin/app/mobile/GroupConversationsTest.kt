@@ -2083,7 +2083,8 @@ class GroupConversationsTest {
         viewModel.leave()
         runCurrent()
         assertTrue(viewModel.state.value.left)
-        viewModel.stopWatchingUnsent()
+        // Or the retries would go on for ever at the end of the test.
+        messageDao.observeFailure = null
     }
 
     @Test
