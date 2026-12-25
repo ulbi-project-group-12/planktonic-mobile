@@ -109,14 +109,59 @@ struct RealtimePin: Decodable, Sendable {
     }
 }
 
+/// A thread reply of a realtime event: `ThreadReplyResponse` (packages/contracts/src/thread.ts).
+private struct RealtimeReply: Decodable {
+    let id: String
+    let parentId: String
+    let threadSeq: Int
+    let channelId: String
+    let authorId: String
+    let clientMsgId: String
+    let body: String
+    let createdAt: String
+    let editedAt: String?
+    let deletedAt: String?
+    let deletedByModerator: Bool
+    let version: Int
+
+    var threadReply: ThreadReply? {
+        let dates = ServerDateTranscoder()
+        guard threadSeq > 0, let created = try? dates.decode(createdAt) else { return nil }
+        return ThreadReply(
+            threadSeq: threadSeq,
+            message: FeedMessage(
+                id: id, clientMsgId: clientMsgId.lowercased(), seq: nil, authorId: authorId, body: body,
+                createdAt: created, editedAt: editedAt.flatMap { try? dates.decode($0) },
+                deletedAt: deletedAt.flatMap { try? dates.decode($0) }, deletedByModerator: deletedByModerator,
+                version: version))
+    }
+}
+
+private struct ReplyNewEvent: Decodable {
+    struct Summary: Decodable {
+        let replyCount: Int
+        let lastReplyAt: String
+        let recentReplierIds: [String]
+    }
+    let reply: RealtimeReply
+    let thread: Summary
+
+    var summary: ThreadSummary? {
+        guard let last = try? ServerDateTranscoder().decode(thread.lastReplyAt) else { return nil }
+        return ThreadSummary(
+            replyCount: thread.replyCount, lastReplyAt: last, recentReplierIDs: thread.recentReplierIds)
+    }
+}
+private struct ReplyChangedEvent: Decodable { let reply: RealtimeReply }
 private struct MessageEvent: Decodable { let message: RealtimeMessage }
-/// What every event from inside a channel has in one of three places.
+/// What every event from inside a channel has in one of four places.
 private struct EventInChannel: Decodable {
     struct Part: Decodable { let channelId: String }
     let channelId: String?
     let message: Part?
     let pin: Part?
-    var id: String? { channelId ?? message?.channelId ?? pin?.channelId }
+    let reply: Part?
+    var id: String? { channelId ?? message?.channelId ?? pin?.channelId ?? reply?.channelId }
 }
 private struct PinAddedEventPayload: Decodable { let pin: RealtimePin }
 private struct PinRemovedEventPayload: Decodable {
@@ -540,6 +585,15 @@ public final class RealtimeStore {
             // An edit can remove a mention and a deletion always does: the server list is the
             // count that knows, so the badge cannot wait for a restart or a reconnect.
             await reloadLists()
+        case "thread:reply:new":
+            guard let new = try? event.argument(ReplyNewEvent.self), let reply = new.reply.threadReply,
+                let summary = new.summary
+            else { return }
+            directory.keptFeed(new.reply.channelId)?.receive(reply, summary: summary, rootID: new.reply.parentId)
+        case "thread:reply:updated", "thread:reply:deleted":
+            guard let changed = try? event.argument(ReplyChangedEvent.self), let reply = changed.reply.threadReply
+            else { return }
+            directory.keptFeed(changed.reply.channelId)?.threads[changed.reply.parentId]?.apply(changed: reply)
         case "file:ready":
             guard let ready = try? event.argument(FileReadyEventPayload.self), let settlement = ready.settlement,
                 let feed = directory.keptFeed(ready.channelId)

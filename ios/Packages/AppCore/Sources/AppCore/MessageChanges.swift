@@ -448,9 +448,9 @@ public final class MessageChanges {
 
 // MARK: the answers
 
-/// The message fields both answers share: the generator makes a type for each operation.
-private protocol RESTChangedMessage {
-    associatedtype Attachment: RESTChangedAttachment
+/// The message fields these answers and a thread's root (`ThreadStore`) share: the generator makes a type for each operation.
+protocol RESTMessage {
+    associatedtype Attachment: RESTMessageAttachment
     var id: String { get }
     var clientMsgId: String { get }
     var seq: String { get }
@@ -464,7 +464,7 @@ private protocol RESTChangedMessage {
     var attachments: [Attachment]? { get }
 }
 
-private protocol RESTChangedAttachment {
+protocol RESTMessageAttachment {
     var fileId: String { get }
     var name: String { get }
     var mime: String { get }
@@ -474,13 +474,13 @@ private protocol RESTChangedAttachment {
     var height: Int? { get }
 }
 
-extension Operations.MessagesUpdate.Output.Ok.Body.JsonPayload: RESTChangedMessage {}
-extension Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload: RESTChangedAttachment {}
-extension Operations.MessagesDelete.Output.Ok.Body.JsonPayload: RESTChangedMessage {}
-extension Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload: RESTChangedAttachment {}
+extension Operations.MessagesUpdate.Output.Ok.Body.JsonPayload: RESTMessage {}
+extension Operations.MessagesUpdate.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload: RESTMessageAttachment {}
+extension Operations.MessagesDelete.Output.Ok.Body.JsonPayload: RESTMessage {}
+extension Operations.MessagesDelete.Output.Ok.Body.JsonPayload.AttachmentsPayloadPayload: RESTMessageAttachment {}
 
 extension FeedMessage {
-    fileprivate init?<Payload: RESTChangedMessage>(_ payload: Payload) {
+    init?<Payload: RESTMessage>(_ payload: Payload) {
         guard let seq = Int64(payload.seq) else { return nil }
         self.init(
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,

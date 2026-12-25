@@ -86,8 +86,8 @@ with Chats, Tasks, Search and Profile. Search is `Tab(role: .search)`, and on iO
 shrinks while a list scrolls down. A regular width gets a three-column `NavigationSplitView`: the
 sidebar, the section's list, then the channel.
 
-Both layouts draw one `AppNavigation` (in AppCore), so rotating or resizing keeps the open section
-and channel. A large iPhone in landscape keeps its tabs: three columns need a regular height too.
+Both layouts draw one `AppNavigation` (in AppCore), so rotating or resizing keeps the open section,
+channel and thread. A large iPhone in landscape keeps its tabs: three columns need a regular height too.
 ⌘N starts a new message and ⌘K jumps to a channel. Both are scene menu commands, so they show in
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
@@ -233,7 +233,7 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - One press of "Mark all read" covers only what existed at the press, in at most two marks (UL-927). The first goes to the newest position known then. If something is still unread, the rows after the pointer are read, up to 1,000 of them, to find the last message that the server had counted by the press: own messages without events can push it further. The second mark goes there. Another press takes over from an older one.
   - What a press leaves keeps the bar until it is read or the reader leaves the channel. When only the press's own request told of a message, the bar stands without a number until the next list has counted it.
   - After a 403 or 404 to a mark or to such a request the bar is gone until the server answers a later request, and the lists are read again.
-  - A sheet over the feed pauses reading: every sheet that can open over a channel carries `.coversFeed(navigation)`.
+  - A sheet over the feed pauses reading: every sheet that can open over a channel carries `.coversFeed(navigation)`. A pushed thread does not: ⌘N must work over it, and the feed knows of it by itself.
   - `unreadCount` is the server's count without the reader's own messages, never a distance in `seq`. `UnreadLedger` adds live messages to it, each at most once. When it cannot tell whether the server already counted one, the count stays high and one list reload settles it.
   - The ledger keeps at most 500 live records of a channel, since nobody may ever open it. Over that the older ones go, the count is in doubt, and the next list settles it.
   - Two windows on one channel (UL-942): opening it in the second one does not move the first, which stays where its reader is and counts new messages. The channel is left once no window shows it; the screen a rotation replaced does not hold it.
@@ -256,6 +256,23 @@ The app never sees the OAuth app's secret. Closing the sheet shows "GitHub sign-
   - A newline is a line break.
   - Links are kept only for `http`, `https` and `mailto`.
   - Images are shown as links and never loaded.
+
+## Threads
+
+`ThreadStore` (AppCore) owns one open thread: the root and its replies, oldest first (UL-599). `ThreadView` draws it, pushed over the feed on iPhone and in a column beside it on iPad. Reading only: writing in a thread is UL-988, so a message without replies has no way into a thread yet.
+
+- **The line under a message** shows up to three repliers, the number of replies and the time of the last one. `FeedMessage.thread` holds it. A history page, a thread read and `thread:reply:new` bring it; an edit event or the answer to a write does not have it, and keeps the one held. The greater `replyCount` wins, whatever the version of the message. A deleted message keeps its line and its thread.
+  - It stands outside what `FeedRow` measures, so seeing it never counts the message above it as read. A reader at the very end of the feed stays there when a line comes under a row (`ThreadLines`).
+  - Pins and the Saved list have their own copies of messages and show no line.
+- **A reply is no channel message.** It has no `seq`, so it is not in the rows, the unread count or the read mark.
+- **Lifetime.** `AppNavigation.thread` says what the window shows, `ChannelDirectory.showThread` starts and ends the store in the channel's feed. Windows on the same thread share one. It ends when no window shows it, with `channel:removed`, another workspace or a sign-out, and late answers change nothing then. Nothing is kept on the device.
+- **Reading.** Pages of 50 behind "Load more replies". One request is out at a time, and `nextRead` alone picks it, so a burst of events or reconnects costs the read under way and one after it.
+  - A live reply is added only when the end is loaded and it is the next number (`threadSeq` has no holes). One further on is read from the first missing number.
+  - After a reconnect the replies here are read again in pages of 100, then what followed them: at most 5 pages if the reader had the whole thread, the rest waits for "Load more replies". A failure, also of one of those pages, repeats after a second, doubled up to a minute. A page the reader asked for waits for the reader.
+  - One rule for every copy (`FeedMessage.replacing`): the higher version wins, a deletion is final. Changes of replies not shown that come during a read are kept for its page, 200 at most; when more come, the page is not used and is read again.
+- **Refusals.** A 403 or 404 empties the thread until a read of it succeeds. `message.not_found` is about the message only; any other one also hides the channel's unread bar as a refused read mark does, until a read of the channel succeeds. An answer older than a reconnect or than a successful read of the channel decides nothing and is asked for again. Unsent messages stay.
+- **Reading pauses** under a pushed thread, not beside the column. The way back leaves the feed as it was (`returnToVisit`) and makes up for what the lists brought meanwhile. Another tab, another channel or the list leaves the channel, with or without a thread over it (`AppNavigation.keepsOpen`, `leftUnderThread`): an owed read mark gets its extra try, and coming back begins a new visit.
+- **Following** (`ThreadFollow`). At the end the thread follows new replies; elsewhere a button counts them, without the reader's own among the loaded ones (whose a reply not loaded yet is, is not known). A page the reader asked for never moves them.
 
 ## Message search
 

@@ -94,6 +94,13 @@ struct MainShell: View {
                 currentUserID: { [session] in session.user?.id },
                 loadUser: { [session] in await session.refreshProfile() })
         }
+        // The thread on screen (UL-599). It ends with its channel, or when the reader closes it.
+        .onChange(of: navigation.thread, initial: true) { _, thread in
+            if !directory.showThread(thread, in: navigation.windowID) { navigation.closeThread() }
+        }
+        .onChange(of: directory.shownThread(in: navigation.windowID)) { _, shown in
+            if shown == nil { navigation.closeThread() }
+        }
         .onChange(of: directory.totalUnreadCount, initial: true) { _, count in
             Task { await AppBadgeUpdater.shared.set(count) }
         }
@@ -152,11 +159,18 @@ private struct TabShell: View {
                         workspaces: workspaces, directory: directory, navigation: navigation, user: user,
                         showsWorkspaceSwitcher: true, onCreateWorkspace: onCreateWorkspace
                     )
-                    .navigationDestination(for: String.self) { channelID in
-                        ChannelFeedView(
-                            directory: directory, channelID: channelID, user: user,
-                            attachments: session.attachments, navigation: navigation)
-                        .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
+                    .navigationDestination(for: ChatsRoute.self) { route in
+                        switch route {
+                        case .channel(let channelID):
+                            ChannelFeedView(
+                                directory: directory, channelID: channelID, user: user,
+                                attachments: session.attachments, navigation: navigation, threadCovers: true)
+                            .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
+                        case .thread(let target):
+                            ThreadView(
+                                directory: directory, target: target, user: user, attachments: session.attachments,
+                                navigation: navigation, covers: true)
+                        }
                     }
                 }
             }
@@ -223,8 +237,16 @@ private struct SplitShell: View {
                 if let channelID = navigation.channelID {
                     ChannelFeedView(
                         directory: directory, channelID: channelID, user: user,
-                        attachments: session.attachments, navigation: navigation)
+                        attachments: session.attachments, navigation: navigation, threadCovers: false)
                     .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
+                    .inspector(isPresented: showsThread) {
+                        if let target = navigation.thread {
+                            ThreadView(
+                                directory: directory, target: target, user: user, attachments: session.attachments,
+                                navigation: navigation, covers: false)
+                            .inspectorColumnWidth(min: 280, ideal: 340, max: 460)
+                        }
+                    }
                 } else {
                     ContentUnavailableView("Select a channel", systemImage: "bubble.left.and.bubble.right")
                 }
@@ -233,6 +255,10 @@ private struct SplitShell: View {
                 Color.clear
             }
         }
+    }
+
+    private var showsThread: Binding<Bool> {
+        Binding(get: { navigation.thread != nil }, set: { if !$0 { navigation.closeThread() } })
     }
 }
 
@@ -275,7 +301,8 @@ private struct ChannelListColumn: View {
                             ChannelRow(
                                 title: channel.name,
                                 systemImage: channel.access == .private ? "lock" : "number",
-                                unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id)
+                                unreadCount: channel.unreadCount, mentionCount: channel.mentionCount, id: channel.id,
+                                pushes: showsWorkspaceSwitcher)
                         }
                         if project.channels.isEmpty {
                             Text("No channels yet.").foregroundStyle(.secondary)
@@ -290,7 +317,7 @@ private struct ChannelListColumn: View {
                                     ? String(localized: "Only you are left") : conversation.title,
                                 systemImage: conversation.isGroup ? "person.2" : "person",
                                 unreadCount: conversation.unreadCount, mentionCount: conversation.mentionCount, id: conversation.id,
-                                dimmed: !conversation.active)
+                                pushes: showsWorkspaceSwitcher, dimmed: !conversation.active)
                         }
                     }
                 }
@@ -336,10 +363,12 @@ private struct ChannelRow: View {
     let unreadCount: Int?
     let mentionCount: Int?
     let id: String
+    /// Onto the iPhone stack; otherwise the row is a selection of the list.
+    let pushes: Bool
     var dimmed = false
 
     var body: some View {
-        NavigationLink(value: id) {
+        link {
             Label {
                 HStack(spacing: 8) {
                     Text(verbatim: title)
@@ -363,6 +392,10 @@ private struct ChannelRow: View {
         .accessibilityValue(
             mentionCount.map { $0 > 0 ? String(localized: "\($0) unread mentions") : "" } ?? "")
         .hoverEffect(.highlight)
+    }
+
+    private func link(@ViewBuilder label: () -> some View) -> some View {
+        pushes ? NavigationLink(value: ChatsRoute.channel(id), label: label) : NavigationLink(value: id, label: label)
     }
 }
 
