@@ -1338,6 +1338,8 @@ public final class MessageFeed {
         /// Marked as far as was known at the press, and something is still unread.
         case partly
         case failed
+        /// The channel is closed to the reader, and the bar is gone: a failure is not kept for the next one.
+        case refused
     }
 
     /// Marks the channel read: the explicit action of the unread-above bar. It goes no further than
@@ -1389,7 +1391,7 @@ public final class MessageFeed {
             if unreadCount > 0 { try await markWhatTheCountProves(press, marked: end) }
             return outcomeNow
         } catch {
-            return .failed
+            return canSend && !accessRefused ? .failed : .refused
         }
     }
 

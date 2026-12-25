@@ -530,8 +530,9 @@ private struct FeedContent: View {
         Task {
             let outcome = await marking.value
             markingAllRead = false
-            markAllFailed = outcome == .failed
-            if outcome == .failed, feed.unreadBar == nil, onScreen {
+            // Kept without a bar, it would stand in the next one.
+            markAllFailed = outcome == .failed && feed.unreadBar != nil
+            if outcome == .refused || outcome == .failed && !markAllFailed, onScreen {
                 // The channel refused the reader: the bar that would say so is gone.
                 announce(String(localized: "Couldn't mark the channel read."))
             }

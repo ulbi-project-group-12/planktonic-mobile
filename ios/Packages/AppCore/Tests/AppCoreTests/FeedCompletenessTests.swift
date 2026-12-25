@@ -2117,6 +2117,31 @@ struct FeedCompletenessTests {
         #expect(await marks == 1)
     }
 
+    /// The older press's mark is answered after the newer one found 201, which no count has.
+    @Test func anOlderPressDoesNotReplaceWhatANewerOneLeft() async {
+        let feed = await open(200, read: 199)
+        #expect(await feed.jumpTo(seq: 75))
+        let mark = await server.hold("/read")
+        let older = feed.markAllRead()
+        #expect(await eventually { await mark.reached.raised == 1 })
+        // The mark's own `read:updated` comes first, then 201 without its event.
+        directory.applyRead(channelID: channel, lastReadSeq: 200, unreadCount: 0, mentionCount: 0)
+        await server.post()
+        #expect(await feed.markAllRead().value == .partly)
+        #expect(feed.unreadBar == .uncounted)
+        await mark.release.raise()
+        _ = await older.value
+        #expect(feed.unreadBar == .uncounted)
+    }
+
+    /// The lists drop the channel during the press: that is no failure to show when it is back.
+    @Test func aPressInAChannelThatIsNotListedIsRefused() async {
+        let feed = await open(3, read: 1)
+        await server.list(false)
+        await directory.load(workspace: "team")
+        #expect(await feed.markAllRead().value == .refused)
+    }
+
     /// The first mark is in and the look for the rest fails: the bar stays, and the next press goes on.
     @Test func aPressWhoseLookFailsCanBeRepeated() async {
         let (feed, last) = await openWithLostOwnMessages()
@@ -2197,7 +2222,7 @@ struct FeedCompletenessTests {
         let page = Task { await feed.loadLatest() }
         #expect(await eventually { await late.reached.raised == 1 })
         await server.refuseMarks(true)
-        #expect(await feed.markAllRead().value == .failed)
+        #expect(await feed.markAllRead().value == .refused)
         #expect(feed.unreadBar == nil)
         await late.release.raise()
         _ = await page.value

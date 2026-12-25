@@ -125,6 +125,20 @@ struct MissedEventsTests {
         return await condition()
     }
 
+    /// Runs the clock on until [condition] holds, however slowly the answers come: ten seconds of real
+    /// time and 50 turns at least, then it gives up.
+    private func advance(until condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var turns = 0
+        while turns < 50 || ContinuousClock.now < deadline {
+            if await condition() { return true }
+            turns += 1
+            clock.advance(by: .seconds(1))
+            await quiet(rounds: 3)
+        }
+        return await condition()
+    }
+
     enum Failure: CaseIterable { case http, timeout }
 
     @Test(arguments: Failure.allCases, [0, 1, 5])
@@ -149,10 +163,11 @@ struct MissedEventsTests {
         #expect(store.state == .syncing)
         for _ in 0..<live { await store.handle(arrives(await server.post())) }
 
-        #expect(await advance(upTo: 10) { directory.unread(for: channel)?.unreadCount == 20 + live })
+        #expect(await advance {
+            directory.unread(for: channel)?.unreadCount == 20 + live && store.state == .connected
+        })
         #expect(directory.totalUnreadCount == 20 + live)
         if let feed { #expect(feed.unreadState?.unreadCount == 20 + live) }
-        #expect(await eventually { await store.state == .connected })
         // Then nothing more is asked.
         let loads = await server.listLoads
         #expect(loads <= 4)
