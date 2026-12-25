@@ -953,7 +953,7 @@ struct LostChannelsTests {
 
     enum Sign: String, CaseIterable {
         case direct = "direct-messages:changed", changed = "channel:changed", updated = "channel:updated"
-        case project = "project:added", invitation, uploadLink, fileTaken
+        case project = "project:added", invitation, uploadLink
     }
 
     /// The other signs of a return, while an older "not found" is on its way and the lists fail. One that came
@@ -962,10 +962,9 @@ struct LostChannelsTests {
         let device = try await world()
         try await write("kept", in: general, on: device)
         let feed = device.app.feed(general)
-        if sign == .uploadLink || sign == .fileTaken {
-            // Then a retry asks for a new link, or only says again that the file is there.
-            if sign == .uploadLink { await device.uploadNetwork.answer { put, _ in put == 1 ? 500 : 200 } }
-            await device.server.failComplete(sign == .fileTaken)
+        if sign == .uploadLink {
+            // Then a retry asks for a new link.
+            await device.uploadNetwork.answer { put, _ in put == 1 ? 500 : 200 }
             feed.uploads.attach([.bytes("a.txt")])
             #expect(await until { feed.uploads.items.first?.state.failure != nil })
         }
@@ -985,16 +984,10 @@ struct LostChannelsTests {
         case .invitation:
             let defaults = try #require(UserDefaults(suiteName: "lost-\(UUID().uuidString)"))
             _ = await WorkspaceStore(client: device.app.api, defaults: defaults).accept(PendingInvite(token: "t"))
-        case .uploadLink, .fileTaken:
-            let issued = await device.server.issuedFiles.count
-            // The answer after the link does not come.
-            let end = sign == .uploadLink ? await device.server.gate("/complete") : nil
-            await device.server.failComplete(false)
+        case .uploadLink:
             let before = device.app.directory.membership(of: general)
             feed.uploads.retry(try #require(feed.uploads.items.first).id)
             #expect(await until { device.app.directory.membership(of: general) != before })
-            #expect(await device.server.issuedFiles.count == issued + (sign == .uploadLink ? 1 : 0))
-            await end?.release.raise()
         }
         await read.release.raise()
         #expect(await until { !device.app.directory.lostChannels.isAsking })

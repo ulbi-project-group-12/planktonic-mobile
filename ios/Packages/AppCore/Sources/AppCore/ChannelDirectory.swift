@@ -819,8 +819,9 @@ public final class ChannelDirectory {
             queue.noteReadable([id], askedAt: askedAt)
             return .readable
         case .lost:
-            guard membership(of: id) == asked, sightings.notices(in: id) == notices, queue.notes.number(of: id) == note, !queue.notes.isLeaving(id)
-            else { return .unclear }
+            let isSameMembership = membership(of: id) == asked && sightings.notices(in: id) == notices
+            let isSameNote = queue.notes.number(of: id) == note && !queue.notes.isLeaving(id)
+            guard isSameMembership, isSameNote else { return .unclear }
             let isListed = listedIDs.contains(id)
             savedMessagesList?.forget(channels: [id])
             forget(channels: [id])

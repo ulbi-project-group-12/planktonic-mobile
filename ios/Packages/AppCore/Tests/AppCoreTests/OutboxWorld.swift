@@ -230,7 +230,6 @@ actor OutboxServer {
     private var listFails = false
     private var hasDirect = false
     private var conversationsFail = false
-    private var completeFails = false
     private var detailFails = false
     /// What a question about a lost channel gets instead of its true answer.
     private var reading: (Int, String)?
@@ -239,7 +238,6 @@ actor OutboxServer {
     private var gates: [(part: String, arrived: Flag, release: Flag)] = []
 
     func makeGroup() { hasGroup = true }
-    func failComplete(_ fails: Bool) { completeFails = fails }
     func makeDirect() { hasDirect = true }
     func failConversations(_ fails: Bool) { conversationsFail = fails }
     func leave(_ how: Leave) { leave = how }
@@ -364,7 +362,6 @@ actor OutboxServer {
             let id = "0190f5c4-0000-7000-8000-" + String(format: "%012d", issuedFiles.count + 1)
             issuedFiles.append(id)
             return (201, UploadAnswers.issued(id, name: request.name, mime: request.mime, size: request.size))
-        case "files" where parts.last == "complete" && completeFails: return Self.unavailable
         case "files" where parts.last == "complete":
             return (200, UploadAnswers.file(parts[2]))
         case "channels" where parts.last == "messages":

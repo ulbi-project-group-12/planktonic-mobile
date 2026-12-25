@@ -9,7 +9,7 @@ import OpenAPIRuntime
 /// - a list that has it, also when the rest of the load fails: `ChannelDirectory.load`;
 /// - a conversation opened or made with it: `NewConversation`;
 /// - a found or a saved message of it: `MessageSearch`, `SavedMessagesList`;
-/// - an upload link for it, or a file taken there: `AttachmentUploads`;
+/// - an upload link for it: `AttachmentUploads`;
 /// - an invitation to a workspace accepted, for every channel, as the answer names none: `WorkspaceStore`;
 /// - a live event from inside it: `RealtimeStore`.
 ///
