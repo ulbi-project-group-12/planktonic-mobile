@@ -1,6 +1,10 @@
 package app.mobile
 
 import app.mobile.auth.Tokens
+import kotlinx.coroutines.flow.MutableStateFlow
+import app.mobile.files.UploadState
+import app.mobile.files.UploadItem
+import app.mobile.chats.Unsent
 import app.mobile.chats.DepartedChats
 import app.mobile.api.models.ChannelGetById200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
@@ -2003,5 +2007,93 @@ class GroupConversationsTest {
         viewModel.leave()
         advanceUntilIdle()
         assertTrue(viewModel.state.value.left)
+    }
+
+    /** What the dialog of "Leave group" is told, UL-939. */
+    private fun TestScope.shownInfo(files: MutableStateFlow<Map<String, List<UploadItem>>> = MutableStateFlow(emptyMap())): ChannelInfoViewModel {
+        val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext, files)
+        val viewModel = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
+        viewModel.load(groupId)
+        advanceUntilIdle()
+        return viewModel
+    }
+
+    private fun file(state: UploadState = UploadState.Preparing) = UploadItem("f", "a.txt", null, state)
+
+    @Test
+    fun aQueuedAFailedAndASendingMessageAreUnsentUntilTheServerHasThem() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = shownInfo()
+        assertEquals("queued", Unsent(1, false), viewModel.state.value.unsent)
+
+        val row = messageDao.messages.value.single()
+        messageDao.setStatus(row.authorId, row.clientMsgId, MessageStatus.FAILED)
+        advanceUntilIdle()
+        assertEquals("failed", Unsent(1, false), viewModel.state.value.unsent)
+
+        messages.retry(row.authorId, row.clientMsgId)
+        val answer = CompletableDeferred<Unit>()
+        messagesApi.beforeAnswer = { answer.await() }
+        val drain = launch { messages.drain(groupId) }
+        advanceUntilIdle()
+        assertEquals("being sent", Unsent(1, false), viewModel.state.value.unsent)
+
+        messages.send(groupId, "another")
+        advanceUntilIdle()
+        assertEquals("written meanwhile", Unsent(2, false), viewModel.state.value.unsent)
+
+        messagesApi.beforeAnswer = null
+        answer.complete(Unit)
+        drain.join()
+        messages.drain(groupId)
+        advanceUntilIdle()
+        assertEquals("sent", Unsent(0, false), viewModel.state.value.unsent)
+    }
+
+    @Test
+    fun chosenFilesCountForTheirChatOnly() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messages.send(UUID.randomUUID().toString(), "of another chat")
+        val files = MutableStateFlow(mapOf("elsewhere" to listOf(file())))
+        val viewModel = shownInfo(files)
+        assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+
+        files.value = mapOf(groupId.lowercase() to listOf(file()))
+        advanceUntilIdle()
+
+        assertEquals(Unsent(1, true), viewModel.state.value.unsent)
+    }
+
+    /** Not known is not "nothing": the screen warns. The leave does not ask. */
+    @Test
+    fun whatCannotBeReadIsNotTakenForNothingAndHoldsNoLeave() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messageDao.observeFailure = IOException("disk")
+
+        val viewModel = shownInfo()
+        assertNull(viewModel.state.value.unsent)
+
+        channelsApi.byId = { throw notFound() }
+        viewModel.leave()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.left)
+    }
+
+    @Test
+    fun theWarningEndsWithItsSignIn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val files = MutableStateFlow<Map<String, List<UploadItem>>>(emptyMap())
+        val viewModel = shownInfo(files)
+
+        tokens.save(null)
+        advanceUntilIdle()
+        files.value = mapOf(groupId.lowercase() to listOf(file()))
+        advanceUntilIdle()
+
+        assertEquals(ChannelInfoState(), viewModel.state.value)
     }
 }

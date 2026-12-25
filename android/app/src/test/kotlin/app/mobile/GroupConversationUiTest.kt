@@ -29,6 +29,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.Member
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.Unsent
 import app.mobile.data.Clock
 import app.mobile.data.local.ConversationKind
 import app.mobile.realtime.RealtimeSync
@@ -180,6 +181,42 @@ class GroupConversationUiTest {
         button.performSemanticsAction(SemanticsActions.OnClick)
 
         assertEquals(1, backStack.count { it is ChannelInfoKey })
+    }
+
+    private val access = "You’ll lose access to the conversation and its message history. Only a new group conversation can bring you back."
+
+    /** UL-939: what is lost stands before the usual text, in the one text of the dialog, and follows changes. */
+    @Test
+    fun theQuestionNamesWhatALeaveDeletes() {
+        val state = mutableStateOf(ChannelInfoState("g", slug = "team", participants = emptyList(), unsent = Unsent(0, false)))
+        val draft = mutableStateOf(false)
+        var leaves = 0
+        compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = { leaves++ }, draft = draft.value) }
+        compose.onNodeWithText("Leave group").performClick()
+        fun says(text: String) = compose.onNodeWithText(text).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        fun set(unsent: Unsent?, typed: Boolean = false) {
+            state.value = state.value.copy(unsent = unsent)
+            draft.value = typed
+        }
+        says(access)
+
+        set(Unsent(1, false))
+        says("1 unsent message in this group will be deleted. $access")
+        set(Unsent(3, false))
+        says("3 unsent messages in this group will be deleted. $access")
+        set(Unsent(2, false), typed = true)
+        says("Your draft and 2 unsent messages in this group will be deleted. $access")
+        set(Unsent(1, true))
+        says("Your draft and 1 unsent message in this group will be deleted. $access")
+        set(Unsent(0, false), typed = true)
+        says("Your unsent draft in this group will be deleted. $access")
+        set(Unsent(0, true))
+        says("Your unsent draft in this group will be deleted. $access")
+        set(null)
+        says("Unsent messages and drafts in this group will be deleted. $access")
+
+        compose.onNodeWithText("Leave").performClick()
+        assertEquals(1, leaves)
     }
 
     /** As after a process death: "About channel" is restored and its group is in no list. */

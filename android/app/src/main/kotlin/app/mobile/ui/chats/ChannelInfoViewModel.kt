@@ -7,6 +7,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
 import app.mobile.chats.Participant
+import app.mobile.chats.Unsent
 import app.mobile.workspace.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -37,6 +39,8 @@ data class ChannelInfoState(
     val leaveFailed: Boolean = false,
     /** The user is out; the shell closes the conversation ([app.mobile.chats.DepartedChats]). */
     val left: Boolean = false,
+    /** What a leave would delete (UL-939); null until it is read, and when it cannot be. */
+    val unsent: Unsent? = null,
 )
 
 @HiltViewModel
@@ -50,6 +54,7 @@ class ChannelInfoViewModel @Inject constructor(
     val state: StateFlow<ChannelInfoState> = mutableState.asStateFlow()
     private var loadJob: Job? = null
     private var leaveJob: Job? = null
+    private var unsentJob: Job? = null
 
     /** [GroupMembership.removals] before the last leave: one that came since may have done its work. */
     private var removalsBeforeLeave = 0
@@ -60,6 +65,7 @@ class ChannelInfoViewModel @Inject constructor(
             signIns.changes.drop(1).collect {
                 loadJob?.cancel()
                 leaveJob?.cancel()
+                unsentJob?.cancel()
                 mutableState.value = ChannelInfoState()
             }
         }
@@ -76,6 +82,14 @@ class ChannelInfoViewModel @Inject constructor(
         loadJob?.cancel()
         mutableState.update {
             if (it.channelId == channelId) it.copy(loadFailed = false, closed = false) else ChannelInfoState(channelId)
+        }
+        // Beside the leave, which never waits for it. A new start also reads again after a failure.
+        unsentJob?.cancel()
+        unsentJob = viewModelScope.launch {
+            membership.observeUnsent(channelId)
+                .map<Unsent, Unsent?> { it }
+                .catch { emit(null) }
+                .collect { unsent -> mutableState.update { it.copy(unsent = unsent) } }
         }
         loadJob = viewModelScope.launch {
             try {
