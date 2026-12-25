@@ -102,7 +102,6 @@ sealed interface ChangeResult {
     data object Unavailable : ChangeResult
 }
 
-/** Whether a wire message is new or a change to one already shown. */
 /** What the server says of a channel when a read of it is asked for, see `LostChannels`. */
 sealed interface ChannelAnswer {
     data object Readable : ChannelAnswer
@@ -110,16 +109,14 @@ sealed interface ChannelAnswer {
     /** The user is not in it: a member never gets this from a read, of an archived channel either. */
     data object Lost : ChannelAnswer
 
-    /** A refusal that is not about this channel, as a proxy's 404. */
+    /** No connection, a server that is down, a refusal that does not name the channel, as a proxy's 404. */
     data object Unclear : ChannelAnswer
-
-    /** No connection or a server that is down: nothing about any channel. */
-    data object NoAnswer : ChannelAnswer
 
     /** Too many requests of this user, whatever the channel. */
     data class Limited(val retryAfterMs: Long?) : ChannelAnswer
 }
 
+/** Whether a wire message is new or a change to one already shown. */
 enum class LiveMessageKind { NEW, UPDATED, DELETED }
 
 /** A message as it arrived on the realtime connection. */
@@ -1539,11 +1536,8 @@ class MessageRepository @Inject constructor(
                 refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
                 refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Lost
                 refusal.status == 429 -> ChannelAnswer.Limited(refusal.retryAfterMs)
-                refusal.status == 408 || refusal.status >= 500 -> ChannelAnswer.NoAnswer
                 else -> ChannelAnswer.Unclear
             }
-        } catch (_: IOException) {
-            ChannelAnswer.NoAnswer
         } catch (_: Exception) {
             ChannelAnswer.Unclear
         }

@@ -353,10 +353,74 @@ class LostChannelsTest {
         assertEquals(3, stored().size)
 
         advanceTimeBy(100_001)
-        assertEquals("not by itself", 1, questions.size)
-        app.conversations.refresh("team")
+        assertEquals("then without another occasion", 2, questions.size)
+    }
+
+    /** Neither a list nor the connect asks within the pause, so its end has to. */
+    @Test
+    fun aReadableChannelLostWithinThePauseGoesWhenItEnds() = runLostTest {
+        val app = loaded()
+        listing()
+        app.connect()
         runCurrent()
+        assertEquals(1, questions.size)
+        app.sync.onState(ConnectionState.OFFLINE)
+        serverSaysOut()
+        advanceTimeBy(60_000)
+        app.connect()
+        advanceTimeBy(539_000)
+        assertEquals(3, stored().size)
+
+        advanceTimeBy(1_001)
+        assertGone(app)
         assertEquals(2, questions.size)
+    }
+
+    /** The first leave never reached the server, the second one did, and neither answer came. */
+    @Test
+    fun aSecondLostLeaveIsAskedAboutThoughTheChannelCouldJustBeRead() = runLostTest {
+        loaded()
+        channelsApi.leave = { throw IOException("the answer is lost") }
+        channelsApi.byId = { throw IOException("offline") }
+        val app = process()
+        app.start()
+        app.connect()
+        app.membership.leave("team", lost)
+        channelsApi.channels = { throw IOException("offline") }
+        app.connect()
+        runCurrent()
+        assertTrue("it can be read", app.removals.notes.isEmpty())
+        assertEquals(3, stored().size)
+
+        app.sync.onState(ConnectionState.OFFLINE)
+        app.membership.leave("team", lost)
+        assertNotNull(app.removals.of(lost))
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+        app.connect()
+        runCurrent()
+
+        assertGone(app)
+    }
+
+    /** The catch-up of the connect got no answer, and a repair is refused later. */
+    @Test
+    fun aFeedThatARepairFindsRefusedIsAskedAbout() = runLostTest {
+        val app = process()
+        app.start()
+        listing(lost)
+        app.conversations.refresh("other")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        serverSaysOut()
+        messagesApi.listFailure = { httpError(503) }
+        app.connect()
+        runCurrent()
+        assertEquals(emptyList<String>(), questions)
+
+        messagesApi.listFailure = { refusal(404, "channel.not_found") }
+        advanceTimeBy(5_000)
+
+        assertGone(app)
     }
 
     @Test
@@ -430,9 +494,8 @@ class LostChannelsTest {
     @Test
     fun afterTooManyRequestsNothingIsAskedBeforeTheServersTime() = runLostTest {
         val (app, ids) = withUnlisted(3)
-        app.connect()
-        advanceTimeBy(600_001)
-        questions.clear()
+        app.sync.onState(ConnectionState.CONNECTED)
+        runCurrent()
         messagesApi.accessAnswer = { httpError(429, """{"code":"request.rate_limited","retryAfterMs":120000}""") }
         app.conversations.refresh("team")
         runCurrent()
@@ -464,14 +527,51 @@ class LostChannelsTest {
         assertEquals("the one that never answers holds up no other", 1, messageDao.messages.value.size)
     }
 
+    /** How often 100 channels that no list has are asked about: in a minute, in an hour, and in 50 reconnects. */
+    @Test
+    fun theQuestionsAboutAHundredChannelsAreFew() {
+        val answers = mapOf<String, Pair<() -> Throwable?, List<Int>>>(
+            // Made anew each time: the body of an error can be read once.
+            "lost" to ({ refusal(404, "channel.not_found") } to listOf(100, 100, 100)),
+            "readable" to ({ null } to listOf(100, 600, 100)),
+            "404 of a proxy" to ({ httpError(404) } to listOf(12, 304, 102)),
+            "429 with 2 minutes" to ({ httpError(429, """{"retryAfterMs":120000}""") } to listOf(1, 30, 3)),
+            "429 without a time" to ({ httpError(429) } to listOf(3, 11, 5)),
+            "500" to ({ httpError(500) } to listOf(12, 304, 102)),
+        )
+        val counts = answers.mapValues { (_, answer) ->
+            val found = mutableListOf<Int>()
+            for (reconnects in listOf(false, true)) with(LostChannelsTest()) {
+                runLostTest {
+                    val (app, _) = withUnlisted(100)
+                    messagesApi.accessAnswer = { answer.first() }
+                    app.connect()
+                    if (reconnects) {
+                        repeat(50) {
+                            advanceTimeBy(5_000)
+                            app.sync.onState(ConnectionState.OFFLINE)
+                            app.connect()
+                        }
+                        runCurrent()
+                        found += questions.size
+                    } else {
+                        advanceTimeBy(60_000)
+                        found += questions.size
+                        advanceTimeBy(3_540_000)
+                        found += questions.size
+                    }
+                }
+            }
+            found.toList()
+        }
+        assertEquals(answers.mapValues { it.value.second }, counts)
+    }
+
     @Test
     fun aHundredLostChannelsAreAskedAboutOneByOneWithOneListForAll() = runLostTest {
         val (app, ids) = withUnlisted(100)
         app.sync.onState(ConnectionState.CONNECTED)
-        app.sync.onConnected()
         runCurrent()
-        questions.clear()
-        advanceTimeBy(600_001)
         var out = 0
         var most = 0
         messagesApi.accessAnswer = {

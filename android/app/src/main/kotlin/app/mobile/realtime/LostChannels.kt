@@ -38,10 +38,12 @@ import kotlinx.coroutines.launch
  * What the user writes and live events are such a change, and no more than that: the chat may still be open,
  * and an event late. They do not outweigh a later "not found".
  *
- * Asked at the start (the noted ones), on each connect and after every stored list. A channel without a clear answer
- * waits [FIRST_PAUSE_MS] first and [LONGEST_PAUSE_MS] at most, and is then asked about without another occasion while
- * connected; a connect ends that wait. One that can be read is left alone for [LONGEST_PAUSE_MS], unless a list has had
- * it since. When Room fails the next occasion tries again. After a 429 nothing is asked before the server's time.
+ * Asked at the start (the noted ones), on each connect, after every stored list and when a feed is refused. An answer
+ * that is not clear ends the round, as the next channel would hear the same, and the next round begins with those that
+ * were not asked for longest. The channel waits [FIRST_PAUSE_MS] first and [LONGEST_PAUSE_MS] at most; a connect ends
+ * that wait. One that can be read waits [LONGEST_PAUSE_MS], unless a list has had it since or it is noted again. The
+ * end of a wait is an occasion too, while connected. When Room fails the next occasion tries again. After a 429
+ * nothing is asked before the server's time.
  */
 internal class LostChannels(
     private val sync: RealtimeSync,
@@ -65,11 +67,18 @@ internal class LostChannels(
 
     private val occasions = Channel<Unit>(Channel.CONFLATED)
 
-    /** By lowercase id. Guards itself and [limit]; nothing under it suspends. */
+    /** By lowercase id. Guards itself, [limit] and [turns]; nothing under it suspends. */
     private val pauses = mutableMapOf<String, Pause>()
+
+    /** The number of the last question about each channel, by lowercase id. */
+    private val turns = mutableMapOf<String, Int>()
+    private var questions = 0
 
     /** Runs until the server's time after a 429: its limit is the user's, not a channel's. */
     private var limit: Job? = null
+
+    /** How long the last 429 in a row without a time was waited for; 0 after any other answer. */
+    private var guessedLimit = 0L
 
     fun ask() {
         occasions.trySend(Unit)
@@ -84,8 +93,10 @@ internal class LostChannels(
     /** With the locks of a sign-out. */
     fun reset() = synchronized(pauses) {
         drop { true }
+        turns.clear()
         limit?.cancel()
         limit = null
+        guessedLimit = 0
     }
 
     /** Never returns: the one that asks. */
@@ -105,7 +116,9 @@ internal class LostChannels(
                 val note = removals.of(candidate.id)
                 val current = if (candidate.noted) note != null else candidate.removals == asked.removals && candidate.listings == asked.listings
                 if (!current || note?.held == true) continue
+                synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
                 val answer = messages.askAccess(candidate.id)
+                if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
                 if (answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false) { now -> now == asked && isAsAsked(candidate.id, note) }) {
                     removed = true
                     continue
@@ -115,9 +128,9 @@ internal class LostChannels(
                     messages.doubt(candidate.id)
                 }
                 pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
-                if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs ?: FIRST_PAUSE_MS)
+                if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs)
                 // The next channel would hear the same.
-                if (answer is ChannelAnswer.Limited || answer == ChannelAnswer.NoAnswer) break
+                if (answer != ChannelAnswer.Lost && answer != ChannelAnswer.Readable) break
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (ended: SignInChangedException) {
@@ -139,7 +152,7 @@ internal class LostChannels(
         return if (note != null) now === note else now?.held != true
     }
 
-    /** Whom to ask about now: first those that have waited least, so one that never answers holds up no other. */
+    /** Whom to ask about now: those not asked for longest first, so one that never answers holds up no other. */
     private suspend fun due(): List<Candidate> {
         if (synchronized(pauses) { limit != null }) return emptyList()
         val noted = removals.notes.filterNot { it.held }.map { it.channelId }
@@ -155,8 +168,10 @@ internal class LostChannels(
         fun candidate(id: String, noted: Boolean) = Candidate(id, noted, messages.removals(id), conversations.listings(id))
         val candidates = noted.map { candidate(it, noted = true) } + missing.map { candidate(it, noted = false) }
         return synchronized(pauses) {
-            fun waiting(candidate: Candidate) = pauses[candidate.id.lowercase()]?.takeIf { it.listings == candidate.listings }
-            candidates.filter { waiting(it)?.over != false }.sortedBy { waiting(it)?.length ?: 0 }
+            // A note is newer than the answer that the channel could be read, which ended the one before.
+            fun waits(candidate: Candidate) = pauses[candidate.id.lowercase()]
+                ?.let { !it.over && it.listings == candidate.listings && !(it.readable && candidate.noted) } == true
+            candidates.filterNot(::waits).sortedBy { turns[it.id.lowercase()] ?: 0 }
         }
     }
 
@@ -179,13 +194,16 @@ internal class LostChannels(
             next.end = scope.launch {
                 delay(length)
                 next.over = true
-                if (!readable) askOnceConnected()
+                askOnceConnected()
             }
         }
     }
 
-    private suspend fun SignedIn.limit(length: Long) = write {
+    /** [named]: the server's time, in milliseconds. */
+    private suspend fun SignedIn.limit(named: Long?) = write {
         synchronized(pauses) {
+            guessedLimit = if (named != null) 0 else (guessedLimit * 2).coerceIn(FIRST_PAUSE_MS, LONGEST_PAUSE_MS)
+            val length = named ?: guessedLimit
             limit?.cancel()
             limit = scope.launch {
                 delay(length)

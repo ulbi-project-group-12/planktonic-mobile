@@ -132,6 +132,8 @@ class RealtimeSync @Inject constructor(
         scope.launch { settleCounts() }
         scope.launch { repairFeeds() }
         scope.launch { lostChannels.run() }
+        // Feeds of every workspace are read, also when its list is old.
+        scope.launch { messages.refused.collect { if (it.isNotEmpty()) lostChannels.ask() } }
         scope.launch {
             conversations.storedLists.collect { listed ->
                 lostChannels.ask()
@@ -253,8 +255,6 @@ class RealtimeSync @Inject constructor(
         // Also when that list could not be read.
         lostChannels.noteConnected()
         step { messages.catchUpAll() }
-        // It reads the feeds of every workspace, and the lists of the others are old.
-        if (messages.refused.value.isNotEmpty()) lostChannels.ask()
         step { flushPendingMessages() }
         failure?.let { throw it }
     }
