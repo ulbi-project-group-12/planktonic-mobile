@@ -221,7 +221,10 @@ Versions without a path in their filter leave its links to the browser.
   rows contain the join, so a join is one atomic switch. Whenever the live end is not on screen the
   pill is there; its count is the unread-at-entry and live tail below the reader, never a page of
   history, and at zero it is "Back to latest". `FeedViewModel.jumpTo(seq)` is the one entry point for
-  jumps; pins, saved messages, search and notifications are to use it. After a reconnect the rows
+  jumps; pins, saved messages, search and notifications are to use it. A jump that failed is tried again by
+  "Retry" and by the return to the screen until the reader comes to the message, starts another jump, goes
+  back to the latest, writes a message or leaves the channel (UL-904, `endFailedJump`); a row that the feed
+  loaded and the reader has not seen does not end it. After a reconnect the rows
   of the open channel are read again once, in place, for the edits, deletions and settled files that were
   missed (UL-831): those of a detached window and, independently, Room's run. The page at the reader's place goes first,
   then the next ones below and above it, one at a time and at most 10 pages of 100 rows for each of the

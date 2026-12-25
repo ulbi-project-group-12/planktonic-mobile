@@ -175,6 +175,9 @@ private data class PresentedWindow(
     }
 }
 
+/** Where a failed jump was to lead; with [toFirstUnread], [seq] is the earliest place it can be. */
+private class FailedJump(val seq: Long, val toFirstUnread: Boolean)
+
 /** Room's gapless run as the feed last took it, with [MessageRepository.removals] then. */
 private class TakenRun(val channelId: String, val rows: List<MessageEntity>, val removals: Int)
 
@@ -545,8 +548,14 @@ class FeedViewModel @Inject constructor(
     private val changesDuringReads = mutableMapOf<String, MessageEntity>()
     private var windowReads = 0
 
-    private var retryJumpSeq: Long? = null
-    private var retryJumpToFirstUnread = false
+    /** The jump that failed, which [refresh] tries again until [endFailedJump]. */
+    private var failedJump: FailedJump? = null
+
+    /** The feed went to the end instead of the message, and the newest page was read there. */
+    private var endReadInstead = false
+
+    /** The navigation during which the reader wrote a message: should its jump fail, nobody waits for it. */
+    private var writtenDuring: Int? = null
     private var conversationSeen = false
 
     /** The open channel, new with every visit: each one hears anew whether the channel is listed. */
@@ -805,7 +814,6 @@ class FeedViewModel @Inject constructor(
         countableAfterSeq = 0
         newerFailedState.value = false
         noteSync(failed = false)
-        retryJumpSeq = null
         conversationSeen = false
         if (switching) archivedState.value = false
         visitSignIn = tokens.session.value?.signIn
@@ -890,9 +898,9 @@ class FeedViewModel @Inject constructor(
     }
 
     fun refresh() {
-        val retry = retryJumpSeq
+        val retry = failedJump
         if (retry != null) {
-            startJump(retry, retried = true, toFirstUnread = retryJumpToFirstUnread)
+            startJump(retry.seq, retried = true, toFirstUnread = retry.toFirstUnread)
             return
         }
         val id = channel.value ?: return
@@ -918,9 +926,9 @@ class FeedViewModel @Inject constructor(
     private fun startJump(seq: Long, retried: Boolean, toFirstUnread: Boolean = false, announced: Boolean = false) {
         val id = channel.value ?: return
         if (seq <= 0) return
-        val generation = beginNavigation(suppressReads = true)
+        val generation = beginNavigation(suppressReads = true, retried = retried)
         viewModelScope.launch {
-            if (jumpToInternal(id, seq, generation, retried, toFirstUnread) && announced && isCurrent(id, generation)) {
+            if (jumpToInternal(id, seq, generation, toFirstUnread) && announced && isCurrent(id, generation)) {
                 firstUnreadTokenState.value = jumpTokenState.value
             }
         }
@@ -937,7 +945,7 @@ class FeedViewModel @Inject constructor(
      * True when the feed shows the message this navigation is about. With [toFirstUnread], [seq] is the
      * earliest place it can be, and the pages read here may prove that own messages stand there.
      */
-    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int, retried: Boolean = false, toFirstUnread: Boolean = false): Boolean {
+    private suspend fun jumpToInternal(id: String, seq: Long, generation: Int, toFirstUnread: Boolean = false): Boolean {
         var reading = false
         try {
             val me = if (toFirstUnread) currentUserId ?: messages.observeCurrentUserId().first() else null
@@ -952,7 +960,7 @@ class FeedViewModel @Inject constructor(
                 if (isCurrent(id, generation)) {
                     commitLocalJump(id, generation, target)
                     // Only this jump's own error goes; any other one stays.
-                    if (retried && syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = false)
+                    if (syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = false)
                 }
                 return isCurrent(id, generation)
             }
@@ -971,17 +979,22 @@ class FeedViewModel @Inject constructor(
                 } catch (_: Exception) {
                     if (isCurrent(id, generation)) {
                         // The fallback is the end, with the ordinary sync error left visible.
-                        retryJumpSeq = target
-                        retryJumpToFirstUnread = toFirstUnread
+                        if (writtenDuring != generation) failedJump = FailedJump(target, toFirstUnread)
+                        endReadInstead = false
                         noteSync(failed = true, of = SyncErrorOf.JUMP)
                         windowState.value = null
                         jumpSeqState.value = null
                         jumpTokenState.value += 1
                         val refreshing = beginRefreshing()
-                        try {
+                        val ok = try {
                             fetchLatest(id)
                         } finally {
                             endRefreshing(refreshing)
+                        }
+                        if (isCurrent(id, generation)) {
+                            endReadInstead = ok
+                            // The reader wrote meanwhile: only the end counts now.
+                            if (failedJump == null) noteSync(failed = !ok)
                         }
                     }
                     return false
@@ -1037,7 +1050,6 @@ class FeedViewModel @Inject constructor(
                 if (!page.hasMoreAfter) noteKnownEnd(adjusted.endSeq)
                 noteVisitSeq(adjusted.endSeq)
                 windowState.value = PresentedWindow(adjusted, removals, readAt)
-                retryJumpSeq = null
                 noteSync(failed = false)
                 jumpSeqState.value = target
                 jumpTokenState.value += 1
@@ -1116,7 +1128,6 @@ class FeedViewModel @Inject constructor(
     private fun commitLocalJump(id: String, generation: Int, seq: Long) {
         if (!isCurrent(id, generation)) return
         windowState.value = null
-        retryJumpSeq = null
         jumpSeqState.value = seq
         jumpTokenState.value += 1
         moveReaderTo(seq)
@@ -1133,7 +1144,6 @@ class FeedViewModel @Inject constructor(
             if (!isCurrent(id, generation)) return
             if (ok) {
                 noteSync(failed = false)
-                retryJumpSeq = null
                 windowState.value = null
                 jumpSeqState.value = null
                 jumpTokenState.value += 1
@@ -1229,13 +1239,24 @@ class FeedViewModel @Inject constructor(
         refreshingState.value = false
     }
 
-    private fun beginNavigation(suppressReads: Boolean): Int {
+    /**
+     * The one place where a failed jump is forgotten: the reader has come to the message, started another
+     * navigation (a jump, "Back to latest"), written a message, or left the channel. Rows that the feed
+     * loads by itself do not end it. "Retry" goes with it, unless the end could not be read either.
+     */
+    private fun endFailedJump() {
+        failedJump = null
+        if (syncErrorOf == SyncErrorOf.JUMP) noteSync(failed = !endReadInstead && !runIsCurrent)
+    }
+
+    /** With [retried], the error of the failed jump stays until its next try has an answer. */
+    private fun beginNavigation(suppressReads: Boolean, retried: Boolean = false): Int {
         navigationGeneration += 1
         invalidateRefreshing()
         // The pages still out belong to the window being left: they no longer count, nor hold up the next one.
         loadingOlderState.value = false
         loadingNewerState.value = false
-        retryJumpSeq = null
+        if (retried) failedJump = null else endFailedJump()
         missedArrivalSeq = null
         if (suppressReads) {
             readersPlace = null
@@ -1279,7 +1300,7 @@ class FeedViewModel @Inject constructor(
         readersPlace = null
         firstUnreadSeqState.value = null
         jumpSeqState.value = null
-        retryJumpSeq = null
+        endFailedJump()
         missedArrivalSeq = null
         visibleSeqs.clear()
         firstVisibleSeq = null
@@ -1307,6 +1328,7 @@ class FeedViewModel @Inject constructor(
         firstVisibleSeq = nextFirst
         readersPlace = nextFirst?.let { SeqRange(it, maxOf(it, next.maxOrNull() ?: it)) }
         next.maxOrNull()?.let(::moveReaderTo)
+        if (failedJump?.let { readersPlace?.contains(it.seq) } == true) endFailedJump()
         val removed = visibleSeqs - next
         val added = next - visibleSeqs
         visibleSeqs.removeAll(removed)
@@ -2036,7 +2058,10 @@ class FeedViewModel @Inject constructor(
         applicationScope.launch(Dispatchers.Main.immediate) { write() }
     }
 
+    /** The reader's own message is stored: it, and not a message they were on the way to, is their place now. */
     private fun returnToEnd() {
+        writtenDuring = navigationGeneration
+        endFailedJump()
         if (windowState.value != null) {
             jumpToLatest()
         } else {
