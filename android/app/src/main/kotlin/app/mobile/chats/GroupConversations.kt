@@ -12,6 +12,7 @@ import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -121,8 +122,24 @@ class GroupMembership(
      * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
      * device whichever workspace is shown by then: channel ids are global. When the device could not delete, the
      * leave is noted, and [RealtimeSync] deletes later; the POST is not repeated for that (UL-902).
+     *
+     * The leave is noted before the POST too, and unless it ends with LEFT or "in the group" the note stays: the server
+     * may have taken it, also when the process ends or the screen goes meanwhile. [RealtimeSync] asks about the group
+     * later (UL-941).
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
+        var note: PendingRemovals.Note? = null
+        var open = true
+        try {
+            withContext(io) { note = sync.holdRemoval(this@boundOr, channelId) }
+            leave(slug, channelId) { open = false }
+        } finally {
+            withContext(NonCancellable + io) { note?.let { sync.releaseRemoval(it, open) } }
+        }
+    }
+
+    /** [stays]: the server's last word is that the user is in the group. */
+    private suspend fun SignedIn.leave(slug: String, channelId: String, stays: () -> Unit): LeaveResult {
         val before = sync.membership(channelId)
         var asked = before
         var accepted = false
@@ -168,7 +185,8 @@ class GroupMembership(
             ask()
             left = delete()
         }
-        if (left) LeaveResult.LEFT else LeaveResult.FAILED
+        if (!left && inGroup == true) stays()
+        return if (left) LeaveResult.LEFT else LeaveResult.FAILED
     }
 
     /** The `channel:removed` of the group as they are counted, the count of now first. */

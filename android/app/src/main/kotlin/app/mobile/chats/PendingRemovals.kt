@@ -23,7 +23,13 @@ class PendingRemovals(private val file: SecretFile? = null) {
     constructor(@ApplicationContext context: Context) : this(PreferencesSecretFile(context, "channels", file = "pending_removals"))
 
     /** One removal: a later one of the same channel is another note. Only the sign-in [signInId] acts on it. */
-    class Note(val signInId: String, val channelId: String)
+    class Note(val signInId: String, val channelId: String) {
+        /** The leave that it is for is still out, see [hold]. For this process only: the next one asks about it. */
+        internal var held = false
+
+        /** It took the place of a removal that was noted already. */
+        internal var overAnother = false
+    }
 
     /** Replaced as a whole, under the lock of this object. */
     @Volatile
@@ -39,17 +45,53 @@ class PendingRemovals(private val file: SecretFile? = null) {
     fun note(signInId: String, channelIds: List<String>) =
         write(notes.filterNot { it.isOf(channelIds) } + channelIds.distinctBy { it.lowercase() }.map { Note(signInId, it) })
 
+    /**
+     * A leave is about to be asked for: the server may take it and the answer be lost, or the process end (UL-941).
+     * Until [release] no read or list drops the note and nothing is asked about it: the server may not have come to
+     * the leave yet, and still say "in the group".
+     *
+     * [signInOfLeave] is asked under the lock and throws when that sign-in is over: a later one notes only under the
+     * same lock, so its note of the channel is never replaced by an older leave.
+     */
+    @Synchronized
+    fun hold(channelId: String, signInOfLeave: () -> String): Note {
+        val signInId = signInOfLeave()
+        val note = Note(signInId, channelId)
+        note.held = true
+        note.overAnother = of(channelId)?.signInId == signInId
+        write(notes.filterNot { it.isOf(listOf(channelId)) } + note)
+        return note
+    }
+
+    /**
+     * The leave is over. [open]: how it ended is not known, and it is noted anew, so that an answer to what was asked
+     * for before now does not drop it. Nothing when the channel is removed by now, or its removal noted since.
+     */
+    @Synchronized
+    fun release(note: Note, open: Boolean) {
+        if (note !in notes) return
+        val again = if (open || note.overAnother) listOf(Note(note.signInId, note.channelId)) else emptyList()
+        write(notes - note + again)
+    }
+
     /** Nothing when a later removal has replaced [note]. */
     fun drop(note: Note) = remove { it === note }
 
     /** The answer to a read names [channelIds]; [asked] are the notes from when it was asked for: a later one it says nothing about. */
     fun returned(asked: List<Note>, channelIds: List<String>) {
-        if (asked.isNotEmpty()) remove { it in asked && it.isOf(channelIds) }
+        if (asked.isNotEmpty()) remove { it in asked && !it.held && it.isOf(channelIds) }
     }
 
     fun forget(channelIds: List<String>) = remove { it.isOf(channelIds) }
 
     fun clear() = remove { true }
+
+    /** What a leave noted while its sign-in was ending. [current] is asked under the lock, as in [hold]; null: signed out, nothing goes. */
+    @Synchronized
+    fun forgetOthers(current: () -> String?) {
+        val signInId = current() ?: return
+        remove { it.signInId != signInId }
+    }
 
     /** Once more what did not reach the disk. */
     @Synchronized

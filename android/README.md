@@ -180,7 +180,7 @@ Versions without a path in their filter leave its links to the browser.
   One rule holds everywhere: any sign of the user in the group (a read, a list that has it, a tap) needs a clear answer to a later
   question, and without one the leave fails. Only the leave's own `channel:removed` after a 204 changes nothing,
   and after a 204 live events need one such answer and count no more once it says "out", so a busy group does not fail a normal leave. "In the group" ends the leave at once. The app asks at most twice,
-  and once more when the sign came while the deletion waited for its locks; one that comes after that fails the leave, for another try. When the process ends between an unclear leave and its clean-up, nothing resumes it (UL-941).
+  and once more when the sign came while the deletion waited for its locks; one that comes after that fails the leave, for another try. A leave without a clear answer is finished later, see "Removals that Room could not finish" below.
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
@@ -194,6 +194,9 @@ Versions without a path in their filter leave its links to the browser.
   deleting: a successful read (GET) of the channel or a list with it that was asked for after the note. Writing there,
   the server's answer to a write and live events do not, since the chat may still be open and an event late; one that
   comes while the server is asked makes the app ask again the next time. A note belongs to its sign-in and goes with it.
+  A leave is noted before its request (UL-941) and the note stays unless the leave worked or the server says "in the
+  group", so one whose answer was lost, or whose process ended, is asked about in the same way. While the leave is out
+  its note is held: no read or list drops it, since the server may not have come to the leave yet.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

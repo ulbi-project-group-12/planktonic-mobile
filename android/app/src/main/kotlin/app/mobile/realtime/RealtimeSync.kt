@@ -421,7 +421,7 @@ class RealtimeSync @Inject constructor(
     }
 
     /**
-     * Finishes the removals that Room could not (UL-902): at the start, on each connect and after every stored
+     * Finishes the removals that Room could not (UL-902), and the leaves without a clear answer (UL-941): at the start, on each connect and after every stored
      * list. No timer: when Room or the server fails again, the next of these tries again.
      *
      * A removal is some time ago by now, and the server sends no event for a return. So the server is asked
@@ -438,8 +438,10 @@ class RealtimeSync @Inject constructor(
      * and an event late. They do not outweigh a later "not found".
      */
     private suspend fun retryRemovals() {
+        removals.forgetOthers { signIns.currentId }
         removals.retryWrite()
         for (note in removals.notes) {
+            if (note.held) continue
             try {
                 signIns.boundOr(Unit) { if (note.signInId == signIns.currentId && removals.of(note.channelId) === note) retryRemoval(note) }
             } catch (cancelled: CancellationException) {
@@ -466,6 +468,17 @@ class RealtimeSync @Inject constructor(
     override suspend fun onStart() {
         removalRetries.trySend(Unit)
     }
+
+    /** See [PendingRemovals.hold]. Without the sign-in lock, which may be held for long: a note of an ended sign-in does nothing. */
+    fun holdRemoval(work: SignedIn, channelId: String): PendingRemovals.Note = removals.hold(channelId) {
+        val signInId = signIns.currentId.orEmpty()
+        // The id is the one of [work] then.
+        work.ensureCurrent()
+        signInId
+    }
+
+    /** See [PendingRemovals.release]. */
+    fun releaseRemoval(note: PendingRemovals.Note, open: Boolean) = removals.release(note, open)
 
     /** Whether nothing of the channel is on the device, once a removal that is being handled is through. */
     suspend fun isEmptied(channelId: String): Boolean = signIns.bound {
