@@ -37,6 +37,10 @@ object ChatsProvidersModule {
     fun singleShotChannelsApi(@SingleShot retrofit: SessionRetrofit): SessionApi<ChannelsApi> = retrofit.create(ChannelsApi::class.java)
 
     @Provides
+    @LeaveQuestion
+    fun leaveQuestionChannelsApi(@LeaveQuestion retrofit: SessionRetrofit): SessionApi<ChannelsApi> = retrofit.create(ChannelsApi::class.java)
+
+    @Provides
     fun messageDao(database: AppDatabase): MessageDao = database.messageDao()
 
     @Provides

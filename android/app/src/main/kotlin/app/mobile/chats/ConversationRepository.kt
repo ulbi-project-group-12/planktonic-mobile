@@ -90,6 +90,7 @@ class ConversationRepository @Inject constructor(
     private val currentUserDao: CurrentUserDao,
     private val readStateApi: SessionApi<ReadStateApi>,
     private val signIns: SignIns,
+    private val access: ChannelAccess = ChannelAccess(),
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -160,6 +161,9 @@ class ConversationRepository @Inject constructor(
 
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
+
+    /** See [ChannelAccess]. */
+    fun accesses(channelId: String): Int = access.count(channelId)
 
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
@@ -241,6 +245,7 @@ class ConversationRepository @Inject constructor(
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
+        ids.forEach(access::note)
 
         answeredRequests[slug] = request
         ledgers += merged

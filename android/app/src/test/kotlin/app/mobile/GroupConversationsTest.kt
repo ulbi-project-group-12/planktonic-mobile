@@ -1,10 +1,12 @@
 package app.mobile
 
+import app.mobile.auth.Tokens
 import app.mobile.chats.DepartedChats
 import app.mobile.api.models.ChannelGetById200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.auth.SessionApi
 import app.mobile.data.local.ConversationKind
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.LeaveResult
@@ -79,7 +81,8 @@ class GroupConversationsTest {
         user.value = CurrentUserEntity(ME.toString(), "me@example.com", "Me", true, null, "UTC")
     }
     private val conversationDao = FakeConversationDao()
-    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+    private val access = ChannelAccess()
+    private val conversations = ConversationRepository(conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access)
     private val messageDao = FakeMessageDao(conversationDao)
     private val messagesApi = FakeMessagesApi()
     private val departed = DepartedChats()
@@ -1198,21 +1201,13 @@ class GroupConversationsTest {
         assertTrue(departed.ids.value.isEmpty())
     }
 
-    private enum class Between { NOTHING, REMOVED, STILL_LISTED, DETAILS_READ, LISTED, SENT, TYPED }
-
-    /** "About channel" opens or tries again, and the server shows it the group. */
-    private suspend fun aboutChannelReads() {
-        val answer = channelsApi.byId
-        groupAnswers()
-        assertEquals(listOf("Ada"), membership.participants("team", groupId).map { it.name })
-        channelsApi.byId = answer
-    }
+    private enum class Between { NOTHING, REMOVED, STILL_LISTED, READ, LISTED, SENT, TYPED }
 
     private suspend fun happens(what: Between) = when (what) {
         Between.NOTHING -> Unit
         Between.REMOVED -> removedByTheServer()
-        Between.STILL_LISTED -> messages.retryRefused(setOf(groupId)) // As the sync does with each stored list.
-        Between.DETAILS_READ -> aboutChannelReads()
+        Between.STILL_LISTED -> conversations.refresh("team")
+        Between.READ -> access.note(groupId) // As the session client does, see ChannelAccessTest.
         Between.LISTED -> returns.first()()
         Between.SENT -> assertEquals(SendResult.Queued, messages.send(groupId, "written since"))
         Between.TYPED -> messages.noteWriting(groupId)
@@ -1220,7 +1215,7 @@ class GroupConversationsTest {
 
     /**
      * What happens while the POST and then the first GET are out, with every answer. The last answer that
-     * nothing overtook decides; without one, a 204 or a "not found" after it does as long as only removals came since.
+     * nothing overtook decides; without one, a 204 does as long as only removals came since.
      */
     @Test
     fun everyOrderOfAnswersAndEvents() = runTest {
@@ -1252,7 +1247,7 @@ class GroupConversationsTest {
                 else -> two.first
             }
             val seen = if (asked == 0) listOf(first) else listOf(first, second)
-            val onlyRemoved = seen.all { it == Between.NOTHING || it == Between.REMOVED } || (one.first == false && second == Between.REMOVED)
+            val onlyRemoved = seen.all { it == Between.NOTHING || it == Between.REMOVED }
             val left = decided == false || (decided == null && n == 0 && onlyRemoved)
             val case = "$first $second post=$n get=${one.first},${two.first}"
             assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
@@ -1269,6 +1264,101 @@ class GroupConversationsTest {
         }
     }
 
+    /** The same while the second GET is out, the last one: no answer comes after it. */
+    @Test
+    fun everythingThatCanHappenDuringTheLastQuestion() = runTest {
+        val answers = mapOf<Boolean?, () -> Exception?>(true to { null }, false to { notFound() }, null to { IOException("offline") })
+        for (earlier in listOf(Between.REMOVED, Between.STILL_LISTED, Between.READ)) for (last in Between.entries) for (accepted in listOf(true, false)) for ((inGroup, answer) in answers) {
+            inTheGroup()
+            groupAnswers()
+            val there = channelsApi.byId
+            var asked = 0
+            channelsApi.leave = {
+                happens(earlier)
+                if (!accepted) throw SocketTimeoutException()
+            }
+            channelsApi.byId = {
+                if (++asked == 1) {
+                    happens(earlier)
+                    throw notFound()
+                }
+                happens(last)
+                answer()?.let { throw it }
+                there(it)
+            }
+
+            val result = membership.leave("team", groupId)
+
+            val case = "$earlier twice, then $last, 204=$accepted, in the group=$inGroup"
+            val ownEvent = accepted && earlier == Between.REMOVED && (last == Between.NOTHING || last == Between.REMOVED) && inGroup != true
+            val left = ownEvent || (last == Between.NOTHING && inGroup == false)
+            assertEquals(case, 2, asked)
+            assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
+            if (left) assertGone() else assertEquals(case, earlier != Between.REMOVED && last != Between.REMOVED, "unsent" in bodies())
+            departed.closed(setOf(groupId))
+            removedByTheServer()
+        }
+    }
+
+    /** At each place where the leave waits: the POST, both questions, and the lock of the deletion. */
+    @Test
+    fun aSignOutACancellationAndAWorkspaceSwitchWhereverTheLeaveWaits() = runTest {
+        for (place in 0..3) for (what in listOf("sign-out", "cancelled", "switch")) {
+            val case = "$what at $place"
+            currentWorkspace.set("team")
+            inTheGroup()
+            val waiting = CompletableDeferred<Unit>()
+            var requests = 0
+            suspend fun request() {
+                if (requests++ == place) waiting.await()
+            }
+            channelsApi.leave = {
+                request()
+                throw SocketTimeoutException()
+            }
+            channelsApi.byId = {
+                request()
+                if (requests == 2) access.note(groupId)
+                throw notFound()
+            }
+            lateinit var leaving: Deferred<LeaveResult>
+            suspend fun interrupt() {
+                runCurrent()
+                assertFalse(case, leaving.isCompleted)
+                when (what) {
+                    "sign-out" -> tokens.save(null)
+                    "cancelled" -> leaving.cancel()
+                    else -> currentWorkspace.set("other")
+                }
+            }
+            if (place == 3) {
+                tokens.signIns.change {
+                    leaving = backgroundScope.async { membership.leave("team", groupId) }
+                    interrupt()
+                }
+            } else {
+                leaving = backgroundScope.async { membership.leave("team", groupId) }
+                interrupt()
+                waiting.complete(Unit)
+            }
+            leaving.join()
+
+            if (what == "switch") {
+                assertEquals(case, LeaveResult.LEFT, leaving.await())
+                assertGone()
+            } else {
+                if (what == "sign-out") assertEquals(case, LeaveResult.ABANDONED, leaving.await()) else assertTrue(case, leaving.isCancelled)
+                assertKept()
+                assertTrue(case, departed.ids.value.isEmpty())
+                if (what == "sign-out") {
+                    tokens.save(Tokens("access", "refresh"))
+                    tokens.noteUser("$ME")
+                }
+                removedByTheServer()
+            }
+        }
+    }
+
     /**
      * The same for what happens while the deletion waits for the sign-in lock, with the last answer in hand.
      * An event and a list were there first and wait for the same lock; the rest needs none.
@@ -1278,7 +1368,7 @@ class GroupConversationsTest {
         val answers = mapOf<String, suspend () -> Exception?>(
             "204" to { null },
             "204 and a sign, then not found" to {
-                happens(Between.STILL_LISTED)
+                happens(Between.READ)
                 null
             },
             "not found" to { notFound() },
@@ -1297,19 +1387,19 @@ class GroupConversationsTest {
             tokens.signIns.change {
                 when (during) {
                     Between.REMOVED -> backgroundScope.launch { removedByTheServer() }
-                    Between.LISTED -> backgroundScope.launch { conversations.refresh("team") }
+                    Between.LISTED, Between.STILL_LISTED -> backgroundScope.launch { conversations.refresh("team") }
                     else -> Unit
                 }
                 runCurrent()
                 leaving = async { membership.leave("team", groupId) }
                 runCurrent()
                 assertFalse(leaving.isCompleted)
-                if (during != Between.REMOVED && during != Between.LISTED) happens(during)
+                if (during !in setOf(Between.REMOVED, Between.LISTED, Between.STILL_LISTED)) happens(during)
             }
             val result = leaving.await()
 
             val case = "$during $name"
-            val noReturn = during == Between.REMOVED || during == Between.STILL_LISTED || during == Between.DETAILS_READ
+            val noReturn = during == Between.REMOVED || during == Between.STILL_LISTED || during == Between.READ
             val left = during == Between.NOTHING || (name.startsWith("204") && noReturn)
             assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
             assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
@@ -1328,8 +1418,7 @@ class GroupConversationsTest {
     /** The user is back before anything here changed: the group could be read, or a fresh list still has it. */
     @Test
     fun anAnswerThatTheServerContradictedMeanwhileIsAskedForAgain() = runTest {
-        backgroundScope.launch { conversations.storedLists.collect(messages::retryRefused) }
-        val signs = mapOf<String, suspend () -> Unit>("read" to { messages.refreshLatest(groupId) }, "list" to { conversations.refresh("team") }, "details" to { aboutChannelReads() })
+        val signs = mapOf<String, suspend () -> Unit>("read" to { access.note(groupId) }, "list" to { conversations.refresh("team") })
         for ((name, sign) in signs) {
             inTheGroup()
             groupAnswers()
@@ -1354,10 +1443,24 @@ class GroupConversationsTest {
         }
     }
 
+    /** Its client is the one whose answers are not counted as a sign of the user's return. */
+    @Test
+    fun theLeaveAsksThroughAClientOfItsOwn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        channelsApi.leave = { throw SocketTimeoutException() }
+        val question = FakeChannelsApi().apply { byId = { throw notFound() } }
+        val own = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, SessionApi(question))
+
+        assertEquals(listOf("Ada"), own.participants("team", groupId).map { it.name })
+        assertEquals(LeaveResult.LEFT, own.leave("team", groupId))
+        assertGone()
+    }
+
     /** After a 204 too: the read may be from after a return. */
     @Test
     fun a204ThatTheServerContradictedNeedsAClearAnswer() = runTest {
-        for (sign in listOf(Between.STILL_LISTED, Between.DETAILS_READ, Between.SENT)) {
+        for (sign in listOf(Between.STILL_LISTED, Between.READ, Between.SENT)) {
             inTheGroup()
             channelsApi.leave = { happens(sign) }
             channelsApi.byId = { throw IOException("offline") }

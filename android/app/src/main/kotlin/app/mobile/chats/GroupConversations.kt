@@ -8,6 +8,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
+import app.mobile.di.LeaveQuestion
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
@@ -74,10 +75,11 @@ class GroupMembership @Inject constructor(
     private val sync: RealtimeSync,
     private val messages: MessageRepository,
     private val signIns: SignIns,
+    @param:LeaveQuestion private val questionApi: SessionApi<ChannelsApi> = channelsApi,
 ) {
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
-        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.also { messages.noteAccess(channelId) }.groupParticipants.orEmpty()
+        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.groupParticipants.orEmpty()
             .map { Participant(it.userId.toString(), it.name, it.active) }
     }
 
@@ -97,7 +99,7 @@ class GroupMembership @Inject constructor(
      * |---|---|
      * | yes | FAILED, everything stays |
      * | no, and the membership is still the same | the group goes, LEFT |
-     * | unclear, but the POST said 204 and only removals came since, or since a later "no": its own event | the group goes, LEFT |
+     * | unclear, but the POST said 204 and only removals came since, or since a later "no" that nothing overtook: its own event | the group goes, LEFT |
      * | otherwise, also when the device could not delete | FAILED, for another try |
      *
      * An answer that a change overtook decides nothing. The last comparison, the deletion and LEFT are one
@@ -121,8 +123,8 @@ class GroupMembership @Inject constructor(
             checks++
             asked = sync.membership(channelId)
             inGroup = isInGroup(slug, channelId)
-            if (accepted && inGroup == false) ended = asked
-            ended = ended?.takeIf { sync.membership(channelId).hasNoSignOfReturnSince(it) }
+            val now = sync.membership(channelId)
+            ended = if (accepted && inGroup == false && now == asked) asked else ended?.takeIf { now.hasNoSignOfReturnSince(it) }
         }
         val endedAs = ended
         // Judged only under the locks: the leave's own event may come while the deletion waits for them.
@@ -176,7 +178,7 @@ class GroupMembership @Inject constructor(
 
     /** What the server says of the group itself; null without a clear answer. */
     private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? = try {
-        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
+        questionApi { channelGetById(slug, UUID.fromString(channelId)) }
         true
     } catch (cancelled: CancellationException) {
         throw cancelled

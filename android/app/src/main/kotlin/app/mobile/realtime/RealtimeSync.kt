@@ -6,6 +6,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
@@ -326,12 +327,12 @@ class RealtimeSync @Inject constructor(
 
     /**
      * What tells one membership of a channel from the next on this device: a removal, a list that has the
-     * channel again, a read of it or its details or a list that still has it, and what the user wrote or attached. The
+     * channel again, any answer about it or a list that still has it ([ChannelAccess]), and what the user wrote or attached. The
      * server sends no event for a return.
      */
-    data class Membership(val removals: Int, val listings: Int, val accessProofs: Int, val writings: Int, val uploads: Set<String>) {
+    data class Membership(val removals: Int, val listings: Int, val accesses: Int, val writings: Int, val uploads: Set<String>) {
         /** Whether there is no sign of a return since [earlier]: at most removals, as the leave's own event is one. */
-        fun hasNoSignOfReturnSince(earlier: Membership): Boolean = accessProofs == earlier.accessProofs && isOnlyRemovedSince(earlier)
+        fun hasNoSignOfReturnSince(earlier: Membership): Boolean = accesses == earlier.accesses && isOnlyRemovedSince(earlier)
 
         /** The same but for a read or a list: one that comes at the last moment is taken for one from before the leave. */
         fun isOnlyRemovedSince(earlier: Membership): Boolean =
@@ -341,7 +342,7 @@ class RealtimeSync @Inject constructor(
     fun membership(channelId: String) = Membership(
         messages.removals(channelId),
         conversations.listings(channelId),
-        messages.accessProofs(channelId),
+        conversations.accesses(channelId),
         messages.writings(channelId),
         uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
     )

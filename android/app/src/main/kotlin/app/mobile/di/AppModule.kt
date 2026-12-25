@@ -38,6 +38,8 @@ import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
 import app.mobile.auth.singleShotClient
+import app.mobile.chats.ChannelAccess
+import app.mobile.chats.NoteChannelAccess
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
@@ -83,6 +85,11 @@ annotation class ApplicationScope
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class SingleShot
+
+/** Session routes for what a leave asks about its own group: their answers are not noted in [ChannelAccess]. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class LeaveQuestion
 
 /** The client without the session's refresh logic: the refresh call itself goes through it. */
 @Qualifier
@@ -195,6 +202,20 @@ object AppModule {
     @Provides
     @Singleton
     fun sessionRetrofit(
+        configuration: AppConfiguration,
+        @RefreshClient base: OkHttpClient,
+        store: TokenStore,
+        refresher: TokenRefresher,
+        access: ChannelAccess = ChannelAccess(),
+    ): SessionRetrofit {
+        val client = sessionClient(base, store, refresher).newBuilder().addInterceptor(NoteChannelAccess(access)).build()
+        return SessionRetrofit(retrofit(configuration, SignInCalls(client)))
+    }
+
+    @Provides
+    @Singleton
+    @LeaveQuestion
+    fun leaveQuestionRetrofit(
         configuration: AppConfiguration,
         @RefreshClient base: OkHttpClient,
         store: TokenStore,

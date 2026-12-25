@@ -1,0 +1,36 @@
+package app.mobile.chats
+
+import okhttp3.Interceptor
+import okhttp3.Response
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".
+ * [NoteChannelAccess] counts the answers of the channel's own routes, and [ConversationRepository] each stored
+ * list that has it. Never by the requests of a leave itself.
+ */
+@Singleton
+class ChannelAccess @Inject constructor() {
+    private val counts = ConcurrentHashMap<String, Int>()
+
+    fun count(channelId: String): Int = counts[channelId.lowercase()] ?: 0
+
+    fun note(channelId: String) {
+        counts.merge(channelId.lowercase(), 1, Int::plus)
+    }
+}
+
+/** Every request of the session goes through here, so no read of a channel can be forgotten. */
+class NoteChannelAccess(private val access: ChannelAccess) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val response = chain.proceed(chain.request())
+        if (response.isSuccessful) CHANNEL.find(chain.request().url.encodedPath)?.let { access.note(it.groupValues[1]) }
+        return response
+    }
+
+    private companion object {
+        val CHANNEL = Regex("/channels/([0-9a-fA-F-]{36})(?:/|$)")
+    }
+}
