@@ -153,10 +153,13 @@ struct OutboxChaosTests {
                 }
             case 30: set(0o600, "leaves.notes")
             case 31, 32: // The app ends between the note of a confirmed loss and its first record (UL-945).
-                guard me() != nil, !device.app.life.over else { break }
+                guard let who = me(), !device.app.life.over else { break }
                 await device.settle()
+                // One that a start would send, and mostly a disk that fails then.
+                if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who)) }
                 let there = device.app.unsent(ch).map(\.clientMsgId)
                 log.append("removed-end")
+                if pct(70) { level = 40 }
                 device.app.life.end(after: 1)
                 await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
                 let owed = (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
