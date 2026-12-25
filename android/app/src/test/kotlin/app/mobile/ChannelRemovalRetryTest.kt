@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -733,8 +734,280 @@ class ChannelRemovalRetryTest {
 
                 assertEquals(if (begun) 0 else 3, stored().size)
                 assertEquals(begun, lost in app.departed)
-                assertTrue(app.removals.notes.isEmpty())
+                assertEquals("asked about later when it had not begun", begun, app.removals.notes.isEmpty())
             }
         }
+    }
+
+    // A leave whose answer was lost (UL-941).
+
+    /** The group is loaded, and the server can be asked for nothing. */
+    private suspend fun Process.loadedAndOffline() {
+        loaded()
+        channelsApi.leave = { throw IOException("offline") }
+        channelsApi.byId = { throw IOException("offline") }
+        messagesApi.listFailure = { IOException("offline") }
+    }
+
+    private suspend fun Process.leaveWithoutAnAnswer() {
+        loadedAndOffline()
+        assertEquals(LeaveResult.FAILED, membership.leave("team", lost))
+        assertEquals(3, stored().size)
+    }
+
+    @Test
+    fun aLostLeaveIsFinishedOnceTheServerSaysOut() {
+        for (restarts in listOf(false, true)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.leaveWithoutAnAnswer()
+                serverSaysOut()
+
+                val asking = if (restarts) restarted().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertTrue(stored().isEmpty())
+                assertTrue(asking.removals.notes.isEmpty())
+                assertEquals("the leave is never repeated", 1, channelsApi.leftChannels.size)
+                assertFalse("the user was told that it failed: the open chat keeps its draft", lost in asking.departed)
+            }
+        }
+    }
+
+    @Test
+    fun aLostLeaveOfAGroupTheUserIsStillInDeletesNothing() = runRetryTest {
+        val app = process()
+        app.leaveWithoutAnAnswer()
+        app.messages.send(lost, "staying")
+        messagesApi.listFailure = null
+
+        app.sync.start()
+        runCurrent()
+
+        assertTrue(stored().any { it.body == "staying" })
+        assertTrue(stored().any { it.body == "unsent" })
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    private suspend fun RealtimeSync.start() = tokens.signIns.change { onStart() }
+
+    @Test
+    fun aLostLeaveWaitsForAClearAnswer() = runRetryTest {
+        val app = process()
+        app.leaveWithoutAnAnswer()
+
+        // A list without the group is no answer.
+        listing()
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(3, stored().size)
+        assertNotNull(app.removals.of(lost))
+    }
+
+    /** The same rule as after any removal: it has nowhere to go. */
+    @Test
+    fun whatIsWrittenAfterALostLeaveGoesWhenTheServerSaysOut() = runRetryTest {
+        val app = process()
+        app.leaveWithoutAnAnswer()
+        app.messages.send(lost, "after it")
+        serverSaysOut()
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(stored().isEmpty())
+    }
+
+    @Test
+    fun aProcessThatEndsWhileTheLeaveIsOutAsksAtTheNextStart() = runRetryTest {
+        val app = process()
+        app.loadedAndOffline()
+        channelsApi.leave = { awaitCancellation() }
+        val leaving = launch { app.membership.leave("team", lost) }
+        runCurrent()
+        // The process ends: nothing of it runs any more, and the disk is as it is.
+        val next = restarted()
+        serverSaysOut()
+
+        next.start()
+        runCurrent()
+        leaving.cancel()
+
+        assertTrue(stored().isEmpty())
+    }
+
+    /** The server had not handled the leave yet: neither answer says how it ended. */
+    @Test
+    fun aListAskedWhileTheLeaveIsOutDoesNotDropIt() {
+        for (late in listOf(false, true)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.loadedAndOffline()
+                val answer = CompletableDeferred<Unit>()
+                val list = CompletableDeferred<Unit>()
+                channelsApi.leave = {
+                    answer.await()
+                    throw IOException("the answer is lost")
+                }
+                val leaving = launch { app.membership.leave("team", lost) }
+                runCurrent()
+                val lists = channelsApi.channels
+                channelsApi.channels = { key -> lists(key).also { if (late) list.await() } }
+                val reading = launch { app.conversations.refresh("team") }
+                runCurrent()
+                assertNotNull(app.removals.of(lost))
+
+                answer.complete(Unit)
+                leaving.join()
+                list.complete(Unit)
+                reading.join()
+
+                assertNotNull("late: $late", app.removals.of(lost))
+            }
+        }
+    }
+
+    @Test
+    fun nothingIsAskedByTheNoteWhileTheLeaveIsOut() = runRetryTest {
+        val app = process()
+        app.loadedAndOffline()
+        runCurrent()
+        val answer = CompletableDeferred<Unit>()
+        channelsApi.leave = { answer.await() }
+        val leaving = launch { app.membership.leave("team", lost) }
+        runCurrent()
+        val before = questions()
+
+        app.sync.start()
+        runCurrent()
+
+        assertEquals(before, questions())
+        answer.complete(Unit)
+        leaving.join()
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    @Test
+    fun aLeaveThatTheServerRefusesLeavesNoNoteButKeepsAnEarlierOne() {
+        for (earlier in listOf(false, true)) for (refused in listOf(false, true)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.loaded()
+                if (earlier) app.removals.note(tokens.signIns.currentId!!, listOf(lost))
+                // Refused, or no answer and then "in the group".
+                channelsApi.leave = { throw if (refused) httpError(429) else IOException("offline") }
+                channelsApi.byId = { channelDetails("GROUP") }
+
+                assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+
+                assertEquals("$earlier $refused", earlier, app.removals.of(lost) != null)
+                assertEquals("$earlier $refused", earlier, restarted().removals.of(lost) != null)
+            }
+        }
+    }
+
+    @Test
+    fun aSecondTryThatWorksLeavesNoNote() = runRetryTest {
+        val app = process()
+        app.leaveWithoutAnAnswer()
+        channelsApi.leave = {}
+
+        assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
+
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    /** The screen went: the leave may have reached the server all the same. */
+    @Test
+    fun aLeaveCancelledWhileItIsOutIsAskedAboutLater() = runRetryTest {
+        val app = process()
+        app.loadedAndOffline()
+        channelsApi.leave = { awaitCancellation() }
+        val leaving = launch { app.membership.leave("team", lost) }
+        runCurrent()
+
+        leaving.cancel()
+        leaving.join()
+        serverSaysOut()
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(stored().isEmpty())
+    }
+
+    /** The event emptied the device: what is written in the open chat after it is not to go by this leave. */
+    @Test
+    fun aRemovalThatWorkedWhileTheLeaveIsOutLeavesNoNote() = runRetryTest {
+        val app = process()
+        app.loadedAndOffline()
+        channelsApi.leave = {
+            app.removed(lost)
+            throw IOException("the answer is lost")
+        }
+
+        assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    @Test
+    fun aSignOutWhileTheLeaveIsOutLeavesNoNoteForTheNextUser() = runRetryTest {
+        val app = process()
+        app.loadedAndOffline()
+        val answer = CompletableDeferred<Unit>()
+        channelsApi.leave = {
+            answer.await()
+            throw IOException("offline")
+        }
+        var result: LeaveResult? = null
+        val leaving = launch { result = app.membership.leave("team", lost) }
+        runCurrent()
+        app.signOut()
+        tokens.save(Tokens("access-2", "refresh-2"))
+
+        answer.complete(Unit)
+        leaving.join()
+
+        assertEquals(LeaveResult.ABANDONED, result)
+        assertTrue(app.removals.notes.isEmpty())
+        assertTrue(restarted().removals.notes.isEmpty())
+    }
+
+    @Test
+    fun aLeaveIsNotNotedForASignInThatCameMeanwhile() = runRetryTest {
+        val app = process()
+
+        val held = runCatching {
+            tokens.signIns.bound {
+                tokens.save(Tokens("access-2", "refresh-2"))
+                app.sync.holdRemoval(this, lost)
+            }
+        }
+
+        assertTrue(held.isFailure)
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    @Test
+    fun twoLostLeavesAreFinishedEachByItsOwnAnswer() = runRetryTest {
+        val app = process()
+        app.loaded()
+        app.messages.send(other, "there")
+        channelsApi.leave = { throw IOException("offline") }
+        channelsApi.byId = { throw IOException("offline") }
+        app.membership.leave("team", lost)
+        app.membership.leave("team", other)
+        assertEquals(setOf(lost, other), app.removals.notes.map { it.channelId }.toSet())
+        // The user is still in the one, and out of the other.
+        listing(other)
+        messagesApi.listFailure = ::notFound
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(stored().isEmpty())
+        assertEquals(1, stored(other).size)
+        assertTrue(app.removals.notes.isEmpty())
     }
 }
