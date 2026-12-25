@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.api.infrastructure.Serializer
+import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
@@ -9,8 +10,10 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.GroupMembership
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.OpenResult
 import app.mobile.chats.PendingRemovals
 import app.mobile.data.Clock
+import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.KeptMessageEntity
 import app.mobile.data.local.MessageEntity
@@ -19,6 +22,7 @@ import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
+import app.mobile.workspace.WorkspaceResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -85,6 +89,7 @@ class LostChannelsTest {
         )
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
+            access,
         )
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, removals = removals)
         val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext)
@@ -513,6 +518,58 @@ class LostChannelsTest {
         assertTrue(messageDao.messages.value.isEmpty())
     }
 
+    /** A noted channel, one whose feed is refused and one that no list has. */
+    @Test
+    fun oneLimitHoldsEveryKindOfQuestionForAsLongAsTheServerSays() = runLostTest {
+        val hour = 3_600_000L
+        val (app, ids) = withUnlisted(1)
+        app.sync.onState(ConnectionState.CONNECTED)
+        app.removals.note(tokens.signIns.currentId!!, listOf(idOf("noted").toString()))
+        listing(lost)
+        app.conversations.refresh("other")
+        messagesApi.seed(2)
+        app.messages.refreshLatest(lost)
+        listing()
+        messagesApi.listFailure = { httpError(403) }
+        messagesApi.accessAnswer = { httpError(429, """{"code":"request.rate_limited","retryAfterMs":${48 * hour}}""") }
+        runCatching { app.messages.catchUpAll() }
+        assertEquals(setOf(lost), app.messages.refused.value)
+
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+        advanceTimeBy(47 * hour)
+        app.connect()
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(1, questions.size)
+
+        messagesApi.accessAnswer = { refusal(404, "channel.not_found") }
+        advanceTimeBy(hour + 1)
+        assertEquals(setOf(lost, ids.single(), idOf("noted").toString()), questions.drop(1).toSet())
+    }
+
+    /** The list of the workspace before says nothing about a channel of this one. */
+    @Test
+    fun nothingIsMissingBeforeTheFirstListOfTheOpenWorkspace() = runLostTest {
+        workspaceApi.list = { listOf(workspace("team"), workspace("mobile")) }
+        val app = process()
+        app.start()
+        listing()
+        app.conversations.refresh("team")
+        app.workspaces.switchTo("mobile")
+        app.messages.send(lost, "unsent")
+        listsFail()
+        app.connect()
+        runCurrent()
+        assertEquals(emptyList<String>(), questions)
+
+        serverSaysOut()
+        app.conversations.refresh("mobile")
+        runCurrent()
+        assertGone(app)
+    }
+
     @Test
     fun withoutAnAnswerOneQuestionIsEnoughAndTheOthersComeFirstNextTime() = runLostTest {
         val (app, _) = withUnlisted(3)
@@ -639,6 +696,51 @@ class LostChannelsTest {
             throw IOException("timeout")
         }
         assertTrue(runCatching { conversations.refresh("team") }.isFailure)
+    }
+
+    private fun listsFail() {
+        channelsApi.channels = { throw IOException("timeout") }
+    }
+
+    /** The answer names the direct message, and the list read after it fails. */
+    @Test
+    fun aDirectMessageOpenedAgainDuringTheQuestion() = overtaken(goesLater = true) {
+        listsFail()
+        channelsApi.open = { ChannelOpenDirectMessage200Response(CHANNEL) }
+        assertEquals(OpenResult.Opened(lost), conversations.openDirectMessage("team", idOf("user:Ada").toString()))
+        assertTrue(runCatching { conversations.refresh("team") }.isFailure)
+    }
+
+    /** As the sheet does it: listed by what is known, though no list has come. */
+    @Test
+    fun aDirectMessageOpenedAndListedDuringTheQuestion() = overtaken(goesLater = false) {
+        listsFail()
+        channelsApi.open = { ChannelOpenDirectMessage200Response(CHANNEL) }
+        conversations.openDirectMessage("team", idOf("user:Ada").toString())
+        conversations.addCreated("team", lost, ConversationKind.DIRECT, "Ada")
+    }
+
+    @Test
+    fun anInvitationAcceptedDuringTheQuestion() = overtaken(goesLater = true) {
+        listsFail()
+        assertTrue(workspaces.acceptInvite("token") is WorkspaceResult.Success)
+    }
+
+    /** Being added comes as an event; the list that is read for it fails. */
+    @Test
+    fun anEventOfAnotherListDuringTheQuestion() {
+        for (name in listOf("direct-messages:changed", "channel:changed", "channel:updated", "project:added")) with(LostChannelsTest()) {
+            overtaken(goesLater = true) {
+                listsFail()
+                sync.onEvent(
+                    name,
+                    buildJsonObject {
+                        put("workspaceSlug", "team")
+                        if (name != "project:added") put("channelId", lost)
+                    },
+                )
+            }
+        }
     }
 
     /** The leave has its own answer to wait for, and its own way to close the chat. */

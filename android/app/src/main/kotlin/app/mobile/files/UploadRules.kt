@@ -133,7 +133,7 @@ class StorageRefusedException(val status: Int) : IOException("The storage answer
 class UploadApiException(val status: Int, val code: String?, val retryAfterMs: Long?) : IOException("The api answered $status") {
     companion object {
         /** `retryAfterMs` or `retryAfterSeconds` of the body, else the `Retry-After` header. */
-        fun of(error: HttpException): UploadApiException {
+        fun of(error: HttpException, longestWaitMs: Double = LONGEST_WAIT_MS): UploadApiException {
             val body = try {
                 error.response()?.errorBody()?.string()
             } catch (_: IOException) {
@@ -141,7 +141,7 @@ class UploadApiException(val status: Int, val code: String?, val retryAfterMs: L
             }
             val header = error.response()?.headers()?.get("Retry-After")?.trim()?.toDoubleOrNull()?.times(1_000)
             val wait = body?.let(::waitOf) ?: header?.takeIf { it > 0 }
-            return UploadApiException(error.code(), GitHubSignIn.errorCode(body), wait?.coerceAtMost(LONGEST_WAIT_MS)?.toLong())
+            return UploadApiException(error.code(), GitHubSignIn.errorCode(body), wait?.coerceAtMost(longestWaitMs)?.toLong())
         }
 
         private fun waitOf(body: String): Double? {

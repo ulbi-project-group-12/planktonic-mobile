@@ -1531,7 +1531,8 @@ class MessageRepository @Inject constructor(
         } catch (ended: SignInChangedException) {
             throw ended
         } catch (error: HttpException) {
-            val refusal = UploadApiException.of(error)
+            // The whole wait: nobody looks at it, and nothing may be asked before.
+            val refusal = UploadApiException.of(error, longestWaitMs = Double.MAX_VALUE)
             when {
                 refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
                 refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Lost

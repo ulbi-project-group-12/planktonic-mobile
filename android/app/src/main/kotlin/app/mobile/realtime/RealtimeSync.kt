@@ -36,6 +36,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -76,6 +77,10 @@ class RealtimeSync @Inject constructor(
 
     /** How many live events of each channel came: only its members get them. */
     private val channelEvents = ConcurrentHashMap<String, Int>()
+
+    /** See [notices]. */
+    private val channelNotices = ConcurrentHashMap<String, Int>()
+    private val projectsJoined = AtomicInteger()
 
     /**
      * How often the current list was asked for, and how many of those requests a read that began after them
@@ -277,10 +282,18 @@ class RealtimeSync @Inject constructor(
 
     /** At once, before any lock: a leave that is on its way is told (UL-938). */
     private fun noteChannelEvent(name: String, data: JsonObject) {
-        if (name == CHANNEL_REMOVED || name in LIST_EVENTS) return
+        if (name == CHANNEL_REMOVED) return
+        if (name == PROJECT_ADDED) projectsJoined.incrementAndGet()
         val id = text(data, "channelId") ?: (data["message"] as? JsonObject)?.let { text(it, "channelId") } ?: return
-        channelEvents.merge(id.lowercase(), 1, Int::plus)
+        (if (name in LIST_EVENTS) channelNotices else channelEvents).merge(id.lowercase(), 1, Int::plus)
     }
+
+    /**
+     * How often an event said that a list changed around the channel, or that the user came into a project, whose
+     * channels it does not name. The list is read then, but that may fail: `LostChannels` asks again. A leave
+     * does not count these, see [LIST_EVENTS].
+     */
+    internal fun notices(channelId: String): Int = (channelNotices[channelId.lowercase()] ?: 0) + projectsJoined.get()
 
     private suspend fun SignedIn.apply(name: String, payload: JsonElement?) {
         val data = payload as? JsonObject ?: return
@@ -477,7 +490,7 @@ class RealtimeSync @Inject constructor(
         }
     }
 
-    private suspend fun currentSlug(): String? = workspaces.current.first()?.slug
+    internal suspend fun currentSlug(): String? = workspaces.current.first()?.slug
 
     /**
      * One list reload for a doubtful count or a failed read, after a pause that collects what else comes. The pause
@@ -696,6 +709,7 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         const val FILE_READY = "file:ready"
+        const val PROJECT_ADDED = "project:added"
 
         /** They say that a list changed, also to somebody who is not in the channel. */
         private val LIST_EVENTS = setOf(DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED)

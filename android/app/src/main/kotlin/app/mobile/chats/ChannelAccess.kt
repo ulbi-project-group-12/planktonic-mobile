@@ -3,22 +3,29 @@ package app.mobile.chats
 import okhttp3.Interceptor
 import okhttp3.Response
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * How often the server let the user into each channel (UL-938): a leave must not go by an older "not found".
  * [NoteChannelAccess] counts the answers of the channel's own routes, and [ConversationRepository] each list
- * that has it, stored or not. The answer to a leave itself is none.
+ * that has it, stored or not, and a direct message that was opened. The answer to a leave itself is none.
  */
 @Singleton
 class ChannelAccess @Inject constructor() {
     private val counts = ConcurrentHashMap<String, Int>()
+    private val everywhere = AtomicInteger()
 
-    fun count(channelId: String): Int = counts[channelId.lowercase()] ?: 0
+    fun count(channelId: String): Int = (counts[channelId.lowercase()] ?: 0) + everywhere.get()
 
     fun note(channelId: String) {
         counts.merge(channelId.lowercase(), 1, Int::plus)
+    }
+
+    /** The user came into a workspace, whose channels the answer does not name (UL-889): any may be readable again. */
+    fun noteEverywhere() {
+        everywhere.incrementAndGet()
     }
 }
 

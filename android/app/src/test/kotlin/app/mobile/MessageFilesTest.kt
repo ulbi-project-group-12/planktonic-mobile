@@ -389,7 +389,7 @@ class MessageFilesTest {
     ): RealtimeSync {
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
-        )
+        ).also { it.refresh() }
         return RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
     }
 

@@ -4,6 +4,7 @@ import app.mobile.api.apis.ChannelsApi
 import app.mobile.api.apis.MessagesApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.models.ChannelMarkReadRequest
+import app.mobile.api.models.ChannelUpdateRequest
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.SessionApi
@@ -103,6 +104,8 @@ class ChannelAccessTest {
         assertEquals("newer", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, afterSeq = "5") })
         assertEquals("window", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, aroundSeq = "5") })
         assertEquals("details", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) })
+        assertEquals("invitation", 1, noted(channels(session), "POST /api/workspaces/team/channels/$channel/invites/$channel/accept") { channelAcceptInvite("team", channel, channel) })
+        assertEquals("archive state", 1, noted(channels(session), "PATCH /api/workspaces/team/channels/$channel") { channelUpdate("team", channel, ChannelUpdateRequest()) })
         assertEquals("members", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel/members") { channelListMembers("team", channel) })
         assertEquals("read mark", 1, noted(session.create(ReadStateApi::class.java), "POST /api/channels/$channel/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) })
     }

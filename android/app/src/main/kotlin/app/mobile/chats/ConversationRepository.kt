@@ -176,8 +176,8 @@ class ConversationRepository @Inject constructor(
     /** The channels in the stored lists of every workspace, archived ones too. */
     suspend fun listedChannels(): Set<String> = dao.listedChannels().toSet()
 
-    /** Whether a list has been read and stored since the start or the sign-in: until then the stored ones are old. */
-    suspend fun hasListAnswer(): Boolean = unreadLock.withLock { answeredRequests.isNotEmpty() }
+    /** Whether a list of [slug] has been read and stored since the start or the sign-in: until then the stored one is old. */
+    suspend fun hasListAnswer(slug: String): Boolean = unreadLock.withLock { slug in answeredRequests }
 
     /**
      * Replaces the workspace's stored list with the server's; throws when a request fails or the
@@ -419,6 +419,8 @@ class ConversationRepository @Inject constructor(
         } catch (_: IOException) {
             return@boundOr OpenResult.Offline
         }
+        // At once: the list that would show it may fail, and an older "not found" be on its way.
+        access.note(channelId)
         OpenResult.Opened(channelId)
     }
 

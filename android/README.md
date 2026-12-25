@@ -202,20 +202,24 @@ Versions without a path in their filter leave its links to the browser.
   (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a connect
   also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the channel
   itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code is a loss.
-  Nothing is asked because of a list that failed or that an earlier process stored; an archived channel is listed.
+  Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list of the open
+  workspace; an archived channel is listed.
   What goes is what `channel:removed` removes, through the deletion of a leave (`RealtimeSync.removeMembership`): one
   transaction, noted before it, repeated when Room refuses. An open chat stays open and empty with its draft, as after the event.
-  An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a live event, a
-  tap, a message, a file) deletes nothing and is asked for again. Messages kept for another account are not touched (UL-876).
+  An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a direct message
+  opened again, an accepted invitation, a live event, a tap, a message, a file; and an event that a list changed around
+  the channel or that the user came into a project) deletes nothing, also when the list read after it fails, and is asked for again. Messages kept for another account are not touched (UL-876).
   - One question at a time, for these and the noted channels alike: after each stored list, on each connect, when a feed
     is refused, and for the noted ones at the start. An answer that is not clear (no connection, a 5xx, a refusal that
     does not name the channel) ends the round; the next one begins with the channels not asked about for longest. That
     channel waits 10 s, doubled up to 10 minutes, and a connect ends the wait. One that can be read waits 10 minutes, on a
     connect too, unless a list has had it since or a new leave or removal is noted. The end of a wait asks by itself while
-    connected. After a 429 nothing is asked before the server's time (without one: 10 s, doubled up to 10 minutes).
+    connected. After a 429 none of these questions is asked before the server's time, however long (without one: 10 s, doubled up to 10 minutes).
     After a round that deleted something the list is read once.
   - So 100 such channels cost, in an hour on one connection: 100 questions when they are lost, 600 when they can be
     read, about 300 without a clear answer. A reconnect adds two at most when the answers are not clear.
+    100 loaded feeds that a proxy refuses give more, as every refusal is an occasion: about 300 questions in the first
+    minute and 1100 in an hour.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

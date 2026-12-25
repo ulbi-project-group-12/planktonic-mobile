@@ -10,6 +10,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.ChannelAccess
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -108,6 +109,7 @@ class WorkspaceRepository @Inject constructor(
     private val workspaceApi: SessionApi<WorkspaceApi>,
     private val inviteApi: SessionApi<InviteApi>,
     private val signIns: SignIns,
+    private val access: ChannelAccess = ChannelAccess(),
 ) : SignOutHook {
     val workspaces: Flow<List<Workspace>> =
         dao.observeAll().map { rows -> rows.map { Workspace(it.slug, it.name) } }.distinctUntilChanged()
@@ -165,6 +167,8 @@ class WorkspaceRepository @Inject constructor(
     /** Joins (or finds the user already in) the invitation's workspace and switches to it. */
     suspend fun acceptInvite(token: String): WorkspaceResult = call {
         val answer = inviteApi { inviteAccept(InviteAcceptRequest(token)) }
+        // At once: the lists that would show it may fail.
+        access.noteEverywhere()
         write { pendingInvite.set(null) }
         // The new workspace comes from the server's list; offline right now, the switch still holds.
         try {

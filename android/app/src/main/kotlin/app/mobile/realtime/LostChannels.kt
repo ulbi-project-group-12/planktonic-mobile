@@ -112,6 +112,7 @@ internal class LostChannels(
         var removed = false
         for (candidate in due()) {
             val asked = sync.membership(candidate.id)
+            val notices = sync.notices(candidate.id)
             try {
                 val note = removals.of(candidate.id)
                 val current = if (candidate.noted) note != null else candidate.removals == asked.removals && candidate.listings == asked.listings
@@ -119,7 +120,7 @@ internal class LostChannels(
                 synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
                 val answer = messages.askAccess(candidate.id)
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
-                if (answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false) { now -> now == asked && isAsAsked(candidate.id, note) }) {
+                if (answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false) { now -> now == asked && sync.notices(candidate.id) == notices && isAsAsked(candidate.id, note) }) {
                     removed = true
                     continue
                 }
@@ -178,8 +179,8 @@ internal class LostChannels(
     private suspend fun missing(): List<String> {
         val stored = messages.storedChannels() + uploads?.items?.value.orEmpty().filterValues { it.isNotEmpty() }.keys
         val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
-        // The lists of an earlier process say nothing about now.
-        val listed = if (conversations.hasListAnswer()) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
+        // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
+        val listed = if (sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 
