@@ -1483,21 +1483,21 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * The one gate of a leave (UL-938): [confirm] whether it is still the membership that was left, delete
-     * the channel, and close its chat. [removeRow] gets the deletion of messages, history and list row, which
-     * is one transaction: when it throws, all of it is still there, and nothing is counted or closed. After
-     * it nothing can fail. No message is stored in between: a Send waits, and is refused when the user is out.
+     * The one gate of a leave (UL-938): deletes the channel and closes its chat. [removeRow] takes the lock of the
+     * lists, confirms under it that it is still the membership that was left (false when not: nothing is deleted),
+     * and calls the deletion of messages, history and list row, which is one transaction: when it throws, all of it
+     * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
+     * a Send waits, and is refused when the user is out.
      */
-    suspend fun leaveChannel(channelId: String, confirm: () -> Boolean, removeRow: suspend (delete: suspend () -> Unit) -> Unit): Boolean =
+    suspend fun leaveChannel(channelId: String, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
         runMutex.withLock {
-            if (!confirm()) return false
             withContext(NonCancellable) {
-                removeRow { dao.deleteChannelAndRow(channelId) }
+                if (!removeRow { dao.deleteChannelAndRow(channelId) }) return@withContext false
                 departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
+                true
             }
-            true
         }
 
     private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }

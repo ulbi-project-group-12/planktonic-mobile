@@ -158,7 +158,7 @@ Versions without a path in their filter leave its links to the browser.
   not repeated. A list that lacks the group never deletes its unsent messages. An answer counts only for the
   membership it was asked about (`RealtimeSync.Membership`: removals, listings, what `ChannelAccess` counts, live events of the group, and every tap that changes what a leave deletes (typed, sent, attached, removed, edited)): once
   that has changed, the group is asked for again, since the user can be back (UL-938; the cases are in a table at
-  `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step under the lock that Send takes
+  `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step, with the locks of Send and of the lists taken before the comparison
   (`MessageRepository.leaveChannel`). A tap counts at once, also the one that opens the camera or a file picker. When the server says "out" to a question asked after
   the tap, the message goes with the chat, as does what is typed, sent or attached after the comparison. `ChannelAccess` counts
   every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; not the answer to

@@ -365,14 +365,17 @@ class RealtimeSync @Inject constructor(
     suspend fun removeMembership(channelId: String, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
         var removed = false
         counting {
-            removed = messages.leaveChannel(
-                channelId,
-                confirm = {
-                    val now = membership(channelId)
-                    isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
-                },
-                removeRow = { delete -> conversations.removeChannels(listOf(channelId), delete) },
-            )
+            removed = messages.leaveChannel(channelId) { delete ->
+                // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
+                conversations.removeChannels(
+                    listOf(channelId),
+                    confirm = {
+                        val now = membership(channelId)
+                        isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
+                    },
+                    deleteRows = delete,
+                )
+            }
             if (removed) {
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion; from here on nothing is.

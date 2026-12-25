@@ -361,11 +361,17 @@ class MessageRepositoryTest {
     fun aChannelThatWasLeftIsForgottenOnlyOnceItIsDeleted() = runTest {
         readAndBehind()
         dao.deleteChannelFailure = IOException("disk")
-        assertTrue(runCatching { repository.leaveChannel(channel, { true }) { delete -> delete() } }.isFailure)
+        assertTrue(runCatching { repository.leaveChannel(channel) { delete ->
+                delete()
+                true
+            } }.isFailure)
         assertEquals(setOf(channel), repository.behind.value)
 
         dao.deleteChannelFailure = null
-        assertTrue(repository.leaveChannel(channel, { true }) { delete -> delete() })
+        assertTrue(repository.leaveChannel(channel) { delete ->
+                delete()
+                true
+            })
 
         assertTrue(repository.behind.value.isEmpty())
         assertTrue(repository.caughtUp.value.isEmpty())

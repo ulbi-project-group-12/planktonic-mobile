@@ -9,6 +9,7 @@ import app.mobile.api.models.MessagesList200ResponseMessagesInnerAttachmentsInne
 import app.mobile.auth.SessionApi
 import app.mobile.auth.Tokens
 import app.mobile.chats.ATTACHMENT_INVALID
+import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.DrainResult
@@ -372,12 +373,17 @@ class MessageFilesTest {
         assertTrue(composer.uploads.of(channel).isEmpty())
     }
 
-    private suspend fun TestScope.leaving(composer: Composer, conversationDao: FakeConversationDao = FakeConversationDao()): RealtimeSync {
+    private fun conversations(dao: FakeConversationDao, access: ChannelAccess = ChannelAccess()) = ConversationRepository(
+        dao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns, access,
+    )
+
+    private suspend fun TestScope.leaving(
+        composer: Composer,
+        conversationDao: FakeConversationDao = FakeConversationDao(),
+        conversations: ConversationRepository = conversations(conversationDao),
+    ): RealtimeSync {
         val workspaces = WorkspaceRepository(
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore(), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
-        )
-        val conversations = ConversationRepository(
-            conversationDao, SessionApi(FakeChannelsApi()), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
         )
         return RealtimeSync(composer.messages, conversations, workspaces, tokens.signIns, backgroundScope, composer.uploads)
     }
@@ -534,6 +540,46 @@ class MessageFilesTest {
             assertTrue(name, "failed" in dao.messages.value.map { it.body })
         }
         assertTrue("just now" in dao.messages.value.map { it.body })
+    }
+
+    /** The comparison comes after every wait: also for the lock of the lists, the last one that the deletion takes. */
+    @Test
+    fun aReadWhileTheListsAreBusyStopsTheLeaveBeforeAnythingIsDeleted() = runTest {
+        val conversationDao = FakeConversationDao()
+        val access = ChannelAccess()
+        val conversations = conversations(conversationDao, access)
+        val composer = composer()
+        val sync = leaving(composer, conversationDao, conversations)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        composer.messages.send(channel, "unsent")
+        advanceUntilIdle()
+        conversations.doubtCount(channel)
+        val holders = mapOf<String, suspend () -> Unit>(
+            "a question about the counts" to { conversations.needsSettling("team") },
+            "a list that is stored" to { conversations.refresh("team") },
+        )
+        for ((name, hold) in holders) {
+            val busy = CompletableDeferred<Unit>()
+            conversationDao.beforeRows = { busy.await() }
+            val holder = launch { hold() }
+            runCurrent()
+            assertFalse(name, holder.isCompleted)
+            val asked = sync.membership(channel)
+            val leave = async { sync.removeMembership(channel) { it == asked } }
+            runCurrent()
+            assertFalse(name, leave.isCompleted)
+            assertEquals("$name: nothing goes before the comparison", 1, composer.uploads.of(channel).size)
+
+            access.note(channel)
+            conversationDao.beforeRows = {}
+            busy.complete(Unit)
+
+            assertFalse(name, leave.await())
+            holder.join()
+            assertEquals(name, 1, composer.uploads.of(channel).size)
+            assertTrue(name, composer.messages.hasStored(channel))
+            assertTrue(name, channel !in departed)
+        }
     }
 
     /** Fewer files are no sign by themselves, since a removal takes them: it is the tap that counts. */

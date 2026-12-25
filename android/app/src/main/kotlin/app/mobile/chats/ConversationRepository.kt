@@ -428,11 +428,17 @@ class ConversationRepository @Inject constructor(
 
     /**
      * `channel:removed`: the user lost these channels; they leave every workspace's list. [deleteRows]
-     * deletes their rows; after it nothing here can fail.
+     * deletes their rows; after it nothing here can fail. A leave is confirmed under this lock, the last one
+     * that its deletion takes (UL-938): false, and nothing is changed, when [confirm] says no.
      */
-    suspend fun removeChannels(ids: List<String>, deleteRows: suspend () -> Unit = { dao.deleteIds(ids) }) {
-        if (ids.isEmpty()) return
-        unreadLock.withLock {
+    suspend fun removeChannels(
+        ids: List<String>,
+        confirm: () -> Boolean = { true },
+        deleteRows: suspend () -> Unit = { dao.deleteIds(ids) },
+    ): Boolean {
+        if (ids.isEmpty()) return true
+        return unreadLock.withLock {
+            if (!confirm()) return false
             withContext(NonCancellable) {
                 // First the rows: a deletion that fails leaves the channels listed and counted.
                 deleteRows()
@@ -445,6 +451,7 @@ class ConversationRepository @Inject constructor(
                     unlist(it)
                 }
             }
+            true
         }
     }
 
