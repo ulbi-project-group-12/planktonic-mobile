@@ -89,6 +89,9 @@ public final class ChannelDirectory {
     /// events reach it and so its write path shares the channels' queues.
     public private(set) var savedMessagesList: SavedMessagesList?
 
+    /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
+    @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
+
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
@@ -107,6 +110,21 @@ public final class ChannelDirectory {
     /// Channels the lists named once and no longer do, or that were removed (lowercased ids). Nothing
     /// is sent there until a list names them again.
     @ObservationIgnored private var unavailable: Set<String> = []
+    /// Of those, the ones removed for certain (`forget`): a list that only lacks a channel may name it
+    /// again.
+    private var removed: Set<String> = []
+    /// The number of each channel's last removal, kept when the channel comes back and over a
+    /// workspace switch: a request that was out tells by it that one came meanwhile.
+    private var lastRemovals: [String: Int] = [:]
+    /// How often a list named a channel that was not listed here.
+    @ObservationIgnored private var listings: [String: Int] = [:]
+    /// The number of the last removal of any channel.
+    @ObservationIgnored private(set) var removalCount = 0
+    /// Every conversation listed so far, in any workspace: one that a list left out is no new one when
+    /// it is back.
+    @ObservationIgnored private var knownConversations: Set<String> = []
+    /// The new groups asked for (UL-624). They outlive the sheet, which goes with its workspace.
+    private var groupCreations: [GroupCreationKey: GroupCreation] = [:]
     /// Which request last named each channel (lowercased ids), kept once it is no longer listed: the
     /// "Saved" list may still show its rows, and that request's answer says when it was lost.
     @ObservationIgnored private var listSources: [String: ListSource] = [:]
@@ -199,7 +217,7 @@ public final class ChannelDirectory {
             archivedChannels = []
             filterChannels = [:]
             search?.retire()
-            search = MessageSearch(client: client, workspaceSlug: slug)
+            search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             loadedSlug = nil
             loadFailure = nil
@@ -207,9 +225,14 @@ public final class ChannelDirectory {
         let startedScope = scope
         do {
             let client = self.client
+            let sightings = sessionClient.sightings
             async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
             async let directMessages = answered { try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json }
-            async let groups = answered { try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json }
+            async let groups = answered {
+                let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
+                await sightings.note(list.map(\.channelId))
+                return list
+            }
 
             let (listed, projectsAnsweredAt) = try await projectList
             let channels = try await withThrowingTaskGroup(
@@ -312,6 +335,7 @@ public final class ChannelDirectory {
             filterChannels = channelsForFilter
             projects = loadedProjects
             conversations = loadedConversations
+            knownConversations.formUnion(loadedConversations.map { $0.id.lowercased() })
             let lost = listedBefore.filter { !listedNow.contains($0) }
             search?.forget(channels: lost)
             for (projectID, named) in channelsForFilter {
@@ -333,6 +357,9 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
+            for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
+                listings[id, default: 0] += 1
+            }
             // An archived channel is still listed and stays as it is.
             // A missing channel may be back in the next answer, so its feed only waits, with the
             // draft and the unsent messages. `channel:removed` ends it.
@@ -341,8 +368,7 @@ public final class ChannelDirectory {
                 feeds[id]?.suspend()
             }
             for id in unavailable.intersection(listedNow.map { $0.lowercased() }) {
-                unavailable.remove(id)
-                feeds[id]?.resume()
+                makeAvailable(id)
             }
             search?.keepFilters(within: filterChannels)
             // The rows came with the server's counts of list-read time; a mark or a live message
@@ -466,7 +492,7 @@ public final class ChannelDirectory {
             channelSaves: { [weak self] channelID in
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
-            })
+            }, seen: noteSeen)
         savedMessagesList = list
         return list
     }
@@ -677,6 +703,7 @@ public final class ChannelDirectory {
     /// recreated feed, and the workspace's retirement still stops them on sign-out.
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
+        forgotten(lost)
         outbox?()?.forget(channels: lost)
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
@@ -690,7 +717,224 @@ public final class ChannelDirectory {
             feed?.retire()
             ledgers[id] = nil
             archivedChannels.remove(id)
+            removalCount += 1
+            removed.insert(id)
+            lastRemovals[id] = removalCount
         }
+    }
+
+    /// What a screen's requests belong to (UL-624): the sign-in and the workspace's lists of the
+    /// moment it opened. Its client can send under no later sign-in.
+    struct RequestTicket {
+        let signIn: Int
+        let scope: Int
+        let slug: String
+        let client: Client
+    }
+
+    /// Nil when nobody is signed in or no workspace is listed.
+    func requestTicket() -> RequestTicket? {
+        guard let workspaceSlug, let signIn = sessionClient.signIn else { return nil }
+        return RequestTicket(signIn: signIn, scope: scope, slug: workspaceSlug, client: client)
+    }
+
+    /// False after a sign-out, a session end or another sign-in: a late answer changes nothing.
+    func isSameSignIn(_ ticket: RequestTicket) -> Bool { sessionClient.signIn == ticket.signIn }
+
+    /// The same sign-in, and its workspace's lists were not replaced since.
+    func isCurrent(_ ticket: RequestTicket) -> Bool { isSameSignIn(ticket) && scope == ticket.scope }
+
+    /// The failed load to tell about: the lists on screen are not this workspace's answer, or
+    /// there is nothing on screen. A row added here (`noteOpened`) is no answer.
+    public var visibleLoadFailure: WorkspaceFailure? {
+        loadedSlug != workspaceSlug || isEmpty ? loadFailure : nil
+    }
+
+    /// `channel:removed` came for the channel, or the reader left it. A channel that a list only lacks
+    /// is not removed: its unsent messages wait for it.
+    func isRemoved(_ channelID: String) -> Bool { removed.contains(channelID.lowercased()) }
+
+    /// The same, after the removal numbered [count]: an older one says nothing about a new answer.
+    func isRemoved(_ channelID: String, after count: Int) -> Bool {
+        isRemoved(channelID) && lastRemoval(of: channelID) > count
+    }
+
+    /// Grows with each removal of the channel; 0 before the first.
+    func lastRemoval(of channelID: String) -> Int { lastRemovals[channelID.lowercased()] ?? 0 }
+
+    private func makeAvailable(_ id: String) {
+        removed.remove(id)
+        if unavailable.remove(id) != nil { feeds[id]?.resume() }
+    }
+
+    private struct GroupCreationKey: Hashable {
+        let signIn: Int
+        let slug: String
+
+        init(_ ticket: RequestTicket) { (signIn, slug) = (ticket.signIn, ticket.slug) }
+    }
+
+    /// The group POSTs of one sign-in in one workspace, one at a time.
+    private struct GroupCreation {
+        var pending = false
+        /// The conversations known when the POST went out.
+        var known: Set<String> = []
+        /// One for each set of people, the newest last.
+        var doubts: [Doubt] = []
+
+        /// A group that may exist without the reader knowing.
+        struct Doubt {
+            let userIDs: Set<String>
+            let known: Set<String>
+        }
+
+        mutating func settle(_ userIDs: Set<String>) { doubts.removeAll { $0.userIDs == userIDs } }
+    }
+
+    enum GroupPostEnd {
+        /// Made, and the reader sees it.
+        case shown(userIDs: [String])
+        case notMade
+        /// No clear answer, or an answer with its sheet gone.
+        case unclear(userIDs: [String])
+    }
+
+    func isCreatingGroup(_ ticket: RequestTicket) -> Bool {
+        groupCreations[GroupCreationKey(ticket)]?.pending == true
+    }
+
+    func mayHaveCreatedGroup(_ ticket: RequestTicket, of userIDs: Set<String>) -> Bool {
+        guard let creation = groupCreations[GroupCreationKey(ticket)], !creation.pending else { return false }
+        let people = Set(userIDs.map { $0.lowercased() })
+        return creation.doubts.contains { $0.userIDs == people }
+    }
+
+    /// The lists of the workspace on screen have loaded: a new group in them can be told from the old.
+    func hasLists(_ ticket: RequestTicket) -> Bool { isCurrent(ticket) && loadedSlug == ticket.slug }
+
+    /// Only with the lists loaded.
+    func groupPostBegan(_ ticket: RequestTicket) {
+        groupCreations = groupCreations.filter { $0.key.signIn == ticket.signIn }
+        groupCreations[GroupCreationKey(ticket), default: GroupCreation()].pending = true
+        groupCreations[GroupCreationKey(ticket)]?.known = knownConversations
+    }
+
+    func groupPostEnded(_ ticket: RequestTicket, _ end: GroupPostEnd) {
+        let key = GroupCreationKey(ticket)
+        guard var creation = groupCreations[key] else { return }
+        creation.pending = false
+        switch end {
+        case .shown(let userIDs): creation.settle(Set(userIDs.map { $0.lowercased() }))
+        // An earlier attempt may still have made one.
+        case .notMade: break
+        case .unclear(let userIDs):
+            let people = Set(userIDs.map { $0.lowercased() })
+            creation.settle(people)
+            creation.doubts.append(.init(userIDs: people, known: creation.known))
+        }
+        groupCreations[key] = creation
+    }
+
+    /// A doubt is over once the list has a new group of exactly those people. Asked when a sheet
+    /// opens, so a warning on screen does not go away by itself.
+    func settleGroupDoubt(_ ticket: RequestTicket) {
+        let key = GroupCreationKey(ticket)
+        guard isCurrent(ticket), let doubts = groupCreations[key]?.doubts, !doubts.isEmpty else { return }
+        let groups = conversations.filter(\.isGroup).map { conversation in
+            let id = conversation.id.lowercased()
+            return (id: id, userIDs: Set((conversationNames[id] ?? [:]).keys.map { $0.lowercased() }))
+        }
+        groupCreations[key]?.doubts = doubts.filter { doubt in
+            !groups.contains { !doubt.known.contains($0.id) && $0.userIDs == doubt.userIDs }
+        }
+    }
+
+    public func conversation(for channelID: String) -> Conversation? {
+        conversations.first { $0.id.lowercased() == channelID.lowercased() }
+    }
+
+    /// A conversation the server just opened (UL-624). It can be written in, whatever a list lacked
+    /// before. When the reload after it did not bring it, it is added with its people: without them
+    /// the feed would take it for a project channel.
+    func noteOpened(_ opened: Conversation, members: [MentionCandidate]) {
+        let id = opened.id.lowercased()
+        makeAvailable(id)
+        guard conversation(for: id) == nil else { return }
+        let names = Dictionary(members.map { ($0.userId, $0.name) }, uniquingKeysWith: { first, _ in first })
+        conversations.append(opened)
+        knownConversations.insert(id)
+        conversationNames[id] = names
+        conversationMembers[id] = members
+        listSources[id] = opened.isGroup ? .groups : .directMessages
+    }
+
+    /// What tells one membership of a channel from the next on this device: a removal, a list that has
+    /// the channel again, what the reader wrote, sent, retried or attached, and an answer that let them in. The server
+    /// sends no event for a return.
+    struct Membership: Equatable {
+        fileprivate let removal: Int
+        fileprivate let listings: Int
+        fileprivate let unsent: Set<String>
+        fileprivate let draft: String
+        fileprivate let files: [UUID]
+        /// Presses of Send and Retry, not the state of a message: that one also changes by itself.
+        fileprivate let writings: Int
+        fileprivate let editToken: Int?
+        fileprivate let editText: String?
+        /// As in `ChannelSightings`.
+        fileprivate let sightings: Int
+
+        /// Nothing happened since [earlier], or a removal and no return. The removal took away all that
+        /// was written, so what is here now is newer: after a workspace switch a feed takes text before a
+        /// list has the channel again.
+        func isOnlyRemoved(since earlier: Membership) -> Bool {
+            self == earlier
+                || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
+                    && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
+        }
+    }
+
+    /// The server showed something of these channels to the reader: see `ChannelSightings`.
+    var noteSeen: @MainActor ([String]) -> Void {
+        let sightings = sessionClient.sightings
+        return { sightings.note($0) }
+    }
+
+    func membership(of channelID: String) -> Membership {
+        let id = channelID.lowercased()
+        let feed = feeds[id]
+        let queue = outbox?() ?? feed?.unsent
+        let unsent = queue?.messages(in: id) ?? []
+        let edit = feed?.changes.edit
+        let draft = feed?.reviewedDraft
+        return Membership(
+            removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
+            draft: draft?.body ?? "", files: draft?.files ?? [],
+            writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
+            sightings: sessionClient.sightings.count(in: id))
+    }
+
+    /// What a leave would delete from this device. A message being sent counts as unsent.
+    func unsent(in channelID: String) -> GroupAbout.Unsent {
+        let id = channelID.lowercased()
+        let feed = feeds[id]
+        let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return GroupAbout.Unsent(
+            ids: Set(((outbox?() ?? feed?.unsent)?.messages(in: id) ?? []).map(\.clientMsgId)),
+            draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil)
+    }
+
+    /// The reader left the conversation (UL-624): what `channel:removed` removes, and the row at once.
+    /// The caller has just compared the `Membership`, with nothing awaited since, and reloads the lists.
+    func leftConversation(_ channelID: String) {
+        savedMessagesList?.forget(channels: [channelID])
+        forget(channels: [channelID])
+        conversations.removeAll { $0.id.lowercased() == channelID.lowercased() }
+    }
+
+    /// Also drops the answer of a list asked for before a leave.
+    func reload() async {
+        if let workspaceSlug { await load(workspace: workspaceSlug) }
     }
 
     /// Signed out, or no workspace: nothing to list.
@@ -720,6 +964,7 @@ public final class ChannelDirectory {
         for feed in feeds.values { feed.retire() }
         feeds = [:]
         unavailable = []
+        removed = []
     }
 
     /// Saved-mark state about to be dropped stops its queued writes: they belong to the session and

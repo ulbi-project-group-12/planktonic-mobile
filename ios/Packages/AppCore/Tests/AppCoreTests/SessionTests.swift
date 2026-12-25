@@ -193,6 +193,34 @@ struct AuthMiddlewareTests {
         #expect(tokens.history == [SessionTokens(accessToken: "a2", refreshToken: "r2")])
     }
 
+    /// Given up while the refresh was out: not sent again. The refresh goes on, for the others.
+    @Test func aRequestGivenUpDuringTheRefreshIsNotSentAgain() async throws {
+        let gate = AnswerGate()
+        let transport = ScriptedTransport { path, authorization, _ in
+            if path == "/api/auth/refresh" {
+                await gate.wait()
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            }
+            guard authorization == "Bearer a2" else { return (401, unauthorized) }
+            return (200, path == "/api/auth/me" ? meBody : #"{"revokedCount":3}"#)
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let api: Client = client(transport, tokens)
+
+        let givenUp = Task { try await api.authRevokeOtherSessions().ok }
+        while !(await gate.isHolding) { await Task.yield() }
+        let other = Task { try await api.authMe().ok.body.json.email }
+        while await transport.count("/api/auth/me") == 0 { await Task.yield() }
+        givenUp.cancel()
+        await gate.release()
+
+        await #expect(throws: (any Error).self) { try await givenUp.value }
+        #expect(try await other.value == "ada@example.com")
+        #expect(await transport.sent.filter { !$0.path.hasPrefix("/api/auth/me") && $0.path != "/api/auth/refresh" }.count == 1)
+        #expect(await transport.count("/api/auth/refresh") == 1)
+        #expect(tokens.tokens == SessionTokens(accessToken: "a2", refreshToken: "r2"))
+    }
+
     @Test func aRejectedRefreshTokenEndsTheSession() async throws {
         let transport = ScriptedTransport { _, _, _ in (401, unauthorized) }
         let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))

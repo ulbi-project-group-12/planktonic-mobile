@@ -92,6 +92,45 @@ and channel. A large iPhone in landscape keeps its tabs: three columns need a re
 the iPad menu bar and when ⌘ is held. ⌘N replaces File › New Window. Bars and
 sheets keep their system backgrounds, so Liquid Glass applies with no extra code.
 
+### New message and group conversations
+
+- **New message** (UL-624; ⌘N and the list's button) lists the workspace's people without the reader,
+  with a search. One person ticked opens the direct message (`POST …/direct-messages`, which finds or
+  creates it), two to 49 make a new group (`POST …/group-conversations`). `NewConversation` (AppCore)
+  owns the sheet.
+- That group route makes a new group on every call and takes no idempotency key, so the POST is sent
+  once. Without a clear answer (a time-out, a 5xx, an unreadable one) the list is read and the sheet
+  says that the group may exist; the sheet is free for another press meanwhile. While it is out the sheet cannot be closed, as on the web, so that
+  nobody makes the group twice; after 30 seconds without an answer it counts as unclear. Once the group
+  is made the sheet closes, then the list is read and the group opens, unless the reader went elsewhere.
+- A workspace switch takes the sheet away, not the request. `ChannelDirectory` keeps, per sign-in and
+  workspace, that a group is being created or may exist: the next sheet makes no second group meanwhile
+  and repeats the warning, until a group of the same people is made or the list has a new one: one that
+  was known before, also if a list left it out, is not new. Each set of people has its own warning, shown only while exactly those people are ticked. A
+  restart of the app forgets it. The warning stays beside a later error and stops nobody: the request
+  may never have arrived, so another press makes a group on purpose. A group is asked for only once the
+  workspace's lists have loaded, or a new group could not be told from the old ones.
+- **About channel** of a group (the button in its feed; `GroupAbout`) shows the other participants and
+  "Leave group", asked for confirmation. The question names the unsent messages and the draft (text,
+  files, an open edit) that go with the group, as they are when it opens (UL-939). If anything it did not name is unsent
+  by the time "Leave" is pressed, nothing is sent and the screen says what would be deleted; Retry asks again
+  if there is any. A 404 `channel.not_found` means the reader is out already;
+  after a lost answer or any other 404 the group itself is asked for (`GET …/channels/:id`), and the POST
+  is not repeated. Only `channel.not_found` or `channel:removed` counts as out: a list that lacks the group
+  is no reason to delete what was written there. An answer counts only for the
+  membership it was asked about (`ChannelDirectory.Membership`: removals, listings, what was written, sent, retried,
+  edited or attached here, and `ChannelSightings`: any success
+  under `/channels/:id/` or of the group's details, a list of groups that has it, a found or saved message, a live event,
+  noted as it arrives, whenever it was asked for). Once that has changed, the group is asked for again after any
+  answer, a 204 too, unless the group itself said that the reader is in: that ends the leave with nothing deleted. The
+  deletion compares it once more: the reader can be back since, and no event says so. Without a clear answer then nothing is
+  deleted and the screen says "Couldn't leave"; only a 204 followed by nothing but `channel:removed` needs none (the cases are in a
+  table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`
+  removes (the draft and the unsent messages too), plus the row. A direct message has no such screen.
+- Both belong to the sign-in they were opened under: after a sign-out, a session end or another sign-in
+  a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
+  workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
+
 ## Realtime
 
 Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, rather than a third-party package: `SocketProtocol.swift` and `RealtimeSocket.swift`.
