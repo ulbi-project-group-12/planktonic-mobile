@@ -1,0 +1,593 @@
+import Foundation
+import Testing
+
+@testable import AppCore
+
+/// UL-945: a leave whose answer was lost is finished later, and a channel that went without an event leaves
+/// the device once the server has said so.
+@MainActor
+struct LostChannelsTests {
+    private let general = World.general
+    private let group = World.group
+
+    /// Ada in a group of "team", with one message there that could not be sent.
+    private func world() async throws -> Device {
+        let device = await Device.started()
+        await device.server.makeGroup()
+        await load(device)
+        try await write("unsent", in: group, on: device)
+        return device
+    }
+
+    /// Refused, so that only the user sends it again.
+    @discardableResult
+    private func write(_ text: String, in channel: String, on device: Device) async throws -> String {
+        await device.server.fail([.refused], in: channel)
+        let id = try #require(device.app.feed(channel).send(text).id)
+        try #require(await until { device.app.unsent(channel).first { $0.clientMsgId == id }?.delivery == .failed })
+        return id
+    }
+
+    private func load(_ device: Device, _ slug: String = "team") async {
+        await device.app.directory.load(workspace: slug)
+        await idle(device)
+    }
+
+    private func idle(_ device: Device) async {
+        #expect(await until { !device.app.directory.lostChannels.isAsking })
+    }
+
+    private func connect(_ device: Device) async {
+        device.app.realtime.apply(.connected)
+        await device.app.realtime.connected()
+        await idle(device)
+    }
+
+    private func remove(_ channel: String, on device: Device) async {
+        await device.app.realtime.handle(
+            SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
+    }
+
+    private func about(_ device: Device) throws -> GroupAbout {
+        try #require(GroupAbout(directory: device.app.directory, channelID: group))
+    }
+
+    /// The server's word about the leave does not come: "Couldn't leave".
+    private func loseLeave(_ how: OutboxServer.Leave = .answerLost, on device: Device) async throws {
+        await device.server.leave(how)
+        await device.server.failDetail(true)
+        let about = try about(device)
+        await about.leave(closing: AppNavigation())
+        #expect(about.leaveFailed && !about.left)
+        await device.server.failDetail(false)
+    }
+
+    private func notes(_ device: Device) -> [String] {
+        (OutboxFiles(directory: device.directory).loadLeaveNotes()?.channels.keys).map(Array.init) ?? []
+    }
+
+    private func bodies(_ device: Device, _ channel: String) -> [String] {
+        device.files.filter { $0.channelId == channel }.map(\.body)
+    }
+
+    private func reads(_ device: Device, _ channel: String) async -> Int {
+        await device.server.reads.count { $0 == channel }
+    }
+
+    // MARK: the note
+
+    @Test func theNoteIsOnTheDeviceBeforeTheRequestAndOfThisSignIn() async throws {
+        let device = try await world()
+        let gate = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await gate.arrived.untilRaised()
+        let note = try #require(OutboxFiles(directory: device.directory).loadLeaveNotes())
+        #expect(note.channels == [group: Set(device.files.map(\.clientMsgId))])
+        #expect(note.signIn == device.app.tokens.session?.key)
+        #expect(note.accountId == World.ada)
+        await gate.release.raise()
+        await leave.value
+        #expect(about.left)
+        #expect(notes(device).isEmpty)
+        #expect(device.files.isEmpty)
+    }
+
+    /// What each end of a leave leaves on the device, and what the next list makes of it.
+    @Test(arguments: OutboxServer.Leave.allCases, [false, true])
+    func everyEndOfALeave(how: OutboxServer.Leave, unclear: Bool) async throws {
+        let device = try await world()
+        await device.server.leave(how)
+        await device.server.failDetail(unclear)
+        let about = try about(device)
+        await about.leave(closing: AppNavigation())
+        let isOut = how == .accepted || how == .notFound || (how == .answerLost && !unclear)
+        #expect(about.left == isOut)
+        #expect(bodies(device, group) == (isOut ? [] : ["unsent"]))
+        // "In the group" said by a read ends the note; a refusal is no read.
+        #expect(notes(device) == (isOut || (how == .neverArrived && !unclear) ? [] : [group]))
+
+        await load(device)
+        let stays = how == .neverArrived || how == .refused
+        #expect(await until { self.bodies(device, group) == (stays ? ["unsent"] : []) })
+        #expect(await until { self.notes(device).isEmpty })
+        #expect(await device.server.leaves == 1)
+    }
+
+    enum Trigger: CaseIterable { case list, failedList, otherWorkspace, connect, time, restart }
+
+    @Test(arguments: Trigger.allCases, [true, false])
+    func aLostLeaveIsFinishedAtTheNextChance(trigger: Trigger, out: Bool) async throws {
+        let device = try await world()
+        let feed = device.app.feed(group)
+        feed.draft = "typed"
+        feed.uploads.attach([.bytes("a.txt")])
+        #expect(await until { feed.uploads.ready != nil })
+        try await loseLeave(out ? .answerLost : .neverArrived, on: device)
+        #expect(notes(device) == [group])
+        // The pause after the leave's own questions.
+        if ![.connect, .restart].contains(trigger) { device.clock.advance(by: LostChannels.firstPause) }
+        switch trigger {
+        case .list: await load(device)
+        case .failedList:
+            await device.server.failLists(true)
+            await load(device)
+        case .otherWorkspace: await load(device, "side")
+        case .connect: await connect(device)
+        case .time: break
+        case .restart: await device.restart()
+        }
+        #expect(await until { self.notes(device).isEmpty })
+        #expect(bodies(device, group) == (out ? [] : ["unsent"]))
+        #expect(device.app.unsent(group).map(\.body) == (out ? [] : ["unsent"]))
+        if trigger != .otherWorkspace, trigger != .restart {
+            #expect(feed.draft == (out ? "" : "typed"))
+            #expect(feed.uploads.items.count == (out ? 0 : 1))
+        }
+        if out {
+            let copies = try? FileManager.default.contentsOfDirectory(atPath: device.uploadsRoot.path())
+            #expect(copies?.isEmpty ?? true)
+        }
+        #expect(await device.server.leaves == 1)
+    }
+
+    /// The app ends while the leave is out: what was unsent then does not go out by itself, and the server
+    /// is asked.
+    @Test(arguments: [true, false]) func aRestartDuringALeave(out: Bool) async throws {
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        await device.server.leave(out ? .answerLost : .neverArrived)
+        let gate = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await gate.arrived.untilRaised()
+        let posts = await device.server.posts.count
+        await device.server.failLists(true)
+        await device.server.answerReads((503, "{}"))
+        await device.restart()
+        await idle(device)
+        await gate.release.raise()
+        await leave.value
+        #expect(device.app.unsent(group).map(\.delivery) == [.failed, .failed])
+        #expect(notes(device) == [group])
+        await device.server.failLists(false)
+        await device.server.answerReads(nil)
+        await connect(device)
+        #expect(bodies(device, group) == (out ? [] : ["unsent", "waiting"]))
+        #expect(notes(device).isEmpty)
+        #expect(await device.server.posts.count == posts)
+        guard !out else { return }
+        #expect(device.app.feed(group).prepareRetry(waiting))
+    }
+
+    /// Written after the leave had failed: it goes on as ever.
+    @Test func aMessageWrittenAfterTheLeaveIsSentAfterARestart() async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        let new = try #require(device.app.feed(group).enqueue("new"))
+        await device.restart()
+        #expect(await until { await device.server.rows.map(\.key) == [new] })
+        #expect(device.app.unsent(group).map(\.delivery) == [.failed])
+    }
+
+    // MARK: which answers count
+
+    enum Listing: CaseIterable { case before, during, intoTheEnd }
+
+    /// A list asked for before the leave ended may be older than the leave.
+    @Test(arguments: Listing.allCases) func aListFromBeforeTheNoteDoesNotEndIt(asked: Listing) async throws {
+        let device = try await world()
+        let list = await device.server.gate("/group-conversations")
+        var loading = Task {}
+        if asked == .before {
+            loading = Task { await device.app.directory.load(workspace: "team") }
+            await list.arrived.untilRaised()
+        }
+        await device.server.leave(.answerLost)
+        await device.server.failDetail(true)
+        await device.server.answerReads((503, "{}"))
+        let post = await device.server.gate("/leave")
+        let about = try about(device)
+        let leave = Task { await about.leave(closing: AppNavigation()) }
+        await post.arrived.untilRaised()
+        if asked != .before {
+            // The answer is of the moment before the server came to the leave.
+            await device.server.open(group)
+            loading = Task { await device.app.directory.load(workspace: "team") }
+            await list.arrived.untilRaised()
+            await device.server.close(group)
+        }
+        if asked == .during {
+            await list.release.raise()
+            await loading.value
+            #expect(device.app.directory.conversation(for: group) != nil)
+            #expect(notes(device) == [group])
+            #expect(await reads(device, group) == 0)
+        }
+        await post.release.raise()
+        await leave.value
+        #expect(about.leaveFailed)
+        if asked != .during {
+            await list.release.raise()
+            await loading.value
+        }
+        #expect(notes(device) == [group])
+        await device.server.answerReads(nil)
+        await connect(device)
+        #expect(bodies(device, group).isEmpty)
+        #expect(notes(device).isEmpty)
+    }
+
+    enum Since: CaseIterable { case nothing, written, typed, listed, live, removedAndBack, leftAgain }
+
+    /// "Not found" counts only for the membership it was asked about.
+    @Test(arguments: Since.allCases) func anAnswerOlderThanAChangeDeletesNothing(since: Since) async throws {
+        let device = try await world()
+        try await loseLeave(on: device)
+        let read = await device.server.gate("?limit=1")
+        device.clock.advance(by: LostChannels.firstPause)
+        await read.arrived.untilRaised()
+        try #require(await read.arrived.raised > 0)
+        await device.server.open(group)
+        switch since {
+        case .nothing: break
+        case .written: try await write("new", in: group, on: device)
+        case .typed: device.app.feed(group).draft = "new"
+        case .listed: await device.app.directory.load(workspace: "team")
+        case .live:
+            await device.server.post("hi", in: group)
+            await device.app.realtime.handle(device.server.event(device.server.rows[0]))
+        case .removedAndBack:
+            await remove(group, on: device)
+            await device.app.directory.load(workspace: "team")
+            try await write("new", in: group, on: device)
+        case .leftAgain:
+            await device.server.leave(.neverArrived)
+            await device.server.failDetail(true)
+            try await about(device).leave(closing: AppNavigation())
+        }
+        await read.release.raise()
+        await idle(device)
+        let left: [String] =
+            switch since {
+            case .nothing: []
+            case .written: ["unsent", "new"]
+            case .removedAndBack: ["new"]
+            default: ["unsent"]
+            }
+        #expect(bodies(device, group) == left)
+        #expect(device.app.unsent(group).map(\.body) == left)
+        if since == .typed { #expect(device.app.feed(group).draft == "new") }
+        // The reader is in, and the next question says so.
+        await connect(device)
+        #expect(bodies(device, group) == left)
+        #expect(notes(device).isEmpty)
+    }
+
+    /// Neither a proxy's answer, one about the account nor a server error is about the channel.
+    @Test(arguments: [
+        (404, "", false), (404, "workspace.not_found", false), (403, "", false), (403, "auth.email_not_verified", false),
+        (429, "", false), (503, "", false), (404, "channel.not_found", true), (403, "channel.read_forbidden", true),
+    ])
+    func onlyAnAnswerAboutTheChannelProvesTheLoss(status: Int, code: String, proves: Bool) async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        try await loseLeave(on: device)
+        await device.server.close(general)
+        await device.server.answerReads((status, #"{"statusCode":\#(status),"code":"\#(code)","message":"No"}"#))
+        await connect(device)
+        await load(device)
+        #expect(bodies(device, group) == (proves ? [] : ["unsent"]))
+        #expect(bodies(device, general) == (proves ? [] : ["lost"]))
+        #expect(notes(device) == (proves ? [] : [group]))
+    }
+
+    /// Lists are read again with every edit: the questions are not.
+    @Test func anUnclearAnswerIsAskedForAgainWithGrowingPauses() async throws {
+        let device = try await world()
+        try await loseLeave(on: device)
+        await device.server.answerReads((503, "{}"))
+        // The first of them has just lost the group.
+        for _ in 0..<20 { await load(device) }
+        #expect(await reads(device, group) == 1)
+        for (count, pause) in [10, 20, 40, 80, 160, 320, 600, 600].enumerated() {
+            device.clock.advance(by: .seconds(pause - 1))
+            for _ in 0..<3 { await load(device) }
+            #expect(await reads(device, group) == count + 1)
+            device.clock.advance(by: .seconds(1))
+            #expect(await until { await self.reads(device, self.group) == count + 2 })
+            await idle(device)
+        }
+        #expect(bodies(device, group) == ["unsent"])
+    }
+
+    /// Without a connection the other channels do not ask either.
+    @Test func withoutAConnectionOneQuestionIsEnough() async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        try await write("lost", in: World.random, on: device)
+        for channel in [general, World.random] { await device.server.close(channel) }
+        await device.server.cutOff(general)
+        await load(device)
+        #expect(await device.server.reads == [general])
+        await load(device)
+        #expect(bodies(device, World.random).isEmpty)
+        #expect(bodies(device, general) == ["lost"])
+    }
+
+    // MARK: a channel that went without an event
+
+    enum Lack: CaseIterable { case lost, readable, unclear, failedList, archived }
+
+    @Test(arguments: Lack.allCases) func aChannelMissingFromTheLists(lack: Lack) async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        let feed = device.app.feed(general)
+        feed.draft = "typed"
+        feed.uploads.attach([.bytes("a.txt")])
+        #expect(await until { feed.uploads.ready != nil })
+        switch lack {
+        case .lost: await device.server.close(general)
+        case .readable:
+            await device.server.close(general)
+            await device.server.answerReads((200, #"{"messages":[],"hasMore":false}"#))
+        case .unclear:
+            await device.server.close(general)
+            await device.server.answerReads((503, "{}"))
+        case .failedList: await device.server.failLists(true)
+        case .archived: await device.server.archive(general)
+        }
+        await load(device)
+        let gone = lack == .lost
+        #expect(bodies(device, general) == (gone ? [] : ["lost"]))
+        #expect(device.app.unsent(general).map(\.body) == (gone ? [] : ["lost"]))
+        #expect(feed.draft == (gone ? "" : "typed"))
+        #expect(feed.uploads.items.count == (gone ? 0 : 1))
+        #expect(device.app.directory.isRemoved(general) == gone)
+        #expect(await reads(device, general) == (lack == .failedList || lack == .archived ? 0 : 1))
+        #expect(bodies(device, group) == ["unsent"])
+        // It is no storm either way.
+        for _ in 0..<5 { await load(device) }
+        #expect(await reads(device, general) <= 1)
+    }
+
+    /// Only a draft is there.
+    @Test func aDraftGoesWithALostChannel() async throws {
+        let device = try await world()
+        let feed = device.app.feed(general)
+        feed.draft = "typed"
+        await device.server.close(general)
+        await load(device)
+        #expect(feed.draft.isEmpty)
+        #expect(device.app.directory.isRemoved(general))
+    }
+
+    /// Lost while the app was closed: no list of this run ever had it.
+    @Test func aChannelLostWhileTheAppWasClosed() async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        await device.server.close(general)
+        await device.restart()
+        await idle(device)
+        #expect(bodies(device, general).isEmpty)
+        #expect(bodies(device, group) == ["unsent"])
+    }
+
+    @Test func aChannelOfAnotherWorkspaceIsNotLost() async throws {
+        let device = try await world()
+        for _ in 0..<5 { await load(device, "side") }
+        #expect(await reads(device, group) == 1)
+        #expect(bodies(device, group) == ["unsent"])
+        // Lost since: the lists of its workspace ask at once.
+        await load(device)
+        await device.server.close(group)
+        await load(device)
+        #expect(bodies(device, group).isEmpty)
+    }
+
+    /// Back after the confirmed loss, and written in: that is another membership.
+    @Test func whatIsWrittenAfterAReturnStays() async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        await device.server.close(general)
+        await load(device)
+        await device.server.open(general)
+        await load(device)
+        try await write("new", in: general, on: device)
+        await load(device)
+        await device.restart()
+        await idle(device)
+        #expect(bodies(device, general) == ["new"])
+    }
+
+    // MARK: the sign-in
+
+    /// The connect found nobody: the profile asks.
+    @Test func aStartWithoutAConnectionAsksOnceTheProfileIsThere() async throws {
+        let device = try await world()
+        try await loseLeave(on: device)
+        await device.restart(online: false)
+        #expect(device.app.session.outbox == nil)
+        await connect(device)
+        #expect(await until { self.bodies(device, self.group).isEmpty })
+        #expect(await until { self.notes(device).isEmpty })
+    }
+
+    enum End: CaseIterable { case signOut, ended, endedDuringLeave, endedDuringQuestion }
+
+    /// The next person neither has the note nor acts on it, also if the device kept its file.
+    @Test(arguments: End.allCases, [false, true])
+    func anotherPersonHasNoNote(end: End, fileStays: Bool) async throws {
+        let device = try await world()
+        var gate: (arrived: Flag, release: Flag)?
+        var leave = Task {}
+        if end == .endedDuringLeave {
+            await device.server.leave(.answerLost)
+            gate = await device.server.gate("/leave")
+            let about = try about(device)
+            leave = Task { await about.leave(closing: AppNavigation()) }
+            await gate?.arrived.untilRaised()
+        } else {
+            try await loseLeave(on: device)
+        }
+        if end == .endedDuringQuestion {
+            gate = await device.server.gate("?limit=1")
+            device.clock.advance(by: LostChannels.firstPause)
+            await gate?.arrived.untilRaised()
+        }
+        #expect(notes(device) == [group])
+        device.app.storage.faults.withLock { $0.wipe = fileStays }
+        if end == .signOut { await device.app.signOut() } else { await device.app.forceOut() }
+        #expect(notes(device) == (fileStays ? [group] : []))
+        let files = device.files.map(\.body)
+        #expect(files == (end == .signOut ? [] : ["unsent"]))
+        let asked = await reads(device, group)
+
+        await device.app.signIn("grace")
+        await load(device)
+        #expect(device.app.session.outbox?.notes.channels.isEmpty == true)
+        #expect(notes(device).isEmpty)
+        await gate?.release.raise()
+        await leave.value
+        await connect(device)
+        #expect(notes(device).isEmpty)
+        #expect(await reads(device, group) == asked)
+        #expect(device.files.map(\.body) == files)
+
+        // Back with their author, who is out of the group.
+        await device.app.forceOut()
+        await device.app.signIn("ada")
+        await load(device)
+        #expect(await until { device.files.isEmpty })
+    }
+
+    // MARK: the disk
+
+    /// The device can neither mark nor delete, nor change the record. The note is there from before, so nothing
+    /// goes out once the access is back.
+    @Test(arguments: [false, true]) func whatCouldNotBeDeletedIsNeverSent(byEvent: Bool) async throws {
+        let device = try await world()
+        _ = try #require(device.app.feed(group).enqueue("waiting"))
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke, $0.save) = (true, true, true) }
+        if byEvent {
+            await remove(group, on: device)
+        } else {
+            let about = try about(device)
+            await about.leave(closing: AppNavigation())
+            #expect(about.left)
+        }
+        #expect(device.app.unsent(group).isEmpty)
+        #expect(bodies(device, group) == ["unsent", "waiting"])
+        #expect(notes(device) == [group])
+
+        // Back in: a list does not end the note while the records are there.
+        await device.server.open(group)
+        await load(device)
+        #expect(notes(device) == [group])
+        let posts = await device.server.posts.count
+        await device.restart()
+        await device.settle()
+        await idle(device)
+        #expect(device.app.unsent(group).map(\.delivery) == [.failed, .failed])
+        await device.restart()
+        await device.settle()
+        #expect(await device.server.posts.count == posts)
+    }
+
+    /// Two memberships in a row whose messages the device kept: the note names both.
+    @Test func aSecondRemovalForgetsNothingOfTheFirst() async throws {
+        let device = try await world()
+        for text in ["first", "second"] {
+            device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+            _ = try #require(device.app.feed(group).enqueue(text))
+            device.app.storage.faults.withLock { $0.save = true }
+            await device.server.close(group)
+            await remove(group, on: device)
+            await device.server.open(group)
+            device.app.storage.faults.withLock { $0.save = false }
+            await device.app.directory.load(workspace: "team")
+        }
+        let posts = await device.server.posts.count
+        await device.restart()
+        await device.settle()
+        await idle(device)
+        #expect(await device.server.posts.count == posts)
+    }
+
+    /// The disk works again: the deletion is made good without the server's word, which came long ago.
+    @Test func aRefusedDeletionIsTriedAgain() async throws {
+        let device = try await world()
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+        try await about(device).leave(closing: AppNavigation())
+        #expect(notes(device) == [group])
+        await device.server.open(group)
+        await load(device)
+        try await write("new", in: group, on: device)
+        device.app.storage.faults.withLock { $0 = .init() }
+        await load(device)
+        #expect(bodies(device, group) == ["new"])
+        #expect(notes(device).isEmpty)
+    }
+
+    /// The note cannot be written: the leave goes out all the same, and the note follows.
+    @Test func aNoteTheDeviceRefusedIsWrittenLater() async throws {
+        let device = try await world()
+        device.app.storage.faults.withLock { $0.notes = true }
+        try await loseLeave(on: device)
+        #expect(notes(device).isEmpty)
+        device.app.storage.faults.withLock { $0.notes = false }
+        await device.server.answerReads((503, "{}"))
+        await connect(device)
+        #expect(notes(device) == [group])
+        await device.server.answerReads(nil)
+        await connect(device)
+        #expect(bodies(device, group).isEmpty)
+    }
+
+    // MARK: two windows
+
+    /// While one window's leave is out, the server may not have come to it: the other's end settles nothing.
+    @Test func theLeaveOfAnotherWindowKeepsTheNote() async throws {
+        let device = try await world()
+        let gate = await device.server.gate("/leave")
+        let (first, second) = (try about(device), try about(device))
+        let leave = Task { await first.leave(closing: AppNavigation()) }
+        await gate.arrived.untilRaised()
+        // The first is answered when the test says so; the server has not taken it yet.
+        await device.server.open(group)
+        await device.server.leave(.neverArrived)
+        await second.leave(closing: AppNavigation())
+        #expect(second.leaveFailed)
+        #expect(notes(device) == [group])
+        await load(device)
+        await connect(device)
+        #expect(notes(device) == [group])
+        #expect(await reads(device, group) == 0)
+        await device.server.close(group)
+        await gate.release.raise()
+        await leave.value
+        #expect(first.left)
+        #expect(notes(device).isEmpty)
+        #expect(bodies(device, group).isEmpty)
+    }
+}

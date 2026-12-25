@@ -158,17 +158,22 @@ private final class Model {
     /// The channel goes, for good (the event) or from one list only, and is there again later.
     private func lose(_ channel: String) async {
         await device.server.close(channel)
-        if chance(50) {
-            let there = Set(app.unsent(channel).map(\.clientMsgId))
+        let there = Set(app.unsent(channel).map(\.clientMsgId))
+        let byEvent = chance(50)
+        if byEvent {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
+        } else {
+            // The list lacks it, and the server confirms that it is lost (UL-945).
+            await app.directory.load(workspace: workspace)
+            _ = await until { !self.app.directory.lostChannels.isAsking }
+        }
+        if byEvent || !there.isSubset(of: app.unsent(channel).map(\.clientMsgId)) {
             // A record that stayed is never sent if its mark was written (UL-822).
             let marks = try? app.storage.loadRevoked()
             let marked = marks?.clientMsgIds ?? []
             let left = Set(device.files.map(\.clientMsgId)).subtracting(marked)
             gone.formUnion(there.subtracting(left))
             unsure.formUnion(there.intersection(left))
-        } else {
-            await app.directory.load(workspace: workspace)
         }
         if chance(50) { await device.settle() }
         noteFailed()

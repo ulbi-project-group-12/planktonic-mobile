@@ -14,6 +14,8 @@ enum World {
     static let general = "0190f5c4-0000-7000-8000-0000000000c1"
     static let random = "0190f5c4-0000-7000-8000-0000000000c2"
     static let side = "0190f5c4-0000-7000-8000-0000000000c3"
+    /// In "team", listed once the test has made it (UL-945).
+    static let group = "0190f5c4-0000-7000-8000-0000000000e1"
     static let channels = [general: "team", random: "team", side: "side"]
 }
 
@@ -52,6 +54,8 @@ final class DeviceStorage: OutboxStorage {
         /// The marks of messages never to send.
         var revoke = false
         var hideMarks = false
+        /// The notes of channels that may be left (UL-945).
+        var notes = false
         /// No record can be read for now.
         var hide = false
     }
@@ -104,6 +108,11 @@ final class DeviceStorage: OutboxStorage {
     func saveLimit(_ limit: SendLimit) throws {
         guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
         try files.saveLimit(limit)
+    }
+    func loadLeaveNotes() -> StoredLeaveNotes? { files.loadLeaveNotes() }
+    func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
+        guard life.step(), !faults.withLock({ $0.notes }), !fails() else { throw Broken() }
+        try files.saveLeaveNotes(notes)
     }
     func saveRevoked(_ revoked: RevokedMessages) throws {
         guard life.step(), !faults.withLock({ $0.revoke }), !fails(marks: true) else { throw Broken() }
@@ -207,6 +216,34 @@ actor OutboxServer {
     /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
     private var allowance = Int.max
 
+    /// How the next leaves go (UL-945).
+    enum Leave: Sendable, CaseIterable { case accepted, notFound, answerLost, neverArrived, refused }
+    private var leave = Leave.accepted
+    private(set) var leaves = 0
+    private var hasGroup = false
+    private var archived: Set<String> = []
+    private var listFails = false
+    private var detailFails = false
+    /// What a question about a lost channel gets instead of its true answer.
+    private var reading: (Int, String)?
+    /// The questions whether a channel is lost, in order.
+    private(set) var reads: [String] = []
+    private var gates: [(part: String, arrived: Flag, release: Flag)] = []
+
+    func makeGroup() { hasGroup = true }
+    func leave(_ how: Leave) { leave = how }
+    func archive(_ channel: String) { archived.insert(channel) }
+    func failLists(_ fails: Bool) { listFails = fails }
+    func failDetail(_ fails: Bool) { detailFails = fails }
+    func answerReads(_ answer: (Int, String)?) { reading = answer }
+    /// The next request whose path contains [part] is answered from the state of now, and the answer travels
+    /// until it is released.
+    func gate(_ part: String) -> (arrived: Flag, release: Flag) {
+        let gate = (arrived: Flag(), release: Flag())
+        gates.append((part, gate.arrived, gate.release))
+        return gate
+    }
+
     var isHolding: Bool { !held.isEmpty }
     func fail(_ faults: Fault...) { self.faults += faults }
     func fail(_ faults: [Fault]) { self.faults += faults }
@@ -265,10 +302,37 @@ actor OutboxServer {
         await flag.untilRaised()
     }
 
-    private static let missing = (404, #"{"statusCode":404,"message":"Not found"}"#)
+    private static let missing = (404, #"{"statusCode":404,"code":"channel.not_found","message":"Not found"}"#)
     private static let unavailable = (503, #"{"statusCode":503,"message":"Unavailable"}"#)
 
     func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
+        guard let index = gates.firstIndex(where: { path.contains($0.part) }) else {
+            return try await answer(method, path, token, body)
+        }
+        let gate = gates.remove(at: index)
+        let answer: Result<(Int, String), any Error>
+        do { answer = .success(try await self.answer(method, path, token, body)) } catch { answer = .failure(error) }
+        await gate.arrived.raise()
+        await gate.release.untilRaised()
+        return try answer.get()
+    }
+
+    private func leaveGroup(_ channel: String) throws -> (Int, String) {
+        leaves += 1
+        switch leave {
+        case .refused: return (403, #"{"statusCode":403,"code":"access.forbidden","message":"No"}"#)
+        case .neverArrived: throw URLError(.timedOut)
+        case .notFound:
+            closed.insert(channel)
+            return Self.missing
+        case .accepted, .answerLost:
+            closed.insert(channel)
+            if leave == .answerLost { throw URLError(.timedOut) }
+            return (204, "")
+        }
+    }
+
+    private func answer(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
         let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada
         let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
         switch parts.dropFirst().first {
@@ -293,7 +357,9 @@ actor OutboxServer {
         case "channels" where parts.last == "messages":
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
+            if path.hasSuffix("?limit=1") { reads.append(channel) }
             if unreachable == channel { throw URLError(.notConnectedToInternet) }
+            if path.hasSuffix("?limit=1"), let reading { return reading }
             if closed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1
@@ -301,12 +367,20 @@ actor OutboxServer {
             }
             if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
+        case "workspaces" where parts.last == "leave": return try leaveGroup(parts[4])
+        case "workspaces" where parts.count == 5 && parts[3] == "channels":
+            if detailFails { return Self.unavailable }
+            if closed.contains(parts[4]) { return Self.missing }
+            return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
+        case "workspaces" where parts.last == "group-conversations" && parts[2] == "team" && hasGroup && !closed.contains(World.group):
+            return (200, #"[{"channelId":"\#(World.group)","participants":[{"userId":"\#(World.grace)","name":"Grace","active":true}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+        case "workspaces" where parts.last == "projects" && listFails: return Self.unavailable
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
         case "workspaces" where path.hasSuffix("/projects/BE/channels"):
             let listed = World.channels.filter { $0.value == parts[2] && !closed.contains($0.key) }.keys.sorted()
             let channels = listed.map {
-                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(archived.contains($0) ? #""2026-12-10T10:00:00.000Z""# : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             }
             return (200, "[\(channels.joined(separator: ","))]")
         case "workspaces" where parts.last != "members": return (200, "[]")
