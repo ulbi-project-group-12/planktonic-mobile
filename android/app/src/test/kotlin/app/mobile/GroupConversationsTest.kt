@@ -2030,6 +2030,8 @@ class GroupConversationsTest {
         assertEquals("queued", Unsent(1, false), viewModel.state.value.unsent)
 
         val row = messageDao.messages.value.single()
+        // A message of the group that the server has: not one of the unsent.
+        messageDao.upsert(listOf(row.copy(clientMsgId = "delivered", id = "delivered", seq = 1, status = MessageStatus.SENT)))
         messageDao.setStatus(row.authorId, row.clientMsgId, MessageStatus.FAILED)
         advanceUntilIdle()
         assertEquals("failed", Unsent(1, false), viewModel.state.value.unsent)
