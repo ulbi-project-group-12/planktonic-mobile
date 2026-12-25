@@ -63,7 +63,11 @@ struct LostChannelsTests {
     }
 
     private func notes(_ device: Device) -> [String] {
-        (OutboxFiles(directory: device.directory).loadLeaveNotes()?.channels.keys).map(Array.init) ?? []
+        ((try? device.app.storage.files.loadLeaveNotes())?.channels.keys).map(Array.init) ?? []
+    }
+
+    private func owed(_ device: Device) -> Set<String> {
+        (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
     }
 
     private func bodies(_ device: Device, _ channel: String) -> [String] {
@@ -82,7 +86,7 @@ struct LostChannelsTests {
         let about = try about(device)
         let leave = Task { await about.leave(closing: AppNavigation()) }
         await gate.arrived.untilRaised()
-        let note = try #require(OutboxFiles(directory: device.directory).loadLeaveNotes())
+        let note = try #require(try device.app.storage.files.loadLeaveNotes())
         #expect(note.channels == [group: Set(device.files.map(\.clientMsgId))])
         #expect(note.signIn == device.app.tokens.session?.key)
         #expect(note.accountId == World.ada)
@@ -591,18 +595,20 @@ struct LostChannelsTests {
         }
         #expect(device.app.unsent(group).isEmpty)
         #expect(bodies(device, group) == ["unsent", "waiting"])
-        #expect(notes(device) == [group])
+        let kept = Set(device.files.map(\.clientMsgId))
+        #expect(notes(device).isEmpty)
+        #expect(owed(device) == kept)
 
-        // Back in: a list does not end the note while the records are there.
+        // Back in: no "readable" ends what is confirmed.
         await device.server.open(group)
         await load(device)
-        #expect(notes(device) == [group])
+        await connect(device)
+        #expect(owed(device) == kept)
         let posts = await device.server.posts.count
         await device.restart()
-        await device.settle()
-        await idle(device)
-        #expect(device.app.unsent(group).map(\.delivery) == [.failed, .failed])
-        await device.restart()
+        #expect(device.files.isEmpty)
+        #expect(owed(device).isEmpty)
+        #expect(device.app.unsent(group).isEmpty)
         await device.settle()
         #expect(await device.server.posts.count == posts)
     }
@@ -632,14 +638,14 @@ struct LostChannelsTests {
         let device = try await world()
         device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
         try await about(device).leave(closing: AppNavigation())
-        #expect(notes(device) == [group])
+        #expect(owed(device).count == 1)
         await device.server.open(group)
         await load(device)
         try await write("new", in: group, on: device)
         device.app.storage.faults.withLock { $0 = .init() }
         await load(device)
         #expect(bodies(device, group) == ["new"])
-        #expect(notes(device).isEmpty)
+        #expect(owed(device).isEmpty)
     }
 
     /// The note cannot be written: the leave goes out all the same, and the note follows.
@@ -655,6 +661,211 @@ struct LostChannelsTests {
         await device.server.answerReads(nil)
         await connect(device)
         #expect(bodies(device, group).isEmpty)
+    }
+
+    // MARK: what survives a restart (review of #93)
+
+    private func lock(_ name: String, _ locked: Bool = true, on device: Device) throws {
+        let path = device.directory.appending(path: name).path()
+        try FileManager.default.setAttributes([.posixPermissions: locked ? 0 : 0o600], ofItemAtPath: path)
+    }
+
+    private func breakNotes(_ how: BrokenNotes, on device: Device) throws {
+        if how == .locked { return try lock("leaves.notes", on: device) }
+        try Data("{".utf8).write(to: device.directory.appending(path: "leaves.notes"))
+    }
+
+    enum Stop: CaseIterable { case afterTheNote, afterTheMark, diskRefuses }
+
+    /// A confirmed loss is finished by the next start, whatever the server says by then; what was written after
+    /// the return stays.
+    @Test(arguments: Stop.allCases) func aConfirmedLossIsFinishedByTheNextStart(stop: Stop) async throws {
+        let device = try await world()
+        _ = try #require(device.app.feed(group).enqueue("waiting"))
+        switch stop {
+        case .afterTheNote: device.app.life.end(after: 1)
+        case .afterTheMark: device.app.life.end(after: 2)
+        case .diskRefuses: device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+        }
+        await remove(group, on: device)
+        #expect(owed(device).count == 2)
+        if stop == .diskRefuses { try await write("new", in: group, on: device) }
+        let posts = await device.server.posts.count
+        await device.restart()
+        await device.settle()
+        let left = stop == .diskRefuses ? ["new"] : []
+        #expect(bodies(device, group) == left)
+        #expect(device.app.unsent(group).map(\.body) == left)
+        #expect(owed(device).isEmpty)
+        #expect(await device.server.posts.count == posts)
+    }
+
+    /// Also over the end of the session, whose person or another signs in next.
+    @Test(arguments: ["ada", "grace"]) func aConfirmedLossOutlivesTheSignIn(next: String) async throws {
+        let device = try await world()
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+        await remove(group, on: device)
+        await device.app.forceOut()
+        #expect(owed(device).count == 1)
+        await device.app.signIn(next)
+        await load(device)
+        #expect(device.app.unsent(group).isEmpty)
+        #expect(owed(device).count == 1)
+        #expect(device.app.session.outbox?.notes.channels.isEmpty == true)
+        device.app.storage.faults.withLock { $0 = .init() }
+        await connect(device)
+        #expect(device.files.isEmpty)
+        #expect(owed(device).isEmpty)
+    }
+
+    /// A noted message whose record cannot be read at the start: a readable channel does not end its note, and
+    /// a lost one takes it along.
+    @Test(arguments: [false, true]) func aNotedMessageThatCannotBeRead(out: Bool) async throws {
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        try await loseLeave(out ? .answerLost : .neverArrived, on: device)
+        let posts = await device.server.posts.count
+        try lock(waiting + ".json", on: device)
+        await device.restart()
+        await idle(device)
+        #expect(await until { self.notes(device) == (out ? [] : [self.group]) })
+        if !out {
+            #expect(try device.app.storage.files.loadLeaveNotes()?.channels[group] == [waiting])
+            try lock(waiting + ".json", false, on: device)
+        }
+        await device.server.open(group)
+        await device.restart()
+        await device.settle()
+        await idle(device)
+        #expect(bodies(device, group) == (out ? [] : ["unsent", "waiting"]))
+        #expect(device.app.unsent(group).allSatisfy { $0.delivery == .failed })
+        #expect(notes(device).isEmpty)
+        #expect(await device.server.posts.count == posts)
+    }
+
+    /// Written since that start, it is known: its note ends as ever.
+    @Test func aNewMessageAfterAStartWithAnUnreadableRecord() async throws {
+        let device = try await world()
+        try lock(device.files[0].clientMsgId + ".json", on: device)
+        await device.restart()
+        try await write("new", in: group, on: device)
+        try await loseLeave(.neverArrived, on: device)
+        #expect(notes(device) == [group])
+        await connect(device)
+        #expect(notes(device).isEmpty)
+    }
+
+    enum BrokenNotes: CaseIterable { case damaged, locked }
+
+    /// Notes that cannot be read may name anything: nothing goes out by itself. They end with the first list,
+    /// and Retry works before.
+    @Test(arguments: BrokenNotes.allCases) func notesThatCannotBeRead(how: BrokenNotes) async throws {
+        let device = try await world()
+        try await loseLeave(.neverArrived, on: device)
+        let elsewhere = try #require(device.app.feed(general).enqueue("elsewhere"))
+        let posts = await device.server.posts.count
+        try breakNotes(how, on: device)
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        #expect(device.app.unsent(general).map(\.delivery) == [.failed])
+        #expect(device.app.session.outbox?.prepareRetry(elsewhere, in: general) == true)
+        _ = device.app.session.outbox?.startSending(in: general)
+        #expect(await until { await device.server.rows.map(\.key) == [elsewhere] })
+        #expect(await device.server.posts.count == posts + 1)
+        await load(device)
+        #expect(!FileManager.default.fileExists(atPath: device.directory.appending(path: "leaves.notes").path()))
+        // From here on a message goes out after a restart as ever.
+        let new = try #require(device.app.feed(general).enqueue("new"))
+        await device.restart()
+        #expect(await until { await device.server.rows.map(\.key) == [elsewhere, new] })
+        #expect(device.app.unsent(group).map(\.delivery) == [.failed])
+    }
+
+    enum Hold: CaseIterable { case record, write }
+
+    /// They are not given up while something they may name could still go out by itself.
+    @Test(arguments: Hold.allCases) func unreadableNotesStayWhileAMessageIsNotHeld(hold: Hold) async throws {
+        let device = try await world()
+        let waiting = try #require(device.app.feed(group).enqueue("waiting"))
+        try await loseLeave(.neverArrived, on: device)
+        let posts = await device.server.posts.count
+        try breakNotes(.damaged, on: device)
+        if hold == .record { try lock(waiting + ".json", on: device) }
+        await device.restart(online: false)
+        if hold == .write { device.app.storage.faults.withLock { $0.save = true } }
+        await device.open()
+        await load(device)
+        #expect(throws: (any Error).self) { try device.app.storage.files.loadLeaveNotes() }
+        if hold == .record { try lock(waiting + ".json", false, on: device) }
+        for _ in 0..<2 {
+            await device.restart()
+            await device.settle()
+            await idle(device)
+            #expect(device.app.unsent(group).map(\.delivery) == [.failed, .failed])
+        }
+        #expect(notes(device).isEmpty)
+        #expect(await device.server.posts.count == posts)
+    }
+
+    /// Readable again in the same run: their channel is asked about, what they owe goes, and what the author
+    /// has retried since stays theirs.
+    @Test func notesThatCanBeReadAgain() async throws {
+        let device = try await world()
+        try await write("retried", in: general, on: device)
+        device.app.storage.faults.withLock { ($0.delete, $0.revoke) = (true, true) }
+        try await write("owed", in: general, on: device)
+        await remove(general, on: device)
+        try await loseLeave(on: device)
+        #expect(owed(device).count == 2)
+        try lock("leaves.notes", on: device)
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        #expect(device.app.unsent(general).map(\.body) == ["retried", "owed"])
+        let retried = device.app.unsent(general)[0].clientMsgId
+        #expect(device.app.session.outbox?.prepareRetry(retried, in: general) == true)
+        try lock("leaves.notes", false, on: device)
+        await connect(device)
+        #expect(device.app.unsent(general).map(\.body) == ["retried"])
+        #expect(bodies(device, general) == ["retried"])
+        #expect(await until { self.bodies(device, self.group).isEmpty })
+        #expect(owed(device).isEmpty)
+    }
+
+    /// A file of before `owed`.
+    @Test func earlierNotesCanBeRead() throws {
+        let file = Data(#"{"signIn":"s","accountId":"a","channels":{"c":["m"]}}"#.utf8)
+        let notes = try JSONDecoder().decode(StoredLeaveNotes.self, from: file)
+        #expect(notes == StoredLeaveNotes(signIn: "s", accountId: "a", channels: ["c": ["m"]]))
+    }
+
+    /// No workspace is chosen or listed yet: a noted channel is asked about, another is not.
+    @Test func withoutAWorkspaceOnlyNotedChannelsAreAskedAbout() async throws {
+        let device = try await world()
+        try await write("kept", in: general, on: device)
+        try await loseLeave(on: device)
+        await device.restart(online: false)
+        await device.app.session.refreshProfile()
+        #expect(device.app.directory.workspaceSlug == nil)
+        #expect(device.app.directory.possiblyLost == [group])
+    }
+
+    /// Longer than a day too, whoever met the limit: `LostChannels` or the check of kept messages.
+    @Test(arguments: [false, true]) func nobodyAsksBeforeTheServersTime(metByTheCheck: Bool) async throws {
+        let device = try await world()
+        try await write("lost", in: general, on: device)
+        await device.server.close(general)
+        await device.server.limit(body: "", header: "200000")
+        await device.server.answerReads((429, #"{"statusCode":429,"message":"No"}"#))
+        if metByTheCheck { #expect(await device.app.session.outbox?.read(general) == .limited) }
+        await load(device)
+        #expect(await reads(device, general) == 1)
+        await device.server.answerReads(nil)
+        device.clock.advance(by: .seconds(199_999))
+        await connect(device)
+        #expect(await device.app.session.outbox?.read(general) == .limited)
+        #expect(await reads(device, general) == 1)
+        device.clock.advance(by: .seconds(1))
+        #expect(await until { self.bodies(device, self.general).isEmpty })
     }
 
     // MARK: two windows

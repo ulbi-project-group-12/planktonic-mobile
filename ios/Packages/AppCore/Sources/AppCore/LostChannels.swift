@@ -13,15 +13,15 @@ import Foundation
 /// | anything else, or nothing | nothing goes, asked again |
 ///
 /// Asked after every load of the lists and on every connect, one channel at a time. After an unclear answer
-/// a channel waits 10 s, doubled up to 10 minutes; a connect ends that wait, but not the server's own after a 429. A readable one that the lists
-/// lack (of another workspace) is asked about again after 10 minutes at the earliest. A channel that has just
-/// gone from the lists is asked about at once.
+/// a channel waits 10 s, doubled up to 10 minutes; a connect ends that wait, but not the server's own after a
+/// 429. A readable one that the lists lack (of another workspace) is asked about again after 10 minutes at the
+/// earliest. A channel that has just gone from the lists is asked about at once.
 @MainActor
 final class LostChannels {
     enum Answer {
         case settled, readable, unclear
-        /// A 429: the limit is the user's, so no channel asks before the server's time (seconds).
-        case limited(Double?)
+        /// A 429: no channel asks before `Outbox.questionsHeldUntil`.
+        case limited
         /// No connection, for the other channels neither, or the sign-in is over.
         case none
     }
@@ -39,7 +39,6 @@ final class LostChannels {
     private weak var directory: ChannelDirectory?
     private let clock: any PauseClock
     private var pauses: [String: Pause] = [:]
-    private var limitedUntil: ContinuousClock.Instant?
     private var pass: Task<Void, Never>?
     /// Something asked while a pass was under way.
     private var again = false
@@ -54,6 +53,7 @@ final class LostChannels {
     var isAsking: Bool { pass != nil }
 
     func ask() {
+        directory?.retryNotes()
         guard pass == nil else { return again = true }
         guard !due.isEmpty else { return schedule() }
         pass = Task { [weak self] in await self?.run() }
@@ -86,11 +86,16 @@ final class LostChannels {
     /// Signed out.
     func reset() {
         for task in [pass, timer] { task?.cancel() }
-        (pass, timer, again, pauses, limitedUntil) = (nil, nil, false, [:], nil)
+        (pass, timer, again, pauses) = (nil, nil, false, [:])
+    }
+
+    /// Nil once it is over.
+    private var limitedUntil: ContinuousClock.Instant? {
+        directory?.questionsHeldUntil.flatMap { $0 > clock.now ? $0 : nil }
     }
 
     private var due: [String] {
-        guard limitedUntil.map({ $0 <= clock.now }) ?? true else { return [] }
+        guard limitedUntil == nil else { return [] }
         return (directory?.possiblyLost ?? []).filter { id in pauses[id].map { $0.until <= clock.now } ?? true }.sorted()
     }
 
@@ -106,13 +111,8 @@ final class LostChannels {
                 case .readable:
                     pauses[id] = Pause(until: clock.now + Self.longestPause, length: .zero, retries: false)
                 case .unclear: postpone(id)
-                case .none:
+                case .none, .limited:
                     postpone(id)
-                    goesOn = false
-                case .limited(let wait):
-                    postpone(id)
-                    let wait = wait.map { Duration.seconds(min($0, 24 * 60 * 60)) } ?? Self.firstPause
-                    limitedUntil = clock.now + wait
                     goesOn = false
                 }
                 if !goesOn { break }
@@ -132,7 +132,7 @@ final class LostChannels {
         timer = nil
         let waiting = directory?.possiblyLost ?? []
         var times = pauses.filter { $0.value.retries && waiting.contains($0.key) }.values.map(\.until)
-        if let limitedUntil, limitedUntil > clock.now, !waiting.isEmpty {
+        if let limitedUntil, !waiting.isEmpty {
             // Also for those the pass did not come to.
             times = [limitedUntil]
         }

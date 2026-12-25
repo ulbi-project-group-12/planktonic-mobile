@@ -30,6 +30,9 @@ struct OutboxChaosTests {
         }
         func names() -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: device.directory.path())) ?? []) }
         func me() -> String? { device.app.session.user?.id }
+        func set(_ mode: Int, _ file: String) {
+            try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: device.directory.appending(path: file).path())
+        }
         func posts(_ key: String) async -> Int { await device.server.posts.count { $0.key == key } }
         func check() async {
             let c = Comment(rawValue: "seed \(seed) \(marksWork): \(log.joined(separator: " "))")
@@ -65,7 +68,7 @@ struct OutboxChaosTests {
         for _ in 0..<50 {
             if device.app.life.over { await restart() }
             let ch = [World.general, World.random].randomElement(using: &rng)!
-            let a = Int.random(in: 0..<25, using: &rng); log.append("\(a)")
+            let a = Int.random(in: 0..<31, using: &rng); log.append("\(a)")
             switch a {
             case 0...6:
                 guard let who = me() else { await enter(); break }
@@ -119,6 +122,36 @@ struct OutboxChaosTests {
                 }
             case 22:
                 for f in names() where f.hasSuffix(".json") { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: device.directory.appending(path: f).path()) }
+            case 25, 26: // The channel is taken away, and is back at once (UL-945).
+                guard me() != nil, !device.app.life.over else { break }
+                await device.settle()
+                // Also those noted there whose records cannot be read now.
+                let there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                    .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
+                log.append("removed")
+                await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
+                let notes = try? device.app.storage.files.loadLeaveNotes()
+                let marks = try? device.app.storage.files.loadRevoked()
+                let files = names()
+                for k in there {
+                    let isHeld = notes?.owed?.contains(k) == true || marks?.clientMsgIds.contains(k) == true
+                    if isHeld || !files.contains(k + ".json") {
+                        gone.insert(k); frozen[k] = await posts(k)
+                    } else { unsure.insert(k) }
+                }
+                await device.app.directory.load(workspace: "team")
+            case 27, 28: // The app ends during a leave that the server never gets.
+                guard me() != nil, let queue = device.app.session.outbox, !device.app.life.over else { break }
+                log.append("leave")
+                queue.leaveBegan(ch)
+                device.app.life.end()
+                let noted = (try? device.app.storage.files.loadLeaveNotes())?.channels[ch] ?? []
+                for k in noted where !gone.contains(k) && names().contains(k + ".json") { frozen[k] = await posts(k) }
+            case 29: // The notes cannot be read for a while, or ever.
+                if pct(50) { log.append("lock-notes"); set(0, "leaves.notes") } else if names().contains("leaves.notes") {
+                    log.append("break-notes"); try? Data("{".utf8).write(to: device.directory.appending(path: "leaves.notes"))
+                }
+            case 30: set(0o600, "leaves.notes")
             default: device.app.life.end(after: Int.random(in: 0...10, using: &rng))
             }
             if pct(60) { await device.settle() }

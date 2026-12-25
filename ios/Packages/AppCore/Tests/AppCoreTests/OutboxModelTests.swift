@@ -108,7 +108,7 @@ private final class Model {
             await app.directory.load(workspace: workspace)
         case 17: await end()
         case 18:
-            let faults = DeviceStorage.Faults(save: chance(40), delete: chance(40), revoke: chance(40))
+            let faults = DeviceStorage.Faults(save: chance(40), delete: chance(40), revoke: chance(40), notes: chance(30))
             app.storage.faults.withLock { $0 = faults }
         case 19: app.storage.faults.withLock { $0 = .init() }
         case 20: app.life.end()
@@ -160,6 +160,7 @@ private final class Model {
         await device.server.close(channel)
         let there = Set(app.unsent(channel).map(\.clientMsgId))
         let byEvent = chance(50)
+        let reads = await device.server.reads.count { $0 == channel }
         if byEvent {
             await app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(channel)"]}]"#)!)
         } else {
@@ -167,13 +168,15 @@ private final class Model {
             await app.directory.load(workspace: workspace)
             _ = await until { !self.app.directory.lostChannels.isAsking }
         }
-        if byEvent || !there.isSubset(of: app.unsent(channel).map(\.clientMsgId)) {
-            // A record that stayed is never sent if its mark was written (UL-822).
-            let marks = try? app.storage.loadRevoked()
-            let marked = marks?.clientMsgIds ?? []
-            let left = Set(device.files.map(\.clientMsgId)).subtracting(marked)
-            gone.formUnion(there.subtracting(left))
-            unsure.formUnion(there.intersection(left))
+        let isTold = await device.server.reads.count { $0 == channel } > reads
+        if byEvent || isTold {
+            let faults = app.storage.faults.withLock { $0 }
+            // The app may have ended on the way to the first write.
+            if app.life.over || (faults.delete && faults.revoke && faults.notes) {
+                unsure.formUnion(there)
+            } else {
+                gone.formUnion(there)
+            }
         }
         if chance(50) { await device.settle() }
         noteFailed()

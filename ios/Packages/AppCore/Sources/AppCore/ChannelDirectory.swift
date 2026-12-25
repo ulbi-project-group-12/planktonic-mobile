@@ -759,8 +759,8 @@ public final class ChannelDirectory {
     var possiblyLost: Set<String> {
         guard let outbox = outbox?() else { return [] }
         var ids = outbox.notes.channels
-        // Until the lists are there, nothing is missing from them.
-        if loadedSlug == workspaceSlug {
+        // Until the lists of a workspace are there, nothing is missing from them.
+        if let workspaceSlug, loadedSlug == workspaceSlug {
             ids.formUnion(outbox.channels.subtracting(listedIDs))
             ids.formUnion(unavailable.subtracting(removed).filter { feeds[$0] != nil })
         }
@@ -771,17 +771,20 @@ public final class ChannelDirectory {
         Set((filterChannels.values.joined().map(\.id) + conversations.map(\.id)).map { $0.lowercased() })
     }
 
+    var questionsHeldUntil: ContinuousClock.Instant? { outbox?()?.questionsHeldUntil }
+
+    func retryNotes() { outbox?()?.retryNotes() }
+
     /// The answer counts only for the membership it was asked about, as in a leave.
     func askWhetherLost(_ id: String) async -> LostChannels.Answer {
         guard let queue = outbox?(), possiblyLost.contains(id) else { return .settled }
-        queue.retryNotes()
         let (asked, note, askedAt) = (membership(of: id), queue.notes.number(of: id), SavedOrder.next())
         let reading = await queue.read(id)
         guard queue === outbox?() else { return .none }
         switch reading {
         case .offline: return .none
         case .unclear: return .unclear
-        case .limited(let wait): return .limited(wait)
+        case .limited: return .limited
         case .readable:
             queue.noteReadable([id], askedAt: askedAt)
             return .readable
@@ -792,8 +795,7 @@ public final class ChannelDirectory {
             savedMessagesList?.forget(channels: [id])
             forget(channels: [id])
             if isListed { requestReload() }
-            // Still noted: the device refused the deletion.
-            return queue.notes.number(of: id) == nil ? .settled : .unclear
+            return .settled
         }
     }
 

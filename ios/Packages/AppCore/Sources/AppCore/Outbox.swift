@@ -57,9 +57,13 @@ public final class Outbox {
     @ObservationIgnored private var retired = false
     /// The channels the reader may be out of (UL-945).
     @ObservationIgnored let notes: LeaveNotes
-    /// By channel: messages of an ended membership that the device could neither mark nor delete, or keep from
-    /// being sent at the next start. Their channel stays noted until it can.
-    @ObservationIgnored private var stuck: [String: Set<String>] = [:]
+    /// Messages held back at the start for a note, that the device could not store as not sent.
+    @ObservationIgnored private var unsaved: Set<String> = []
+    /// The messages whose records were read at the start or written since; nil: there are no others.
+    @ObservationIgnored private var seen: Set<String>?
+    /// No question whether a channel is lost goes out before this: the server's time after a 429, for
+    /// whoever asks. The limit is the user's.
+    @ObservationIgnored private(set) var questionsHeldUntil: ContinuousClock.Instant?
     /// The server has a message of this sign-in after all: its answer came once the session was over.
     @ObservationIgnored var onStoredLate: (@MainActor (_ clientMsgId: String, _ channelID: String) -> Void)?
     @ObservationIgnored private var search: Task<Void, Never>?
@@ -115,9 +119,10 @@ public final class Outbox {
         self.signIn = signIn
         self.storage = storage
         self.clock = clock
+        var (records, complete): ([StoredMessage], Bool) = ([], true)
+        if let storage { (records, complete, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
+        if !complete { seen = Set(records.map(\.clientMsgId)) }
         notes = LeaveNotes(storage: storage, signIn: signIn, accountID: accountID)
-        var records: [StoredMessage] = []
-        if let storage { (records, marksUnreadable) = storage.settle(signIn: signIn, accountID: accountID) }
         let limit = storage?.loadLimit().flatMap { $0.signIn == signIn ? $0 : nil }
         if let limit {
             limitedUntil = clock.now + Self.left(until: limit.until, savedAt: limit.savedAt, atMost: Self.sharedHold)
@@ -157,12 +162,13 @@ public final class Outbox {
             {
                 restoreServerTime(until, savedAt: record.savedAt, of: record.channelId)
             }
-            let isNoted = notes.messages(of: record.channelId).contains(record.clientMsgId)
+            let isNoted =
+                notes.isUnreadable || notes.messages(of: record.channelId).contains(record.clientMsgId)
             if marksUnreadable || isNoted {
                 // It may have been removed, or be of a group that was left: the user decides.
                 entry.message.delivery = .failed
                 do { try save(entry) } catch {
-                    if isNoted { stuck[entry.channelID, default: []].insert(record.clientMsgId) }
+                    if isNoted { unsaved.insert(record.clientMsgId) }
                 }
             } else {
                 // The count goes on after a restart, also for one already "sending" again.
@@ -185,6 +191,8 @@ public final class Outbox {
         // With what is left now: a wait does not start over at each start, passed ones go, and those of
         // the records no longer need them.
         if limit != nil || !serverUntil.isEmpty { saveLimit() }
+        // Not the unreadable notes: a moment later they may be readable.
+        if !notes.owed.isEmpty { retryNotes() }
     }
 
     /// All of them, in every channel.
@@ -233,6 +241,7 @@ public final class Outbox {
             if !evenIfNotStored { return .notStored }
         }
         entries.append(entry)
+        seen?.insert(key)
         writings[channelID, default: 0] += 1
         return .queued(id: key)
     }
@@ -377,69 +386,81 @@ public final class Outbox {
     }
 
     /// Channels the user was removed from: nothing written there comes back, even with the access,
-    /// even if its record stays. The channel is noted first (UL-945), and the note goes with the last of its
-    /// messages. If both the mark and the delete of one fail, the record is stored as failed without an
-    /// automatic retry (UL-823), and the note stays: a restart does not send it by itself, and the deletion
-    /// is tried again. Only if the note and the record cannot be written either may it go out after a
-    /// restart, once the access is back: nothing on the device can stop that when no write works. The
-    /// server's time for the channel stays: it is not about these messages.
+    /// even if its record stays. Its messages are noted as owed first (UL-945), so also those of a note whose
+    /// record cannot be read now, and each stays so until it is marked or deleted, whatever ends the app. If
+    /// both fail, the record is stored as failed without an automatic retry (UL-823). Only if the notes and
+    /// the record cannot be written either may it go out after a restart, once the access is back: nothing
+    /// on the device can stop that when no write works. The server's time for the channel stays: it is not
+    /// about these messages.
     func forget(channels: Set<String>) {
+        retryNotes()
         for channelID in channels {
             waits.removeValue(forKey: channelID)?.task.cancel()
             attempts[channelID] = nil
         }
-        defer { notes.drop(channels.subtracting(stuck.keys)) }
         let gone = entries.filter { channels.contains($0.channelID) }
-        let lost = Set(gone.map(\.message.clientMsgId))
+        let lost = channels.reduce(into: Set(gone.map(\.message.clientMsgId))) { $0.formUnion(notes.messages(of: $1)) }
+        notes.lose(channels, owing: lost)
         guard !lost.isEmpty else { return }
-        notes.note(Dictionary(grouping: gone, by: \.channelID).mapValues { Set($0.map(\.message.clientMsgId)) })
-        let marked = (try? revoke(lost)) != nil
-        for var entry in entries where lost.contains(entry.message.clientMsgId) {
-            do {
-                try storage?.delete(entry.message.clientMsgId)
-            } catch {
-                guard !marked else { continue }
-                stuck[entry.channelID, default: []].insert(entry.message.clientMsgId)
-                entry.message.delivery = .failed
-                entry.retryAt = nil
-                // Its run of retries is over: what is written there later starts its own (UL-824).
-                entry.attempts = 0
-                try? save(entry)
-            }
-        }
         entries.removeAll { lost.contains($0.message.clientMsgId) }
+        let done = erase(lost)
+        for var entry in gone where !done.contains(entry.message.clientMsgId) {
+            entry.message.delivery = .failed
+            entry.retryAt = nil
+            // Its run of retries is over: what is written there later starts its own (UL-824).
+            entry.attempts = 0
+            try? save(entry)
+        }
+        notes.settle(done)
     }
 
-    /// Once more what the device refused: the notes, and the messages they are for.
+    /// Marks and deletes. Returns those of which the device did at least one.
+    private func erase(_ clientMsgIds: Set<String>) -> Set<String> {
+        guard !clientMsgIds.isEmpty else { return [] }
+        let marked = (try? revoke(clientMsgIds)) != nil
+        let deleted = clientMsgIds.filter { id in (try? storage?.delete(id)) != nil || storage == nil }
+        return marked ? clientMsgIds : deleted
+    }
+
+    /// Once more what the device refused: noted messages as not sent, the notes, the deletions.
+    ///
+    /// Notes that could not be read are read again. If they still cannot be, they are given up once nothing
+    /// they may name could go out by itself: every record was read, and each is stored as not sent. Until
+    /// then they stay, and so every start shows what it finds as not sent, for its author to send.
     func retryNotes() {
         // The entries are gone then, but not because their messages were forgotten.
         guard !retired else { return }
-        notes.write()
-        for (channelID, ids) in stuck {
-            let left = ids.filter { id in
-                // Back in memory after a restart: as it is now, not to be sent.
-                if let entry = entries.first(where: { $0.message.clientMsgId == id }) { return (try? save(entry)) == nil }
-                let isMarked = (try? revoke([id])) != nil
-                do { try storage?.delete(id) } catch { return !isMarked }
-                return false
-            }
-            stuck[channelID] = left.isEmpty ? nil : left
+        unsaved = unsaved.filter { id in
+            // As it is now, not to be sent.
+            if let entry = entries.first(where: { $0.message.clientMsgId == id }) { return (try? save(entry)) == nil }
+            return erase([id]).isEmpty
         }
+        if notes.isUnreadable {
+            notes.read()
+            if notes.isUnreadable, seen == nil, unsaved.isEmpty { notes.replace() }
+        }
+        notes.write()
+        guard !notes.owed.isEmpty else { return }
+        // Learned of late, a message may be in sight again. One retried since is its author's.
+        let retried = Set(entries.filter { !$0.restored }.map(\.message.clientMsgId))
+        let owed = notes.owed.subtracting(retried)
+        entries.removeAll { owed.contains($0.message.clientMsgId) }
+        notes.settle(erase(owed).union(retried))
     }
 
     /// A read that has these channels, asked for at [askedAt] of `SavedOrder`. A note made later stays, and so
-    /// does one whose leave is out or whose messages the device has not let go of.
+    /// does one whose leave is out. A message stays noted until the device has it as not sent: not when the
+    /// write failed, nor when its record could not be read.
     func noteReadable(_ channels: Set<String>, askedAt: Int) {
-        guard !notes.channels.isDisjoint(with: channels) else { return }
         retryNotes()
-        notes.drop(
-            channels.filter { id in
-                stuck[id] == nil && !notes.isLeaving(id) && notes.number(of: id).map { $0 < askedAt } ?? false
-            })
+        for id in channels where !notes.isLeaving(id) && notes.number(of: id).map({ $0 < askedAt }) ?? false {
+            notes.end(id, except: notes.messages(of: id).filter { unsaved.contains($0) || seen?.contains($0) == false })
+        }
     }
 
     func leaveBegan(_ channelID: String) {
         let id = channelID.lowercased()
+        retryNotes()
         notes.leaveBegan(id, unsent: Set(messages(in: id).map(\.clientMsgId)))
     }
 
@@ -456,19 +477,24 @@ public final class Outbox {
 
     enum Reading: Equatable {
         case readable, lost, unclear, offline
-        /// A 429, with the server's wait in seconds.
-        case limited(Double?)
+        /// A 429, now or before: see `questionsHeldUntil`.
+        case limited
     }
 
     /// What the server says of the channel itself. A 403 or 404 that does not name the channel is a proxy's, or
     /// about the account.
     func read(_ channelID: String) async -> Reading {
+        if let until = questionsHeldUntil, until > clock.now { return .limited }
         do {
             _ = try await client.messagesList(path: .init(channelId: channelID), query: .init(limit: "1")).ok
             return .readable
         } catch {
             guard let api = error.apiError else { return error.isOffline ? .offline : .unclear }
-            if api.status == 429 { return .limited(api.retryAfter) }
+            if api.status == 429 {
+                let wait = api.retryAfter.map { Duration.seconds(min(max($0, 0), 1e9)) } ?? LostChannels.firstPause
+                questionsHeldUntil = max(clock.now + wait, questionsHeldUntil ?? clock.now)
+                return .limited
+            }
             let isLost =
                 (api.status == 404 && api.code == "channel.not_found")
                 || (api.status == 403 && api.code?.hasPrefix("channel.") == true)

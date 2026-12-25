@@ -109,7 +109,10 @@ final class DeviceStorage: OutboxStorage {
         guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
         try files.saveLimit(limit)
     }
-    func loadLeaveNotes() -> StoredLeaveNotes? { files.loadLeaveNotes() }
+    func loadLeaveNotes() throws -> StoredLeaveNotes? {
+        guard !fails() else { throw Broken() }
+        return try files.loadLeaveNotes()
+    }
     func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
         guard life.step(), !faults.withLock({ $0.notes }), !fails() else { throw Broken() }
         try files.saveLeaveNotes(notes)
