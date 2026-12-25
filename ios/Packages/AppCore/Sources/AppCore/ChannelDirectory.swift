@@ -89,6 +89,9 @@ public final class ChannelDirectory {
     /// events reach it and so its write path shares the channels' queues.
     public private(set) var savedMessagesList: SavedMessagesList?
 
+    /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
+    @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
+
     private let sessionClient: SessionClient
     /// Of the sign-in at the moment of the call.
     private var client: Client { sessionClient.current }
@@ -214,7 +217,7 @@ public final class ChannelDirectory {
             archivedChannels = []
             filterChannels = [:]
             search?.retire()
-            search = MessageSearch(client: client, workspaceSlug: slug)
+            search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
             loadedSlug = nil
             loadFailure = nil
@@ -222,9 +225,14 @@ public final class ChannelDirectory {
         let startedScope = scope
         do {
             let client = self.client
+            let sightings = sessionClient.sightings
             async let projectList = answered { try await client.projectList(path: .init(slug: slug)).ok.body.json }
             async let directMessages = answered { try await client.channelListDirectMessages(path: .init(slug: slug)).ok.body.json }
-            async let groups = answered { try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json }
+            async let groups = answered {
+                let list = try await client.channelListGroupConversations(path: .init(slug: slug)).ok.body.json
+                await sightings.note(list.map(\.channelId))
+                return list
+            }
 
             let (listed, projectsAnsweredAt) = try await projectList
             let channels = try await withThrowingTaskGroup(
@@ -349,7 +357,6 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
-            for id in listedIDs { sessionClient.sightings.note(id) }
             for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
                 listings[id, default: 0] += 1
             }
@@ -485,7 +492,7 @@ public final class ChannelDirectory {
             channelSaves: { [weak self] channelID in
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
-            })
+            }, seen: noteSeen)
         savedMessagesList = list
         return list
     }
@@ -696,6 +703,7 @@ public final class ChannelDirectory {
     /// recreated feed, and the workspace's retirement still stops them on sign-out.
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
+        forgotten(lost)
         outbox?()?.forget(channels: lost)
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)
@@ -884,6 +892,12 @@ public final class ChannelDirectory {
                 || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
                     && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
         }
+    }
+
+    /// The server showed something of these channels to the reader: see `ChannelSightings`.
+    var noteSeen: @MainActor ([String]) -> Void {
+        let sightings = sessionClient.sightings
+        return { sightings.note($0) }
     }
 
     func membership(of channelID: String) -> Membership {

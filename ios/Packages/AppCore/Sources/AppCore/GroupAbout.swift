@@ -105,8 +105,8 @@ public final class GroupAbout: Identifiable {
     /// | unclear, but the POST said 204 and only removals came since: its own event | the same, left |
     /// | otherwise | failed, for another try |
     ///
-    /// An answer that a change overtook decides nothing. The group's details, messages or a list with it
-    /// are a change too, whenever they were asked for.
+    /// An answer that a change overtook decides nothing, except that a "yes" always keeps everything.
+    /// Whatever shows the reader in the group is a change too: see `ChannelSightings`.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
@@ -124,6 +124,8 @@ public final class GroupAbout: Identifiable {
             checks += 1
             asked = directory.membership(of: channelID)
             inGroup = await isInGroup()
+            // Nothing goes, whatever came since. The answer is itself a change, also for a leave of another window.
+            if inGroup == true { break }
             isPlainLeave = isPlainLeave && directory.membership(of: channelID).isOnlyRemoved(since: asked)
         }
         guard directory.isSameSignIn(ticket) else { return }
@@ -158,9 +160,7 @@ public final class GroupAbout: Identifiable {
     /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
         do {
-            try await LeaveQuestion.$isAsked.withValue(true) {
-                _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
-            }
+            _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
             return true
         } catch {
             return Self.isChannelNotFound(error) ? false : nil
