@@ -1982,7 +1982,9 @@ class FeedViewModel @Inject constructor(
     }
 
     fun removeUpload(uploadId: String) {
-        attachmentUploads?.remove(channel.value ?: return, uploadId)
+        val id = channel.value ?: return
+        messages.noteWriting(id)
+        attachmentUploads?.remove(id, uploadId)
         skippedUploadsState.value = null
     }
 
@@ -2030,6 +2032,7 @@ class FeedViewModel @Inject constructor(
             token = ++editTokens, channelId = channel.value ?: return, authorId = item.authorId, clientMsgId = item.clientMsgId,
             id = item.id, seq = item.seq, original = item.body, version = item.version, text = item.body,
         )
+        messages.noteWriting(edit.channelId)
         setEdit(edit.copy(sent = unanswered[edit.key]?.takeIf { it.version >= edit.version }?.sent.orEmpty()))
         heardOfEdited = null
     }
@@ -2045,6 +2048,7 @@ class FeedViewModel @Inject constructor(
     fun cancelEdit() {
         val edit = editState.value ?: return
         if (edit.saving || edit.sendingNew) return
+        messages.noteWriting(edit.channelId)
         if (edit.sent.isNotEmpty()) unanswered[edit.key] = edit
         setEdit(null)
     }
@@ -2063,6 +2067,7 @@ class FeedViewModel @Inject constructor(
         }
         // Before the check of the text: a message with files only has none.
         if (edit.isUnchanged(text)) {
+            messages.noteWriting(edit.channelId)
             setEdit(null)
             return true
         }
@@ -2292,6 +2297,7 @@ class FeedViewModel @Inject constructor(
             if (tokens.session.value?.signIn == visitSignIn) noticeState.value = FeedNotice.FORBIDDEN
             return
         }
+        channel.value?.let(messages::noteWriting)
         val inWindow = windowEntity(item.key)
         val asked = place()
         val visit = activeVisitId

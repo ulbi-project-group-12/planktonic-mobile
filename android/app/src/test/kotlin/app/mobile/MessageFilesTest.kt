@@ -536,6 +536,32 @@ class MessageFilesTest {
         assertTrue("just now" in dao.messages.value.map { it.body })
     }
 
+    /** Fewer files are no sign by themselves, since a removal takes them: it is the tap that counts. */
+    @Test
+    fun removingAFileWhileTheLeaveWaitsStopsIt() = runTest {
+        val dao = FakeMessageDao()
+        val composer = composer(dao)
+        val sync = leaving(composer)
+        composer.viewModel.attach(listOf(picked("1.txt"), picked("2.txt")))
+        advanceUntilIdle()
+        val storing = CompletableDeferred<Unit>()
+        dao.afterUpsert = { storing.await() }
+        val other = launch { composer.messages.send(channel, "slow") }
+        runCurrent()
+        val asked = sync.membership(channel)
+        val leave = async { sync.removeMembership(channel) { it.hasNoSignOfReturnSince(asked) } }
+        runCurrent()
+        assertFalse(leave.isCompleted)
+
+        composer.viewModel.removeUpload(composer.uploads.of(channel).first().id)
+        dao.afterUpsert = {}
+        storing.complete(Unit)
+
+        assertFalse(leave.await())
+        other.join()
+        assertEquals(1, composer.uploads.of(channel).size)
+    }
+
     @Test
     fun aChannelRemovedAfterSendGetsNoMessage() = runTest {
         val dao = FakeMessageDao()

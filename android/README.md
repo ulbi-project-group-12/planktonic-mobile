@@ -156,7 +156,7 @@ Versions without a path in their filter leave its links to the browser.
   (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 408, a 5xx or a
   timeout the app asks for the group itself (`GET …/channels/:id`), where again only `channel.not_found` confirms, and the POST is
   not repeated. A list that lacks the group never deletes its unsent messages. An answer counts only for the
-  membership it was asked about (`RealtimeSync.Membership`: removals, listings, what `ChannelAccess` counts, live events of the group, and what was typed, sent or attached here): once
+  membership it was asked about (`RealtimeSync.Membership`: removals, listings, what `ChannelAccess` counts, live events of the group, and every tap that changes what a leave deletes (typed, sent, attached, removed, edited)): once
   that has changed, the group is asked for again, since the user can be back (UL-938; the cases are in a table at
   `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step under the lock that Send takes
   (`MessageRepository.leaveChannel`). A tap counts at once, also the one that opens the camera or a file picker. When the server says "out" to a question asked after
