@@ -83,6 +83,7 @@ private actor ReplyServer {
     var rows: [Int: Row] = [:]
     var archived = false
     var moderates = false
+    var lost = false
     private(set) var posts: [Post] = []
     private(set) var edits = 0
     private(set) var deletions = 0
@@ -104,6 +105,7 @@ private actor ReplyServer {
     func holdWrites() { holdsWrites = true }
     func holdReads() { holdsReads = true }
     func archive() { archived = true }
+    func lose() { lost = true }
     func letModerate() { moderates = true }
     func release() {
         (holdsWrites, holdsReads) = (false, false)
@@ -171,13 +173,20 @@ private actor ReplyServer {
     }
 }
 
+/// The outbox of the sign-in, as `SessionStore` has it.
+@MainActor
+private final class SignIn {
+    var outbox: Outbox?
+}
+
 @MainActor
 private struct ReplyWorld {
+    let signIn = SignIn()
+    let session: SessionClient
     let server: ReplyServer
     let transport: ScriptedTransport
     let store: RealtimeStore
     let directory: ChannelDirectory
-    let feed: MessageFeed
     let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
     let clock = ManualClock()
     let window = UUID()
@@ -188,6 +197,9 @@ private struct ReplyWorld {
         transport = ScriptedTransport { path, _, body in
             if path.hasPrefix(messagesPath + "/") { return await server.answer(path, body) }
             if path.hasPrefix(messagesPath) {
+                if await server.lost {
+                    return (404, #"{"statusCode":404,"code":"channel.not_found","message":"no"}"#)
+                }
                 return (200, #"{"messages":[\#(wireRoot(replies: replies)),\#(wireRoot(otherRootID, seq: 2))],"hasMore":false}"#)
             }
             if path.hasSuffix("/pins") { return (200, #"{"pins":[]}"#) }
@@ -206,14 +218,30 @@ private struct ReplyWorld {
             }
             return (200, "[]")
         }
-        directory = ChannelDirectory(client: client(transport, tokens), clock: clock)
+        session = client(transport, tokens)
+        let signIn = signIn
+        signIn.outbox = Outbox(client: session.current, accountID: ada, clock: clock)
+        directory = ChannelDirectory(client: session, outbox: { signIn.outbox }, clock: clock)
         await directory.load(workspace: "team")
-        feed = directory.feed(for: channel, authorID: ada)!
-        await feed.loadLatest()
+        await directory.feed(for: channel, authorID: ada)!.loadLatest()
         store = RealtimeStore(
             apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
             token: { "a1" }, refreshToken: {})
         await store.connect()
+        show(rootID)
+        let thread = feed.threads[rootID]!
+        #expect(await eventually { await thread.root != nil })
+    }
+
+    /// Of the workspace that is open now.
+    var feed: MessageFeed { directory.feed(for: channel, authorID: ada)! }
+
+    func leaveWorkspace() async { await directory.load(workspace: "other") }
+
+    /// Back in the workspace, with the channel and its thread read.
+    func comeBack() async {
+        await directory.load(workspace: "team")
+        await feed.loadLatest()
         show(rootID)
         let thread = feed.threads[rootID]!
         #expect(await eventually { await thread.root != nil })
@@ -634,7 +662,7 @@ struct ThreadComposerTests {
         world.send("two")
         world.composer.draft = "half"
         #expect(await eventually { await world.server.isHolding })
-        let composer = world.composer
+        let (composer, before) = (world.composer, world.feed)
         await world.handle(removal)
         await world.server.release()
         await quiet()
@@ -643,9 +671,9 @@ struct ThreadComposerTests {
         #expect(await world.server.posts.map(\.body) == ["one"])
         // The feed of the next access starts clean.
         let feed = world.directory.feed(for: channel, authorID: ada)!
-        #expect(feed !== world.feed)
+        #expect(feed !== before)
         #expect(feed.threadComposers.isEmpty)
-        #expect(feed.threadWork == .init())
+        #expect(world.directory.unsent(in: channel).isEmpty)
     }
 
     @Test(arguments: [false, true]) func aRemovalDuringAChangeLeavesNoTrace(deleting: Bool) async {
@@ -677,26 +705,218 @@ struct ThreadComposerTests {
         let composer = world.composer
         // Another account signs in while the answer is on its way.
         world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        world.signIn.outbox?.retire()
+        world.signIn.outbox = Outbox(client: world.session.current, accountID: grace, clock: world.clock)
         world.directory.reset()
         await world.directory.load(workspace: "team")
         let next = world.directory.feed(for: channel, authorID: grace)!
         await next.loadLatest()
         await world.server.release()
-        #expect(await world.settles { composer.unsent.allSatisfy { $0.delivery == .failed } })
+        await quiet()
+        #expect(composer.unsent.isEmpty)
         #expect(await world.server.posts.map(\.body) == ["one"])
         #expect(next.threadComposers.isEmpty)
         #expect(next.messages[0].thread?.replyCount == 2)
     }
 
-    @Test func anotherWorkspaceDoesNotStopWhatWasSent() async {
+    // MARK: another workspace
+
+    enum Outcome: Sendable, CaseIterable { case stored, serverError, refused, limited, lostAnswer, garbled }
+
+    /// [back]: the reader is in the first workspace again when the answer comes.
+    @Test(arguments: Outcome.allCases, [false, true])
+    func aReplySentBeforeAnotherWorkspaceComesBack(outcome: Outcome, back: Bool) async {
+        let world = await ReplyWorld()
+        switch outcome {
+        case .stored: break
+        case .serverError: await world.server.next(.refused(500, "server.internal"))
+        case .refused: await world.server.next(.refused(403, "message.send_forbidden"))
+        case .limited: await world.server.next(.refused(429, "request.rate_limited"))
+        case .lostAnswer: await world.server.next(.lost)
+        case .garbled: await world.server.next(.garbled)
+        }
+        await world.server.holdWrites()
+        let one = world.send("one")!
+        let two = world.send("two")!
+        #expect(await eventually { await world.server.isHolding })
+        let before = world.feed
+        await world.leaveWorkspace()
+        #expect(before.threadComposers.isEmpty)
+        if back {
+            await world.comeBack()
+            #expect(world.feed !== before)
+            // A lost answer: the read has the reply already.
+            #expect(world.composer.unsent.last?.delivery == .sending)
+        }
+        await world.server.release()
+        let composer = world.signIn.outbox!.threadComposers[channel]![rootID]!
+        #expect(await world.settles { composer.unsent.allSatisfy { $0.delivery == .failed } })
+        await quiet()
+        if !back { await world.comeBack() }
+
+        let stops = [.serverError, .limited].contains(outcome) || (!back && [.lostAnswer, .garbled].contains(outcome))
+        let shown =
+            switch outcome {
+            case .stored: ["re", "re", "one", "two"]
+            case .refused: ["re", "re", "two", "one failed"]
+            case .lostAnswer, .garbled: ["re", "re", "one", stops ? "two failed" : "two"]
+            case .serverError, .limited: ["re", "re", "one failed", "two failed"]
+            }
+        #expect(await world.settles { world.shown == shown })
+        #expect(await world.server.posts.map(\.clientMsgId) == (stops ? [one] : [one, two]))
+        #expect(world.feed.messages[0].thread?.replyCount == world.thread.replies.count)
+
+        // What is left goes out under its own key.
+        for reply in world.composer.unsent { world.composer.retry(reply.id) }
+        #expect(await world.settles { world.composer.unsent.isEmpty })
+        #expect(await Set(world.server.rows.values.map(\.key)).isSuperset(of: [one, two]))
+        #expect(await world.server.rows.count == 4)
+        #expect(Set(world.shown.suffix(2)) == ["one", "two"])
+    }
+
+    @Test func whatIsWrittenOutlivesAnotherWorkspace() async {
+        let world = await withOwnReply()
+        await world.server.next(.refused(500, "server.internal"))
+        world.send("failed")
+        #expect(await world.settles { world.shown.last == "failed failed" })
+        world.composer.draft = "half"
+        world.edit(3, to: "edited")
+        await world.leaveWorkspace()
+        // Closed there: nothing new goes out.
+        let composer = world.signIn.outbox!.threadComposers[channel]![rootID]!
+        composer.retry(composer.unsent[0].id)
+        #expect(composer.unsent.map(\.delivery) == [.failed])
+        // The question before a leave still names it.
+        #expect(world.directory.unsent(in: channel).messages == 1)
+        #expect(world.directory.unsent(in: channel).draft)
+        await world.comeBack()
+        #expect(world.shown.last == "failed failed")
+        #expect(world.composer.composerText == "edited")
+        #expect(await world.save() == .saved)
+        #expect(world.shown == ["re", "re", "edited", "failed failed"])
+        #expect(world.composer.draft == "half")
+        #expect(await world.server.posts.count == 1)
+    }
+
+    /// The right belongs to the feed of now.
+    @Test func moderationIsAskedOfTheNewFeed() async {
+        let world = await ReplyWorld()
+        await world.leaveWorkspace()
+        await world.comeBack()
+        await world.server.letModerate()
+        world.feed.changes.refreshModeration()
+        await world.feed.changes.moderationRead?.value
+        #expect(world.composer.changes.canModerate)
+    }
+
+    /// Two windows of one thread, one of which goes to another workspace and back.
+    @Test func bothWindowsHaveTheSameReplies() async {
+        let world = await ReplyWorld()
+        let other = UUID()
+        let target = ThreadTarget(channelID: channel, rootID: rootID)
+        world.directory.showThread(target, in: other)
+        await world.server.next(.refused(500, "server.internal"))
+        await world.server.holdWrites()
+        world.send("mine")
+        #expect(await eventually { await world.server.isHolding })
+        await world.leaveWorkspace()
+        await world.comeBack()
+        world.directory.showThread(target, in: other)
+        let composer = world.composer
+        world.show(nil)
+        await world.server.release()
+        #expect(await world.settles { world.shown.last == "mine failed" })
+        #expect(world.composer === composer)
+        #expect(await world.server.posts.count == 1)
+    }
+
+    /// Between the end of the sign-in and that of its feeds.
+    @Test func nothingIsWrittenAfterTheSignIn() async {
+        let world = await ReplyWorld()
+        world.signIn.outbox?.retire()
+        world.show(nil)
+        world.show(rootID)
+        #expect(world.feed.threadComposers.isEmpty)
+    }
+
+    @Test func aSignOutInAnotherWorkspaceDropsTheReplies() async {
+        let world = await ReplyWorld()
+        await world.server.holdWrites()
+        world.send("one")
+        world.send("two")
+        world.composer.draft = "half"
+        #expect(await eventually { await world.server.isHolding })
+        await world.leaveWorkspace()
+        let ended = world.signIn.outbox!
+        let composer = ended.threadComposers[channel]![rootID]!
+        ended.retire()
+        #expect(ended.threadComposers.isEmpty)
+        world.signIn.outbox = Outbox(client: world.session.current, accountID: grace, clock: world.clock)
+        world.directory.reset()
+        await world.directory.load(workspace: "team")
+        let next = world.directory.feed(for: channel, authorID: grace)!
+        await next.loadLatest()
+        next.showThread(rootID, in: world.window)
+        await world.server.release()
+        await quiet()
+        #expect(composer.unsent.isEmpty)
+        #expect(composer.draft.isEmpty)
+        #expect(next.threadComposers[rootID]?.unsent.isEmpty == true)
+        #expect(next.threadComposers[rootID]?.draft == "")
+        #expect(await world.server.posts.map(\.body) == ["one"])
+    }
+
+    /// The event, a leave, or the server's word about a channel that no list has here.
+    @Test(arguments: [false, true]) func aLossInAnotherWorkspaceDropsTheReplies(asked: Bool) async {
         let world = await ReplyWorld()
         await world.server.holdWrites()
         world.send("one")
         world.send("two")
         #expect(await eventually { await world.server.isHolding })
-        await world.directory.load(workspace: "other")
+        if asked { await world.server.lose() }
+        await world.leaveWorkspace()
+        let outbox = world.signIn.outbox!
+        if !asked { await world.handle(removal) }
+        #expect(await world.settles { outbox.threadComposers.isEmpty })
         await world.server.release()
-        #expect(await eventually { await world.server.posts.map(\.body) == ["one", "two"] })
+        await quiet()
+        #expect(world.directory.unsent(in: channel).isEmpty)
+        #expect(await world.server.posts.map(\.body) == ["one"])
+    }
+
+    /// The lists had lost the channel when the workspace was left.
+    @Test func aChannelOutOfTheListsSendsNothingFromAnotherWorkspace() async {
+        let world = await ReplyWorld()
+        await world.server.holdWrites()
+        world.send("one")
+        world.send("two")
+        #expect(await eventually { await world.server.isHolding })
+        world.feed.suspend()
+        await world.leaveWorkspace()
+        await world.server.release()
+        let composer = world.signIn.outbox!.threadComposers[channel]![rootID]!
+        #expect(await world.settles { composer.unsent.map(\.body) == ["two"] && composer.unsent[0].delivery == .failed })
+        await quiet()
+        #expect(await world.server.posts.count == 1)
+    }
+
+    /// A retry is answered with the reply as stored, however old: the counter does not go back.
+    @Test func anOldReplyDoesNotTakeTheCounterBack() async {
+        let world = await ReplyWorld()
+        await world.server.next(.lost)
+        let id = world.send("mine")!
+        #expect(await world.settles { world.shown.last == "mine failed" })
+        // Closed: no read finds the reply before the retry does.
+        let composer = world.composer
+        world.show(nil)
+        await world.server.put(Row(4))
+        await world.handle(newReply(Row(4)))
+        #expect(world.feed.messages[0].thread?.replyCount == 4)
+        composer.retry(id)
+        #expect(await world.settles { composer.unsent.isEmpty })
+        #expect(await world.server.posts.count == 2)
+        #expect(world.feed.messages[0].thread?.replyCount == 4)
+        #expect(world.feed.messages[0].thread?.recentReplierIDs == [grace])
     }
 
     @Test func aChannelOutOfTheListsSendsNothing() async throws {

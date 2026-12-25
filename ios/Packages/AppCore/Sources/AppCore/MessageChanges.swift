@@ -108,8 +108,8 @@ public final class MessageChanges {
     /// server still decides about each one.
     public var canModerate: Bool { channel?.canModerate ?? moderates }
     private var moderates = false
-    /// In a thread: the channel's changes, which know the right.
-    private let channel: MessageChanges?
+    /// In a thread: the channel's changes, which know the right. They end with each feed.
+    weak var channel: MessageChanges?
     /// Changes without an answer, by message id.
     private(set) var pending: [String: OwnChange] = [:]
 
@@ -138,7 +138,6 @@ public final class MessageChanges {
         self.channelID = channelID
         self.authorID = authorID
         self.isConversation = isConversation
-        channel = nil
     }
 
     /// For the replies of a thread in the channel of [channel].

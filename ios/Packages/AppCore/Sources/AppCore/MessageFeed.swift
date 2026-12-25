@@ -190,9 +190,9 @@ public final class MessageFeed: ComposerDraft {
     public let uploads: AttachmentUploads
     /// The threads some window shows (UL-599), by root id. They end with the feed.
     public private(set) var threads: [String: ThreadStore] = [:]
-    /// What the reader writes in the threads (UL-988), by root id. Kept when a thread closes, like the
-    /// channel's draft.
-    public private(set) var threadComposers: [String: ThreadComposer] = [:]
+    /// What the reader writes in the threads (UL-988), by root id. The outbox keeps it, also while another
+    /// workspace is open.
+    public var threadComposers: [String: ThreadComposer] { retired ? [:] : unsent.threadComposers[channelID] ?? [:] }
     /// Which thread each window shows.
     @ObservationIgnored private var shownThreads: [UUID: String] = [:]
     /// The unsent messages of the sign-in, this channel's among them.
@@ -1224,10 +1224,7 @@ public final class MessageFeed: ComposerDraft {
         let thread = ThreadStore(
             client: client, channelID: channelID, rootID: rootID, connected: !verificationPaused, clock: clock)
         thread.feed = self
-        if threadComposers[rootID] == nil {
-            threadComposers[rootID] = ThreadComposer(
-                client: client, channelID: channelID, rootID: rootID, authorID: authorID, feed: self)
-        }
+        unsent.openComposer(of: rootID, in: self)
         threads[rootID] = thread
         thread.open()
     }
@@ -1255,33 +1252,16 @@ public final class MessageFeed: ComposerDraft {
         threads[rootID]?.receive(reply, summary: summary, own: true)
     }
 
-    /// The summary that [reply] proves, until the server's comes; nil when the one held has it, or when
-    /// nothing is held to go on from.
+    /// The summary that [reply] proves, until the server's comes; nil when nothing is held to go on from. One
+    /// that counts more stays: see `ThreadSummary.newer`.
     private func counting(_ reply: ThreadReply, rootID: String) -> ThreadSummary? {
         guard let root = messages.first(where: { $0.id == rootID }) ?? threads[rootID]?.root else { return nil }
         let held = ThreadSummary.newer(root.thread, than: threads[rootID]?.root?.thread)
-        guard reply.threadSeq > held?.replyCount ?? 0 else { return nil }
         let author = reply.message.authorId
         let (repliers, isDeleted) = (held?.recentReplierIDs ?? [], reply.message.deletedAt != nil)
         return ThreadSummary(
             replyCount: reply.threadSeq, lastReplyAt: reply.message.createdAt,
             recentReplierIDs: isDeleted ? repliers : Array(([author] + repliers.filter { $0 != author }).prefix(3)))
-    }
-
-    /// What the reader has in the channel's threads and only here.
-    struct ThreadWork: Equatable {
-        var unsent: Set<String> = []
-        /// The drafts and the open edits.
-        var typed: [String] = []
-    }
-
-    var threadWork: ThreadWork {
-        threadComposers.sorted { $0.key < $1.key }.reduce(into: ThreadWork()) { work, item in
-            let (id, composer) = item
-            work.unsent.formUnion(composer.unsent.map(\.id))
-            if !composer.draft.allSatisfy(\.isWhitespace) { work.typed.append("\(id) \(composer.draft)") }
-            if let edit = composer.changes.edit { work.typed.append("\(id) \(edit.token) \(edit.text)") }
-        }
     }
 
     /// The thread of a message as a read or an event has it.
@@ -1374,9 +1354,7 @@ public final class MessageFeed: ComposerDraft {
                     path: .init(channelId: channelID), body: .json(.init(seq: String(owed))))
             }
         }
-        // Of a channel that is gone nothing more goes out.
-        for composer in threadComposers.values { composer.retire(sendingRest: canSend) }
-        threadComposers = [:]
+        for composer in threadComposers.values { composer.detach(from: self) }
         retired = true
         for thread in threads.values { thread.retire() }
         threads = [:]

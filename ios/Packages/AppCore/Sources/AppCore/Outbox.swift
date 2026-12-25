@@ -195,6 +195,23 @@ public final class Outbox {
         if !notes.owed.isEmpty { retryNotes() }
     }
 
+    /// What the reader writes in threads (UL-988), by channel and root. In memory only, for this sign-in: it
+    /// outlives the feeds, which end with their workspace.
+    private(set) var threadComposers: [String: [String: ThreadComposer]] = [:]
+
+    func openComposer(of rootID: String, in feed: MessageFeed) {
+        guard !retired, threadComposers[feed.channelID]?[rootID] == nil else { return }
+        threadComposers[feed.channelID, default: [:]][rootID] = ThreadComposer(
+            client: client, rootID: rootID, authorID: accountID, feed: feed)
+    }
+
+    func threadWork(in channelID: String) -> ThreadWork { ThreadWork(threadComposers[channelID] ?? [:]) }
+
+    /// The channel is lost, or the sign-in over: nothing of it shows or goes out.
+    func endThreads(in channelID: String) {
+        for composer in (threadComposers.removeValue(forKey: channelID) ?? [:]).values { composer.retire() }
+    }
+
     /// All of them, in every channel.
     var clientMsgIds: Set<String> { Set(entries.map(\.message.clientMsgId)) }
 
@@ -208,7 +225,10 @@ public final class Outbox {
         entries.compactMap { $0.channelID == channelID ? $0.message : nil }
     }
 
-    func attach(_ feed: MessageFeed) { feeds[feed.channelID] = OpenFeed(feed: feed) }
+    func attach(_ feed: MessageFeed) {
+        feeds[feed.channelID] = OpenFeed(feed: feed)
+        for composer in (threadComposers[feed.channelID] ?? [:]).values { composer.attach(to: feed) }
+    }
 
     func detach(_ feed: MessageFeed) {
         if feeds[feed.channelID]?.feed === feed { feeds[feed.channelID] = nil }
@@ -398,6 +418,7 @@ public final class Outbox {
     func forget(channels: Set<String>) {
         retryNotes()
         for channelID in channels {
+            endThreads(in: channelID)
             waits.removeValue(forKey: channelID)?.task.cancel()
             attempts[channelID] = nil
         }
@@ -476,7 +497,9 @@ public final class Outbox {
     }
 
     /// The channels with unsent messages.
-    var channels: Set<String> { Set(entries.map(\.channelID)) }
+    var channels: Set<String> {
+        Set(entries.map(\.channelID)).union(threadComposers.keys.filter { threadWork(in: $0) != ThreadWork() })
+    }
 
     enum Reading: Equatable {
         case readable, lost, unclear, offline
@@ -788,6 +811,7 @@ public final class Outbox {
     /// its way is not cancelled, since its answer says whether the message is still unsent (UL-875).
     func retire(awaitingAnswers: Bool = false) {
         retired = true
+        for channelID in threadComposers.keys { endThreads(in: channelID) }
         notes.retire()
         for open in feeds.values { open.feed?.uploads.retire() }
         entries = []

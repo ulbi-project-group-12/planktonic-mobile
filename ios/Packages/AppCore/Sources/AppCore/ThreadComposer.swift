@@ -6,9 +6,9 @@ import OpenAPIRuntime
 /// What the reader writes in one thread (UL-988): the draft, the replies the server has not confirmed, and
 /// the edits and deletions of stored ones. `ThreadStore` has what the server has.
 ///
-/// It belongs to the channel's feed and outlives the open thread: closing it, another channel or a refusal
-/// loses nothing. In memory only, so it ends with the feed (another workspace, the sign-out, the channel's
-/// removal) and with the app.
+/// The outbox has it, for the sign-in: closing the thread, another channel, a refusal or another workspace
+/// loses nothing. It works through the channel's feed of the moment and has none while another workspace is
+/// open. In memory only, so it ends with the sign-in, the channel's removal and the app.
 ///
 /// A reply keeps its `clientMsgId` for every try, so the server stores it once. Its row goes when the
 /// server's copy is known, whoever brings it first: the answer, the live event or a read. The user retries;
@@ -26,7 +26,10 @@ public final class ThreadComposer: ComposerDraft {
     private let channelID: String
     private let rootID: String
     private let authorID: String
-    @ObservationIgnored private weak var feed: MessageFeed?
+    private weak var feed: MessageFeed?
+    /// Without a feed: whether the replies already sent still go out one after another, as the channel's
+    /// messages do in another workspace. Not if the lists had lost the channel.
+    @ObservationIgnored private var sendsAlone = false
     /// One at a time: the replies keep the order they were written in.
     @ObservationIgnored private var sender: Task<Void, Never>?
     /// A retry gets the same refusal.
@@ -37,9 +40,9 @@ public final class ThreadComposer: ComposerDraft {
     @ObservationIgnored private var positions: [String: Int64] = [:]
     @ObservationIgnored private var retired = false
 
-    init(client: Client, channelID: String, rootID: String, authorID: String, feed: MessageFeed) {
+    init(client: Client, rootID: String, authorID: String, feed: MessageFeed) {
         self.client = client
-        self.channelID = channelID
+        channelID = feed.channelID
         self.rootID = rootID
         self.authorID = authorID
         self.feed = feed
@@ -94,7 +97,7 @@ public final class ThreadComposer: ComposerDraft {
     private func sendAll() async {
         while let reply = unsent.first(where: { $0.delivery == .sending }) {
             // The channel was lost after the press.
-            guard retired || canSend else {
+            guard feed == nil ? sendsAlone : canSend else {
                 failAll()
                 break
             }
@@ -104,6 +107,7 @@ public final class ThreadComposer: ComposerDraft {
                     body: .json(.init(body: reply.body, clientMsgId: reply.id))
                 ).created.body.json
                 unsent.removeAll { $0.id == reply.id }
+                // In the feed of now, which may not be the one it was sent from.
                 if !retired { feed?.showOwn(ThreadReply(answer), rootID: rootID) }
             } catch {
                 fail(reply.id, error)
@@ -140,14 +144,41 @@ public final class ThreadComposer: ComposerDraft {
         return true
     }
 
-    /// The feed ended: late answers change nothing. [sendingRest]: replies already sent still go out one
-    /// after another, as the unsent messages of the channel do in another workspace; the client sends
-    /// nothing once its sign-in is over.
-    func retire(sendingRest: Bool) {
+    /// The channel is open again after another workspace.
+    func attach(to feed: MessageFeed) {
+        self.feed = feed
+        changes.channel = feed.changes
+    }
+
+    func detach(from feed: MessageFeed) {
+        sendsAlone = feed.canSend
+        self.feed = nil
+    }
+
+    /// The channel is lost, or the sign-in over: late answers change nothing.
+    func retire() {
         retired = true
-        unsent = sendingRest ? unsent.filter { $0.delivery == .sending } : []
+        unsent = []
         (draft, mentionPicks) = ("", [])
         changes.retire()
+    }
+}
+
+/// What the reader has in a channel's threads and only here.
+struct ThreadWork: Equatable {
+    var unsent: Set<String> = []
+    /// The drafts and the open edits.
+    var typed: [String] = []
+}
+
+extension ThreadWork {
+    @MainActor
+    init(_ composers: [String: ThreadComposer]) {
+        for (id, composer) in composers.sorted(by: { $0.key < $1.key }) {
+            unsent.formUnion(composer.unsent.map(\.id))
+            if !composer.draft.allSatisfy(\.isWhitespace) { typed.append("\(id) \(composer.draft)") }
+            if let edit = composer.changes.edit { typed.append("\(id) \(edit.token) \(edit.text)") }
+        }
     }
 }
 

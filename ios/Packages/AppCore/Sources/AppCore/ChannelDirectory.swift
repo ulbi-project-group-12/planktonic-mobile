@@ -1008,7 +1008,7 @@ public final class ChannelDirectory {
         fileprivate let writings: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
-        fileprivate let threads: MessageFeed.ThreadWork
+        fileprivate let threads: ThreadWork
         /// As in `ChannelSightings`.
         fileprivate let sightings: Int
 
@@ -1042,7 +1042,7 @@ public final class ChannelDirectory {
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
             draft: draft?.body ?? "", files: draft?.files ?? [],
             writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
-            threads: feed?.threadWork ?? .init(),
+            threads: queue?.threadWork(in: id) ?? .init(),
             sightings: sessionClient.sightings.count(in: id))
     }
 
@@ -1051,9 +1051,10 @@ public final class ChannelDirectory {
         let id = channelID.lowercased()
         let feed = feeds[id]
         let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let threads = feed?.threadWork ?? .init()
+        let queue = outbox?() ?? feed?.unsent
+        let threads = queue?.threadWork(in: id) ?? .init()
         return GroupAbout.Unsent(
-            ids: threads.unsent.union(((outbox?() ?? feed?.unsent)?.messages(in: id) ?? []).map(\.clientMsgId)),
+            ids: threads.unsent.union((queue?.messages(in: id) ?? []).map(\.clientMsgId)),
             draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil
                 || !threads.typed.isEmpty)
     }
