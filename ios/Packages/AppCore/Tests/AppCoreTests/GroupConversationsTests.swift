@@ -1591,10 +1591,10 @@ struct GroupAboutTests {
         #expect(await world.transport.count(detailPath) == 2)
     }
 
-    private func liveMessage(_ seq: Int) -> SocketEvent {
+    private func liveMessage(_ seq: Int, in channel: String = oldGroup) -> SocketEvent {
         SocketEvent(
             payload:
-                #"["message:new",{"message":{"id":"0190f5c4-0000-7000-9000-00000000000\#(seq)","seq":"\#(seq)","channelId":"\#(oldGroup)","authorId":"\#(grace)","clientMsgId":"0190f5c4-0000-7000-8000-00000000000\#(seq)","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}]"#
+                #"["message:new",{"message":{"id":"0190f5c4-0000-7000-9000-00000000000\#(seq)","seq":"\#(seq)","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"0190f5c4-0000-7000-8000-00000000000\#(seq)","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}]"#
         )!
     }
 
@@ -1626,6 +1626,49 @@ struct GroupAboutTests {
         reader.userID = me
         await store.handle(SocketEvent(payload: #"["presence",{}]"#)!)
         #expect(world.directory.unread(for: oldGroup)?.unreadCount == 0)
+    }
+
+    @Test func aLeaveKeepsTheWaitingUnreadEventsOfOtherChannels() async throws {
+        let world = GroupWorld()
+        await world.server.update { $0.groups = "[\(group(oldGroup)),\(group(newGroup))]" }
+        let about = try await world.about()
+        let reader = ShownScreen()
+        reader.userID = nil
+        let store = realtime(world, userID: { reader.userID })
+        await store.handle(liveMessage(2))
+        await store.handle(liveMessage(3, in: newGroup))
+        await world.server.update { $0.groups = "[\(group(newGroup))]" }
+        await about.leave(closing: world.navigation)
+        #expect(about.left)
+        reader.userID = me
+        await store.handle(SocketEvent(payload: #"["presence",{}]"#)!)
+        #expect(world.directory.unread(for: newGroup)?.unreadCount == 1)
+    }
+
+    /// They say that a list has changed, or that the reader is out: the 204 stands without a clear answer.
+    @Test(arguments: ["channel:removed", "channel:updated", "channel:changed", "direct-messages:changed"])
+    func anEventAboutTheChannelItselfIsNoSign(name: String) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        let store = realtime(world)
+        await world.server.update {
+            $0.groups = "[]"
+            $0.detail = refusal(500)
+        }
+        let post = await world.server.hold("leave")
+        let leaving = Task { await about.leave(closing: world.navigation) }
+        await post.arrived.untilRaised()
+        // Every field these events have.
+        await store.handle(
+            SocketEvent(
+                payload:
+                    #"["\#(name)",{"workspaceSlug":"team","channelId":"\#(oldGroup)","channelIds":["\#(oldGroup)"]}]"#)!)
+        await post.release.raise()
+        await leaving.value
+        await expectOut(world, about, feed)
+        // A removal asks once more, the others do not.
+        #expect(await world.transport.count(detailPath) == (name == "channel:removed" ? 1 : 0))
     }
 
     /// "About channel" closed and opened again: the second leave takes nothing from what the first has seen.
