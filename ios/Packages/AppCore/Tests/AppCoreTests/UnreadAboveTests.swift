@@ -83,6 +83,41 @@ struct UnreadAboveTests {
         #expect(counter.count(firstVisibleSeq: 18, readThroughSeq: 17) == 0)
     }
 
+    /// 11...16 were read here and the server has not confirmed it; a jump took their rows away.
+    @Test func rowsReadHereAreNotCountedAfterAJumpReplacedThePage() {
+        let unread = ChannelUnread(lastReadSeq: 10, unreadCount: 90)
+        for reachesEnd in [false, true] {
+            let counter = UnreadAboveCounter(
+                unread: unread, messages: (51...100).map { row(Int64($0)) }, currentUserID: aboveMe,
+                liveReachesEnd: reachesEnd)
+            // At the live end the rows below the screen are known, 81...100.
+            let below = reachesEnd ? 20 : 0
+            #expect(counter.count(firstVisibleSeq: 81, readThroughSeq: 16, readHere: 6) == 84 - below)
+            #expect(counter.count(firstVisibleSeq: 81, readThroughSeq: 10) == 90 - below)
+            // The rows above the screen are a fact, whatever the count says.
+            #expect(counter.count(firstVisibleSeq: 81, readThroughSeq: 16, readHere: 90) == 30)
+        }
+    }
+
+    /// 11 and 13 are own: the second message counted above 10 is 14.
+    @Test func theCountedEndIsTheLastMessageOfTheCount() {
+        let rows = [row(11, own: true), row(12), row(13, own: true), row(14), row(15, own: true), row(16)]
+        var walk = CountedEnd(ProvenUnread(pointer: 10, count: 2), currentUserID: aboveMe.uppercased())
+        walk.pass(rows, holes: false)
+        #expect(walk.end == 14 && walk.left == 0)
+
+        // Position 12 is missing and may be anybody's.
+        let holed = rows.filter { $0.seq != 12 }
+        var loaded = CountedEnd(ProvenUnread(pointer: 10, count: 2), currentUserID: aboveMe)
+        loaded.pass(holed, holes: false)
+        #expect(loaded.end == 11 && loaded.left == 2)
+        loaded.pass(holed, holes: true)
+        #expect(loaded.end == 14 && loaded.left == 0)
+        var missing = CountedEnd(ProvenUnread(pointer: 10, count: 2), currentUserID: aboveMe)
+        missing.pass([row(20)], holes: true)
+        #expect(missing.end == 12 && missing.left == 0)
+    }
+
     @Test func knownForeignRowsAboveTheViewportAreAFloorEvenWhenTheServerLags() {
         // The loaded rows do not reach the live end contiguously enough for an exact count, but
         // the two foreign rows before the viewport are facts and survive a stale smaller total.

@@ -1074,16 +1074,58 @@ struct UnreadFeedTests {
     }
 
     /// Opened straight at a message, the feed knows the end only through the count: 50 of the 180
-    /// positions are the reader's own, so the first press stops short and the second one finishes.
-    @Test func withNoKnownEndMarkAllReadStopsAtTheCountAndTheSecondPressFinishes() async {
+    /// positions are the reader's own, so the first mark stops short, and the same press finds the rest.
+    @Test func withNoKnownEndOnePressFinishesWithASecondMark() async {
         let server = ChannelServer(own: Set(100..<150), newest: 200, pointer: 20)
         let feed = unreadFeed(
             server.transport, unread: ChannelUnread(lastReadSeq: 20, unreadCount: 130), clock: ManualClock())
         #expect(await feed.jumpTo(seq: 41))
-        #expect(await feed.markAllRead().value == .partly)
-        #expect(feed.lastReadSeq == 150)
         #expect(await feed.markAllRead().value == .all)
         #expect(feed.lastReadSeq == 200)
+        #expect(await server.marks == [150, 200])
+    }
+
+    /// No event and no list told of 11...13, only the answer to the mark of 10.
+    @Test func theMarkAnswerProvesTheEnd() async throws {
+        let server = ChannelServer(own: [], newest: 10, pointer: 9)
+        let feed = unreadFeed(
+            server.transport, unread: ChannelUnread(lastReadSeq: 9, unreadCount: 1), clock: ManualClock())
+        #expect(await feed.loadLatest())
+        for _ in 0..<3 { _ = await server.post() }
+        try await feed.postReadMark(10)
+        #expect(feed.unreadCount == 3)
+        #expect(await feed.markAllRead().value == .all)
+        #expect(await server.marks == [10, 13])
+        // The answer alone says how far: no rows are read for it.
+        #expect(await server.lookups == 0)
+    }
+
+    /// 11...13 are read here, 12 is the reader's own, and their mark has not come through; a jump then takes their rows away.
+    @Test func theBarDoesNotCountWhatWasReadHere() async {
+        let transport = ScriptedTransport { path, _, _ in
+            if path == readPath { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
+            if path.contains("aroundSeq") { return (200, unreadPage(51...100, hasMore: true, hasMoreAfter: true)) }
+            if path == unreadMessagesPath {
+                let rows = (1...50).map { unreadMessage(seq: $0, author: $0 == 12 ? unreadAda : unreadGrace) }
+                return (200, #"{"messages":[\#(rows.joined(separator: ","))],"hasMore":false}"#)
+            }
+            return (200, #"{"canInvite":false,"inviteCandidates":[],"members":[]}"#)
+        }
+        let feed = unreadFeed(transport, unread: ChannelUnread(lastReadSeq: 10, unreadCount: 189), clock: ManualClock())
+        #expect(await feed.loadLatest())
+        for seq in [Int64(11), 13] {
+            feed.noteVisible(seq: seq)
+            await feed.completeMarkWait(seq)
+        }
+        #expect(feed.readThroughSeq == 13)
+        #expect(await feed.jumpTo(seq: 76))
+        feed.noteVisible(seq: 70)
+        #expect(feed.unreadBar == .above(187))
+        // The server has 12 from another device: 13 alone is still in its count.
+        feed.updateReadState(ChannelUnread(lastReadSeq: 12, unreadCount: 188))
+        #expect(feed.unreadBar == .above(187))
+        feed.updateReadState(ChannelUnread(lastReadSeq: 13, unreadCount: 187))
+        #expect(feed.unreadBar == .above(187))
     }
 
     /// Random visits: windows, live events that come or never do, and messages posted between the
@@ -1160,6 +1202,9 @@ struct UnreadFeedTests {
 private actor ChannelServer {
     private(set) var newest: Int
     private(set) var pointer: Int
+    private(set) var marks: [Int] = []
+    /// Requests for the rows after a position.
+    private(set) var lookups = 0
     private let own: Set<Int>
     private var postsAtLookup = false
 
@@ -1186,7 +1231,8 @@ private actor ChannelServer {
 
     private func answer(_ path: String, _ body: String) -> (Int, String) {
         if path == readPath {
-            pointer = max(pointer, body.firstMatch(of: /"seq":"(\d+)"/).flatMap { Int($0.output.1) } ?? 0)
+            marks.append(body.firstMatch(of: /"seq":"(\d+)"/).flatMap { Int($0.output.1) } ?? 0)
+            pointer = max(pointer, marks.last ?? 0)
             return (200, readAnswer(pointer, unread: unread))
         }
         guard path.hasPrefix(unreadMessagesPath) else {
@@ -1196,6 +1242,7 @@ private actor ChannelServer {
             return (200, page(max(1, around - 25)...min(newest, around + 24)))
         }
         if let after = path.firstMatch(of: /afterSeq=(\d+)/).flatMap({ Int($0.output.1) }) {
+            lookups += 1
             guard after < newest else { return (200, #"{"messages":[],"hasMore":false}"#) }
             return (200, page(after + 1...newest).replacingOccurrences(of: #""hasMore":true"#, with: #""hasMore":false"#))
         }

@@ -35,6 +35,10 @@ public final class ChannelReadTracker {
     private var timer: Task<Void, Never>?
     /// Foreign rows whose full pause is done, including ones beyond a gap.
     private var seenForeign: Set<Int64> = []
+    /// Foreign rows behind the frontier that the stored pointer has not reached: a server count above
+    /// that pointer still has them.
+    private var unconfirmedForeign: Set<Int64> = []
+    var unconfirmedReads: Int { unconfirmedForeign.count }
     /// Positions the feed has proven to be the reader's own messages.
     private var knownOwn: Set<Int64> = []
     private var active: Bool
@@ -171,6 +175,7 @@ public final class ChannelReadTracker {
             advance()
             return
         }
+        unconfirmedForeign = unconfirmedForeign.filter { $0 > seq }
         // The server has this position, even when this visit had already read that far: a mark that
         // failed on this device needs no second try.
         confirmed = max(confirmed, seq)
@@ -274,6 +279,7 @@ public final class ChannelReadTracker {
             let own = knownOwn.remove(next) != nil
             guard foreignRead || own else { break }
             readThrough = next
+            if !own { unconfirmedForeign.insert(next) }
             // Behind the frontier a row has nothing left to prove.
             rows[next] = nil
             moved = true

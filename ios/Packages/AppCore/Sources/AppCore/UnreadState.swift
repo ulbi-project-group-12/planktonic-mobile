@@ -15,6 +15,12 @@ public struct ChannelUnread: Equatable, Sendable {
     }
 }
 
+/// At least [count] messages of other people exist above [pointer]: the server counted them.
+struct ProvenUnread: Equatable, Sendable {
+    var pointer: Int64 = 0
+    var count = 0
+}
+
 /// One channel's unread counters: the server's last answer plus the live events since (UL-769).
 ///
 /// A server count is an aggregate that does not say how far it reaches, so a message may be in the
@@ -51,6 +57,19 @@ struct UnreadLedger: Equatable, Sendable {
     private var own: [Int64: Int] = [:]
     private var mentions: Set<Int64> = []
 
+    /// The most live records one channel keeps. Nobody may ever open it, and each event looks through
+    /// them all. Smaller in tests.
+    var recordLimit = 500
+    /// Records up to here were dropped. The positions count as unknown again, so the count stays in
+    /// doubt until a list answer covers them.
+    private var forgottenThrough: Int64 = 0
+    /// The newest position that a page showed to exist without saying whose message it is.
+    private var announced: Announced?
+    private struct Announced: Equatable, Sendable {
+        let seq: Int64
+        let at: Int
+    }
+
     enum Change: Equatable, Sendable {
         case none
         case exact
@@ -80,8 +99,12 @@ struct UnreadLedger: Equatable, Sendable {
     var provenEnd: Int64 { max(state?.lastReadSeq ?? 0, coveredThrough, newestKnown ?? 0) }
 
     private var newestKnown: Int64? {
-        [foreign.keys.max(), own.keys.max()].compactMap { $0 }.max()
+        [foreign.keys.max(), own.keys.max(), announced?.seq].compactMap { $0 }.max()
     }
+
+    /// So many messages of other people above that pointer existed when the server last counted. That
+    /// stays true whatever comes later.
+    var provenUnread: ProvenUnread { ProvenUnread(pointer: serverPointer, count: serverUnread) }
 
     /// The most unread messages there can be between [pointer] and the newest known position.
     private func ceiling(above pointer: Int64) -> Int {
@@ -93,18 +116,25 @@ struct UnreadLedger: Equatable, Sendable {
     /// added per position, and none when the count already covers it. `uncertain` when the server's
     /// count may have included the message: how long ago it answered proves nothing.
     mutating func message(_ seq: Int64, mentionsReader: Bool = false, at clock: Int) -> Change {
-        let first = foreign[seq] == nil
+        // Of a dropped position nothing says whether it was counted: it stays unknown.
+        let forgotten = seq <= forgottenThrough
+        let first = foreign[seq] == nil && !forgotten
         if first { foreign[seq] = Arrival(at: clock) }
-        let firstMention = mentionsReader && mentions.insert(seq).inserted
-        guard first || firstMention, let state, seq > state.lastReadSeq else { return .none }
+        let firstMention = mentionsReader && (forgotten || mentions.insert(seq).inserted)
+        let dropped = first && dropOldRecords()
+        guard first || firstMention, let state, seq > state.lastReadSeq else {
+            return dropped ? .uncertain : .none
+        }
+        // The mention of a dropped message may be counted already: the list says.
+        guard !forgotten else { return .uncertain }
         var unread = state.unreadCount
-        let covered = seq <= coveredThrough
+        let covered = seq <= max(coveredThrough, forgottenThrough)
         if first, !covered, unread < ceiling(above: state.lastReadSeq) { unread += 1 }
         let added = firstMention && foreign[seq]?.counted != true
         let next = ChannelUnread(
             lastReadSeq: state.lastReadSeq, unreadCount: unread,
             mentionCount: min(state.mentionCount + (added ? 1 : 0), unread))
-        guard next != state else { return .none }
+        guard next != state else { return dropped ? .uncertain : .none }
         self.state = next
         // The answer that covers the position may have counted the mention too.
         if added, covered { return .uncertain }
@@ -114,13 +144,18 @@ struct UnreadLedger: Equatable, Sendable {
     /// The reader's own message: it moves the pointer only when known consecutive own positions
     /// prove that nothing foreign lies between.
     mutating func ownMessage(_ seq: Int64, at clock: Int) -> ChannelDirectory.OwnMessageEffect {
-        if own[seq] == nil { own[seq] = clock }
+        if own[seq] == nil, seq > forgottenThrough {
+            own[seq] = clock
+            dropOldRecords()
+        }
         guard let state else { return .absent }
         let pointer = state.lastReadSeq
         guard seq > pointer else { return .blocked }
         if foreign.keys.contains(where: { $0 > pointer && $0 < seq }) {
             return pointer == 0 ? .uncertain : .blocked
         }
+        // Records go only while something unread holds the pointer back.
+        guard forgottenThrough <= pointer else { return .blocked }
         var target = pointer
         while own[target + 1] != nil { target += 1 }
         guard target >= seq else { return .uncertain }
@@ -213,6 +248,13 @@ struct UnreadLedger: Equatable, Sendable {
         return change
     }
 
+    /// A page showed that the channel has a message at [seq], and no event or answer told of it. The
+    /// count may be too low until a list answer covers it.
+    mutating func heard(of seq: Int64, at clock: Int) {
+        guard seq > provenEnd else { return }
+        announced = Announced(seq: seq, at: clock)
+    }
+
     /// The channel is no longer listed; its known positions stay for when it returns.
     mutating func unlist() { state = nil }
 
@@ -227,6 +269,7 @@ struct UnreadLedger: Equatable, Sendable {
         if let requestedAt {
             let seen = foreign.filter { $0.value.at <= requestedAt }.map(\.key)
                 + own.filter { $0.value <= requestedAt }.map(\.key)
+                + [announced].compactMap { $0 }.filter { $0.at <= requestedAt }.map(\.seq)
             coveredThrough = max(coveredThrough, seen.max() ?? 0)
         }
         let late = foreign.filter { requestedAt == nil || $0.value.at > requestedAt! }.keys
@@ -244,9 +287,23 @@ struct UnreadLedger: Equatable, Sendable {
         return positionsAreComplete ? .exact : .uncertain
     }
 
+    /// Over the limit the older half goes, so that it does not happen on every event.
+    @discardableResult
+    private mutating func dropOldRecords() -> Bool {
+        guard foreign.count + own.count > recordLimit else { return false }
+        let seqs = (Array(foreign.keys) + Array(own.keys)).sorted()
+        forgottenThrough = max(forgottenThrough, seqs[seqs.count - recordLimit / 2 - 1])
+        prune(through: forgottenThrough)
+        return true
+    }
+
+    /// For tests.
+    var recordCount: Int { foreign.count + own.count + mentions.count }
+
     private mutating func prune(through seq: Int64) {
         foreign = foreign.filter { $0.key > seq }
         own = own.filter { $0.key > seq }
         mentions = mentions.filter { $0 > seq }
+        if let announced, announced.seq <= seq { self.announced = nil }
     }
 }

@@ -125,6 +125,20 @@ struct MissedEventsTests {
         return await condition()
     }
 
+    /// Runs the clock on until [condition] holds, however slowly the answers come: ten seconds of real
+    /// time and 50 turns at least, then it gives up.
+    private func advance(until condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var turns = 0
+        while turns < 50 || ContinuousClock.now < deadline {
+            if await condition() { return true }
+            turns += 1
+            clock.advance(by: .seconds(1))
+            await quiet(rounds: 3)
+        }
+        return await condition()
+    }
+
     enum Failure: CaseIterable { case http, timeout }
 
     @Test(arguments: Failure.allCases, [0, 1, 5])
@@ -149,10 +163,11 @@ struct MissedEventsTests {
         #expect(store.state == .syncing)
         for _ in 0..<live { await store.handle(arrives(await server.post())) }
 
-        #expect(await advance(upTo: 10) { directory.unread(for: channel)?.unreadCount == 20 + live })
+        #expect(await advance {
+            directory.unread(for: channel)?.unreadCount == 20 + live && store.state == .connected
+        })
         #expect(directory.totalUnreadCount == 20 + live)
         if let feed { #expect(feed.unreadState?.unreadCount == 20 + live) }
-        #expect(await eventually { await store.state == .connected })
         // Then nothing more is asked.
         let loads = await server.listLoads
         #expect(loads <= 4)
@@ -199,6 +214,26 @@ struct MissedEventsTests {
         #expect(await server.listLoads == 2)
     }
 
+    /// The same, and another message comes while the list that is to settle the doubt is on its way: it
+    /// may be in that answer or not, so one more list says (UL-927).
+    @Test(arguments: [false, true]) func aMessageDuringTheSettlingListIsSettledToo(counted: Bool) async {
+        await server.postOwn()
+        _ = await server.post(2)
+        let directory = await directory()
+        directory.applyMessage(channelID: channel, seq: 12, own: false)
+        let release = await server.hold(load: 2)
+        if counted { _ = await server.post() }
+        #expect(await advance(upTo: 5) { await server.listLoads == 2 })
+        if !counted { _ = await server.post() }
+        directory.applyMessage(channelID: channel, seq: 13, own: false)
+        await release.raise()
+        #expect(await advance(upTo: 10) { await server.listLoads == 3 && directory.totalUnreadCount == 3 })
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == 3)
+        #expect(directory.totalUnreadCount == 3)
+    }
+
     /// Every message is in doubt, because 10 is unknown for as long as nobody reads: one request a
     /// minute at most, after the first few, and the count is the server's at the end.
     @Test func tenMinutesOfDoubtfulTrafficMakeNoStorm() async {
@@ -219,6 +254,26 @@ struct MissedEventsTests {
         clock.advance(by: .seconds(600))
         await quiet()
         #expect(await server.listLoads == loads + 1)
+    }
+
+    /// 700 messages in a channel nobody opens (UL-927), with every event: the records of the first ones go.
+    @Test func liveRecordsOfAnUnopenedChannelAreCapped_andTheCountIsDoubted() async {
+        let directory = await directory()
+        for count in 1...700 {
+            directory.applyMessage(channelID: channel, seq: Int64(await server.post()), own: false)
+            if count == 500 {
+                #expect(directory.recordCount(of: channel) == 500)
+                #expect(clock.waiting == 0)
+            }
+        }
+        #expect(directory.recordCount(of: channel) <= 500)
+        #expect(await server.listLoads == 1)
+        #expect(await advance(upTo: 5) { await server.listLoads == 2 })
+        await quiet(rounds: 10)
+        #expect(directory.totalUnreadCount == 700)
+        clock.advance(by: .seconds(600))
+        await quiet()
+        #expect(await server.listLoads == 2)
     }
 
     @Test func aHoleBelowAnOwnMessageIsFilledToo() async {

@@ -806,6 +806,25 @@ struct ReadMarkRetryFeedTests {
         #expect(await server.count == 2)
     }
 
+    /// The same when the new screen came before the old one went: the old one's record stays behind
+    /// until its window leaves the channel (UL-942).
+    @Test func aRotatedWindowThatLeavesDoesNotHoldTheChannel() async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let window = UUID()
+        let (old, new, other) = (
+            MessageFeed.ReadingScreen(window: window), MessageFeed.ReadingScreen(window: window),
+            MessageFeed.ReadingScreen(window: UUID()))
+        for screen in [old, other, new] { await feed.beginVisit(unread: nil, on: screen) }
+        feed.endVisit()
+        feed.endVisit(leaving: false, on: old)
+        feed.endVisit(on: new)
+        #expect(await server.count == 1)
+        directory.windowClosed(other.window)
+        await quiet(rounds: 10)
+        #expect(await server.count == 2)
+    }
+
     /// A full-screen cover takes the feed's view away, but the channel stays open.
     @Test func theReturnToTheAppEndsThePauseUnderACover() async throws {
         let feed = try await failedMark()
@@ -1063,6 +1082,33 @@ struct ReadingScreensTests {
         feed.followEnd(on: second)
         #expect(!feed.followsEnd(on: first))
         feed.noteVisible(seq: 5, on: first)
+        #expect(feed.followsEnd(on: first))
+    }
+
+    /// The first window is up in the history when the second one opens the channel (UL-942).
+    @Test(arguments: [false, true]) func aSecondWindowDoesNotTakeTheFirstToTheEnd(turnedLater: Bool) async {
+        await feed.beginVisit(unread: nil, on: first)
+        feed.noteVisible(seq: 2, on: first)
+        feed.noteVisible(seq: 5, on: first)
+        feed.noteHidden(seq: 5, on: first)
+        await feed.beginVisit(unread: nil, on: second)
+        #expect(feed.followsEnd(on: second))
+        #expect(!feed.followsEnd(on: first))
+        feed.noteVisible(seq: 5, on: second)
+        if turnedLater {
+            // A rotation of the second window is a visit too.
+            let turned = MessageFeed.ReadingScreen(window: second.window)
+            await feed.beginVisit(unread: nil, on: turned)
+            feed.noteVisible(seq: 5, on: turned)
+            feed.readingEnded(on: second)
+            feed.endVisit(leaving: false, on: second)
+            #expect(feed.followsEnd(on: turned))
+        }
+        #expect(!feed.followsEnd(on: first))
+        // Its own return to the channel starts at the end.
+        feed.readingEnded(on: first)
+        feed.endVisit(on: first)
+        await feed.beginVisit(unread: nil, on: first)
         #expect(feed.followsEnd(on: first))
     }
 
