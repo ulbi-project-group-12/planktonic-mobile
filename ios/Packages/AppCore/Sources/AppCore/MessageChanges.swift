@@ -47,7 +47,25 @@ public struct MessageEdit: Equatable, Sendable {
     }
 }
 
-/// Edits and deletions of a channel's stored messages (UL-507), owned by its `MessageFeed`.
+/// Whose messages are changed: a channel's (`MessageFeed`) or a thread's replies (`ThreadComposer`).
+@MainActor
+protocol ChangeTarget: AnyObject {
+    var canSend: Bool { get }
+    var knownPeople: [MentionCandidate] { get }
+    /// The server's copy as it is shown.
+    func confirmed(_ messageID: String) -> FeedMessage?
+    /// Where `storedCopy` finds it; nil: not stored.
+    func position(of message: FeedMessage) -> Int64?
+    func storedCopy(id: String, seq: Int64) async throws -> FeedMessage?
+    func update(_ messageID: String, body: String, version: Int) async throws -> (copy: FeedMessage?, version: Int)
+    func delete(_ messageID: String) async throws -> FeedMessage?
+    /// A copy the server gave goes where the live event goes: that one may not come, or come later,
+    /// and is then the same version again. An older copy than the known one changes nothing.
+    func take(_ message: FeedMessage)
+}
+
+/// Edits and deletions of stored messages (UL-507), owned by the `MessageFeed`, or of the replies of one
+/// thread (UL-988), owned by its `ThreadComposer`.
 ///
 /// A change is an overlay: `MessageFeed.messages` holds only copies the server confirmed, so a
 /// refused change leaves nothing to take back, and the feed's version rule stays true whatever page
@@ -88,7 +106,10 @@ public final class MessageChanges {
     public var notice: Notice?
     /// The user may delete other people's messages here. False until the server has said so, and the
     /// server still decides about each one.
-    public private(set) var canModerate = false
+    public var canModerate: Bool { channel?.canModerate ?? moderates }
+    private var moderates = false
+    /// In a thread: the channel's changes, which know the right.
+    private let channel: MessageChanges?
     /// Changes without an answer, by message id.
     private(set) var pending: [String: OwnChange] = [:]
 
@@ -96,13 +117,12 @@ public final class MessageChanges {
     /// may hold their text. A newer version settles it.
     @ObservationIgnored private var unsettled: [String: Int] = [:]
 
-    @ObservationIgnored weak var feed: MessageFeed?
+    @ObservationIgnored weak var target: (any ChangeTarget)?
     private let client: Client
     private let workspaceSlug: String
     private let channelID: String
     private let authorID: String
     private let isConversation: Bool
-    private let onChanged: @MainActor (FeedMessage) -> Void
     private var retired = false
     private var editors = 0
     @ObservationIgnored private(set) var moderationRead: Task<Void, Never>?
@@ -111,15 +131,24 @@ public final class MessageChanges {
     private var refusals = 0
 
     init(
-        client: Client, workspaceSlug: String, channelID: String, authorID: String, isConversation: Bool,
-        onChanged: @escaping @MainActor (FeedMessage) -> Void
+        client: Client, workspaceSlug: String, channelID: String, authorID: String, isConversation: Bool
     ) {
         self.client = client
         self.workspaceSlug = workspaceSlug
         self.channelID = channelID
         self.authorID = authorID
         self.isConversation = isConversation
-        self.onChanged = onChanged
+        channel = nil
+    }
+
+    /// For the replies of a thread in the channel of [channel].
+    init(inThreadOf channel: MessageChanges) {
+        client = channel.client
+        workspaceSlug = channel.workspaceSlug
+        channelID = channel.channelID
+        authorID = channel.authorID
+        isConversation = channel.isConversation
+        self.channel = channel
     }
 
     /// The feed is over (sign-out, another workspace, the channel removed): late answers change nothing.
@@ -127,7 +156,7 @@ public final class MessageChanges {
         retired = true
         edit = nil
         notice = nil
-        canModerate = false
+        moderates = false
         pending = [:]
         unsettled = [:]
         moderationRead?.cancel()
@@ -136,7 +165,7 @@ public final class MessageChanges {
     // MARK: what the feed shows
 
     /// [message] with the user's own change over it.
-    func shown(_ message: FeedMessage) -> FeedMessage {
+    public func shown(_ message: FeedMessage) -> FeedMessage {
         guard let change = pending[message.id], message.deletedAt == nil else { return message }
         switch change {
         case .edit(let body, let markdown, let baseVersion):
@@ -159,7 +188,7 @@ public final class MessageChanges {
     nonisolated static func actions(
         for message: FeedMessage, own: Bool, canModerate: Bool, blocked: Bool, editing: String?, changing: Bool
     ) -> Actions {
-        guard message.delivery == .sent, message.seq != nil, message.deletedAt == nil, !blocked, !changing else {
+        guard message.delivery == .sent, message.deletedAt == nil, !blocked, !changing else {
             return Actions(edit: false, delete: false)
         }
         return Actions(edit: own && editing == nil, delete: (own || canModerate) && editing != message.id)
@@ -173,12 +202,12 @@ public final class MessageChanges {
 
     /// Opens the editor on the confirmed copy of the message, and freezes its version.
     public func beginEdit(_ messageID: String) {
-        guard !retired, edit == nil, pending[messageID] == nil, let feed, feed.canSend,
-            let message = feed.messages.first(where: { $0.id == messageID }), let seq = message.seq,
+        guard !retired, edit == nil, pending[messageID] == nil, let target, target.canSend,
+            let message = target.confirmed(messageID), let seq = target.position(of: message),
             isOwn(message), message.deletedAt == nil
         else { return }
         editors += 1
-        let (text, picks) = decodeMentions(message.body, candidates: feed.knownPeople)
+        let (text, picks) = decodeMentions(message.body, candidates: target.knownPeople)
         edit = MessageEdit(
             token: editors, messageID: messageID, seq: seq, original: message.body, baseVersion: message.version,
             text: text, picks: picks)
@@ -206,7 +235,7 @@ public final class MessageChanges {
     /// server has the text.
     @discardableResult
     public func save(token: Int, over reviewed: Int? = nil) async -> SaveOutcome {
-        guard !retired, let feed, feed.canSend, var current = edit, current.token == token, !current.saving,
+        guard !retired, let target, target.canSend, var current = edit, current.token == token, !current.saving,
             pending[current.messageID] == nil
         else { return .refused }
         if let reviewed {
@@ -234,12 +263,10 @@ public final class MessageChanges {
         let base = current.baseVersion
         pending[id] = .edit(body: body, markdown: MessageMarkdown(body), baseVersion: base)
         do {
-            let answer = try await client.messagesUpdate(
-                path: .init(channelId: channelID, messageId: id), body: .json(.init(body: body, version: base))
-            ).ok.body.json
+            let answer = try await target.update(id, body: body, version: base)
             guard !retired else { return .superseded }
             pending[id] = nil
-            if let message = FeedMessage(answer) { apply(message) }
+            if let message = answer.copy { target.take(message) }
             return finishSave(current.token, body: body, version: answer.version)
         } catch {
             guard !retired else { return .superseded }
@@ -253,15 +280,15 @@ public final class MessageChanges {
         if status.map({ $0 >= 500 }) ?? true { unsettled[sent.messageID] = sent.baseVersion }
         var stored: FeedMessage?
         if status == 404 {
-            stored = try? await feed?.storedCopy(id: sent.messageID, seq: sent.seq)
+            stored = try? await target?.storedCopy(id: sent.messageID, seq: sent.seq)
             guard !retired else { return .superseded }
         }
         pending[sent.messageID] = nil
         // Deleted: this ends the editor.
-        if let stored { apply(stored) }
+        if let stored { target?.take(stored) }
         // The answer got lost, but the edit itself has come, live or with a page.
         if let copy = confirmed(sent.messageID), copy.version > sent.baseVersion, copy.deletedAt == nil, copy.body == body {
-            apply(copy)
+            target?.take(copy)
             return finishSave(sent.token, body: body, version: copy.version)
         }
         guard edit?.token == sent.token else { return .superseded }
@@ -306,15 +333,15 @@ public final class MessageChanges {
         guard let current = edit, current.token == token else { return .superseded }
         edit?.readingLatest = true
         edit?.latestFailed = false
-        let copy = try? await feed?.storedCopy(id: current.messageID, seq: current.seq)
+        let copy = try? await target?.storedCopy(id: current.messageID, seq: current.seq)
         guard !retired else { return .superseded }
         // The feed keeps the newer copy, and tells `noteConfirmed`.
-        if let copy { apply(copy) }
+        if let copy { target?.take(copy) }
         guard edit?.token == token else { return .superseded }
         edit?.readingLatest = false
         if let copy { noteConfirmed(copy) }
         if let sentBody, let latest = edit?.latest, latest.body == sentBody {
-            apply(latest)
+            target?.take(latest)
             return finishSave(token, body: sentBody, version: latest.version)
         }
         // Read first: reading `edit` inside its own assignment is an exclusivity violation.
@@ -338,7 +365,7 @@ public final class MessageChanges {
     }
 
     private func confirmed(_ messageID: String) -> FeedMessage? {
-        feed?.messages.first { $0.id == messageID }
+        target?.confirmed(messageID)
     }
 
     // MARK: deletion
@@ -348,40 +375,34 @@ public final class MessageChanges {
     @discardableResult
     public func delete(_ message: FeedMessage) async -> Bool {
         let known = confirmed(message.id) ?? message
-        guard !retired, let feed, feed.canSend, let seq = known.seq, known.deletedAt == nil,
+        guard !retired, let target, target.canSend, let seq = target.position(of: known), known.deletedAt == nil,
             pending[known.id] == nil, edit?.messageID != known.id
         else { return false }
         let own = isOwn(known)
         pending[known.id] = .delete(at: Date(), byModerator: !own)
         do {
-            let answer = try await client.messagesDelete(
-                path: .init(channelId: channelID, messageId: known.id)
-            ).ok.body.json
+            let answer = try await target.delete(known.id)
             guard !retired else { return false }
             pending[known.id] = nil
-            if let message = FeedMessage(answer) { apply(message) }
+            if let answer { target.take(answer) }
             return true
         } catch {
             guard !retired else { return false }
             let status = error.apiError?.status
             // Already gone, or no longer the user's to see: the stored copy says which.
             var stored: FeedMessage?
-            if status == 404 { stored = try? await feed.storedCopy(id: known.id, seq: seq) }
+            if status == 404 { stored = try? await target.storedCopy(id: known.id, seq: seq) }
             guard !retired else { return false }
             pending[known.id] = nil
-            if let stored { apply(stored) }
+            if let stored { target.take(stored) }
             // Deleted by then, whoever told the feed: a page tells only the feed.
             if let gone = [confirmed(known.id), stored].compactMap({ $0 }).first(where: { $0.deletedAt != nil }) {
-                apply(gone)
+                target.take(gone)
                 return true
             }
             if status == 403 {
                 notice = .deleteForbidden
-                if !own {
-                    canModerate = false
-                    refusals += 1
-                    refreshModeration()
-                }
+                if !own { (channel ?? self).loseModeration() }
             } else {
                 notice = .deleteFailed(known)
             }
@@ -389,19 +410,14 @@ public final class MessageChanges {
         }
     }
 
-    /// A copy the server gave goes where the live event goes: that one may not come, or come later,
-    /// and is then the same version again. An older copy than the known one changes nothing.
-    private func apply(_ message: FeedMessage) {
-        feed?.replace(message)
-        if message.deletedAt != nil {
-            feed?.pins.applyMessageDeleted(messageID: message.id)
-        } else {
-            feed?.pins.applyMessageUpdated(message)
-        }
-        onChanged(message)
-    }
-
     // MARK: moderation
+
+    /// The server refused what only a moderator may do.
+    private func loseModeration() {
+        moderates = false
+        refusals += 1
+        refreshModeration()
+    }
 
     /// Reads again whether the user moderates here. One request at a time; a failure keeps what is
     /// known, and the next visit or list load asks again.
@@ -420,14 +436,14 @@ public final class MessageChanges {
 
     private func readModeration() async {
         let refusalsAtRequest = refusals
-        var moderates: Bool?
+        var answer: Bool?
         do {
-            moderates = try await isConversation ? isWorkspaceAdmin() : managesChannel()
+            answer = try await isConversation ? isWorkspaceAdmin() : managesChannel()
         } catch {
-            if error.apiError?.status == 404 { moderates = false }
+            if error.apiError?.status == 404 { answer = false }
         }
-        guard !retired, refusalsAtRequest == refusals, let moderates, moderates != canModerate else { return }
-        canModerate = moderates
+        guard !retired, refusalsAtRequest == refusals, let answer, answer != moderates else { return }
+        moderates = answer
     }
 
     private func managesChannel() async throws -> Bool {
