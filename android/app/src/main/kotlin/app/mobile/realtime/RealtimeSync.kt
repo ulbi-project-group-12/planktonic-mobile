@@ -278,7 +278,6 @@ class RealtimeSync @Inject constructor(
         if (name == CHANNEL_REMOVED || name in LIST_EVENTS) return
         val id = text(data, "channelId") ?: (data["message"] as? JsonObject)?.let { text(it, "channelId") } ?: return
         channelEvents.merge(id.lowercase(), 1, Int::plus)
-        removals.forget(listOf(id))
     }
 
     private suspend fun SignedIn.apply(name: String, payload: JsonElement?) {
@@ -398,7 +397,7 @@ class RealtimeSync @Inject constructor(
                 conversations.removeChannels(
                     listOf(channelId),
                     confirm = {
-                        // Noted before the comparison: what the user does after it takes the note away again.
+                        // Noted before the comparison: an answer after it that has the channel takes the note away again.
                         val signInId = signIns.currentId.orEmpty()
                         val earlier = removals.of(channelId)?.takeIf { it.signInId == signInId }
                         if (earlier == null) removals.note(signInId, listOf(channelId))
@@ -434,6 +433,9 @@ class RealtimeSync @Inject constructor(
      * | `channel.not_found`, but something has changed | nothing is deleted, the note stays for the next time |
      * | the channel can be read | the messages stay, the note goes |
      * | nothing clear | nothing is deleted, the note stays |
+     *
+     * What the user writes and live events are such a change, and no more than that: the chat may still be open,
+     * and an event late. They do not outweigh a later "not found".
      */
     private suspend fun retryRemovals() {
         removals.retryWrite()

@@ -334,8 +334,6 @@ class MessageRepository @Inject constructor(
 
     fun noteWriting(channelId: String) {
         written.merge(channelId.lowercase(), 1, Int::plus)
-        // What they write now is not to go with an earlier removal, also when the process ends first.
-        pendingRemovals.forget(listOf(channelId))
     }
 
     /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */

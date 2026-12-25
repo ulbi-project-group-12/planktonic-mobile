@@ -64,6 +64,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** Group conversations: who the "New message" button asks for what, and leaving (UL-625). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -94,7 +95,7 @@ class GroupConversationsTest {
         messages, conversations, workspaces, tokens.signIns,
         CoroutineScope(syncJob + StandardTestDispatcher(TestCoroutineScheduler())),
     )
-    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns)
+    private val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext)
 
     private val group = groupConversation("Ada", "Alan")
     private val groupId = group.channelId.toString()
@@ -470,7 +471,7 @@ class GroupConversationsTest {
         inTheGroup()
         val once = FakeChannelsApi()
 
-        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, messages, tokens.signIns).leave("team", groupId)
+        GroupMembership(SessionApi(channelsApi), SessionApi(once), sync, messages, tokens.signIns, EmptyCoroutineContext).leave("team", groupId)
 
         assertEquals(1, once.leftChannels.size)
         assertTrue(channelsApi.leftChannels.isEmpty())

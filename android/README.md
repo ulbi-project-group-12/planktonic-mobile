@@ -165,7 +165,6 @@ Versions without a path in their filter leave its links to the browser.
   the leave itself) and every answered list of groups that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   They are deleted later then, see "Removals that Room could not finish" below.
-  They are deleted later then, see "Removals that Room could not finish" below.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
   the user pressed Leave and the server said that they are out.
   One rule holds everywhere: any sign of the user in the group (a read, a list that has it, a tap) needs a clear answer to a later
@@ -181,10 +180,10 @@ Versions without a path in their filter leave its links to the browser.
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
   Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the
   server has said `channel.not_found` again, and under the locks and the comparison of a leave; without a clear answer
-  the messages stay and the note waits. The request to leave is never repeated. Any sign of the user in the channel
-  after the note drops it, and the messages stay: an answer or a list that was asked for after the note, a live event,
-  and what counts as writing there. A note belongs to its sign-in and goes with it. A note does not say how sure the
-  removal was, so one may be written for a leave without a clear answer too (UL-941).
+  the messages stay and the note waits. The request to leave is never repeated. Only the server drops a note without
+  deleting: an answer of the channel or a list with it that was asked for after the note. Writing there and live events
+  do not, since the chat may still be open and an event late; one that comes while the server is asked makes the app
+  ask again the next time. A note belongs to its sign-in and goes with it.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

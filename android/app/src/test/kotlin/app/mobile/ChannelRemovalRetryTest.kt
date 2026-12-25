@@ -22,8 +22,10 @@ import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -42,6 +44,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.UUID
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** A lost channel whose messages Room could not delete: they go later, unless the user is back (UL-902). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,7 +72,7 @@ class ChannelRemovalRetryTest {
     private val other = idOf("other").toString()
 
     /** The app from its start to its end. */
-    private inner class Process(scope: CoroutineScope) {
+    private inner class Process(scope: CoroutineScope, io: CoroutineContext) {
         val removals = PendingRemovals(preferences.file("channels"))
         val departed = DepartedChats()
         val access = ChannelAccess()
@@ -83,7 +88,7 @@ class ChannelRemovalRetryTest {
             FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns,
         )
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, removals = removals)
-        val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns)
+        val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, io)
 
         suspend fun start() = tokens.signIns.change {
             messages.onStart()
@@ -104,10 +109,10 @@ class ChannelRemovalRetryTest {
 
     private var job = SupervisorJob()
 
-    private fun TestScope.process(): Process {
+    private fun TestScope.process(io: CoroutineContext = EmptyCoroutineContext): Process {
         job.cancel()
         job = SupervisorJob()
-        return Process(CoroutineScope(job + StandardTestDispatcher(testScheduler)))
+        return Process(CoroutineScope(job + StandardTestDispatcher(testScheduler)), io)
     }
 
     private fun TestScope.restarted(): Process {
@@ -406,34 +411,66 @@ class ChannelRemovalRetryTest {
         assertTrue(stored().isEmpty())
     }
 
-    @Test
-    fun whatTheUserWritesAfterTheRemovalStaysAlsoAfterARestart() = runRetryTest {
-        val app = process()
-        app.lostWithoutDeletion()
-        app.messages.send(lost, "written after it")
-        messageDao.deleteChannelFailure = null
+    private suspend fun Process.liveMessage() {
+        val message = Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), serverMessage(3))
+        sync.onEvent("message:new", buildJsonObject { put("message", message) })
+    }
 
-        val next = restarted()
-        next.start()
-        next.conversations.refresh("team")
-        runCurrent()
+    /** [sign] came while the user was out all the time: only the server's word counts, whatever asks for it. */
+    private fun outInSpiteOf(sign: suspend Process.() -> Unit) {
+        val occasions = mapOf<String, suspend ChannelRemovalRetryTest.(TestScope, Process) -> Process>(
+            "restart" to { scope, _ -> scope.restarted().also { it.start() } },
+            "list" to { _, app -> app.also { it.conversations.refresh("team") } },
+            "connect" to { _, app ->
+                channelsApi.channels = { throw IOException("offline") }
+                app.also { runCatching { it.sync.onConnected() } }
+            },
+        )
+        for ((name, occasion) in occasions) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process()
+                app.lostWithoutDeletion()
+                runCurrent()
+                app.sign()
+                messageDao.deleteChannelFailure = null
 
-        assertEquals(4, stored().size)
+                val asking = occasion(this, app)
+                runCurrent()
+
+                assertEquals(name, emptyList<MessageEntity>(), stored())
+                assertTrue(name, asking.removals.notes.isEmpty())
+            }
+        }
     }
 
     @Test
-    fun aLiveEventAfterTheRemovalKeepsTheMessages() = runRetryTest {
+    fun aKeyPressInTheOpenChatDoesNotKeepTheMessages() = outInSpiteOf { messages.noteWriting(lost) }
+
+    /** It has nowhere to go, as in a leave that the server confirms after the tap. */
+    @Test
+    fun aMessageWrittenAfterTheRemovalGoesToo() = outInSpiteOf { messages.send(lost, "written after it") }
+
+    @Test
+    fun aLateLiveEventDoesNotKeepTheMessages() = outInSpiteOf { liveMessage() }
+
+    @Test
+    fun backInWithAnEventBeforeTheRetryKeepsTheMessages() = runRetryTest {
         val app = process()
         app.lostWithoutDeletion()
+        runCurrent()
         messageDao.deleteChannelFailure = null
+        serverSaysIn()
+        app.liveMessage()
+        assertNotNull(app.removals.of(lost))
+        // No list tells of it: the retry's own answer does.
+        channelsApi.channels = { throw IOException("offline") }
 
-        val message = Serializer.kotlinxSerializationJson.encodeToJsonElement(MessagesList200ResponseMessagesInner.serializer(), serverMessage(3))
-        app.sync.onEvent("message:new", buildJsonObject { put("message", message) })
-        app.conversations.refresh("team")
+        runCatching { app.sync.onConnected() }
         runCurrent()
 
-        assertTrue(app.removals.notes.isEmpty())
         assertTrue(stored().any { it.body == "unsent" })
+        assertTrue(stored().size >= 3)
+        assertTrue(app.removals.notes.isEmpty())
     }
 
     /** A change that comes while the server is asked: its "not found" may be older. */
@@ -457,7 +494,13 @@ class ChannelRemovalRetryTest {
     }
 
     @Test
-    fun typingDuringTheQuestionKeepsTheMessages() = changedDuringTheQuestion(noteStays = false) { messages.noteWriting(lost) }
+    fun typingDuringTheQuestionIsAskedAboutTheNextTime() = changedDuringTheQuestion(noteStays = true) { messages.noteWriting(lost) }
+
+    /** The event alone: a message would be stored beside the others. */
+    @Test
+    fun aLiveEventDuringTheQuestionIsAskedAboutTheNextTime() = changedDuringTheQuestion(noteStays = true) {
+        sync.onEvent("mention:new", buildJsonObject { put("channelId", lost) })
+    }
 
     @Test
     fun aListWithTheChannelDuringTheQuestionKeepsTheMessages() = changedDuringTheQuestion(noteStays = false) {
@@ -640,5 +683,58 @@ class ChannelRemovalRetryTest {
         assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
 
         assertTrue(restarted().removals.notes.isEmpty())
+    }
+
+    /** The caller is the main thread, and the removal writes its note to the disk under every lock. */
+    @Test
+    fun aLeaveDeletesOnTheThreadsOfTheDisk() = runRetryTest {
+        val io = StandardTestDispatcher(testScheduler, "io")
+        val app = process(io)
+        app.loaded()
+        var deletedOn: Any? = null
+        messageDao.afterClear = { deletedOn = currentCoroutineContext()[ContinuationInterceptor] }
+
+        assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
+
+        assertEquals(io, deletedOn)
+    }
+
+    @Test
+    fun aLeaveOnRealThreadsWorks() = runRetryTest {
+        val app = process(Dispatchers.IO)
+        app.loaded()
+
+        assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
+
+        assertTrue(stored().isEmpty())
+        assertTrue(app.removals.notes.isEmpty())
+    }
+
+    /** The screen goes while the deletion has not begun: nothing is deleted. Once it has, it runs to its end. */
+    @Test
+    fun aLeaveThatIsCancelledOnTheOtherThreadIsWholeOrNothing() {
+        for (begun in listOf(false, true)) with(ChannelRemovalRetryTest()) {
+            runRetryTest {
+                val app = process(StandardTestDispatcher(testScheduler, "io"))
+                app.loaded()
+                val reached = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                messageDao.afterClear = {
+                    reached.complete(Unit)
+                    release.await()
+                }
+                if (!begun) channelsApi.leave = { reached.complete(Unit) }
+                val leaving = launch { app.membership.leave("team", lost) }
+                reached.await()
+
+                leaving.cancel()
+                release.complete(Unit)
+                leaving.join()
+
+                assertEquals(if (begun) 0 else 3, stored().size)
+                assertEquals(begun, lost in app.departed)
+                assertTrue(app.removals.notes.isEmpty())
+            }
+        }
     }
 }

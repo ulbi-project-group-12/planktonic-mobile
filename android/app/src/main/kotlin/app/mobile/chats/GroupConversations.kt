@@ -11,13 +11,16 @@ import app.mobile.auth.SignIns
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.net.ConnectException
 import java.net.UnknownHostException
 import java.util.UUID
 import javax.inject.Inject
+import kotlin.coroutines.CoroutineContext
 
 /** A new group conversation (UL-625). */
 class NewGroups @Inject constructor(
@@ -68,13 +71,23 @@ enum class LeaveResult {
 }
 
 /** Who is in a group conversation, and leaving it (UL-625). */
-class GroupMembership @Inject constructor(
+class GroupMembership(
     private val channelsApi: SessionApi<ChannelsApi>,
-    @param:SingleShot private val leaveApi: SessionApi<ChannelsApi>,
+    private val leaveApi: SessionApi<ChannelsApi>,
     private val sync: RealtimeSync,
     private val messages: MessageRepository,
     private val signIns: SignIns,
+    private val io: CoroutineContext,
 ) {
+    @Inject
+    constructor(
+        channelsApi: SessionApi<ChannelsApi>,
+        @SingleShot leaveApi: SessionApi<ChannelsApi>,
+        sync: RealtimeSync,
+        messages: MessageRepository,
+        signIns: SignIns,
+    ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO)
+
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
         channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.groupParticipants.orEmpty()
@@ -145,7 +158,10 @@ class GroupMembership @Inject constructor(
 
         // Judged only under the locks: something may come while the deletion waits for them.
         var refused = false
-        suspend fun delete(): Boolean = onDevice { sync.removeMembership(channelId) { now -> isLeft(now).also { refused = !it } } }
+        // Not on the caller's thread, the main one: the removal is noted on the disk while it has the locks.
+        suspend fun delete(): Boolean = onDevice {
+            withContext(io) { sync.removeMembership(channelId) { now -> isLeft(now).also { refused = !it } } }
+        }
         val wasLeft = isLeft(sync.membership(channelId))
         var left = delete()
         if (refused && wasLeft) {

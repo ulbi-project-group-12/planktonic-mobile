@@ -12,9 +12,8 @@ import javax.inject.Singleton
  * once it has worked. Outside Room, since it is Room that failed, and for the next process too.
  *
  * A note only says what to ask about. Before `RealtimeSync` deletes by one it asks the server again, so nothing
- * here has to say how sure the removal was. Every sign of the user in the channel after the note takes it away,
- * and the messages stay: an answer to a request that was sent after it ([drop], [returned]), a live event, and
- * what they write there ([forget]).
+ * here has to say how sure the removal was. Only the server takes a note away without a deletion, with an
+ * answer to a request that was sent after it ([drop], [returned]).
  *
  * [file] null: the notes end with the process.
  */
@@ -60,7 +59,7 @@ class PendingRemovals(private val file: SecretFile? = null) {
 
     private fun Note.isOf(channelIds: List<String>) = channelIds.any { it.equals(channelId, ignoreCase = true) }
 
-    /** Without the lock and the disk when there is nothing to remove: it is asked at every key press and event. */
+    /** Without the lock and the disk when there is nothing to remove: it is asked at every answer. */
     private fun remove(which: (Note) -> Boolean) {
         if (notes.none(which)) return
         synchronized(this) { write(notes.filterNot(which)) }
