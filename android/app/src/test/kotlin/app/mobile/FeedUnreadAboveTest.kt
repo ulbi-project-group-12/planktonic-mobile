@@ -999,4 +999,40 @@ class FeedUnreadAboveTest {
 
         assertEquals(listOf(other to "190"), readStateApi.marks.filter { it.first == other })
     }
+
+    @Test
+    fun aPressThatFailsAfterAnotherChannelOpenedIsNotSaidThere() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val other = idOf("elsewhere")
+        val viewModel = opened()
+        channelsApi.channels = {
+            listOf(
+                channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = 160),
+                channel("other").copy(id = other, lastReadSeq = "40", unreadCount = 160),
+            )
+        }
+        conversations.refresh("team")
+        api.server += (1L..200L).map { serverMessage(it).copy(channelId = other, id = idOf("other:$it"), clientMsgId = idOf("otherClient:$it")) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        val answer = CompletableDeferred<Unit>()
+        readStateApi.answer = { _, _ -> answer.await(); throw IOException("offline") }
+        viewModel.markAllRead()
+        runCurrent()
+
+        viewModel.open(other.toString())
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        // The bar is drawn anew with what is known by now.
+        viewModel.noteVisibleSeqs((101L..106L).toSet())
+        runCurrent()
+
+        assertEquals(listOf(CHANNEL to "200"), readStateApi.marks)
+        assertEquals(160, viewModel.unreadAbove.value?.count)
+        assertEquals(false, viewModel.unreadAbove.value?.failed)
+        assertNull(viewModel.markAllOutcome.value)
+    }
 }

@@ -1244,4 +1244,32 @@ class FeedUnreadUiTest {
         compose.onNodeWithText("Try again").performScrollTo().performClick()
         assertEquals(1, markAllCalls)
     }
+
+    /** Between two tall rows in a list hardly higher than a line, neither shows a whole one. */
+    @Test
+    fun aRowThatShowsLessThanALineIsNotSeen() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        var first: Long? = null
+        onFirst = { first = it }
+        show(rows, FeedUi(rows), height = LOW_LIST_SCREEN, fontScale = 2f)
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+        // Two lines of 40 do not fit between the paddings of 8, one does.
+        assertTrue("$list", (list.bottom - list.top) in 60.dp..90.dp)
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.waitForIdle()
+        val met = mutableListOf(seen to first)
+        repeat(20) {
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -5f) }
+            compose.waitForIdle()
+            met += seen to first
+        }
+        assertEquals("$met", listOf(setOf(5L) to 5L, emptySet<Long>() to null, setOf(6L) to 6L), met.distinct())
+    }
+
+    private companion object {
+        /** Leaves the list some 70 dp above the composer in text of twice the size. */
+        val LOW_LIST_SCREEN = 160.dp
+    }
 }
