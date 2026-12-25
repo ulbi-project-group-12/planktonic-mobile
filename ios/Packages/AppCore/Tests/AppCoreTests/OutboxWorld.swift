@@ -535,6 +535,7 @@ final class Device {
         fileprivate init(_ device: Device, stepsLeft: Int?) {
             life = Life(stepsLeft: stepsLeft)
             storage = DeviceStorage(device.directory, life: life, chaos: device.chaos)
+            storage.faults.withLock { $0 = device.startFaults }
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
             self.api = api
@@ -582,6 +583,8 @@ final class Device {
     let uploadNetwork = FakeUploadNetwork()
     /// Of the storage of the next runs, from its first access.
     var chaos: DeviceStorage.Chaos?
+    /// Of the storage of the next run, from its first access.
+    var startFaults = DeviceStorage.Faults()
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }

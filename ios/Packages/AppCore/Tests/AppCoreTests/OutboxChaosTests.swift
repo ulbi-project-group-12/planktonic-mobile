@@ -63,7 +63,7 @@ struct OutboxChaosTests {
             // The first settle of a start has the faults too.
             device.chaos = chaos()
             await device.restart(stepsLeft: steps)
-            device.chaos = nil
+            (device.chaos, device.startFaults) = (nil, .init())
         }
         for _ in 0..<50 {
             if device.app.life.over { await restart() }
@@ -134,10 +134,14 @@ struct OutboxChaosTests {
                 let marks = try? device.app.storage.files.loadRevoked()
                 let files = names()
                 for k in there {
-                    let isHeld = notes?.owed?.contains(k) == true || marks?.clientMsgIds.contains(k) == true
-                    if isHeld || !files.contains(k + ".json") {
+                    let isOwed = notes?.owed?.contains(k) == true
+                    if marks?.clientMsgIds.contains(k) == true || !files.contains(k + ".json") {
                         gone.insert(k); frozen[k] = await posts(k)
-                    } else { unsure.insert(k) }
+                    } else {
+                        // Only owed, when the app has just ended: in sight again if the notes stay unreadable.
+                        unsure.insert(k)
+                        if isOwed { frozen[k] = await posts(k) }
+                    }
                 }
                 await device.app.directory.load(workspace: "team")
             case 27, 28: // The app ends during a leave that the server never gets.
@@ -157,9 +161,12 @@ struct OutboxChaosTests {
                 await device.settle()
                 // One that a start would send, and mostly a disk that fails then.
                 if let id = device.app.feed(ch).enqueue("by \(who) \(written.count)") { written.append(Msg(key: id, author: who)) }
-                let there = device.app.unsent(ch).map(\.clientMsgId)
+                let there = Set(device.app.unsent(ch).map(\.clientMsgId))
+                    .union(device.app.session.outbox?.notes.messages(of: ch) ?? [])
                 log.append("removed-end")
                 if pct(70) { level = 40 }
+                // The next start can neither delete nor mark it.
+                if !marksWork, pct(50) { (device.startFaults.delete, device.startFaults.revoke) = (true, true) }
                 device.app.life.end(after: 1)
                 await device.app.realtime.handle(SocketEvent(payload: #"["channel:removed",{"channelIds":["\#(ch)"]}]"#)!)
                 let owed = (try? device.app.storage.files.loadLeaveNotes())?.owed ?? []
