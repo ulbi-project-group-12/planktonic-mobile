@@ -768,7 +768,7 @@ struct ThreadStoreTests {
         await quiet()
         let checks = "\(messagesPath)?afterSeq=0"
         #expect(await world.transport.count(checks) == 0)
-        await world.feed.returnToVisit(on: screen)
+        #expect(await world.feed.returnToVisit(unread: nil, on: screen))
         #expect(await eventually { await world.transport.count(checks) == 1 })
         #expect(await latestReads(world) == reads)
         #expect(world.feed.jumpToken == token)
@@ -778,8 +778,65 @@ struct ThreadStoreTests {
         let world = await ThreadWorld(replies: 2)
         let fresh = world.directory.feed(for: messageID(9), authorID: ada)!
         #expect(!fresh.loadedOnce)
-        await fresh.returnToVisit(on: MessageFeed.ReadingScreen(window: world.window))
+        #expect(await !fresh.returnToVisit(unread: nil, on: MessageFeed.ReadingScreen(window: world.window)))
         #expect(fresh.loadedOnce || fresh.loadFailure != nil)
+    }
+
+    @Test func theWayBackAfterLeavingTheChannelBeginsAVisit() async {
+        let world = await ThreadWorld(replies: 2)
+        let screen = MessageFeed.ReadingScreen(window: world.window)
+        await world.feed.beginVisit(unread: nil, on: screen)
+        world.feed.endVisit(leaving: true, on: screen)
+        let (reads, pins) = (await latestReads(world), await pinReads(world))
+        #expect(await !world.feed.returnToVisit(unread: ChannelUnread(lastReadSeq: 0, unreadCount: 1), on: screen))
+        #expect(await latestReads(world) == reads + 1)
+        #expect(await eventually { await pinReads(world) == pins + 1 })
+        // The divider of the new visit.
+        #expect(world.feed.firstUnreadSeq == 1)
+        // The same with a thread over the feed at the time.
+        world.feed.endVisit(leaving: false, on: screen)
+        world.feed.leftUnderThread(in: world.window)
+        #expect(await !world.feed.returnToVisit(unread: nil, on: screen))
+        #expect(await latestReads(world) == reads + 2)
+    }
+
+    private func pinReads(_ world: ThreadWorld) async -> Int {
+        await world.transport.count("/api/channels/\(channel)/pins")
+    }
+
+    @Test func aChannelListedAgainUnderAThreadIsCaughtUpOnTheWayBack() async {
+        let world = await ThreadWorld(replies: 2)
+        let screen = MessageFeed.ReadingScreen(window: world.window)
+        await world.feed.beginVisit(unread: nil, on: screen)
+        await quiet()
+        world.feed.endVisit(leaving: false, on: screen)
+        let (reads, pins) = (await latestReads(world), await pinReads(world))
+        world.feed.suspend()
+        world.feed.resume()
+        await quiet()
+        #expect(await pinReads(world) == pins)
+        #expect(await world.feed.returnToVisit(unread: nil, on: screen))
+        #expect(await eventually { await pinReads(world) == pins + 1 })
+        #expect(await eventually { await latestReads(world) == reads + 1 })
+        // Once: the next way back has nothing to make up for.
+        world.feed.endVisit(leaving: false, on: screen)
+        #expect(await world.feed.returnToVisit(unread: nil, on: screen))
+        await quiet()
+        #expect(await pinReads(world) == pins + 1)
+    }
+
+    @Test(arguments: [false, true]) func listsReadUnderAThreadHaveTheRightsReadOnTheWayBack(loaded: Bool) async {
+        let world = await ThreadWorld(replies: 2)
+        let screen = MessageFeed.ReadingScreen(window: world.window)
+        await world.feed.beginVisit(unread: nil, on: screen)
+        await quiet()
+        world.feed.endVisit(leaving: false, on: screen)
+        if loaded { world.feed.noteListsLoaded() }
+        await quiet()
+        let sent = await world.transport.sent.count
+        #expect(await world.feed.returnToVisit(unread: nil, on: screen))
+        await quiet()
+        #expect(await (world.transport.sent.count > sent) == loaded)
     }
 
     @Test func leavingPastTheThreadLeavesTheFeedUnderIt() async {

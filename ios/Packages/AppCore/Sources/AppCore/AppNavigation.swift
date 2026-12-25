@@ -91,6 +91,12 @@ public final class AppNavigation {
         }
     }
 
+    /// Whether [id] is the open channel of the section on screen. A screen of it that goes while this
+    /// holds was only covered or rotated: the reader has not left the channel.
+    public func keepsOpen(channel id: String) -> Bool {
+        section == .chats && channelID?.caseInsensitiveCompare(id) == .orderedSame
+    }
+
     /// Opens the thread of a message of the open channel.
     public func open(thread rootID: String, in channelID: String) {
         guard self.channelID?.caseInsensitiveCompare(channelID) == .orderedSame else { return }

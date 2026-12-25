@@ -825,6 +825,50 @@ struct ReadMarkRetryFeedTests {
         #expect(await server.count == 2)
     }
 
+    /// Another tab and back, with and without a thread over the feed (UL-599): the reader left, so the
+    /// mark gets its extra try, and the way back is a new visit with its own retries (UL-838).
+    @Test(arguments: [false, true]) func aFailedMarkIsRetriedAfterATabSwitch(underThread: Bool) async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let screen = MessageFeed.ReadingScreen(window: UUID())
+        await feed.beginVisit(unread: nil, on: screen)
+        feed.endVisit()
+        feed.setReadingActive(true, on: screen)
+        if underThread {
+            feed.endVisit(leaving: false, on: screen)
+            feed.leftUnderThread(in: screen.window)
+        } else {
+            feed.endVisit(leaving: true, on: screen)
+        }
+        await quiet(rounds: 10)
+        #expect(await server.count == 2)
+        await pass(40)
+        #expect(await server.count == 2)
+        #expect(await !feed.returnToVisit(unread: nil, on: screen))
+        await quiet(rounds: 10)
+        #expect(await server.count == 3)
+        // And again by itself.
+        await pass(10)
+        #expect(await server.count > 3)
+    }
+
+    /// The other window left the channel; here a thread stands over it.
+    @Test func aWindowThatLeavesDoesNotLeaveForOneUnderAThread() async throws {
+        let feed = try await failedMark()
+        await pass(1)
+        let (leaving, covered) = (
+            MessageFeed.ReadingScreen(window: UUID()), MessageFeed.ReadingScreen(window: UUID()))
+        for screen in [leaving, covered] { await feed.beginVisit(unread: nil, on: screen) }
+        feed.endVisit()
+        feed.endVisit(leaving: false, on: covered)
+        feed.endVisit(leaving: true, on: leaving)
+        await quiet(rounds: 10)
+        #expect(await server.count == 1)
+        #expect(await feed.returnToVisit(unread: nil, on: covered))
+        await pass(1)
+        #expect(await server.count == 2)
+    }
+
     /// A full-screen cover takes the feed's view away, but the channel stays open.
     @Test func theReturnToTheAppEndsThePauseUnderACover() async throws {
         let feed = try await failedMark()

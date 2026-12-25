@@ -89,6 +89,19 @@ struct AppNavigationTests {
         #expect(navigation.thread == nil)
     }
 
+    @Test func anotherTabOrChannelLeavesTheChannelAndAThreadDoesNot() {
+        let navigation = AppNavigation()
+        navigation.open(channel: "c1")
+        navigation.open(thread: "m1", in: "c1")
+        #expect(navigation.keepsOpen(channel: "C1"))
+        navigation.section = .search
+        #expect(!navigation.keepsOpen(channel: "c1"))
+        navigation.section = .chats
+        #expect(navigation.keepsOpen(channel: "c1"))
+        navigation.channelID = "c2"
+        #expect(!navigation.keepsOpen(channel: "c1"))
+    }
+
     @Test func anotherChannelClosesTheThread() {
         let navigation = AppNavigation()
         func openThread() {

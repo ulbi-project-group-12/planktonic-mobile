@@ -290,6 +290,9 @@ public final class MessageFeed {
     private var visits = 0
     /// The screens of the open visits, and with false those that went while the channel stayed open.
     @ObservationIgnored private var visitors: [ReadingScreen: Bool] = [:]
+    /// What came while no screen showed the feed, for a return that opens nothing anew: the channel was
+    /// listed again, the lists were read again.
+    private var unseen = (resumed: false, lists: false)
     /// `visits` counts open ones only, so it cannot tell a return from the first visit.
     private var visitedBefore = false
     /// Events went past this feed, and no page has made up for them yet.
@@ -494,6 +497,7 @@ public final class MessageFeed {
         }
         if visitedBefore { grantAttachmentSettlingRound() }
         visitedBefore = true
+        unseen = (false, false)
         // A channel opens at its newest row; a window says otherwise below. Another window on it stays
         // where its reader is.
         if let screen { followEnd(on: screen) } else { followsEnd = true }
@@ -884,7 +888,8 @@ public final class MessageFeed {
     /// The lists were read again: after a reconnect, or because something in the workspace changed,
     /// the user's rights here maybe.
     func noteListsLoaded() {
-        if visits > 0, canSend { changes.refreshModeration() }
+        guard visits > 0 else { return unseen.lists = true }
+        if canSend { changes.refreshModeration() }
     }
 
     // MARK: unread messages past the end
@@ -1207,19 +1212,29 @@ public final class MessageFeed {
             visitors[screen] = leaving ? nil : false
             // A rotation's old screen can have gone after the new one came: it holds nothing any more.
             if leaving { visitors = visitors.filter { $0.value || $0.key.window != screen.window } }
+            // Another window has the channel open under a cover, a thread for example: nobody left it.
+            return endVisits(1, leaving: leaving && visitors.isEmpty)
         }
         endVisits(1, leaving: leaving)
     }
 
-    /// The reader is back from a screen that covered the feed (a thread on a phone): the rows and the
-    /// place in them stay. Nothing opens anew, unless a jump was under way.
-    public func returnToVisit(on screen: ReadingScreen) async {
-        guard !Task.isCancelled else { return }
-        guard loadedOnce, destination == nil else { return await beginVisit(unread: nil, on: screen) }
+    /// [screen] shows the feed again. True: something had only covered it (a thread on a phone), and the
+    /// rows and the place in them stay. False: the reader had left (another tab), was never here, or a
+    /// jump was under way, and a visit began.
+    public func returnToVisit(unread: ChannelUnread?, on screen: ReadingScreen) async -> Bool {
+        guard visitors[screen] == false, loadedOnce, destination == nil, !Task.isCancelled else {
+            await beginVisit(unread: unread, on: screen)
+            return false
+        }
         visits += 1
         visitors[screen] = true
+        let missed = unseen
+        unseen = (false, false)
+        if missed.lists, canSend { changes.refreshModeration() }
+        if missed.resumed { catchUpAfterResume() }
         // Rows whose check waited for a visit.
         checkEnd()
+        return true
     }
 
     /// [window] went elsewhere from the thread over this feed, whose screen had only been covered.
@@ -1311,8 +1326,13 @@ public final class MessageFeed {
         returns += 1
         unverified = Set(messages.compactMap(\.seq))
         for thread in threads.values { thread.noteMissedEvents() }
-        // Off screen nothing is fetched: the next visit loads the newest page anyway.
-        guard visits > 0 else { return }
+        // Off screen nothing is fetched: the next visit loads the newest page anyway, and a return to
+        // this one makes up for it.
+        guard visits > 0 else { return unseen.resumed = true }
+        catchUpAfterResume()
+    }
+
+    private func catchUpAfterResume() {
         pins.refetch()
         saved.refetch()
         Task {

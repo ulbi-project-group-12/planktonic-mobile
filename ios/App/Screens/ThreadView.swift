@@ -101,9 +101,13 @@ struct ThreadView: View {
         }
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // Also back from another tab, where the channel was left.
+            if covers { attachments?.channelOpened(target.channelID, window: navigation.windowID) }
+        }
         .onDisappear {
-            // Straight to another channel or the list: the feed underneath cannot tell that it was left.
-            guard covers, navigation.channelID?.caseInsensitiveCompare(target.channelID) != .orderedSame else { return }
+            // Another tab, another channel or the list: the feed underneath cannot tell that it was left.
+            guard covers, !navigation.keepsOpen(channel: target.channelID) else { return }
             feed?.leftUnderThread(in: navigation.windowID)
             attachments?.channelLeft(target.channelID, window: navigation.windowID)
         }

@@ -108,8 +108,6 @@ private struct FeedContent: View {
     /// False once the reader left: a late answer must not speak or move the focus elsewhere.
     @State private var onScreen = false
     @State private var screenID = UUID()
-    /// The visit of this screen has begun: a thread over it only interrupts it.
-    @State private var visited = false
     /// Whether the reader is at the very end, also while the content grows.
     @State private var end = ThreadFollow()
     /// Counts pin jumps, so a jump that a later pick superseded cannot report a failure.
@@ -262,14 +260,13 @@ private struct FeedContent: View {
         .task {
             // The screen can be gone before its task starts.
             guard !Task.isCancelled else { return }
-            if visited, navigation.messageTarget == nil {
+            if let target = navigation.takeMessageTarget(for: feed.channelID) {
+                // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
+                await feed.beginVisit(unread: unread, target: target, on: screen)
+            } else if await feed.returnToVisit(unread: unread, on: screen) {
                 // Back from a thread: the rows and the place in them are as they were left.
-                await feed.returnToVisit(on: screen)
                 return
             }
-            visited = true
-            // A saved message opened from the "Saved" screen (UL-605) wins over the unread window.
-            await feed.beginVisit(unread: unread, target: navigation.takeMessageTarget(for: feed.channelID), on: screen)
             // A feed with cached rows reports its opening failure through the banner instead
             // of the first-load overlay; the retry there re-aims at the same destination.
             openFailed = feed.loadFailure != nil
@@ -312,8 +309,7 @@ private struct FeedContent: View {
             onScreen = false
             feed.readingEnded(on: screen)
             // Under a cover or in a rotation this view may go while the channel stays open.
-            let leaving = navigation.section != .chats
-                || navigation.channelID?.caseInsensitiveCompare(feed.channelID) != .orderedSame
+            let leaving = !navigation.keepsOpen(channel: feed.channelID)
             feed.endVisit(leaving: leaving, on: screen)
             if leaving { attachments?.channelLeft(feed.channelID, window: navigation.windowID) }
         }
