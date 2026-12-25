@@ -157,6 +157,10 @@ data class MessageActions(
     val onUnsentTextTaken: () -> Unit = {},
     /** Something was typed that is not an edit. */
     val onDraft: () -> Unit = {},
+    /** Whether the composer holds typed text, when the composer appears and on each change. */
+    val onTyped: (Boolean) -> Unit = {},
+    /** Whether an edit is open, when the composer appears and on each change. */
+    val onEditOpen: (Boolean) -> Unit = {},
 )
 
 /** The feed of [channelId] wired to its [FeedViewModel]. */
@@ -204,6 +208,7 @@ fun ChannelFeedRoute(channelId: String) {
     val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
     val uploads by viewModel.uploads.collectAsStateWithLifecycle()
     val archived by viewModel.archived.collectAsStateWithLifecycle()
+    val drafts = LocalComposerDrafts.current
     val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
         FeedUi(
@@ -240,6 +245,8 @@ fun ChannelFeedRoute(channelId: String) {
             onDismissNotice = viewModel::consumeNotice,
             onUnsentTextTaken = viewModel::consumeUnsentText,
             onDraft = viewModel::noteDraft,
+            onTyped = { typed -> drafts?.note(channelId, typed) },
+            onEditOpen = { open -> drafts?.noteEdit(channelId, open, viewModel.restorationId) },
         ),
         attachmentActions = AttachmentActions(
             requestLink = viewModel::requestAttachmentLink,
@@ -1047,6 +1054,9 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
     // change of it; the field reads this copy, which never lags behind the keyboard.
     var edited by remember(editing?.token) { mutableStateOf(editing?.text.orEmpty()) }
     val text = if (editing != null) edited else draft
+    val typed = draft.isNotBlank()
+    LaunchedEffect(typed) { actions.onTyped(typed) }
+    LaunchedEffect(editing != null) { actions.onEditOpen(editing != null) }
     // Before what was typed since; an edit has the field to itself until it ends.
     LaunchedEffect(unsent, editing?.token) {
         if (unsent != null && editing == null) {

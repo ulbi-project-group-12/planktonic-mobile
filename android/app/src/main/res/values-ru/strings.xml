@@ -151,6 +151,20 @@
     <string name="group_leave_title">Вы уверены, что хотите выйти из групповой переписки?</string>
     <string name="group_leave_description">После выхода вы потеряете доступ к переписке и её истории. Вернуться можно только в новую групповую переписку.</string>
     <string name="group_leave_confirm">Выйти</string>
+    <string name="group_leave_lost_draft">Неотправленный черновик в этой группе будет удалён.</string>
+    <string name="group_leave_lost_unknown">Неотправленные сообщения и черновики в этой группе будут удалены.</string>
+    <plurals name="group_leave_lost_messages">
+        <item quantity="one">Будет удалено %d неотправленное сообщение в этой группе.</item>
+        <item quantity="few">Будут удалены %d неотправленных сообщения в этой группе.</item>
+        <item quantity="many">Будет удалено %d неотправленных сообщений в этой группе.</item>
+        <item quantity="other">Будет удалено %d неотправленного сообщения в этой группе.</item>
+    </plurals>
+    <plurals name="group_leave_lost_draft_and_messages">
+        <item quantity="one">Будут удалены черновик и %d неотправленное сообщение в этой группе.</item>
+        <item quantity="few">Будут удалены черновик и %d неотправленных сообщения в этой группе.</item>
+        <item quantity="many">Будут удалены черновик и %d неотправленных сообщений в этой группе.</item>
+        <item quantity="other">Будут удалены черновик и %d неотправленного сообщения в этой группе.</item>
+    </plurals>
     <string name="group_leaving">Выходим…</string>
     <string name="group_leave_failed">Не удалось выйти из групповой переписки. Попробуйте ещё раз.</string>
     <string name="feed_empty">Сообщений пока нет. Напишите первое.</string>

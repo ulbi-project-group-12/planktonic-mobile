@@ -1,6 +1,10 @@
 package app.mobile
 
 import app.mobile.auth.Tokens
+import kotlinx.coroutines.flow.MutableStateFlow
+import app.mobile.files.UploadState
+import app.mobile.files.UploadItem
+import app.mobile.chats.Unsent
 import app.mobile.chats.DepartedChats
 import app.mobile.api.models.ChannelGetById200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
@@ -2003,5 +2007,162 @@ class GroupConversationsTest {
         viewModel.leave()
         advanceUntilIdle()
         assertTrue(viewModel.state.value.left)
+    }
+
+    /** What the dialog of "Leave group" is told, UL-939. */
+    private fun TestScope.shownInfo(files: MutableStateFlow<Map<String, List<UploadItem>>> = MutableStateFlow(emptyMap())): ChannelInfoViewModel {
+        val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext, files)
+        val viewModel = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
+        viewModel.load(groupId)
+        viewModel.watchUnsent(groupId)
+        // Not advanceUntilIdle: a read that keeps failing is tried again for ever.
+        runCurrent()
+        return viewModel
+    }
+
+    private fun file(state: UploadState = UploadState.Preparing) = UploadItem("f", "a.txt", null, state)
+
+    @Test
+    fun aQueuedAFailedAndASendingMessageAreUnsentUntilTheServerHasThem() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = shownInfo()
+        assertEquals("queued", Unsent(1, false), viewModel.state.value.unsent)
+
+        val row = messageDao.messages.value.single()
+        // A message of the group that the server has: not one of the unsent.
+        messageDao.upsert(listOf(row.copy(clientMsgId = "delivered", id = "delivered", seq = 1, status = MessageStatus.SENT)))
+        messageDao.setStatus(row.authorId, row.clientMsgId, MessageStatus.FAILED)
+        advanceUntilIdle()
+        assertEquals("failed", Unsent(1, false), viewModel.state.value.unsent)
+
+        messages.retry(row.authorId, row.clientMsgId)
+        val answer = CompletableDeferred<Unit>()
+        messagesApi.beforeAnswer = { answer.await() }
+        val drain = launch { messages.drain(groupId) }
+        advanceUntilIdle()
+        assertEquals("being sent", Unsent(1, false), viewModel.state.value.unsent)
+
+        messages.send(groupId, "another")
+        advanceUntilIdle()
+        assertEquals("written meanwhile", Unsent(2, false), viewModel.state.value.unsent)
+
+        messagesApi.beforeAnswer = null
+        answer.complete(Unit)
+        drain.join()
+        messages.drain(groupId)
+        advanceUntilIdle()
+        assertEquals("sent", Unsent(0, false), viewModel.state.value.unsent)
+    }
+
+    @Test
+    fun chosenFilesCountForTheirChatOnly() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messages.send(UUID.randomUUID().toString(), "of another chat")
+        val files = MutableStateFlow(mapOf("elsewhere" to listOf(file())))
+        val viewModel = shownInfo(files)
+        assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+
+        files.value = mapOf(groupId.lowercase() to listOf(file()))
+        advanceUntilIdle()
+
+        assertEquals(Unsent(1, true), viewModel.state.value.unsent)
+    }
+
+    /** Not known is not "nothing": the screen warns. The leave does not ask. */
+    @Test
+    fun whatCannotBeReadIsNotTakenForNothingAndHoldsNoLeave() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messageDao.observeFailure = IOException("disk")
+        // Or the retries would go on for ever at the end of a test that fails.
+        try {
+            val viewModel = shownInfo()
+            assertNull(viewModel.state.value.unsent)
+            assertTrue(viewModel.state.value.unsentFailed)
+
+            channelsApi.byId = { throw notFound() }
+            viewModel.leave()
+            runCurrent()
+            assertTrue(viewModel.state.value.left)
+        } finally {
+            messageDao.observeFailure = null
+        }
+    }
+
+    @Test
+    fun aFailedReadIsTriedAgainAfterAGrowingPause() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messageDao.observeFailure = IOException("disk")
+        // Or the retries would go on for ever at the end of a test that fails.
+        try {
+            val viewModel = shownInfo()
+            assertTrue(viewModel.state.value.unsentFailed)
+
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+            messageDao.observeFailure = null
+            // The second pause is twice as long.
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS)
+            assertTrue(viewModel.state.value.unsentFailed)
+            advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+
+            assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+            assertFalse(viewModel.state.value.unsentFailed)
+        } finally {
+            messageDao.observeFailure = null
+        }
+    }
+
+    /** The model lives as long as the activity: a screen that is not shown is not followed. */
+    @Test
+    fun aClosedScreenStopsFollowingAndStartsAgainOnReturn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val files = MutableStateFlow<Map<String, List<UploadItem>>>(emptyMap())
+        val viewModel = shownInfo(files)
+        assertEquals(1, files.subscriptionCount.value)
+
+        viewModel.stopWatchingUnsent()
+        runCurrent()
+        assertEquals(0, files.subscriptionCount.value)
+        assertNull(viewModel.state.value.unsent)
+
+        messages.send(groupId, "written meanwhile")
+        viewModel.watchUnsent(groupId)
+        runCurrent()
+        assertEquals(Unsent(2, false), viewModel.state.value.unsent)
+    }
+
+    @Test
+    fun anotherGroupOnScreenIsNotToldOfThisOnesMessages() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = shownInfo()
+        val other = UUID.randomUUID().toString()
+        viewModel.load(other)
+        viewModel.watchUnsent(other)
+        advanceUntilIdle()
+
+        messages.send(groupId, "written meanwhile")
+        advanceUntilIdle()
+
+        assertEquals(Unsent(0, false), viewModel.state.value.unsent)
+    }
+
+    @Test
+    fun theWarningEndsWithItsSignIn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val files = MutableStateFlow<Map<String, List<UploadItem>>>(emptyMap())
+        val viewModel = shownInfo(files)
+
+        tokens.save(null)
+        advanceUntilIdle()
+        files.value = mapOf(groupId.lowercase() to listOf(file()))
+        advanceUntilIdle()
+
+        assertEquals(ChannelInfoState(), viewModel.state.value)
     }
 }
