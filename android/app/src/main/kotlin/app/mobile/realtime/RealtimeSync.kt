@@ -326,14 +326,14 @@ class RealtimeSync @Inject constructor(
 
     /**
      * What tells one membership of a channel from the next on this device: a removal, a list that has the
-     * channel again, a read of it or a list that still has it, and what the user wrote or attached. The
+     * channel again, a read of it or its details or a list that still has it, and what the user wrote or attached. The
      * server sends no event for a return.
      */
     data class Membership(val removals: Int, val listings: Int, val accessProofs: Int, val writings: Int, val uploads: Set<String>) {
-        /**
-         * Whether removals are all that happened since [earlier]: no sign of a return. Not [accessProofs]:
-         * a read or a list can be from before the leave.
-         */
+        /** Whether there is no sign of a return since [earlier]: at most removals, as the leave's own event is one. */
+        fun hasNoSignOfReturnSince(earlier: Membership): Boolean = accessProofs == earlier.accessProofs && isOnlyRemovedSince(earlier)
+
+        /** The same but for a read or a list: one that comes at the last moment is taken for one from before the leave. */
         fun isOnlyRemovedSince(earlier: Membership): Boolean =
             listings == earlier.listings && writings == earlier.writings && earlier.uploads.containsAll(uploads)
     }
@@ -348,8 +348,9 @@ class RealtimeSync @Inject constructor(
 
     /**
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
-     * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise. See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The
-     * uploads end first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then.
+     * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
+     * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
+     * first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then.
      */
     suspend fun removeMembership(channelId: String, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
         var removed = false

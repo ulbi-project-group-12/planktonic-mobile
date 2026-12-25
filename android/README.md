@@ -156,16 +156,17 @@ Versions without a path in their filter leave its links to the browser.
   (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 408, a 5xx or a
   timeout the app asks for the group itself (`GET …/channels/:id`), where again only `channel.not_found` confirms, and the POST is
   not repeated. A list that lacks the group never deletes its unsent messages. An answer counts only for the
-  membership it was asked about (`RealtimeSync.Membership`: removals, listings, reads, and what was typed, sent or attached here): once
+  membership it was asked about (`RealtimeSync.Membership`: removals, listings, reads of messages or details, and what was typed, sent or attached here): once
   that has changed, the group is asked for again, since the user can be back (UL-938; the cases are in a table at
   `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step under the lock that Send takes
   (`MessageRepository.leaveChannel`). A tap before the comparison counts at once and stops the leave; what is typed, sent or
   attached after it goes with the chat that closes. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
-  the user pressed Leave and the server said that they are out. After a 204, a read or a list that still has the group makes the
-  app ask once more, but is no sign of a return when no clear answer comes: it may be from before the leave.
-  After a `channel.not_found` without a 204, a removal or such a list that comes while the deletion waits for its locks makes that
+  the user pressed Leave and the server said that they are out.
+  After a 204 the leave's own `channel:removed` changes nothing, but a read or a list that still has the group makes the app ask
+  once more, and without a clear answer the leave fails; one that comes only while the deletion waits for its locks does not.
+  After a `channel.not_found` without a 204, a removal, a read or a list that comes while the deletion waits for its locks makes that
   one leave fail; the next try goes through.
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the

@@ -1198,12 +1198,21 @@ class GroupConversationsTest {
         assertTrue(departed.ids.value.isEmpty())
     }
 
-    private enum class Between { NOTHING, REMOVED, STILL_LISTED, LISTED, SENT, TYPED }
+    private enum class Between { NOTHING, REMOVED, STILL_LISTED, DETAILS_READ, LISTED, SENT, TYPED }
+
+    /** "About channel" opens or tries again, and the server shows it the group. */
+    private suspend fun aboutChannelReads() {
+        val answer = channelsApi.byId
+        groupAnswers()
+        assertEquals(listOf("Ada"), membership.participants("team", groupId).map { it.name })
+        channelsApi.byId = answer
+    }
 
     private suspend fun happens(what: Between) = when (what) {
         Between.NOTHING -> Unit
         Between.REMOVED -> removedByTheServer()
         Between.STILL_LISTED -> messages.retryRefused(setOf(groupId)) // As the sync does with each stored list.
+        Between.DETAILS_READ -> aboutChannelReads()
         Between.LISTED -> returns.first()()
         Between.SENT -> assertEquals(SendResult.Queued, messages.send(groupId, "written since"))
         Between.TYPED -> messages.noteWriting(groupId)
@@ -1211,8 +1220,7 @@ class GroupConversationsTest {
 
     /**
      * What happens while the POST and then the first GET are out, with every answer. The last answer that
-     * nothing overtook decides; without one, a 204 does as long as nothing shows a return: a list that still has
-     * the group may be from before the leave.
+     * nothing overtook decides; without one, a 204 or a "not found" after it does as long as only removals came since.
      */
     @Test
     fun everyOrderOfAnswersAndEvents() = runTest {
@@ -1244,7 +1252,8 @@ class GroupConversationsTest {
                 else -> two.first
             }
             val seen = if (asked == 0) listOf(first) else listOf(first, second)
-            val left = decided == false || (decided == null && n == 0 && seen.all { it in setOf(Between.NOTHING, Between.REMOVED, Between.STILL_LISTED) })
+            val onlyRemoved = seen.all { it == Between.NOTHING || it == Between.REMOVED } || (one.first == false && second == Between.REMOVED)
+            val left = decided == false || (decided == null && n == 0 && onlyRemoved)
             val case = "$first $second post=$n get=${one.first},${two.first}"
             assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
             assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
@@ -1266,7 +1275,15 @@ class GroupConversationsTest {
      */
     @Test
     fun everythingThatCanHappenWhileTheDeletionWaits() = runTest {
-        val answers = mapOf<String, () -> Exception?>("204" to { null }, "not found" to { notFound() }, "unclear, then not found" to { SocketTimeoutException() })
+        val answers = mapOf<String, suspend () -> Exception?>(
+            "204" to { null },
+            "204 and a sign, then not found" to {
+                happens(Between.STILL_LISTED)
+                null
+            },
+            "not found" to { notFound() },
+            "unclear, then not found" to { SocketTimeoutException() },
+        )
         for (during in Between.entries) for ((name, answer) in answers) {
             inTheGroup()
             channelsApi.byId = { throw notFound() }
@@ -1292,8 +1309,8 @@ class GroupConversationsTest {
             val result = leaving.await()
 
             val case = "$during $name"
-            val noReturn = during == Between.REMOVED || during == Between.STILL_LISTED
-            val left = during == Between.NOTHING || (name == "204" && noReturn)
+            val noReturn = during == Between.REMOVED || during == Between.STILL_LISTED || during == Between.DETAILS_READ
+            val left = during == Between.NOTHING || (name.startsWith("204") && noReturn)
             assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
             assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
             if (left) {
@@ -1312,7 +1329,7 @@ class GroupConversationsTest {
     @Test
     fun anAnswerThatTheServerContradictedMeanwhileIsAskedForAgain() = runTest {
         backgroundScope.launch { conversations.storedLists.collect(messages::retryRefused) }
-        val signs = mapOf<String, suspend () -> Unit>("read" to { messages.refreshLatest(groupId) }, "list" to { conversations.refresh("team") })
+        val signs = mapOf<String, suspend () -> Unit>("read" to { messages.refreshLatest(groupId) }, "list" to { conversations.refresh("team") }, "details" to { aboutChannelReads() })
         for ((name, sign) in signs) {
             inTheGroup()
             groupAnswers()
@@ -1334,6 +1351,24 @@ class GroupConversationsTest {
             assertTrue(name, "unsent" in bodies())
             assertEquals(name, listOf(groupId), listed())
             removedByTheServer()
+        }
+    }
+
+    /** After a 204 too: the read may be from after a return. */
+    @Test
+    fun a204ThatTheServerContradictedNeedsAClearAnswer() = runTest {
+        for (sign in listOf(Between.STILL_LISTED, Between.DETAILS_READ, Between.SENT)) {
+            inTheGroup()
+            channelsApi.leave = { happens(sign) }
+            channelsApi.byId = { throw IOException("offline") }
+
+            assertEquals("$sign", LeaveResult.FAILED, membership.leave("team", groupId))
+            assertTrue("$sign", "unsent" in bodies())
+            assertTrue(departed.ids.value.isEmpty())
+
+            channelsApi.leave = { throw notFound() }
+            assertEquals("$sign", LeaveResult.LEFT, membership.leave("team", groupId))
+            assertGone()
         }
     }
 
@@ -1613,6 +1648,8 @@ class GroupConversationsTest {
 
         assertEquals(1, channelsApi.leftChannels.size)
         assertTrue(viewModel.state.value.leaving)
+        // The people were read meanwhile, so the group is asked for once more.
+        channelsApi.byId = { throw notFound() }
         release.complete(Unit)
         advanceUntilIdle()
         assertTrue(viewModel.state.value.left)

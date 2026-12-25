@@ -77,7 +77,7 @@ class GroupMembership @Inject constructor(
 ) {
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
-        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.groupParticipants.orEmpty()
+        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.also { messages.noteAccess(channelId) }.groupParticipants.orEmpty()
             .map { Participant(it.userId.toString(), it.name, it.active) }
     }
 
@@ -97,7 +97,7 @@ class GroupMembership @Inject constructor(
      * |---|---|
      * | yes | FAILED, everything stays |
      * | no, and the membership is still the same | the group goes, LEFT |
-     * | unclear, but the POST said 204 and only removals came since: its own event | the group goes, LEFT |
+     * | unclear, but the POST said 204 and only removals came since, or since a later "no": its own event | the group goes, LEFT |
      * | otherwise, also when the device could not delete | FAILED, for another try |
      *
      * An answer that a change overtook decides nothing. The last comparison, the deletion and LEFT are one
@@ -113,17 +113,22 @@ class GroupMembership @Inject constructor(
             leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
             accepted = true
         }
+        // After a 204: the membership that is over, as long as nothing shows a return. A change is looked at below.
+        var ended = before.takeIf { accepted }
         // Once for an answer that is not clear, and once more for one that a change overtook.
         var checks = 0
         while (checks < 2 && (sync.membership(channelId) != asked || (checks == 0 && inGroup == null))) {
             checks++
             asked = sync.membership(channelId)
             inGroup = isInGroup(slug, channelId)
+            if (accepted && inGroup == false) ended = asked
+            ended = ended?.takeIf { sync.membership(channelId).hasNoSignOfReturnSince(it) }
         }
+        val endedAs = ended
         // Judged only under the locks: the leave's own event may come while the deletion waits for them.
         val left = onDevice {
             sync.removeMembership(channelId) { now ->
-                inGroup == false && now == asked || inGroup != true && accepted && now.isOnlyRemovedSince(before)
+                inGroup == false && now == asked || inGroup != true && endedAs != null && now.isOnlyRemovedSince(endedAs)
             }
         }
         if (left) LeaveResult.LEFT else LeaveResult.FAILED

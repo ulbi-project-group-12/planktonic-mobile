@@ -439,11 +439,15 @@ class MessageRepository @Inject constructor(
     /** Under [runMutex]: channels that were opened and could not be loaded; [repair] loads them. */
     private val unopened = mutableSetOf<String>()
 
-    /** Written under [runMutex]: how often each channel was read or listed, so that a late refusal shows as such. */
+    /** How often each channel was read or listed, so that a late refusal shows as such. Only a sign-out starts it again. */
     private val accessProofs = ConcurrentHashMap<String, Int>()
 
-    /** Grows when the server let the user read the channel or listed it; starts again after a removal. */
+    /** Grows when the server let the user read the channel or listed it. */
     fun accessProofs(channelId: String): Int = accessProofs[channelId.lowercase()] ?: 0
+
+    fun noteAccess(channelId: String) {
+        accessProofs.merge(channelId.lowercase(), 1, Int::plus)
+    }
 
     /** Channels whose run may lack messages the server has, or that could not be loaded; [repair] reads them. */
     val behind: StateFlow<Set<String>> = behindState.asStateFlow()
@@ -787,7 +791,7 @@ class MessageRepository @Inject constructor(
                 store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null)
             }
         }
-        accessProofs.merge(channelId, 1, Int::plus)
+        noteAccess(channelId)
         // Only such a page can tell that nothing is missing any more.
         if (!noteBehind(channelId) && asked.failures == (failedCatchUps[channelId] ?: 0)) {
             val complete = noteCaughtUp(channelId, asked.connection)
@@ -1380,7 +1384,7 @@ class MessageRepository @Inject constructor(
     /** [opens]: a channel that is not loaded yet is to be loaded by [repair], should [read] fail. */
     private suspend fun <T> SignedIn.notingFailure(channelId: String, opens: Boolean, read: suspend () -> T): T {
         val removals = removals(channelId)
-        val proofs = runMutex.withLock { accessProofs[channelId] ?: 0 }
+        val proofs = accessProofs(channelId)
         try {
             return read()
         } catch (cancelled: CancellationException) {
@@ -1397,7 +1401,7 @@ class MessageRepository @Inject constructor(
                         if (channelId !in unopened) return@withLock
                     }
                     // A refusal from before the channel could be read again is only a failed read.
-                    val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == (accessProofs[channelId] ?: 0)
+                    val refusal = (error as? HttpException)?.code() in REFUSALS && proofs == accessProofs(channelId)
                     noteFailedCatchUp(channelId, refusal)
                 }
             }
@@ -1415,7 +1419,7 @@ class MessageRepository @Inject constructor(
 
     /** The conversation list has these channels: one that was refused is worth another read. */
     suspend fun retryRefused(listed: Set<String>) = runMutex.withLock {
-        listed.forEach { accessProofs.merge(it, 1, Int::plus) }
+        listed.forEach(::noteAccess)
         askAgain(refused.value.intersect(listed))
     }
 
@@ -1524,7 +1528,6 @@ class MessageRepository @Inject constructor(
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
             unopened -= id.lowercase()
-            accessProofs -= id.lowercase()
         }
         verified.forget(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
