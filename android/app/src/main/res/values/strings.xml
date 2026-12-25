@@ -176,6 +176,7 @@
     <string name="feed_deleted_by_moderator">Message deleted by admin</string>
     <string name="feed_sending">Sending…</string>
     <string name="feed_failed">Not sent. Tap to send again.</string>
+    <string name="feed_failed_archived">Not sent.</string>
     <string name="feed_composer_hint">Message</string>
     <string name="feed_send">Send</string>
     <string name="feed_action_edit">Edit</string>

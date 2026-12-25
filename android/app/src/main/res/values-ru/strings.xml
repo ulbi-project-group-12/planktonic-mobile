@@ -182,6 +182,7 @@
     <string name="feed_deleted_by_moderator">Сообщение удалено администратором</string>
     <string name="feed_sending">Отправляется…</string>
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
+    <string name="feed_failed_archived">Не отправлено.</string>
     <string name="feed_composer_hint">Сообщение</string>
     <string name="feed_send">Отправить</string>
     <string name="feed_action_edit">Изменить</string>

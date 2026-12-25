@@ -221,6 +221,68 @@ class FeedViewModelTest {
     }
 
     @Test
+    fun aFailedMessageIsNotSentAgainWhileTheChannelIsArchived() = runTest {
+        val viewModel = listedFeed(archived = false)
+        assertTrue(viewModel.send("unsent"))
+        advanceUntilIdle()
+        val own = dao.messages.value.single { it.body == "unsent" }
+        dao.setStatus(own.authorId, own.clientMsgId, MessageStatus.FAILED)
+        advanceUntilIdle()
+        val offered = viewModel.items.value.orEmpty().single { it.body == "unsent" }
+        assertTrue(offered.canRetry)
+        row(archived = true)
+        advanceUntilIdle()
+        val writings = messages.writings(channel)
+        fun status() = dao.messages.value.single { it.body == "unsent" }.status
+
+        assertFalse(viewModel.items.value.orEmpty().single { it.body == "unsent" }.canRetry)
+        viewModel.retry(offered)
+        advanceUntilIdle()
+        assertEquals(MessageStatus.FAILED, status())
+        assertEquals(writings, messages.writings(channel))
+
+        row(archived = false)
+        advanceUntilIdle()
+        viewModel.retry(viewModel.items.value.orEmpty().single { it.body == "unsent" })
+        advanceUntilIdle()
+        assertEquals(MessageStatus.PENDING, status())
+    }
+
+    @Test
+    fun aDiscardInAnArchivedChannelNeverDeletesACopyThatWentOut() = runTest {
+        val viewModel = listedFeed(archived = true)
+        // The question was opened while the message was "not sent"; it has gone out since.
+        val asked = viewModel.ownItem().copy(status = MessageStatus.FAILED)
+
+        viewModel.delete(asked)
+        advanceUntilIdle()
+
+        assertTrue(api.deletes.isEmpty())
+        assertFalse(viewModel.ownItem().deleted)
+    }
+
+    @Test
+    fun aDiscardInAnArchivedChannelNeverDeletesACopyInAWindowEither() = runTest {
+        api.seed(300)
+        val index = api.server.indexOfFirst { it.seq == "50" }
+        api.server[index] = api.server[index].copy(authorId = ME)
+        row(archived = true)
+        val viewModel = opened()
+        backgroundScope.launch { viewModel.items.collect {} }
+        advanceUntilIdle()
+        viewModel.jumpTo(50)
+        advanceUntilIdle()
+        assertTrue(viewModel.windowActive.value)
+        val asked = viewModel.items.value.orEmpty().single { it.seq == 50L }.copy(status = MessageStatus.FAILED)
+
+        viewModel.delete(asked)
+        advanceUntilIdle()
+
+        assertTrue(api.deletes.isEmpty())
+        assertFalse(viewModel.items.value.orEmpty().single { it.seq == 50L }.deleted)
+    }
+
+    @Test
     fun openingShowsTheNewestPageWithAuthorNames() = runTest {
         api.seed(5)
         val viewModel = opened()

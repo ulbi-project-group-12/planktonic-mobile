@@ -590,6 +590,50 @@ class MessageFilesTest {
         assertTrue(dao.messages.value.isEmpty())
     }
 
+    /**
+     * After process death a picker's answer can be here before Room has said whether the channel is
+     * archived (UL-834): it waits for that.
+     */
+    @Test
+    fun aPickedFileWaitsUntilTheArchiveMarkIsKnown() = runTest {
+        for (archived in listOf(true, false)) {
+            val conversationDao = FakeConversationDao()
+            conversationDao.insert(
+                listOf(ConversationEntity("team", channel, ConversationKind.CHANNEL, "general", false, true, null, null, 0, 0, 0, 0, archived)),
+            )
+            val room = CompletableDeferred<Unit>()
+            conversationDao.beforeObserveChannel = { room.await() }
+            val composer = composer(conversationDao = conversationDao)
+            val writings = composer.messages.writings(channel)
+
+            composer.viewModel.attach(listOf(picked("1.txt")))
+            advanceUntilIdle()
+            assertTrue(composer.uploads.of(channel).isEmpty())
+            room.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(if (archived) 0 else 1, composer.uploads.of(channel).size)
+            assertEquals(if (archived) writings else writings + 1, composer.messages.writings(channel))
+        }
+    }
+
+    @Test
+    fun aPickedFileThatStillWaitsIsNotAttachedForTheNextSignIn() = runTest {
+        val conversationDao = FakeConversationDao()
+        val room = CompletableDeferred<Unit>()
+        conversationDao.beforeObserveChannel = { room.await() }
+        val composer = composer(conversationDao = conversationDao)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+
+        tokens.save(Tokens("other-access", "other-refresh"))
+        advanceUntilIdle()
+        room.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(composer.uploads.of(channel).isEmpty())
+    }
+
     /** What only the screen or an edit has counts as written, too. */
     @Test
     fun aDraftAndARetriedUploadShowThatTheUserIsInTheChannel() = runTest {

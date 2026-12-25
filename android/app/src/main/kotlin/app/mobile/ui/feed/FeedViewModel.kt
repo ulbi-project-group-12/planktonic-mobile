@@ -112,7 +112,7 @@ data class FeedItem(
     val canEdit: Boolean get() = !archived && own && status == MessageStatus.SENT && !deleted
 
     /** A tap sends a message again that did not go out. */
-    val canRetry: Boolean get() = status == MessageStatus.FAILED && !filesInvalid
+    val canRetry: Boolean get() = !archived && status == MessageStatus.FAILED && !filesInvalid
 
     /** Delete also takes back a message that never went out, in an archived channel too: that stays on the device. */
     val canDelete: Boolean get() = !deleted && (!archived || status == MessageStatus.FAILED) &&
@@ -271,6 +271,9 @@ class FeedViewModel @Inject constructor(
 
     /** The open channel is archived (UL-834): readable, and takes nothing new. */
     val archived: StateFlow<Boolean> = archivedState.asStateFlow()
+
+    /** The channel whose stored row has been read: until then [archivedState] says nothing of it. */
+    private val markedChannel = MutableStateFlow<String?>(null)
 
     /** Who reads, once known, and whether they moderate here. */
     private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState) { me, moderates, archived -> Triple(me, moderates, archived) }
@@ -560,7 +563,10 @@ class FeedViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            visits.flatMapLatest { visit -> visit?.let { conversations.observeListed(it.first) } ?: flowOf(null) }.collect { listed ->
+            visits.flatMapLatest { visit ->
+                visit?.let { (id) -> conversations.observeListed(id).map { id to it } } ?: flowOf(null)
+            }.collect { read ->
+                val listed = read?.second
                 if (listed != null) {
                     conversationSeen = true
                     // A row that goes keeps the last word: a lost archived channel does not open up again.
@@ -569,6 +575,7 @@ class FeedViewModel @Inject constructor(
                     // The channel left the list (`channel:removed`): no stale window or divider.
                     clearNavigationState()
                 }
+                if (read != null) markedChannel.value = read.first
                 updateReadState(listed?.unread)
             }
         }
@@ -1962,7 +1969,18 @@ class FeedViewModel @Inject constructor(
      */
     fun attach(picked: List<Uri>) {
         val id = channel.value ?: return
-        if (picked.isEmpty() || archivedState.value) return
+        if (picked.isEmpty()) return
+        if (markedChannel.value == id) return attachMarked(id, picked)
+        // After process death the answer can be here before Room: it waits to learn whether the channel takes it.
+        val signIn = tokens.session.value?.signIn
+        viewModelScope.launch {
+            markedChannel.first { it == id }
+            if (tokens.session.value?.signIn == signIn) attachMarked(id, picked)
+        }
+    }
+
+    private fun attachMarked(id: String, picked: List<Uri>) {
+        if (archivedState.value) return
         messages.noteWriting(id)
         noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
     }
@@ -2027,7 +2045,8 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retry(item: FeedItem) {
-        if (!item.canRetry) return
+        // The item may be older than the mark.
+        if (archivedState.value || !item.canRetry) return
         channel.value?.let(messages::noteWriting)
         writing {
             try {
@@ -2313,7 +2332,9 @@ class FeedViewModel @Inject constructor(
             return
         }
         channel.value?.let(messages::noteWriting)
-        val inWindow = windowEntity(item.key)
+        // In an archived channel only what never went out is discarded, whatever it has become since.
+        val localOnly = archivedState.value
+        val inWindow = if (localOnly) null else windowEntity(item.key)
         val asked = place()
         val visit = activeVisitId
         changes.launch {
@@ -2327,7 +2348,7 @@ class FeedViewModel @Inject constructor(
                 } else if (byModerator) {
                     result = messages.deleteAsModerator(item.authorId, item.clientMsgId)
                 } else {
-                    result = messages.delete(item.authorId, item.clientMsgId)
+                    result = messages.delete(item.authorId, item.clientMsgId, localOnly)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

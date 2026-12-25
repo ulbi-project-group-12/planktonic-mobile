@@ -998,7 +998,13 @@ private fun MessageView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MessageStatus.FAILED -> Text(
-                    stringResource(if (item.filesInvalid) R.string.feed_failed_files else R.string.feed_failed),
+                    stringResource(
+                        when {
+                            item.filesInvalid -> R.string.feed_failed_files
+                            item.archived -> R.string.feed_failed_archived
+                            else -> R.string.feed_failed
+                        },
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )

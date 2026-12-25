@@ -171,6 +171,22 @@ class ArchivedChannelUiTest {
     }
 
     @Test
+    fun anUnsentMessageOffersNoRetryInAnArchivedChannel() {
+        val own = FeedItem("me", "m1", "Me", "mine", 1L, false, false, false, MessageStatus.FAILED, seq = null, own = true)
+        ui = FeedUi(listOf(own))
+        feed()
+        compose.onNodeWithText("Not sent. Tap to send again.", useUnmergedTree = true).assertExists()
+
+        ui = ui.copy(items = listOf(own.copy(archived = true)), archived = true)
+
+        compose.onNodeWithText("Not sent. Tap to send again.", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Not sent.", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("mine").performTouchInput { longClick() }
+        compose.onNodeWithText("Delete").assertIsDisplayed()
+        compose.onNodeWithText("Send again").assertDoesNotExist()
+    }
+
+    @Test
     fun anOpenEditCannotBeSaved() {
         ui = FeedUi(emptyList(), editing = MessageEdit(1, "c1", "me", "m1", "s1", 1, "stored", 1, "changed"))
         feed()
