@@ -165,6 +165,8 @@ Versions without a path in their filter leave its links to the browser.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
   the user pressed Leave and the server said that they are out. After a 204, a read or a list that still has the group makes the
   app ask once more, but is no sign of a return when no clear answer comes: it may be from before the leave.
+  After a `channel.not_found` without a 204, a removal or such a list that comes while the deletion waits for its locks makes that
+  one leave fail; the next try goes through.
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.

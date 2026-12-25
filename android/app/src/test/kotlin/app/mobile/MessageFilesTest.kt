@@ -24,6 +24,7 @@ import app.mobile.data.local.attachments
 import app.mobile.di.apiJson
 import app.mobile.files.AttachmentUploads
 import app.mobile.files.UploadFiles
+import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.ui.feed.FeedViewModel
@@ -394,15 +395,23 @@ class MessageFilesTest {
         composer.viewModel.attach(listOf(picked("2.txt")))
         advanceUntilIdle()
 
-        assertFalse(sync.removeMembership(channel, asked))
+        assertFalse(sync.removeMembership(channel) { it == asked })
         // Attached at the last moment, after the rest was compared.
         assertFalse(composer.uploads.removeAllIf(channel, asked.uploads))
         assertEquals(2, composer.uploads.of(channel).size)
         assertTrue(composer.messages.hasStored(channel))
         assertFalse(sync.isEmptied(channel))
 
-        assertTrue(sync.removeMembership(channel, sync.membership(channel)))
+        assertTrue(sync.removeMembership(channel) { true })
         assertTrue(sync.isEmptied(channel))
+
+        // A file is a sign of a return by itself; one that a removal took is not.
+        departed.closed(setOf(channel))
+        val empty = sync.membership(channel)
+        composer.uploads.attach(channel, listOf(UploadSource.Picked(picked("3.txt"))))
+        val withFile = sync.membership(channel)
+        assertFalse(withFile.isOnlyRemovedSince(empty))
+        assertTrue(empty.isOnlyRemovedSince(withFile))
     }
 
     /** The chat closes, so its composer keeps nothing, whenever it was added. */
@@ -416,7 +425,7 @@ class MessageFilesTest {
             composer.viewModel.attach(listOf(picked("1.txt")))
         }
 
-        assertTrue(sync.removeMembership(channel, sync.membership(channel)))
+        assertTrue(sync.removeMembership(channel) { true })
         advanceUntilIdle()
         assertTrue(sync.isEmptied(channel))
 
@@ -452,7 +461,7 @@ class MessageFilesTest {
         assertFalse(ended)
         dao.deleteChannelFailure = IllegalStateException("disk")
 
-        assertTrue(runCatching { sync.removeMembership(channel, sync.membership(channel)) }.isFailure)
+        assertTrue(runCatching { sync.removeMembership(channel) { true } }.isFailure)
         advanceUntilIdle()
 
         assertTrue(ended)
@@ -472,7 +481,7 @@ class MessageFilesTest {
         for (write in listOf({ composer.viewModel.noteDraft() }, { composer.viewModel.retryUpload("any") })) {
             val asked = sync.membership(channel)
             write()
-            assertFalse(sync.removeMembership(channel, asked))
+            assertFalse(sync.removeMembership(channel) { it == asked })
         }
     }
 
@@ -505,7 +514,7 @@ class MessageFilesTest {
             val other = launch { composer.messages.send(channel, "slow") }
             runCurrent()
             val asked = sync.membership(channel)
-            val leave = async { sync.removeMembership(channel, asked) }
+            val leave = async { sync.removeMembership(channel) { it == asked } }
             runCurrent()
             assertFalse(leave.isCompleted)
 

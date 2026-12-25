@@ -1260,6 +1260,54 @@ class GroupConversationsTest {
         }
     }
 
+    /**
+     * The same for what happens while the deletion waits for the sign-in lock, with the last answer in hand.
+     * An event and a list were there first and wait for the same lock; the rest needs none.
+     */
+    @Test
+    fun everythingThatCanHappenWhileTheDeletionWaits() = runTest {
+        val answers = mapOf<String, () -> Exception?>("204" to { null }, "not found" to { notFound() }, "unclear, then not found" to { SocketTimeoutException() })
+        for (during in Between.entries) for ((name, answer) in answers) {
+            inTheGroup()
+            channelsApi.byId = { throw notFound() }
+            channelsApi.leave = { answer()?.let { throw it } }
+            if (during == Between.LISTED) {
+                channelsApi.groups = { emptyList() }
+                conversations.refresh("team")
+                channelsApi.groups = { listOf(group) }
+            }
+            lateinit var leaving: Deferred<LeaveResult>
+            tokens.signIns.change {
+                when (during) {
+                    Between.REMOVED -> backgroundScope.launch { removedByTheServer() }
+                    Between.LISTED -> backgroundScope.launch { conversations.refresh("team") }
+                    else -> Unit
+                }
+                runCurrent()
+                leaving = async { membership.leave("team", groupId) }
+                runCurrent()
+                assertFalse(leaving.isCompleted)
+                if (during != Between.REMOVED && during != Between.LISTED) happens(during)
+            }
+            val result = leaving.await()
+
+            val case = "$during $name"
+            val noReturn = during == Between.REMOVED || during == Between.STILL_LISTED
+            val left = during == Between.NOTHING || (name == "204" && noReturn)
+            assertEquals(case, if (left) LeaveResult.LEFT else LeaveResult.FAILED, result)
+            assertEquals(case, if (left) setOf(groupId) else emptySet<String>(), departed.ids.value)
+            if (left) {
+                assertGone()
+            } else {
+                assertEquals(case, during != Between.REMOVED, "unsent" in bodies())
+                assertEquals(case, during == Between.SENT, "written since" in bodies())
+                if (noReturn) assertEquals("$case, the next try", LeaveResult.LEFT, membership.leave("team", groupId))
+            }
+            departed.closed(setOf(groupId))
+            removedByTheServer()
+        }
+    }
+
     /** The user is back before anything here changed: the group could be read, or a fresh list still has it. */
     @Test
     fun anAnswerThatTheServerContradictedMeanwhileIsAskedForAgain() = runTest {

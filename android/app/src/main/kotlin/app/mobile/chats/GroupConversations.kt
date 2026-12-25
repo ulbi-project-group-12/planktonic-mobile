@@ -120,9 +120,13 @@ class GroupMembership @Inject constructor(
             asked = sync.membership(channelId)
             inGroup = isInGroup(slug, channelId)
         }
-        val now = sync.membership(channelId)
-        val isOut = inGroup == false && now == asked || inGroup != true && accepted && now.isOnlyRemovedSince(before)
-        if (isOut && removeFromDevice(channelId, now)) LeaveResult.LEFT else LeaveResult.FAILED
+        // Judged only under the locks: the leave's own event may come while the deletion waits for them.
+        val left = onDevice {
+            sync.removeMembership(channelId) { now ->
+                inGroup == false && now == asked || inGroup != true && accepted && now.isOnlyRemovedSince(before)
+            }
+        }
+        if (left) LeaveResult.LEFT else LeaveResult.FAILED
     }
 
     /** The `channel:removed` of the group as they are counted, the count of now first. */
@@ -134,10 +138,6 @@ class GroupMembership @Inject constructor(
     /** A `channel:removed` came after the count was [since], and it has emptied the device: its deletion can fail. */
     suspend fun isRemoved(channelId: String, since: Int): Boolean =
         messages.removals(channelId) != since && onDevice { sync.isEmptied(channelId) }
-
-    /** False when the membership is another one by now, or something could not be deleted. */
-    private suspend fun removeFromDevice(channelId: String, asked: RealtimeSync.Membership): Boolean =
-        onDevice { sync.removeMembership(channelId, asked) }
 
     /** False when Room fails. */
     private suspend fun onDevice(work: suspend () -> Boolean): Boolean = try {
