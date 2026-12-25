@@ -199,6 +199,7 @@ public final class ChannelDirectory {
         }
         let started = generation
         let requestedAt = eventClock
+        let sentAt = sessionClient.sightings.leaves
         if workspaceSlug != slug {
             // Never show one workspace's channels under another's name.
             scope += 1
@@ -349,7 +350,7 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
-            for id in listedIDs { sessionClient.sightings.note(id) }
+            for id in listedIDs { sessionClient.sightings.note(id, sentAt: sentAt) }
             for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
                 listings[id, default: 0] += 1
             }
@@ -780,9 +781,6 @@ public final class ChannelDirectory {
             let known: Set<String>
         }
 
-        /// The most that are remembered.
-        static let maxDoubts = 10
-
         mutating func settle(_ userIDs: Set<String>) { doubts.removeAll { $0.userIDs == userIDs } }
     }
 
@@ -826,7 +824,6 @@ public final class ChannelDirectory {
             let people = Set(userIDs.map { $0.lowercased() })
             creation.settle(people)
             creation.doubts.append(.init(userIDs: people, known: creation.known))
-            creation.doubts = creation.doubts.suffix(GroupCreation.maxDoubts)
         }
         groupCreations[key] = creation
     }
@@ -877,21 +874,21 @@ public final class ChannelDirectory {
         fileprivate let writings: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
-        /// As in `ChannelSightings`. An answer can be from before a leave, so it only asks for another word.
-        fileprivate var sightings: Int
+        /// As in `ChannelSightings`.
+        fileprivate let sightings: Int
 
         /// Nothing happened since [earlier], or a removal and no return. The removal took away all that
         /// was written, so what is here now is newer: after a workspace switch a feed takes text before a
-        /// list has the channel again. `sightings` say nothing here: one from before the leave would undo
-        /// a clear 204.
+        /// list has the channel again.
         func isOnlyRemoved(since earlier: Membership) -> Bool {
-            var now = self
-            now.sightings = earlier.sightings
-            return now == earlier
+            self == earlier
                 || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
-                    && draft.isEmpty && files.isEmpty && editToken == nil)
+                    && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
+
+    /// Before the `Membership` a leave is asked about: what was sent until now is no sign of a return.
+    func leaveBegins(in channelID: String) { sessionClient.sightings.leaveBegins(in: channelID) }
 
     func membership(of channelID: String) -> Membership {
         let id = channelID.lowercased()

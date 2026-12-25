@@ -671,20 +671,16 @@ struct NewConversationTests {
         #expect(try world.choosing([grace, linus]).notices == [])
     }
 
-    /// Only so many are remembered: the oldest go first.
-    @Test func theWarningsAreCapped() async throws {
+    /// However many there are, none is forgotten.
+    @Test func everyWarningIsRemembered() async throws {
         let world = GroupWorld()
         let ids = (0..<12).map { String(format: "00000000-0000-4000-8000-%012d", $0 + 100) }
         await world.server.update {
             $0.members = "[\(([grace] + ids).map { person($0, "P") }.joined(separator: ","))]"
             $0.createGroup = (500, "")
         }
-        for id in ids.prefix(11) {
-            _ = await (try await world.sheet([grace, id])).submit(opening: world.navigation)
-        }
-        for (index, id) in ids.enumerated() {
-            #expect(try world.choosing([grace, id]).notices == ((1...10).contains(index) ? [.mayHaveBeenCreated] : []))
-        }
+        for id in ids { _ = await (try await world.sheet([grace, id])).submit(opening: world.navigation) }
+        for id in ids { #expect(try world.choosing([grace, id]).notices == [.mayHaveBeenCreated]) }
     }
 
     private enum Missing: CaseIterable { case fromTheLastList, overAWorkspaceSwitch }
@@ -1345,7 +1341,7 @@ struct GroupAboutTests {
     }
 
     /// What shows here that the reader is out and back: no event comes for a return.
-    private enum Sign: CaseIterable { case lists, stillListed, read, message, sent, oldSent, draft, file, retry, editor, editText }
+    private enum Sign: CaseIterable { case lists, stillListed, read, details, message, sent, oldSent, draft, file, retry, editor, editText }
     private enum LateAnswer: CaseIterable { case left, notFound, checkNotFound }
 
     /// Removed elsewhere and added again, with no removal heard here: the late answer is about before.
@@ -1389,6 +1385,9 @@ struct GroupAboutTests {
         // It never left the lists.
         case .stillListed: await world.load()
         case .read: #expect(await feed.loadLatest())
+        case .details:
+            await world.server.update { $0.detail = present }
+            await about.load()
         case .message: _ = try #require(feed.enqueue("written since"))
         // Taken by the server before the late answer: nothing is left of it in the queue.
         case .sent: await feed.deliver(try #require(feed.enqueue("written since")))
@@ -1417,36 +1416,95 @@ struct GroupAboutTests {
         #expect(feed.changes.edit?.text == (sign == .editor ? "sent" : sign == .editText ? "changed" : nil))
         #expect(feed.draft == (sign == .draft ? "half a thought" : ""))
         #expect(feed.uploads.items.count == (sign == .file ? 1 : 0))
-        #expect(await world.transport.count(detailPath) == (answer == .checkNotFound ? 2 : 1))
+        #expect(await world.transport.count(detailPath) == (answer == .checkNotFound ? 2 : 1) + (sign == .details ? 1 : 0))
     }
 
     @Test(arguments: [
         ("/api/channels/a/messages?limit=1", "a"), ("/channels/a/read", "a"), ("/channels/a", nil),
-        ("/api/workspaces/team/channels/a/leave", nil), ("/api/workspaces/channels/a/leave", nil), (nil, nil),
+        ("/api/workspaces/team/channels/a?x=1", "a"), ("/api/workspaces/team/channels/a/leave", nil),
+        ("/api/workspaces/team/channels", nil), ("/api/workspaces/channels/a/leave", nil), (nil, nil),
     ])
     func onlyAnAnswerFromInsideAChannelIsASighting(path: String?, channel: String?) {
         #expect(ChannelSightingsMiddleware.channelID(in: path) == channel)
     }
 
-    /// Messages or a list read from before the leave, answered while it is out: one more question, and
-    /// the answer to that decides. Without a clear one the 204 does.
-    @Test(arguments: [false, true], [false, true])
-    func anOlderReadDoesNotStopALeave(list: Bool, unclear: Bool) async throws {
+    private enum Seen: CaseIterable { case list, messages, details }
+
+    private func see(_ what: Seen, _ world: GroupWorld, _ about: GroupAbout, _ feed: MessageFeed) async {
+        switch what {
+        case .list: await world.load()
+        case .messages: _ = await feed.loadLatest()
+        case .details: await about.load()
+        }
+    }
+
+    /// What was asked for before the leave is no sign of a return, whenever it is answered: the 204 decides.
+    @Test(arguments: Seen.allCases)
+    private func anOlderReadDoesNotStopALeave(seen: Seen) async throws {
         let world = GroupWorld()
         let about = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         _ = try #require(feed.enqueue("unsent"))
-        await leaving(world, 204, listed: true)
-        await world.server.update { $0.detail = unclear ? refusal(500) : notFound }
+        let path = seen == .list ? groupsPath : seen == .messages ? messagesPath : detailPath
+        let read = await world.server.hold(path)
+        let reading = Task { await see(seen, world, about, feed) }
+        await read.arrived.untilRaised()
+        await leaving(world, 204)
         let gate = await world.server.hold("leave")
         let leave = Task { await about.leave(closing: world.navigation) }
         await gate.arrived.untilRaised()
-        if list { await world.load() } else { #expect(await feed.loadLatest()) }
-        await world.server.update { $0.groups = "[]" }
+        await read.release.raise()
+        await reading.value
         await gate.release.raise()
         await leave.value
         await expectOut(world, about, feed)
-        #expect(await world.transport.count(detailPath) == 1)
+        #expect(await world.transport.count(detailPath) == (seen == .details ? 1 : 0))
+    }
+
+    /// Asked for since, it is one: the group is asked for, and without a clear answer nothing is deleted.
+    @Test(arguments: Seen.allCases, [false, true])
+    private func aSignOfAReturnNeedsAClearAnswer(seen: Seen, unclear: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("written since"))
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        await see(seen, world, about, feed)
+        await world.server.update {
+            $0.groups = "[]"
+            $0.detail = unclear ? refusal(500) : notFound
+        }
+        await gate.release.raise()
+        await leave.value
+        #expect(await world.transport.count(detailPath) == (seen == .details ? 2 : 1))
+        guard unclear else { return await expectOut(world, about, feed) }
+        expectKept(world, about, feed)
+
+        // Retry asks again.
+        await world.server.update { $0.leave = notFound }
+        await about.leave(closing: world.navigation, told: about.unsent())
+        #expect(about.left)
+        #expect(!about.leaveFailed)
+    }
+
+    /// The removal alone would leave a 204 as it is; not with a sign after it.
+    @Test(arguments: [false, true])
+    func aSignAfterTheRemovalIsStillOne(seen: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        if seen { await about.load() }
+        await world.server.update { $0.detail = refusal(500) }
+        await gate.release.raise()
+        await leave.value
+        #expect(about.left == !seen)
+        #expect(about.leaveFailed == seen)
+        #expect(world.navigation.channelID == (seen ? oldGroup : nil))
     }
 
     /// A refusal inside the group says nothing of a return.
@@ -1687,7 +1745,7 @@ struct GroupAboutTests {
         #expect((feed.changes.edit != nil) == (written == .edit))
     }
 
-    private enum Between: CaseIterable { case nothing, removed, listed, sent, typed }
+    private enum Between: CaseIterable { case nothing, removed, listed, sent, typed, read }
 
     private func happens(_ what: Between, _ world: GroupWorld) async throws {
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
@@ -1700,12 +1758,13 @@ struct GroupAboutTests {
             await world.load()
             await world.server.update { $0.groups = "[]" }
         case .sent: _ = try #require(feed.enqueue("written since"))
+        case .read: #expect(await feed.loadLatest())
         case .typed: feed.setComposerText(feed.composerText + "typed since", editing: nil)
         }
     }
 
     /// What happens while the POST and then the first GET are out, with every answer. The last answer
-    /// that nothing overtook decides; without one, a 204 does as long as nothing shows a return.
+    /// that nothing overtook decides; without one, a 204 does if nothing came but the removal.
     @Test(arguments: Between.allCases, Between.allCases)
     private func everyOrderOfAnswersAndEvents(first: Between, second: Between) async throws {
         // Nothing can be written in a removed group.

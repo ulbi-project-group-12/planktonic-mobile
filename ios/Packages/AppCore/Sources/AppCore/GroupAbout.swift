@@ -105,14 +105,15 @@ public final class GroupAbout: Identifiable {
     /// | unclear, but the POST said 204 and only removals came since: its own event | the same, left |
     /// | otherwise | failed, for another try |
     ///
-    /// An answer that a change overtook decides nothing. Messages or a list read meanwhile are a change
-    /// too, but can be from before the leave: they only cost the question, and do not undo a 204.
+    /// An answer that a change overtook decides nothing. The group's details, messages or a list with it,
+    /// asked for since the leave began, are a change too.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
         unsentSince = nil
+        directory.leaveBegins(in: channelID)
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup
@@ -158,7 +159,9 @@ public final class GroupAbout: Identifiable {
     /// What the server says of the group itself; nil without a clear answer.
     private func isInGroup() async -> Bool? {
         do {
-            _ = try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            _ = try await ChannelSightings.$isAsking.withValue(true) {
+                try await ticket.client.channelGetById(path: .init(slug: ticket.slug, channelId: channelID)).ok
+            }
             return true
         } catch {
             return Self.isChannelNotFound(error) ? false : nil

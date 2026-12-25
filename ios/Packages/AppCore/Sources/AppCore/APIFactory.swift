@@ -81,9 +81,9 @@ public enum APIFactory {
                 configuration: serverConfiguration,
                 transport: transport,
                 middlewares: [
-                    headers, APIErrorMiddleware(), ChannelSightingsMiddleware(sightings: sightings),
+                    headers, APIErrorMiddleware(),
                     AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
-                    AttachmentRepairMiddleware(),
+                    ChannelSightingsMiddleware(sightings: sightings), AttachmentRepairMiddleware(),
                 ]
             )
         }
