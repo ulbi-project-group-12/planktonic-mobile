@@ -159,6 +159,8 @@ data class MessageActions(
     val onDraft: () -> Unit = {},
     /** Whether the composer holds typed text, when the composer appears and on each change. */
     val onTyped: (Boolean) -> Unit = {},
+    /** Whether an edit is open, when the composer appears and on each change. */
+    val onEditOpen: (Boolean) -> Unit = {},
 )
 
 /** The feed of [channelId] wired to its [FeedViewModel]. */
@@ -244,6 +246,7 @@ fun ChannelFeedRoute(channelId: String) {
             onUnsentTextTaken = viewModel::consumeUnsentText,
             onDraft = viewModel::noteDraft,
             onTyped = { typed -> drafts?.note(channelId, typed) },
+            onEditOpen = { open -> drafts?.noteEdit(channelId, open, viewModel.restorationId) },
         ),
         attachmentActions = AttachmentActions(
             requestLink = viewModel::requestAttachmentLink,
@@ -1053,6 +1056,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
     val text = if (editing != null) edited else draft
     val typed = draft.isNotBlank()
     LaunchedEffect(typed) { actions.onTyped(typed) }
+    LaunchedEffect(editing != null) { actions.onEditOpen(editing != null) }
     // Before what was typed since; an edit has the field to itself until it ends.
     LaunchedEffect(unsent, editing?.token) {
         if (unsent != null && editing == null) {

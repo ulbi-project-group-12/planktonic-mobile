@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
@@ -59,6 +60,10 @@ fun ChannelInfoRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
+    LifecycleStartEffect(viewModel, channelId) {
+        viewModel.watchUnsent(channelId)
+        onStopOrDispose { viewModel.stopWatchingUnsent() }
+    }
     // Not the state of an earlier visit: load() has taken that flag back already.
     LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
     ChannelInfoScreen(state, onBack = onBack, onRetry = { viewModel.load(channelId) }, onLeave = viewModel::leave, draft = draft)
@@ -136,7 +141,7 @@ fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -
             title = { Text(stringResource(R.string.group_leave_title)) },
             text = {
                 val access = stringResource(R.string.group_leave_description)
-                val lost = lostByLeaving(state.unsent, draft)
+                val lost = lostByLeaving(state.unsent, state.unsentFailed, draft)
                 // One text, read with the dialog; it scrolls when large, and a change is announced.
                 Text(
                     if (lost == null) access else "$lost $access",
@@ -156,12 +161,15 @@ fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -
     }
 }
 
-/** Null when nothing of the user's goes with the group. What could not be read may be there. */
+/**
+ * Null when nothing of the user's is known to go with the group. What could not be read may be there; what is not read
+ * yet shows a moment later, in the open dialog.
+ */
 @Composable
-private fun lostByLeaving(unsent: Unsent?, draft: Boolean): String? {
-    if (unsent == null) return stringResource(R.string.group_leave_lost_unknown)
-    val hasDraft = draft || unsent.files
-    val count = unsent.messages
+private fun lostByLeaving(unsent: Unsent?, failed: Boolean, draft: Boolean): String? {
+    if (failed) return stringResource(R.string.group_leave_lost_unknown)
+    val hasDraft = draft || unsent?.files == true
+    val count = unsent?.messages ?: 0
     return when {
         count == 0 -> if (hasDraft) stringResource(R.string.group_leave_lost_draft) else null
         hasDraft -> pluralStringResource(R.plurals.group_leave_lost_draft_and_messages, count, count)

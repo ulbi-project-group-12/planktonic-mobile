@@ -2014,7 +2014,9 @@ class GroupConversationsTest {
         val membership = GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns, EmptyCoroutineContext, files)
         val viewModel = ChannelInfoViewModel(workspaces, membership, conversations, tokens.signIns)
         viewModel.load(groupId)
-        advanceUntilIdle()
+        viewModel.watchUnsent(groupId)
+        // Not advanceUntilIdle: a read that keeps failing is tried again for ever.
+        runCurrent()
         return viewModel
     }
 
@@ -2075,11 +2077,52 @@ class GroupConversationsTest {
 
         val viewModel = shownInfo()
         assertNull(viewModel.state.value.unsent)
+        assertTrue(viewModel.state.value.unsentFailed)
 
         channelsApi.byId = { throw notFound() }
         viewModel.leave()
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(viewModel.state.value.left)
+        viewModel.stopWatchingUnsent()
+    }
+
+    @Test
+    fun aFailedReadIsTriedAgainAfterAGrowingPause() = runTest {
+        inTheGroup()
+        groupAnswers()
+        messageDao.observeFailure = IOException("disk")
+        val viewModel = shownInfo()
+        assertTrue(viewModel.state.value.unsentFailed)
+
+        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+        messageDao.observeFailure = null
+        // The second pause is twice as long.
+        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS)
+        assertTrue(viewModel.state.value.unsentFailed)
+        advanceTimeBy(ChannelInfoViewModel.UNSENT_RETRY_MS + 1)
+
+        assertEquals(Unsent(1, false), viewModel.state.value.unsent)
+        assertFalse(viewModel.state.value.unsentFailed)
+    }
+
+    /** The model lives as long as the activity: a screen that is not shown is not followed. */
+    @Test
+    fun aClosedScreenStopsFollowingAndStartsAgainOnReturn() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val files = MutableStateFlow<Map<String, List<UploadItem>>>(emptyMap())
+        val viewModel = shownInfo(files)
+        assertEquals(1, files.subscriptionCount.value)
+
+        viewModel.stopWatchingUnsent()
+        runCurrent()
+        assertEquals(0, files.subscriptionCount.value)
+        assertNull(viewModel.state.value.unsent)
+
+        messages.send(groupId, "written meanwhile")
+        viewModel.watchUnsent(groupId)
+        runCurrent()
+        assertEquals(Unsent(2, false), viewModel.state.value.unsent)
     }
 
     @Test
@@ -2089,6 +2132,7 @@ class GroupConversationsTest {
         val viewModel = shownInfo()
         val other = UUID.randomUUID().toString()
         viewModel.load(other)
+        viewModel.watchUnsent(other)
         advanceUntilIdle()
 
         messages.send(groupId, "written meanwhile")

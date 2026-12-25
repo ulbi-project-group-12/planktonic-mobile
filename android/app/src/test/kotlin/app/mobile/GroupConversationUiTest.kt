@@ -3,6 +3,7 @@ package app.mobile
 import android.app.Application
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -193,9 +194,10 @@ class GroupConversationUiTest {
         var leaves = 0
         compose.setContent { ChannelInfoScreen(state.value, onBack = {}, onRetry = {}, onLeave = { leaves++ }, draft = draft.value) }
         compose.onNodeWithText("Leave group").performClick()
-        fun says(text: String) = compose.onNodeWithText(text).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
-        fun set(unsent: Unsent?, typed: Boolean = false) {
-            state.value = state.value.copy(unsent = unsent)
+        fun says(text: String) =
+            compose.onNodeWithText(text).assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        fun set(unsent: Unsent?, typed: Boolean = false, failed: Boolean = false) {
+            state.value = state.value.copy(unsent = unsent, unsentFailed = failed)
             draft.value = typed
         }
         says(access)
@@ -212,7 +214,12 @@ class GroupConversationUiTest {
         says("Your unsent draft in this group will be deleted. $access")
         set(Unsent(0, true))
         says("Your unsent draft in this group will be deleted. $access")
+        // Not read yet: nothing is claimed, but what is known without the read is said.
         set(null)
+        says(access)
+        set(null, typed = true)
+        says("Your unsent draft in this group will be deleted. $access")
+        set(null, failed = true)
         says("Unsent messages and drafts in this group will be deleted. $access")
 
         compose.onNodeWithText("Leave").performClick()

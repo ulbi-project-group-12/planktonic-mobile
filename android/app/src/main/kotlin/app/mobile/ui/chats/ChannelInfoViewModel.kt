@@ -13,16 +13,17 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -39,8 +40,10 @@ data class ChannelInfoState(
     val leaveFailed: Boolean = false,
     /** The user is out; the shell closes the conversation ([app.mobile.chats.DepartedChats]). */
     val left: Boolean = false,
-    /** What a leave would delete (UL-939); null until it is read, and when it cannot be. */
+    /** What a leave would delete (UL-939); null until it is read, and while it cannot be. */
     val unsent: Unsent? = null,
+    /** The read of [unsent] has failed: what is there is not known. */
+    val unsentFailed: Boolean = false,
 )
 
 @HiltViewModel
@@ -77,20 +80,40 @@ class ChannelInfoViewModel @Inject constructor(
         }
     }
 
-    /** Reads who is in [channelId], again when the screen or the group's name in the list changes. */
-    fun load(channelId: String) {
-        loadJob?.cancel()
-        mutableState.update {
-            if (it.channelId == channelId) it.copy(loadFailed = false, closed = false) else ChannelInfoState(channelId)
-        }
-        // Beside the leave, which never waits for it. A new start also reads again after a failure.
+    private fun show(channelId: String) =
+        mutableState.update { if (it.channelId == channelId) it else ChannelInfoState(channelId) }
+
+    /**
+     * Follows what a leave of [channelId] would delete, while the screen is shown: this model lives as long as the
+     * activity. Beside the leave, which never waits for it. A failed read is tried again after a growing pause.
+     */
+    fun watchUnsent(channelId: String) {
+        show(channelId)
         unsentJob?.cancel()
         unsentJob = viewModelScope.launch {
             membership.observeUnsent(channelId)
                 .map<Unsent, Unsent?> { it }
-                .catch { emit(null) }
-                .collect { unsent -> mutableState.update { it.copy(unsent = unsent) } }
+                .retryWhen { failure, attempt ->
+                    if (failure !is Exception || failure is CancellationException) return@retryWhen false
+                    emit(null)
+                    delay(minOf(LONGEST_UNSENT_RETRY_MS, UNSENT_RETRY_MS shl minOf(attempt, 4L).toInt()))
+                    true
+                }
+                .collect { unsent -> mutableState.update { it.copy(unsent = unsent, unsentFailed = unsent == null) } }
         }
+    }
+
+    /** What was read ages unseen: the next [watchUnsent] starts from "not read". */
+    fun stopWatchingUnsent() {
+        unsentJob?.cancel()
+        mutableState.update { it.copy(unsent = null, unsentFailed = false) }
+    }
+
+    /** Reads who is in [channelId], again when the screen or the group's name in the list changes. */
+    fun load(channelId: String) {
+        loadJob?.cancel()
+        show(channelId)
+        mutableState.update { it.copy(loadFailed = false, closed = false) }
         loadJob = viewModelScope.launch {
             try {
                 val shown = workspaces.current.filterNotNull().first().slug
@@ -134,5 +157,10 @@ class ChannelInfoViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    internal companion object {
+        const val UNSENT_RETRY_MS = 2_000L
+        const val LONGEST_UNSENT_RETRY_MS = 30_000L
     }
 }

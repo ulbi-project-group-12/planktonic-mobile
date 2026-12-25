@@ -189,8 +189,10 @@ Versions without a path in their filter leave its links to the browser.
 - **Unsent messages and the leave** (UL-939): the question names what a leave deletes, before the usual text. Unsent
   messages are the rows of the channel that are not `SENT` (queued, failed, being sent), as `MessageRepository` lets the
   signed-in user read them (`GroupMembership.observeUnsent`). The draft is the text in the composer, an open edit or a
-  chosen file. Android keeps no draft beyond the screen's saved state, so the composer notes in the saved state of the
-  shell that it holds text (`ui/feed/ComposerDrafts.kt`). All of it follows changes while the dialog is open. When Room
+  chosen file. It is followed only while "About channel" is shown, and a failed read is tried again after a growing
+  pause. Until the first answer the usual text shows. Android keeps no draft beyond the screen's saved state, so the composer notes in the saved state of the
+  shell that it holds text (`ui/feed/ComposerDrafts.kt`), and that an edit was open: after the process ended the edit
+  counts until the feed's model has restored it. All of it follows changes while the dialog is open. When Room
   cannot be read, the question says that unsent messages and drafts will be deleted. The leave itself reads none of this.
   Only groups can be left in the app.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in

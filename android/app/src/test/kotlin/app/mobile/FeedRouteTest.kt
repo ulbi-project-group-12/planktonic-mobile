@@ -25,6 +25,10 @@ import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.ChannelFeedRoute
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import androidx.lifecycle.SavedStateHandle
+import androidx.compose.runtime.Composable
 import java.io.IOException
 import app.mobile.ui.feed.rememberComposerDrafts
 import app.mobile.ui.feed.ComposerDrafts
@@ -71,6 +75,8 @@ class FeedRouteTest {
     private val messages = MessageRepository(
         dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), clock, tokens.signIns,
     )
+    /** Outlives the view models, as over the end of a process. */
+    private val savedState = SavedStateHandle()
     private val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
         override val viewModelStore = ViewModelStore()
         override val defaultViewModelProviderFactory: ViewModelProvider.Factory = viewModelFactory {
@@ -87,6 +93,7 @@ class FeedRouteTest {
                         SessionApi(FakeReadStateApi()), tokens.signIns,
                     ),
                     tokens, clock,
+                    savedState = savedState,
                 )
             }
         }
@@ -108,21 +115,25 @@ class FeedRouteTest {
     private val channel = CHANNEL.toString()
 
     /** The shell with a group open, and an "About channel" that only says what [hasComposerDraft] does. */
-    private fun showShell() {
+    private fun showShell(restoration: StateRestorationTester? = null) {
         val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(channel, "Ada", kind = ConversationKind.GROUP)))))
-        compose.setContent {
+        // Handled once, as in the app: a restored shell does not open it again over "About channel".
+        var opened by mutableStateOf<String?>(channel)
+        val content: @Composable () -> Unit = {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 AppTheme {
                     MainScaffold(
                         chats = chats,
                         profile = {},
-                        openedChannel = channel,
+                        openedChannel = opened,
+                        onOpenedHandled = { opened = null },
                         conversation = { ChannelFeedRoute(it) },
                         channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(id)}") } },
                     )
                 }
             }
         }
+        if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         compose.waitForIdle()
     }
 
@@ -164,6 +175,32 @@ class FeedRouteTest {
 
         compose.runOnUiThread { feed().startEdit(feed().items.value!!.first { it.canEdit }) }
 
+        compose.onNodeWithText("draft: true").assertExists()
+    }
+
+    /** After the process ended, the new model has the edit only once it knows who is signed in. */
+    @Test
+    fun anEditNotRestoredYetCountsAsADraft() {
+        api.server += serverMessage(6, author = ME)
+        val restoration = StateRestorationTester(compose)
+        showShell(restoration)
+        compose.runOnUiThread { feed().startEdit(feed().items.value!!.first { it.canEdit }) }
+        compose.waitForIdle()
+        about()
+        val me = users.user.value
+
+        compose.runOnUiThread {
+            owner.viewModelStore.clear()
+            users.user.value = null
+        }
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.runOnIdle { assertNull(feed().editing.value) }
+        compose.onNodeWithText("draft: true").assertExists()
+
+        users.user.value = me
+        compose.waitForIdle()
+        compose.runOnIdle { assertNotNull(feed().editing.value) }
         compose.onNodeWithText("draft: true").assertExists()
     }
 
