@@ -347,7 +347,12 @@ public final class RealtimeStore {
         cancelCatchUpTasks()
         // Started without a network: the first connection is also the first chance to learn whose
         // unsent messages wait here (UL-809).
-        if currentUserID() == nil { Task { await loadUser() } }
+        if currentUserID() == nil {
+            Task {
+                await loadUser()
+                directory.lostChannels.ask()
+            }
+        }
         startViewerCheck()
         feedsMissedEvents = true
         await catchUp(attempt: 1)

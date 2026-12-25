@@ -130,15 +130,21 @@ public protocol OutboxStorage: Sendable {
     /// Nil when there is none or it cannot be read: the server answers 429 again then.
     func loadLimit() -> SendLimit?
     func saveLimit(_ limit: SendLimit) throws
-    /// Nobody is signed in: removes what is no record (damaged and half-written files, the limit), and the
-    /// marks once no record is left. A file that cannot be read stays.
+    /// Nil when there are none or they cannot be read.
+    func loadLeaveNotes() -> StoredLeaveNotes?
+    /// Nil: none are left.
+    func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws
+    /// Nobody is signed in: removes what is no record (damaged and half-written files, the limit, the notes),
+    /// and the marks once no record is left. A file that cannot be read stays.
     func tidy() throws
 }
 
 extension OutboxStorage {
-    /// A storage without the limit (tests): it holds only while the app runs.
+    /// A storage without the limit and the notes (tests): they hold only while the app runs.
     public func loadLimit() -> SendLimit? { nil }
     public func saveLimit(_ limit: SendLimit) throws {}
+    public func loadLeaveNotes() -> StoredLeaveNotes? { nil }
+    public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {}
 }
 
 /// What the end of a session leaves (UL-875). A record names its author and its sign-in, so the end has
@@ -386,6 +392,19 @@ public struct OutboxFiles: OutboxStorage {
 
     public func saveLimit(_ limit: SendLimit) throws {
         try write(JSONEncoder().encode(limit), to: limitFile)
+    }
+
+    /// Not `.json` either.
+    private var notesFile: URL { directory.appending(path: "leaves.notes", directoryHint: .notDirectory) }
+
+    public func loadLeaveNotes() -> StoredLeaveNotes? {
+        guard let data = try? Data(contentsOf: notesFile) else { return nil }
+        return try? JSONDecoder().decode(StoredLeaveNotes.self, from: data)
+    }
+
+    public func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
+        guard let notes else { return try remove(notesFile) }
+        try write(JSONEncoder().encode(notes), to: notesFile)
     }
 
     public func tidy() throws {
