@@ -398,6 +398,11 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /api/auth/verify-email/resend`.
     /// - Remark: Generated from `#/paths//api/auth/verify-email/resend/post(Auth_resendEmailVerification)`.
     func authResendEmailVerification(_ input: Operations.AuthResendEmailVerification.Input) async throws -> Operations.AuthResendEmailVerification.Output
+    /// Web sign-in providers config
+    ///
+    /// - Remark: HTTP `GET /api/auth/web-providers`.
+    /// - Remark: Generated from `#/paths//api/auth/web-providers/get(Auth_webProviders)`.
+    func authWebProviders(_ input: Operations.AuthWebProviders.Input) async throws -> Operations.AuthWebProviders.Output
     /// - Remark: HTTP `GET /api/channels/{channelId}/messages`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/get(Messages_list)`.
     func messagesList(_ input: Operations.MessagesList.Input) async throws -> Operations.MessagesList.Output
@@ -453,6 +458,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PUT /api/channels/{channelId}/notification-level`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/put(NotificationLevel_set)`.
     func notificationLevelSet(_ input: Operations.NotificationLevelSet.Input) async throws -> Operations.NotificationLevelSet.Output
+    /// Remove the channel’s own notification level for the current user
+    ///
+    /// The level of its project applies again, or the default.
+    ///
+    /// - Remark: HTTP `DELETE /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/delete(NotificationLevel_reset)`.
+    func notificationLevelReset(_ input: Operations.NotificationLevelReset.Input) async throws -> Operations.NotificationLevelReset.Output
     /// - Remark: HTTP `GET /api/channels/{channelId}/pins`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/pins/get(Pins_list)`.
     func pinsList(_ input: Operations.PinsList.Input) async throws -> Operations.PinsList.Output
@@ -529,11 +541,30 @@ public protocol APIProtocol: Sendable {
     func pushDevicesRemove(_ input: Operations.PushDevicesRemove.Input) async throws -> Operations.PushDevicesRemove.Output
     /// Your notifications, newest first
     ///
-    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable. Page with `nextCursor`.
+    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable, `task` when the task is gone or no longer readable. Page with `nextCursor`.
     ///
     /// - Remark: HTTP `GET /api/notifications`.
     /// - Remark: Generated from `#/paths//api/notifications/get(Notification_list)`.
     func notificationList(_ input: Operations.NotificationList.Input) async throws -> Operations.NotificationList.Output
+    /// Read all your notifications
+    ///
+    /// Marks every unread notification created at or before this request read at that instant. A notification created after the click stays unread. Repeating the request is safe: it answers how many rows this request marked and emits no event when that is zero.
+    ///
+    /// - Remark: HTTP `PATCH /api/notifications/read-all`.
+    /// - Remark: Generated from `#/paths//api/notifications/read-all/patch(Notification_markAllRead)`.
+    func notificationMarkAllRead(_ input: Operations.NotificationMarkAllRead.Input) async throws -> Operations.NotificationMarkAllRead.Output
+    /// How many unread notifications you have
+    ///
+    /// - Remark: HTTP `GET /api/notifications/unread-count`.
+    /// - Remark: Generated from `#/paths//api/notifications/unread-count/get(Notification_getUnreadCount)`.
+    func notificationGetUnreadCount(_ input: Operations.NotificationGetUnreadCount.Input) async throws -> Operations.NotificationGetUnreadCount.Output
+    /// Read one of your notifications
+    ///
+    /// Marks the caller’s own notification read. The same request repeated keeps the first readAt and emits no second event. Somebody else’s notification is indistinguishable from one that does not exist and answers 404.
+    ///
+    /// - Remark: HTTP `PATCH /api/notifications/{id}/read`.
+    /// - Remark: Generated from `#/paths//api/notifications/{id}/read/patch(Notification_markRead)`.
+    func notificationMarkRead(_ input: Operations.NotificationMarkRead.Input) async throws -> Operations.NotificationMarkRead.Output
     /// The VAPID public key browsers subscribe with
     ///
     /// - Remark: HTTP `GET /api/push/config`.
@@ -851,6 +882,23 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /api/workspaces/{slug}/projects/{key}/members/{userId}/role`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/members/{userId}/role/patch(Project_changeMemberRole)`.
     func projectChangeMemberRole(_ input: Operations.ProjectChangeMemberRole.Input) async throws -> Operations.ProjectChangeMemberRole.Output
+    /// Read the notification level of a project for the current user
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/get(ProjectNotificationLevel_get)`.
+    func projectNotificationLevelGet(_ input: Operations.ProjectNotificationLevelGet.Input) async throws -> Operations.ProjectNotificationLevelGet.Output
+    /// Set the notification level of a project for the current user
+    ///
+    /// Applies to the messages of the project channels that have no level of their own. Notifications addressed to the person (a task, a review, a standup) do not follow it.
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/put(ProjectNotificationLevel_set)`.
+    func projectNotificationLevelSet(_ input: Operations.ProjectNotificationLevelSet.Input) async throws -> Operations.ProjectNotificationLevelSet.Output
+    /// Remove the notification level of a project for the current user
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/delete(ProjectNotificationLevel_reset)`.
+    func projectNotificationLevelReset(_ input: Operations.ProjectNotificationLevelReset.Input) async throws -> Operations.ProjectNotificationLevelReset.Output
     /// Get the standup settings of a project
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/standup`.
@@ -1758,6 +1806,13 @@ extension APIProtocol {
     public func authResendEmailVerification(headers: Operations.AuthResendEmailVerification.Input.Headers = .init()) async throws -> Operations.AuthResendEmailVerification.Output {
         try await authResendEmailVerification(Operations.AuthResendEmailVerification.Input(headers: headers))
     }
+    /// Web sign-in providers config
+    ///
+    /// - Remark: HTTP `GET /api/auth/web-providers`.
+    /// - Remark: Generated from `#/paths//api/auth/web-providers/get(Auth_webProviders)`.
+    public func authWebProviders(headers: Operations.AuthWebProviders.Input.Headers = .init()) async throws -> Operations.AuthWebProviders.Output {
+        try await authWebProviders(Operations.AuthWebProviders.Input(headers: headers))
+    }
     /// - Remark: HTTP `GET /api/channels/{channelId}/messages`.
     /// - Remark: Generated from `#/paths//api/channels/{channelId}/messages/get(Messages_list)`.
     public func messagesList(
@@ -1947,6 +2002,21 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Remove the channel’s own notification level for the current user
+    ///
+    /// The level of its project applies again, or the default.
+    ///
+    /// - Remark: HTTP `DELETE /api/channels/{channelId}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/channels/{channelId}/notification-level/delete(NotificationLevel_reset)`.
+    public func notificationLevelReset(
+        path: Operations.NotificationLevelReset.Input.Path,
+        headers: Operations.NotificationLevelReset.Input.Headers = .init()
+    ) async throws -> Operations.NotificationLevelReset.Output {
+        try await notificationLevelReset(Operations.NotificationLevelReset.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// - Remark: HTTP `GET /api/channels/{channelId}/pins`.
@@ -2157,7 +2227,7 @@ extension APIProtocol {
     }
     /// Your notifications, newest first
     ///
-    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable. Page with `nextCursor`.
+    /// Only the caller’s own notifications. `message` is null when its channel is no longer readable, `task` when the task is gone or no longer readable. Page with `nextCursor`.
     ///
     /// - Remark: HTTP `GET /api/notifications`.
     /// - Remark: Generated from `#/paths//api/notifications/get(Notification_list)`.
@@ -2167,6 +2237,37 @@ extension APIProtocol {
     ) async throws -> Operations.NotificationList.Output {
         try await notificationList(Operations.NotificationList.Input(
             query: query,
+            headers: headers
+        ))
+    }
+    /// Read all your notifications
+    ///
+    /// Marks every unread notification created at or before this request read at that instant. A notification created after the click stays unread. Repeating the request is safe: it answers how many rows this request marked and emits no event when that is zero.
+    ///
+    /// - Remark: HTTP `PATCH /api/notifications/read-all`.
+    /// - Remark: Generated from `#/paths//api/notifications/read-all/patch(Notification_markAllRead)`.
+    public func notificationMarkAllRead(headers: Operations.NotificationMarkAllRead.Input.Headers = .init()) async throws -> Operations.NotificationMarkAllRead.Output {
+        try await notificationMarkAllRead(Operations.NotificationMarkAllRead.Input(headers: headers))
+    }
+    /// How many unread notifications you have
+    ///
+    /// - Remark: HTTP `GET /api/notifications/unread-count`.
+    /// - Remark: Generated from `#/paths//api/notifications/unread-count/get(Notification_getUnreadCount)`.
+    public func notificationGetUnreadCount(headers: Operations.NotificationGetUnreadCount.Input.Headers = .init()) async throws -> Operations.NotificationGetUnreadCount.Output {
+        try await notificationGetUnreadCount(Operations.NotificationGetUnreadCount.Input(headers: headers))
+    }
+    /// Read one of your notifications
+    ///
+    /// Marks the caller’s own notification read. The same request repeated keeps the first readAt and emits no second event. Somebody else’s notification is indistinguishable from one that does not exist and answers 404.
+    ///
+    /// - Remark: HTTP `PATCH /api/notifications/{id}/read`.
+    /// - Remark: Generated from `#/paths//api/notifications/{id}/read/patch(Notification_markRead)`.
+    public func notificationMarkRead(
+        path: Operations.NotificationMarkRead.Input.Path,
+        headers: Operations.NotificationMarkRead.Input.Headers = .init()
+    ) async throws -> Operations.NotificationMarkRead.Output {
+        try await notificationMarkRead(Operations.NotificationMarkRead.Input(
+            path: path,
             headers: headers
         ))
     }
@@ -2967,6 +3068,49 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Read the notification level of a project for the current user
+    ///
+    /// - Remark: HTTP `GET /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/get(ProjectNotificationLevel_get)`.
+    public func projectNotificationLevelGet(
+        path: Operations.ProjectNotificationLevelGet.Input.Path,
+        headers: Operations.ProjectNotificationLevelGet.Input.Headers = .init()
+    ) async throws -> Operations.ProjectNotificationLevelGet.Output {
+        try await projectNotificationLevelGet(Operations.ProjectNotificationLevelGet.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Set the notification level of a project for the current user
+    ///
+    /// Applies to the messages of the project channels that have no level of their own. Notifications addressed to the person (a task, a review, a standup) do not follow it.
+    ///
+    /// - Remark: HTTP `PUT /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/put(ProjectNotificationLevel_set)`.
+    public func projectNotificationLevelSet(
+        path: Operations.ProjectNotificationLevelSet.Input.Path,
+        headers: Operations.ProjectNotificationLevelSet.Input.Headers = .init(),
+        body: Operations.ProjectNotificationLevelSet.Input.Body
+    ) async throws -> Operations.ProjectNotificationLevelSet.Output {
+        try await projectNotificationLevelSet(Operations.ProjectNotificationLevelSet.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Remove the notification level of a project for the current user
+    ///
+    /// - Remark: HTTP `DELETE /api/workspaces/{slug}/projects/{key}/notification-level`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/projects/{key}/notification-level/delete(ProjectNotificationLevel_reset)`.
+    public func projectNotificationLevelReset(
+        path: Operations.ProjectNotificationLevelReset.Input.Path,
+        headers: Operations.ProjectNotificationLevelReset.Input.Headers = .init()
+    ) async throws -> Operations.ProjectNotificationLevelReset.Output {
+        try await projectNotificationLevelReset(Operations.ProjectNotificationLevelReset.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Get the standup settings of a project

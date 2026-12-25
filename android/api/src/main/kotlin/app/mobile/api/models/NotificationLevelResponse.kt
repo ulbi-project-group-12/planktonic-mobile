@@ -30,13 +30,17 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param level
+ * @param source
  */
 @Serializable
 
 data class NotificationLevelResponse (
 
     @SerialName(value = "level")
-    val level: kotlin.String
+    val level: kotlin.String,
+
+    @SerialName(value = "source")
+    val source: kotlin.String
 
 ) {
 
