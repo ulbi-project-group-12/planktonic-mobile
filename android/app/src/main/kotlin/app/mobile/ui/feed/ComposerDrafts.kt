@@ -20,6 +20,8 @@ class ComposerDrafts(private val channels: SnapshotStateList<String> = mutableSt
         if (!typed) channels.remove(channelId) else if (channelId !in channels) channels.add(channelId)
     }
 
+    fun clear() = channels.clear()
+
     operator fun contains(channelId: String): Boolean = channelId in channels
 
     companion object {

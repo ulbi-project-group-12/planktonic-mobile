@@ -25,6 +25,10 @@ import app.mobile.data.Clock
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.feed.ChannelFeedRoute
+import java.io.IOException
+import app.mobile.ui.feed.rememberComposerDrafts
+import app.mobile.ui.feed.ComposerDrafts
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.feed.hasComposerDraft
 import app.mobile.ui.chats.SectionTitle
@@ -63,8 +67,9 @@ class FeedRouteTest {
     }
     private val realtime = FakeRealtime()
     private val clock = Clock { 1_765_000_000_000L }
+    private val dao = FakeMessageDao()
     private val messages = MessageRepository(
-        FakeMessageDao(), SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), clock, tokens.signIns,
+        dao, SessionApi(api), SessionApi(workspaceApi), users, FakeSendScheduler(), clock, tokens.signIns,
     )
     private val owner = object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory {
         override val viewModelStore = ViewModelStore()
@@ -100,43 +105,105 @@ class FeedRouteTest {
     @After
     fun clear() = compose.runOnUiThread { owner.viewModelStore.clear() }
 
-    /** UL-939: "About channel" covers the composer, and still knows that it holds text. */
-    @Test
-    fun aDraftIsKnownWhileAboutChannelCoversTheComposer() {
-        val id = CHANNEL.toString()
-        val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(id, "Ada", kind = ConversationKind.GROUP)))))
+    private val channel = CHANNEL.toString()
+
+    /** The shell with a group open, and an "About channel" that only says what [hasComposerDraft] does. */
+    private fun showShell() {
+        val chats = ChatsUi(listOf(ChannelSection("direct", SectionTitle.Direct, listOf(ChannelRow(channel, "Ada", kind = ConversationKind.GROUP)))))
         compose.setContent {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                 AppTheme {
                     MainScaffold(
                         chats = chats,
                         profile = {},
-                        openedChannel = id,
+                        openedChannel = channel,
                         conversation = { ChannelFeedRoute(it) },
-                        channelInfo = { channel, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(channel)}") } },
+                        channelInfo = { id, _, onBack -> TextButton(onClick = onBack) { Text("draft: ${hasComposerDraft(id)}") } },
                     )
                 }
             }
         }
-        fun about() {
-            compose.onNodeWithContentDescription("About channel").performClick()
-            compose.waitForIdle()
-        }
-        fun back(text: String) {
-            compose.onNodeWithText(text).performClick()
-            compose.waitForIdle()
-        }
+        compose.waitForIdle()
+    }
+
+    private fun about() {
+        compose.onNodeWithContentDescription("About channel").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun feed() = ViewModelProvider(owner)["feed:$channel", FeedViewModel::class.java]
+
+    /** UL-939: "About channel" covers the composer, and still knows that it holds text. */
+    @Test
+    fun aDraftIsKnownWhileAboutChannelCoversTheComposer() {
+        showShell()
         about()
-        back("draft: false")
+        tap("draft: false")
 
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         about()
-        compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        back("draft: true")
+        tap("draft: true")
 
         compose.onNode(hasSetTextAction()).performTextClearance()
         about()
         compose.onNodeWithText("draft: false").assertExists()
+    }
+
+    @Test
+    fun anOpenEditCountsAsADraft() {
+        api.server += serverMessage(6, author = ME)
+        showShell()
+        about()
+        compose.onNodeWithText("draft: false").assertExists()
+
+        compose.runOnUiThread { feed().startEdit(feed().items.value!!.first { it.canEdit }) }
+
+        compose.onNodeWithText("draft: true").assertExists()
+    }
+
+    @Test
+    fun textGivenBackAfterAFailedSendCountsAsADraft() {
+        showShell()
+        about()
+        dao.upsertFailure = IOException("disk")
+
+        compose.runOnUiThread { assertTrue(feed().send("not stored")) }
+
+        compose.waitUntil { feed().unsentText.value != null }
+        compose.onNodeWithText("draft: true").assertExists()
+    }
+
+    /** The text does not outlive the chats screens, so neither does the note of it. */
+    @Test
+    fun aDraftLostWithAnotherTabIsNotNamed() {
+        showShell()
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        about()
+
+        tap("Profile")
+        tap("Chats")
+
+        compose.onNodeWithText("draft: false").assertExists()
+        tap("draft: false")
+        compose.onNodeWithText("half a thought").assertDoesNotExist()
+    }
+
+    @Test
+    fun theNoteOfADraftIsSavedState() {
+        val restoration = StateRestorationTester(compose)
+        lateinit var drafts: ComposerDrafts
+        restoration.setContent { drafts = rememberComposerDrafts() }
+        compose.runOnIdle { drafts.note(channel, true) }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.runOnIdle { assertTrue(channel in drafts) }
     }
 
     /** A leave that was asked for before must not take the draft (UL-938). */

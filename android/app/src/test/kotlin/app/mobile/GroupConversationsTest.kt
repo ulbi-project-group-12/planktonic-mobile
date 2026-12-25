@@ -2083,6 +2083,21 @@ class GroupConversationsTest {
     }
 
     @Test
+    fun anotherGroupOnScreenIsNotToldOfThisOnesMessages() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = shownInfo()
+        val other = UUID.randomUUID().toString()
+        viewModel.load(other)
+        advanceUntilIdle()
+
+        messages.send(groupId, "written meanwhile")
+        advanceUntilIdle()
+
+        assertEquals(Unsent(0, false), viewModel.state.value.unsent)
+    }
+
+    @Test
     fun theWarningEndsWithItsSignIn() = runTest {
         inTheGroup()
         groupAnswers()
