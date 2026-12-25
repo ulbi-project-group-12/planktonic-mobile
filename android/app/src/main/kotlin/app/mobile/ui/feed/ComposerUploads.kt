@@ -79,6 +79,8 @@ private const val REMOVE_PAUSE_MS = 400L
 
 /** What the composer asks for its files (UL-615). */
 data class UploadActions(
+    /** The camera or a picker is about to open: the user is about to attach something. */
+    val opening: () -> Unit = {},
     val attach: (List<Uri>) -> Unit = {},
     /** Where the camera is to write a photo; null when there is no place for it. */
     val newPhoto: () -> File? = { null },
@@ -110,6 +112,7 @@ internal fun AttachButton(attached: Int, actions: UploadActions) {
 
     fun open(launch: () -> Unit) {
         menu = false
+        actions.opening()
         try {
             launch()
         } catch (_: ActivityNotFoundException) {

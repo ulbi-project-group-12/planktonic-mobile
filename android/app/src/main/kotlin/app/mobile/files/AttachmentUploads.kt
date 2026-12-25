@@ -8,6 +8,7 @@ import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.SignedIn
+import app.mobile.chats.DepartedChats
 import app.mobile.data.Clock
 import app.mobile.data.local.MessageAttachment
 import app.mobile.di.ApplicationScope
@@ -72,6 +73,7 @@ class AttachmentUploads @Inject constructor(
     private val storage: UploadStorage,
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
+    private val departed: DepartedChats = DepartedChats(),
 ) : SignOutHook {
     private class Entry(val id: String, val channelId: String, val signIn: Int, val source: UploadSource, val folder: File) {
         /** Under [lock]. */
@@ -99,11 +101,18 @@ class AttachmentUploads @Inject constructor(
 
     fun of(channelId: String): List<UploadItem> = itemsFlow.value[channelId.lowercase()].orEmpty()
 
-    /** Starts uploading [sources]; those past [MESSAGE_ATTACHMENTS_MAX] are left out, and it returns how many. */
+    /**
+     * Starts uploading [sources]; those past [MESSAGE_ATTACHMENTS_MAX] are left out, and it returns how many.
+     * None in a chat that is closing since the user left it.
+     */
     fun attach(channelId: String, sources: List<UploadSource>): Int {
         val signIn = signIns.current ?: return 0
         val key = channelId.lowercase()
         val added = synchronized(lock) {
+            if (channelId in departed) {
+                sources.filterIsInstance<UploadSource.Captured>().forEach(::discard)
+                return 0
+            }
             val free = (MESSAGE_ATTACHMENTS_MAX - of(key).size).coerceAtLeast(0)
             sources.take(free).map { source ->
                 Entry(
@@ -184,6 +193,16 @@ class AttachmentUploads @Inject constructor(
     /** `channel:removed`: nothing can be sent there any more. */
     fun removeChannels(ids: List<String>) {
         synchronized(lock) { ids.flatMap { id -> forget(id) { true } } }.forEach(::end)
+    }
+
+    /** The user left the channel: its files go, unless they are no longer [ids]. False when they were left alone. */
+    fun removeAllIf(channelId: String, ids: Set<String>): Boolean {
+        val gone = synchronized(lock) {
+            if (of(channelId).mapTo(mutableSetOf()) { it.id } != ids) return false
+            forget(channelId) { true }
+        }
+        gone.forEach(::end)
+        return true
     }
 
     /** Deletes what an ended process left. */

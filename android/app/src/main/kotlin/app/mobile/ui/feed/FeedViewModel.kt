@@ -1943,10 +1943,15 @@ class FeedViewModel @Inject constructor(
         return true
     }
 
-    /** What a system picker answered; what is past the limit of a message is left out and said so. */
+    /**
+     * What a system picker answered; what is past the limit of a message is left out and said so. The tap that
+     * opened it has counted as writing ([noteDraft]), so closing it without a file does not.
+     */
     fun attach(picked: List<Uri>) {
         val id = channel.value ?: return
-        if (picked.isNotEmpty()) noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
+        if (picked.isEmpty()) return
+        messages.noteWriting(id)
+        noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
     }
 
     /** Where the camera is to write a photo; null when there is no place for it. */
@@ -1955,6 +1960,7 @@ class FeedViewModel @Inject constructor(
     /** The camera is done with the file of [newPhoto]. */
     fun attachPhoto(path: String, taken: Boolean) {
         val id = channel.value ?: return
+        if (taken) messages.noteWriting(id)
         noteSkipped(attachmentUploads?.attachPhoto(id, path, taken) ?: 0)
     }
 
@@ -1970,12 +1976,21 @@ class FeedViewModel @Inject constructor(
     }
 
     fun retryUpload(uploadId: String) {
-        attachmentUploads?.retry(channel.value ?: return, uploadId)
+        val id = channel.value ?: return
+        messages.noteWriting(id)
+        attachmentUploads?.retry(id, uploadId)
     }
 
     fun removeUpload(uploadId: String) {
-        attachmentUploads?.remove(channel.value ?: return, uploadId)
+        val id = channel.value ?: return
+        messages.noteWriting(id)
+        attachmentUploads?.remove(id, uploadId)
         skippedUploadsState.value = null
+    }
+
+    /** The user typed in the composer, whose text only the screen has, or is about to pick a file for it: a leave asked for before is not about it (UL-938). */
+    fun noteDraft() {
+        channel.value?.let(messages::noteWriting)
     }
 
     /** The composer has taken [unsentText] back. */
@@ -1998,6 +2013,7 @@ class FeedViewModel @Inject constructor(
 
     fun retry(item: FeedItem) {
         if (!item.canRetry) return
+        channel.value?.let(messages::noteWriting)
         writing {
             try {
                 messages.retry(item.authorId, item.clientMsgId)
@@ -2016,19 +2032,23 @@ class FeedViewModel @Inject constructor(
             token = ++editTokens, channelId = channel.value ?: return, authorId = item.authorId, clientMsgId = item.clientMsgId,
             id = item.id, seq = item.seq, original = item.body, version = item.version, text = item.body,
         )
+        messages.noteWriting(edit.channelId)
         setEdit(edit.copy(sent = unanswered[edit.key]?.takeIf { it.version >= edit.version }?.sent.orEmpty()))
         heardOfEdited = null
     }
 
     fun setEditText(text: String) {
         val edit = editState.value ?: return
-        if (edit.text != text) setEdit(edit.copy(text = text))
+        if (edit.text == text) return
+        messages.noteWriting(edit.channelId)
+        setEdit(edit.copy(text = text))
     }
 
     /** Not while a save is out: it can no longer be taken back. */
     fun cancelEdit() {
         val edit = editState.value ?: return
         if (edit.saving || edit.sendingNew) return
+        messages.noteWriting(edit.channelId)
         if (edit.sent.isNotEmpty()) unanswered[edit.key] = edit
         setEdit(null)
     }
@@ -2047,10 +2067,12 @@ class FeedViewModel @Inject constructor(
         }
         // Before the check of the text: a message with files only has none.
         if (edit.isUnchanged(text)) {
+            messages.noteWriting(edit.channelId)
             setEdit(null)
             return true
         }
         if (!canSend(text)) return false
+        messages.noteWriting(edit.channelId)
         save(edit.copy(text = text), text)
         return true
     }
@@ -2275,6 +2297,7 @@ class FeedViewModel @Inject constructor(
             if (tokens.session.value?.signIn == visitSignIn) noticeState.value = FeedNotice.FORBIDDEN
             return
         }
+        channel.value?.let(messages::noteWriting)
         val inWindow = windowEntity(item.key)
         val asked = place()
         val visit = activeVisitId

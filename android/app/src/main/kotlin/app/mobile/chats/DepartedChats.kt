@@ -9,12 +9,16 @@ import javax.inject.Singleton
 
 /**
  * The conversations the user has just left (UL-625), until the shell has closed them. The leave's
- * answer may come when its own screen is long gone.
+ * answer may come when its own screen is long gone. Until then their composers take nothing more
+ * (UL-938): a message or a file from there would wait on the device out of sight. A group the user is
+ * back in is opened anew, after that.
  */
 @Singleton
 class DepartedChats @Inject constructor() {
     private val state = MutableStateFlow<Set<String>>(emptySet())
     val ids: StateFlow<Set<String>> = state.asStateFlow()
+
+    operator fun contains(channelId: String): Boolean = ids.value.any { it.equals(channelId, ignoreCase = true) }
 
     fun add(channelId: String) = state.update { it + channelId }
 

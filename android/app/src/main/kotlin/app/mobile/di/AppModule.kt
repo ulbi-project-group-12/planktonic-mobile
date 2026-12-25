@@ -38,6 +38,8 @@ import app.mobile.auth.publicClient
 import app.mobile.auth.refreshClient
 import app.mobile.auth.sessionClient
 import app.mobile.auth.singleShotClient
+import app.mobile.chats.ChannelAccess
+import app.mobile.chats.NoteChannelAccess
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
@@ -199,7 +201,11 @@ object AppModule {
         @RefreshClient base: OkHttpClient,
         store: TokenStore,
         refresher: TokenRefresher,
-    ): SessionRetrofit = SessionRetrofit(retrofit(configuration, SignInCalls(sessionClient(base, store, refresher))))
+        access: ChannelAccess = ChannelAccess(),
+    ): SessionRetrofit {
+        val client = sessionClient(base, store, refresher).newBuilder().addInterceptor(NoteChannelAccess(access)).build()
+        return SessionRetrofit(retrofit(configuration, SignInCalls(client)))
+    }
 
     @Provides
     @Singleton

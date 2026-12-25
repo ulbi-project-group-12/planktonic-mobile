@@ -90,6 +90,7 @@ class ConversationRepository @Inject constructor(
     private val currentUserDao: CurrentUserDao,
     private val readStateApi: SessionApi<ReadStateApi>,
     private val signIns: SignIns,
+    private val access: ChannelAccess = ChannelAccess(),
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -106,6 +107,9 @@ class ConversationRepository @Inject constructor(
      */
     private val removedAt = mutableMapOf<String, Long>()
     private val createdAt = mutableMapOf<String, Long>()
+
+    /** How often a list named a channel that was not listed here. */
+    private val listings = ConcurrentHashMap<String, Int>()
 
     /** Channels whose count may be wrong, with the event time of the doubt. */
     private val unsettled = mutableMapOf<String, Long>()
@@ -155,6 +159,12 @@ class ConversationRepository @Inject constructor(
     fun observeListed(channelId: String): Flow<Listed?> =
         dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread) } }.distinctUntilChanged()
 
+    /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
+    fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
+
+    /** See [ChannelAccess]. */
+    fun accesses(channelId: String): Int = access.count(channelId)
+
     /** The stored unread count of one conversation, for the notification that represents it. */
     suspend fun unreadCount(channelId: String): Int? = dao.unreadCount(channelId)
 
@@ -169,7 +179,10 @@ class ConversationRepository @Inject constructor(
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         val rows = coroutineScope {
             val directs = async { channelsApi { channelListDirectMessages(slug) } }
-            val groups = async { channelsApi { channelListGroupConversations(slug) } }
+            val groups = async {
+                // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
+                channelsApi { channelListGroupConversations(slug) }.onEach { access.note(it.channelId.toString()) }
+            }
             val channels = workspaceApi { projectList(slug) }
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) } } }
                 .awaitAll()
@@ -234,6 +247,7 @@ class ConversationRepository @Inject constructor(
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
+        (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
         ledgers += merged
@@ -412,20 +426,32 @@ class ConversationRepository @Inject constructor(
         }
     }
 
-    /** `channel:removed`: the user lost these channels; they leave every workspace's list. */
-    suspend fun removeChannels(ids: List<String>) {
-        if (ids.isEmpty()) return
-        unreadLock.withLock {
+    /**
+     * `channel:removed`: the user lost these channels; they leave every workspace's list. [deleteRows]
+     * deletes their rows; after it nothing here can fail. A leave is confirmed under this lock, the last one
+     * that its deletion takes (UL-938): false, and nothing is changed, when [confirm] says no.
+     */
+    suspend fun removeChannels(
+        ids: List<String>,
+        confirm: () -> Boolean = { true },
+        deleteRows: suspend () -> Unit = { dao.deleteIds(ids) },
+    ): Boolean {
+        if (ids.isEmpty()) return true
+        return unreadLock.withLock {
+            if (!confirm()) return false
             withContext(NonCancellable) {
                 // First the rows: a deletion that fails leaves the channels listed and counted.
-                dao.deleteIds(ids)
+                deleteRows()
                 val at = ++eventClock
                 ids.forEach {
                     removedAt[it] = at
                     createdAt -= it
+                    // Its row is gone: not read for a ledger.
+                    ledgers.getOrPut(it) { UnreadLedger.empty() }
                     unlist(it)
                 }
             }
+            true
         }
     }
 

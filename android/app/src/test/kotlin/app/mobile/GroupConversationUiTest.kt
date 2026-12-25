@@ -190,11 +190,12 @@ class GroupConversationUiTest {
         runBlocking { workspaces.refresh() }
         val users = FakeCurrentUserDao()
         val channelsApi = SessionApi<ChannelsApi>(FakeChannelsApi())
-        val conversations = ConversationRepository(FakeConversationDao(), channelsApi, SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
-        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
+        val conversationDao = FakeConversationDao()
+        val conversations = ConversationRepository(conversationDao, channelsApi, SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns)
+        val messages = MessageRepository(FakeMessageDao(conversationDao), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0 }, tokens.signIns)
         val job = SupervisorJob()
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(job + StandardTestDispatcher()))
-        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, DepartedChats(), tokens.signIns), conversations, tokens.signIns)
+        val viewModel = ChannelInfoViewModel(workspaces, GroupMembership(channelsApi, channelsApi, sync, messages, tokens.signIns), conversations, tokens.signIns)
         var closed = 0
 
         compose.setContent { ChannelInfoRoute("gone", title = null, onBack = { closed++ }, viewModel = viewModel) }

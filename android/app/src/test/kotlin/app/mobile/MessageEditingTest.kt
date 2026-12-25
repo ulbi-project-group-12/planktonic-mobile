@@ -216,6 +216,42 @@ class MessageEditingTest {
         assertTrue(api.updates.isEmpty())
     }
 
+    /** A leave of the channel that was asked for before is not about it (UL-938). */
+    @Test
+    fun typingInAnEditCountsAsWritingInTheChannel() = runTest {
+        val model = editing("first")
+        val before = messages.writings("$CHANNEL")
+
+        model.setEditText("first")
+        assertEquals(before, messages.writings("$CHANNEL"))
+        model.setEditText("first and more")
+        val typed = messages.writings("$CHANNEL")
+        assertTrue(typed > before)
+        assertTrue(model.saveEdit("first and more"))
+        assertTrue(messages.writings("$CHANNEL") > typed)
+    }
+
+    /** All of them change what a leave would delete, also where no letter is typed. */
+    @Test
+    fun openingAndEndingAnEditAndADeletionCountAsWritingInTheChannel() = runTest {
+        val model = opened(savedState)
+        val taps = listOf<Pair<String, () -> Unit>>(
+            "open" to { model.startEdit(model.row(1)) },
+            "cancel" to { model.cancelEdit() },
+            "open again" to { model.startEdit(model.row(1)) },
+            "save unchanged" to { assertTrue(model.saveEdit(model.edit.text)) },
+            "delete" to { model.delete(model.row(1)) },
+        )
+        for ((name, tap) in taps) {
+            val before = messages.writings("$CHANNEL")
+            tap()
+            assertEquals(name, before + 1, messages.writings("$CHANNEL"))
+        }
+        val before = messages.writings("$CHANNEL")
+        model.cancelEdit()
+        assertEquals("nothing is open", before, messages.writings("$CHANNEL"))
+    }
+
     @Test
     fun whatIsTypedDuringTheSaveIsAFurtherEdit() = runTest {
         val model = editing("first")

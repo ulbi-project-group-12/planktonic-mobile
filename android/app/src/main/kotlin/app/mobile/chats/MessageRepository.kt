@@ -236,7 +236,7 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
 }
 
 /** See [MessageRepository.press]. */
-class SendPress internal constructor(internal val signIn: LastSignIn?, internal val removals: Int)
+class SendPress internal constructor(internal val signIn: LastSignIn?, internal val removals: Int, internal val left: Boolean)
 
 sealed interface SendResult {
     data object Queued : SendResult
@@ -285,6 +285,7 @@ class MessageRepository @Inject constructor(
     private val scheduler: SendScheduler,
     private val clock: Clock,
     private val signIns: SignIns,
+    private val departed: DepartedChats = DepartedChats(),
 ) : SignOutHook {
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
 
@@ -307,7 +308,10 @@ class MessageRepository @Inject constructor(
      * block: a caller that leaves between them would take the note along.
      */
     private val runMutex = Mutex()
-    private val channelRemovals = ConcurrentHashMap<String, Int>()
+    private val channelRemovals = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** By channel, see [writings]. */
+    private val written = ConcurrentHashMap<String, Int>()
 
     /** Ended sessions, whoever ended them. */
     @Volatile
@@ -317,10 +321,25 @@ class MessageRepository @Inject constructor(
     private var ended: String? = null
 
     /** Grows when the channel's messages must leave the device; a window read before that never joins. */
-    fun removals(channelId: String): Int = signOuts + (channelRemovals[channelId.lowercase()] ?: 0)
+    fun removals(channelId: String): Int = signOuts + channelRemovalsOf(channelId)
 
-    /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. */
-    fun press(channelId: String) = SendPress(signIns.last, channelRemovals[channelId.lowercase()] ?: 0)
+    private fun channelRemovalsOf(channelId: String): Int = channelRemovals.value[channelId.lowercase()] ?: 0
+
+    /** The `channel:removed` of a channel as they are counted, the count of now first. A removal is counted before it deletes. */
+    fun observeRemovals(channelId: String): Flow<Int> = channelRemovals.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
+
+    /** Grows with everything the user does in the channel's composer: they are in it, maybe again. */
+    fun writings(channelId: String): Int = written[channelId.lowercase()] ?: 0
+
+    fun noteWriting(channelId: String) {
+        written.merge(channelId.lowercase(), 1, Int::plus)
+    }
+
+    /** The moment Send is pressed: whose message it is, and which removals of its channel came before it. Counts as writing at once. */
+    fun press(channelId: String): SendPress {
+        noteWriting(channelId)
+        return SendPress(signIns.last, channelRemovalsOf(channelId), left = channelId in departed)
+    }
 
     /** What was read since the connection came up. Noted only once the rows are where they are kept. */
     private val verified = VerifiedRows()
@@ -986,7 +1005,7 @@ class MessageRepository @Inject constructor(
         return runMutex.withLock {
             if (signIns.isSignedOut(author, signIn.id)) return SendResult.SignedOut
             // Not [removals]: the end of a session is no removal, its message waits below.
-            if (pressed.removals != press(channelId).removals) return SendResult.ChannelRemoved
+            if (pressed.left || pressed.removals != channelRemovalsOf(channelId)) return SendResult.ChannelRemoved
             val current = signIns.currentId
             if (signIn.id == ended || signIn.id != current) {
                 // Stored as usual, it would go out as the next user. The session ended without a sign-out after
@@ -1463,11 +1482,42 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /**
+     * The one gate of a leave (UL-938): deletes the channel and closes its chat. [removeRow] takes the lock of the
+     * lists, confirms under it that it is still the membership that was left (false when not: nothing is deleted),
+     * and calls the deletion of messages, history and list row, which is one transaction: when it throws, all of it
+     * is still there, and nothing is counted or closed. After it nothing can fail. No message is stored in between:
+     * a Send waits, and is refused when the user is out.
+     */
+    suspend fun leaveChannel(channelId: String, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
+        runMutex.withLock {
+            withContext(NonCancellable) {
+                if (!removeRow { dao.deleteChannelAndRow(channelId) }) return@withContext false
+                departed.add(channelId)
+                countRemoval(channelId)
+                forgetState(listOf(channelId))
+                true
+            }
+        }
+
+    private fun countRemoval(channelId: String) = channelRemovals.update { it + (channelId.lowercase() to channelRemovalsOf(channelId) + 1) }
+
+    /** Whether any message of the channel is on the device, sent or not. */
+    suspend fun hasStored(channelId: String): Boolean = runMutex.withLock { dao.observe(channelId).first().isNotEmpty() }
+
     /** Under [runMutex]. */
     private suspend fun forget(ids: List<String>) {
         ids.forEach { id ->
-            channelRemovals.merge(id.lowercase(), 1, Int::plus)
+            countRemoval(id)
             dao.deleteChannel(id)
+            // At once: the deletion of the next one may throw.
+            forgetState(listOf(id))
+        }
+    }
+
+    /** Under [runMutex]: what is known of these channels beside their rows. */
+    private fun forgetState(ids: List<String>) {
+        ids.forEach { id ->
             newestLive -= id.lowercase()
             failedCatchUps -= id.lowercase()
             unopened -= id.lowercase()

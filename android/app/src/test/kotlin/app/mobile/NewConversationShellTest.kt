@@ -109,7 +109,7 @@ class NewConversationShellTest {
 
     private fun leaveWith(open: String): GroupMembership {
         val viewModel = shell()
-        val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns)
+        val messages = MessageRepository(FakeMessageDao(conversationDao), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns, departed)
         val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, CoroutineScope(SupervisorJob() + StandardTestDispatcher(TestCoroutineScheduler())))
         compose.runOnIdle { viewModel.startNewMessage() }
         compose.runOnIdle {
@@ -117,7 +117,7 @@ class NewConversationShellTest {
             viewModel.submitNewMessage()
         }
         compose.onNodeWithText("feed of ${idOf("dm:${idOf("user:$open")}")}").assertExists()
-        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, departed, tokens.signIns)
+        return GroupMembership(SessionApi(channelsApi), SessionApi(channelsApi), sync, messages, tokens.signIns)
     }
 
     /** The user went back from "About channel" to the chat while the leave was out. */

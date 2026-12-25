@@ -220,7 +220,8 @@ class FakeSendScheduler : SendScheduler {
 }
 
 /** The DAO in memory, with the same order as its query: by seq, then unsent ones by time. */
-class FakeMessageDao : MessageDao() {
+/** [conversations] has the list rows of the same database. */
+class FakeMessageDao(private val conversations: FakeConversationDao? = null) : MessageDao() {
     /** Test hook before a channel's seqs are read. */
     var beforeSeqs: suspend (String) -> Unit = {}
 
@@ -285,9 +286,30 @@ class FakeMessageDao : MessageDao() {
     /** Test hook after a channel or everything was deleted. */
     var afterClear: suspend () -> Unit = {}
 
+    /** Thrown instead of deleting a channel. */
+    var deleteChannelFailure: Exception? = null
+
     override suspend fun deleteChannel(channelId: String) {
+        deleteChannelFailure?.let { throw it }
         super.deleteChannel(channelId)
         afterClear()
+    }
+
+    override suspend fun clearConversationRow(channelId: String) {
+        conversations?.deleteIds(listOf(channelId))
+    }
+
+    /** All or nothing, as in Room. */
+    override suspend fun deleteChannelAndRow(channelId: String) {
+        val before = messages.value
+        val historyBefore = history.value
+        try {
+            super.deleteChannelAndRow(channelId)
+        } catch (error: Throwable) {
+            messages.value = before
+            history.value = historyBefore
+            throw error
+        }
     }
 
     override suspend fun clear() {
