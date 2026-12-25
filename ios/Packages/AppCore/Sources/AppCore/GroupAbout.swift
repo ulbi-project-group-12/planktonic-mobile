@@ -18,14 +18,15 @@ public final class GroupAbout: Identifiable {
 
     /// What the reader has not sent in the group. Leaving deletes it, so the question says so (UL-939).
     public struct Unsent: Equatable, Sendable {
-        public let messages: Int
+        let ids: Set<String>
         /// Text or files in the composer, or a message being edited.
         public let draft: Bool
 
-        public var isEmpty: Bool { messages == 0 && !draft }
+        public var messages: Int { ids.count }
+        public var isEmpty: Bool { ids.isEmpty && !draft }
 
         /// Whether [told] named all of it.
-        func isCovered(by told: Unsent) -> Bool { messages <= told.messages && (!draft || told.draft) }
+        func isCovered(by told: Unsent) -> Bool { ids.isSubset(of: told.ids) && (!draft || told.draft) }
     }
 
     public let channelID: String
@@ -104,7 +105,8 @@ public final class GroupAbout: Identifiable {
     /// | unclear, but the POST said 204 and only removals came since: its own event | the same, left |
     /// | otherwise | failed, for another try |
     ///
-    /// An answer that a change overtook decides nothing.
+    /// An answer that a change overtook decides nothing. Messages or a list read meanwhile are a change
+    /// too, but can be from before the leave: they only cost the question, and do not undo a 204.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true

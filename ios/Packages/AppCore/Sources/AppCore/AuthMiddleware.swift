@@ -133,9 +133,13 @@ struct AuthMiddleware: ClientMiddleware {
 public struct SessionClient: Sendable {
     private let tokens: any TokenStore
     private let client: @Sendable (_ signIn: Int?) -> Client
+    let sightings: ChannelSightings
 
-    init(tokens: any TokenStore, client: @escaping @Sendable (_ signIn: Int?) -> Client) {
+    init(
+        tokens: any TokenStore, sightings: ChannelSightings, client: @escaping @Sendable (_ signIn: Int?) -> Client
+    ) {
         self.tokens = tokens
+        self.sightings = sightings
         self.client = client
     }
 

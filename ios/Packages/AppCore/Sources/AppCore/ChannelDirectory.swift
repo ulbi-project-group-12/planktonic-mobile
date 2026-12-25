@@ -349,6 +349,7 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
+            for id in listedIDs { sessionClient.sightings.note(id) }
             for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
                 listings[id, default: 0] += 1
             }
@@ -864,7 +865,8 @@ public final class ChannelDirectory {
     }
 
     /// What tells one membership of a channel from the next on this device: a removal, a list that has
-    /// the channel again, and what the reader wrote, sent, retried or attached. The server sends no event for a return.
+    /// the channel again, what the reader wrote, sent, retried or attached, and an answer that let them in. The server
+    /// sends no event for a return.
     struct Membership: Equatable {
         fileprivate let removal: Int
         fileprivate let listings: Int
@@ -875,12 +877,17 @@ public final class ChannelDirectory {
         fileprivate let writings: Int
         fileprivate let editToken: Int?
         fileprivate let editText: String?
+        /// As in `ChannelSightings`. An answer can be from before a leave, so it only asks for another word.
+        fileprivate var sightings: Int
 
         /// Nothing happened since [earlier], or a removal and no return. The removal took away all that
         /// was written, so what is here now is newer: after a workspace switch a feed takes text before a
-        /// list has the channel again.
+        /// list has the channel again. `sightings` say nothing here: one from before the leave would undo
+        /// a clear 204.
         func isOnlyRemoved(since earlier: Membership) -> Bool {
-            self == earlier
+            var now = self
+            now.sightings = earlier.sightings
+            return now == earlier
                 || (removal > earlier.removal && listings == earlier.listings && writings == earlier.writings
                     && draft.isEmpty && files.isEmpty && editToken == nil)
         }
@@ -896,7 +903,8 @@ public final class ChannelDirectory {
         return Membership(
             removal: lastRemoval(of: id), listings: listings[id] ?? 0, unsent: Set(unsent.map(\.clientMsgId)),
             draft: draft?.body ?? "", files: draft?.files ?? [],
-            writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text)
+            writings: queue?.writings[id] ?? 0, editToken: edit?.token, editText: edit?.text,
+            sightings: sessionClient.sightings.count(in: id))
     }
 
     /// What a leave would delete from this device. A message being sent counts as unsent.
@@ -905,7 +913,7 @@ public final class ChannelDirectory {
         let feed = feeds[id]
         let typed = feed?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return GroupAbout.Unsent(
-            messages: (outbox?() ?? feed?.unsent)?.messages(in: id).count ?? 0,
+            ids: Set(((outbox?() ?? feed?.unsent)?.messages(in: id) ?? []).map(\.clientMsgId)),
             draft: !typed.isEmpty || feed?.uploads.items.isEmpty == false || feed?.changes.edit != nil)
     }
 

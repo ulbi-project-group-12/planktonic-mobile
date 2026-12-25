@@ -74,13 +74,14 @@ public enum APIFactory {
             },
             onSessionEnded: onSessionEnded
         )
-        return SessionClient(tokens: tokens) { signIn in
+        let sightings = ChannelSightings()
+        return SessionClient(tokens: tokens, sightings: sightings) { signIn in
             Client(
                 serverURL: configuration.apiBaseURL,
                 configuration: serverConfiguration,
                 transport: transport,
                 middlewares: [
-                    headers, APIErrorMiddleware(),
+                    headers, APIErrorMiddleware(), ChannelSightingsMiddleware(sightings: sightings),
                     AuthMiddleware(tokens: tokens, refresher: refresher, signIn: signIn),
                     AttachmentRepairMiddleware(),
                 ]

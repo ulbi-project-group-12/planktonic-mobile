@@ -1133,11 +1133,12 @@ struct GroupAboutTests {
             feed.draft = "three"
         }
         let messages = here == .all ? 2 : here == .queued || here == .failed ? 1 : 0
-        #expect(about.unsent() == .init(messages: messages, draft: [.draft, .file, .edit, .all].contains(here)))
+        #expect(about.unsent().messages == messages)
+        #expect(about.unsent().draft == [.draft, .file, .edit, .all].contains(here))
         #expect(about.unsent().isEmpty == (here == .nothing || here == .blank))
     }
 
-    private enum Since: CaseIterable { case nothing, delivered, moreOfTheDraft, message, draft, draftSent }
+    private enum Since: CaseIterable { case nothing, delivered, moreOfTheDraft, message, draft, draftSent, replaced }
 
     /// The reader agreed to lose what the question named, and nothing that came after it opened.
     @Test(arguments: Since.allCases)
@@ -1156,12 +1157,16 @@ struct GroupAboutTests {
         case .moreOfTheDraft: feed.draft = "half a thought"
         case .message: _ = try #require(feed.enqueue("later"))
         case .draft: feed.draft = "later"
+        // As many as before, but another one.
+        case .replaced:
+            await feed.deliver(named)
+            _ = try #require(feed.enqueue("later"))
         case .draftSent:
             _ = try #require(feed.enqueue("half"))
             feed.draft = ""
         }
         await about.leave(closing: world.navigation, told: told)
-        guard [.message, .draft, .draftSent].contains(since) else {
+        guard [.message, .draft, .draftSent, .replaced].contains(since) else {
             await expectOut(world, about, feed)
             #expect(about.unsentSince == nil)
             return
@@ -1171,7 +1176,7 @@ struct GroupAboutTests {
         #expect(about.unsentSince == about.unsent())
         #expect(await world.transport.count(leavePath) == 0)
         #expect(world.navigation.channelID == oldGroup)
-        #expect(feed.outbox.count == (since == .draft ? 1 : 2))
+        #expect(feed.outbox.count == (since == .draft || since == .replaced ? 1 : 2))
 
         // Asked again, now by its name.
         await about.leave(closing: world.navigation, told: about.unsent())
@@ -1184,7 +1189,8 @@ struct GroupAboutTests {
         let world = GroupWorld()
         let about = try await world.about()
         _ = world.outbox.add("from before", to: oldGroup, evenIfNotStored: true)
-        #expect(about.unsent() == .init(messages: 1, draft: false))
+        #expect(about.unsent().messages == 1)
+        #expect(!about.unsent().draft)
     }
 
     /// The server no longer knows the group for the reader who is out.
@@ -1339,7 +1345,7 @@ struct GroupAboutTests {
     }
 
     /// What shows here that the reader is out and back: no event comes for a return.
-    private enum Sign: CaseIterable { case lists, message, sent, oldSent, draft, file, retry, editor, editText }
+    private enum Sign: CaseIterable { case lists, stillListed, read, message, sent, oldSent, draft, file, retry, editor, editText }
     private enum LateAnswer: CaseIterable { case left, notFound, checkNotFound }
 
     /// Removed elsewhere and added again, with no removal heard here: the late answer is about before.
@@ -1380,6 +1386,9 @@ struct GroupAboutTests {
             await world.load()
             await world.server.update { $0.groups = "[\(group(oldGroup))]" }
             await world.load()
+        // It never left the lists.
+        case .stillListed: await world.load()
+        case .read: #expect(await feed.loadLatest())
         case .message: _ = try #require(feed.enqueue("written since"))
         // Taken by the server before the late answer: nothing is left of it in the queue.
         case .sent: await feed.deliver(try #require(feed.enqueue("written since")))
@@ -1409,6 +1418,51 @@ struct GroupAboutTests {
         #expect(feed.draft == (sign == .draft ? "half a thought" : ""))
         #expect(feed.uploads.items.count == (sign == .file ? 1 : 0))
         #expect(await world.transport.count(detailPath) == (answer == .checkNotFound ? 2 : 1))
+    }
+
+    @Test(arguments: [
+        ("/api/channels/a/messages?limit=1", "a"), ("/channels/a/read", "a"), ("/channels/a", nil),
+        ("/api/workspaces/team/channels/a/leave", nil), ("/api/workspaces/channels/a/leave", nil), (nil, nil),
+    ])
+    func onlyAnAnswerFromInsideAChannelIsASighting(path: String?, channel: String?) {
+        #expect(ChannelSightingsMiddleware.channelID(in: path) == channel)
+    }
+
+    /// Messages or a list read from before the leave, answered while it is out: one more question, and
+    /// the answer to that decides. Without a clear one the 204 does.
+    @Test(arguments: [false, true], [false, true])
+    func anOlderReadDoesNotStopALeave(list: Bool, unclear: Bool) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        _ = try #require(feed.enqueue("unsent"))
+        await leaving(world, 204, listed: true)
+        await world.server.update { $0.detail = unclear ? refusal(500) : notFound }
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        if list { await world.load() } else { #expect(await feed.loadLatest()) }
+        await world.server.update { $0.groups = "[]" }
+        await gate.release.raise()
+        await leave.value
+        await expectOut(world, about, feed)
+        #expect(await world.transport.count(detailPath) == 1)
+    }
+
+    /// A refusal inside the group says nothing of a return.
+    @Test func aRefusedRequestAsksForNothingMore() async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        await leaving(world, 204)
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation) }
+        await gate.arrived.untilRaised()
+        await #expect(throws: (any Error).self) { try await feed.postReadMark(1) }
+        await gate.release.raise()
+        await leave.value
+        await expectOut(world, about, feed)
+        #expect(await world.transport.count(detailPath) == 0)
     }
 
     /// The row outlives `channel:removed` until the next list, so the return adds none.
