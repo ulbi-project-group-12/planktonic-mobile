@@ -179,7 +179,10 @@ class ConversationRepository @Inject constructor(
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         val rows = coroutineScope {
             val directs = async { channelsApi { channelListDirectMessages(slug) } }
-            val groups = async { channelsApi { channelListGroupConversations(slug) } }
+            val groups = async {
+                // At once: another list may fail, or a later answer be stored first, and the user is in these all the same.
+                channelsApi { channelListGroupConversations(slug) }.onEach { access.note(it.channelId.toString()) }
+            }
             val channels = workspaceApi { projectList(slug) }
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) } } }
                 .awaitAll()
@@ -245,7 +248,6 @@ class ConversationRepository @Inject constructor(
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
-        ids.forEach(access::note)
 
         answeredRequests[slug] = request
         ledgers += merged

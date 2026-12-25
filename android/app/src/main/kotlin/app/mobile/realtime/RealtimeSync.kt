@@ -72,6 +72,9 @@ class RealtimeSync @Inject constructor(
     private val pendingReads = mutableMapOf<String, WaitingRead>()
     private val pendingLock = Mutex()
 
+    /** How many live events of each channel came: only its members get them. */
+    private val channelEvents = ConcurrentHashMap<String, Int>()
+
     /**
      * How often the current list was asked for, and how many of those requests a read that began after them
      * covers, whoever made it: the reload or a connect. See [listsServed].
@@ -257,8 +260,16 @@ class RealtimeSync @Inject constructor(
     /** An event belongs to the account of its connection, and may still be in hand when that changes. */
     override suspend fun onEvent(name: String, payload: JsonElement?) = signIns.bound { apply(name, payload) }
 
+    /** At once, before any lock: a leave that is on its way is told (UL-938). */
+    private fun noteChannelEvent(name: String, data: JsonObject) {
+        if (name == CHANNEL_REMOVED || name in LIST_EVENTS) return
+        val id = text(data, "channelId") ?: (data["message"] as? JsonObject)?.let { text(it, "channelId") } ?: return
+        channelEvents.merge(id.lowercase(), 1, Int::plus)
+    }
+
     private suspend fun SignedIn.apply(name: String, payload: JsonElement?) {
         val data = payload as? JsonObject ?: return
+        noteChannelEvent(name, data)
         when (name) {
             MESSAGE_NEW -> data["message"]?.let { element ->
                 val message = decodeMessage(element)
@@ -327,22 +338,20 @@ class RealtimeSync @Inject constructor(
 
     /**
      * What tells one membership of a channel from the next on this device: a removal, a list that has the
-     * channel again, any answer about it or a list that still has it ([ChannelAccess]), and what the user wrote or attached. The
-     * server sends no event for a return.
+     * channel again, any answer about it or a list that still has it ([ChannelAccess]), its live events, and what the user
+     * wrote or attached. The server sends no event for a return.
      */
-    data class Membership(val removals: Int, val listings: Int, val accesses: Int, val writings: Int, val uploads: Set<String>) {
+    data class Membership(val removals: Int, val listings: Int, val accesses: Int, val events: Int, val writings: Int, val uploads: Set<String>) {
         /** Whether there is no sign of a return since [earlier]: at most removals, as the leave's own event is one. */
-        fun hasNoSignOfReturnSince(earlier: Membership): Boolean = accesses == earlier.accesses && isOnlyRemovedSince(earlier)
-
-        /** The same but for a read or a list: one that comes at the last moment is taken for one from before the leave. */
-        fun isOnlyRemovedSince(earlier: Membership): Boolean =
-            listings == earlier.listings && writings == earlier.writings && earlier.uploads.containsAll(uploads)
+        fun hasNoSignOfReturnSince(earlier: Membership): Boolean =
+            accesses == earlier.accesses && events == earlier.events && listings == earlier.listings && writings == earlier.writings && earlier.uploads.containsAll(uploads)
     }
 
     fun membership(channelId: String) = Membership(
         messages.removals(channelId),
         conversations.listings(channelId),
         conversations.accesses(channelId),
+        channelEvents[channelId.lowercase()] ?: 0,
         messages.writings(channelId),
         uploads?.of(channelId).orEmpty().mapTo(mutableSetOf()) { it.id },
     )
@@ -632,6 +641,9 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         const val FILE_READY = "file:ready"
+
+        /** They say that a list changed, also to somebody who is not in the channel. */
+        private val LIST_EVENTS = setOf(DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED)
         private const val PENDING_LIMIT = 500
 
         internal const val FIRST_SETTLE_PAUSE_MS = 2_000L

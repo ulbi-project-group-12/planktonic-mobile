@@ -1943,11 +1943,15 @@ class FeedViewModel @Inject constructor(
         return true
     }
 
-    /** What a system picker answered; what is past the limit of a message is left out and said so. */
+    /**
+     * What a system picker answered; what is past the limit of a message is left out and said so. The tap that
+     * opened it has counted as writing ([noteDraft]), so closing it without a file does not.
+     */
     fun attach(picked: List<Uri>) {
         val id = channel.value ?: return
+        if (picked.isEmpty()) return
         messages.noteWriting(id)
-        if (picked.isNotEmpty()) noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
+        noteSkipped(attachmentUploads?.attach(id, picked.map { UploadSource.Picked(it) }) ?: 0)
     }
 
     /** Where the camera is to write a photo; null when there is no place for it. */
@@ -1956,7 +1960,7 @@ class FeedViewModel @Inject constructor(
     /** The camera is done with the file of [newPhoto]. */
     fun attachPhoto(path: String, taken: Boolean) {
         val id = channel.value ?: return
-        messages.noteWriting(id)
+        if (taken) messages.noteWriting(id)
         noteSkipped(attachmentUploads?.attachPhoto(id, path, taken) ?: 0)
     }
 
@@ -1982,7 +1986,7 @@ class FeedViewModel @Inject constructor(
         skippedUploadsState.value = null
     }
 
-    /** The user typed in the composer, whose text only the screen has: a leave asked for before is not about it (UL-938). */
+    /** The user typed in the composer, whose text only the screen has, or is about to pick a file for it: a leave asked for before is not about it (UL-938). */
     fun noteDraft() {
         channel.value?.let(messages::noteWriting)
     }

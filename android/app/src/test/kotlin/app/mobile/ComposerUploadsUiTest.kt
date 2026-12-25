@@ -257,6 +257,9 @@ class ComposerUploadsUiTest {
 
     private var room = true
 
+    /** How many apps were launched when each opening was noted: it comes before its own. */
+    private val opening = mutableListOf<Int>()
+
     private fun attachButton(attached: Int): StateRestorationTester {
         // FileProvider remembers its folders for the process, and every Robolectric test has its own.
         ReflectionHelpers.getStaticField<MutableMap<*, *>>(FileProvider::class.java, "sCache").clear()
@@ -269,6 +272,7 @@ class ComposerUploadsUiTest {
                         AttachButton(
                             attached,
                             UploadActions(
+                                opening = { opening += apps.launched.size },
                                 attach = { picked += it },
                                 newPhoto = { File(context.cacheDir, "uploads/capture-1/photo.jpg").takeIf { room } },
                                 attachPhoto = { path, taken -> photos += path to taken },
@@ -302,6 +306,14 @@ class ComposerUploadsUiTest {
         choose("Take a photo")
         compose.onNodeWithText("No app on this device can do this.").assertIsDisplayed()
         assertEquals("the empty file is let go", listOf(true, false), photos.map { it.second })
+    }
+
+    @Test
+    fun theCameraAndBothPickersAreNotedAtTheTap() {
+        attachButton(0)
+        for (label in listOf("Take a photo", "Photos and videos", "Files")) choose(label)
+        assertEquals(listOf(0, 1, 2), opening)
+        assertEquals(3, apps.launched.size)
     }
 
     @Test

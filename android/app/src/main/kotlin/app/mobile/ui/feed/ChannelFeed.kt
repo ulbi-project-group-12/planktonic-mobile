@@ -243,6 +243,7 @@ fun ChannelFeedRoute(channelId: String) {
             download = viewModel::downloadAttachment,
         ),
         uploadActions = UploadActions(
+            opening = viewModel::noteDraft,
             attach = viewModel::attach,
             newPhoto = viewModel::newPhoto,
             attachPhoto = viewModel::attachPhoto,

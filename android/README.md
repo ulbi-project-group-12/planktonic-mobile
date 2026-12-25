@@ -156,21 +156,20 @@ Versions without a path in their filter leave its links to the browser.
   (`POST …/channels/:id/leave`, asked for confirmation). A `channel.not_found` means the user is out already; after another 404, a 408, a 5xx or a
   timeout the app asks for the group itself (`GET …/channels/:id`), where again only `channel.not_found` confirms, and the POST is
   not repeated. A list that lacks the group never deletes its unsent messages. An answer counts only for the
-  membership it was asked about (`RealtimeSync.Membership`: removals, listings, what `ChannelAccess` counts, and what was typed, sent or attached here): once
+  membership it was asked about (`RealtimeSync.Membership`: removals, listings, what `ChannelAccess` counts, live events of the group, and what was typed, sent or attached here): once
   that has changed, the group is asked for again, since the user can be back (UL-938; the cases are in a table at
   `GroupMembership.leave`). The last comparison, the deletion and closing the chat are one step under the lock that Send takes
-  (`MessageRepository.leaveChannel`). A tap counts at once: while a question is out,
-  the group is asked for again, and after the last answer the leave fails. When the server says "out" to a question asked after
+  (`MessageRepository.leaveChannel`). A tap counts at once, also the one that opens the camera or a file picker. When the server says "out" to a question asked after
   the tap, the message goes with the chat, as does what is typed, sent or attached after the comparison. `ChannelAccess` counts
-  every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; the leave's own requests
-  have clients without it) and every stored list that has the channel. Messages, history and the list row are deleted in one transaction: when it
+  every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; not the answer to
+  the leave itself) and every answered list of groups that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
   the user pressed Leave and the server said that they are out.
-  After a 204 the leave's own `channel:removed` changes nothing, but a read or a list that still has the group makes the app ask
-  once more, and without a clear answer the leave fails; one that comes only while the deletion waits for its locks does not.
-  After a `channel.not_found` without a 204, a removal, a read or a list that comes while the deletion waits for its locks makes that
-  one leave fail; the next try goes through. When the process ends between an unclear leave and its clean-up, nothing resumes it (UL-941).
+  One rule holds everywhere: any sign of the user in the group (a read, a list that has it, a tap) needs a clear answer to a later
+  question, and without one the leave fails. Only the leave's own `channel:removed` after a 204 changes nothing,
+  and after a 204 live events need one such answer and count no more once it says "out", so a busy group does not fail a normal leave. "In the group" ends the leave at once. The app asks at most twice,
+  and once more when the sign came while the deletion waited for its locks; one that comes after that fails the leave, for another try. When the process ends between an unclear leave and its clean-up, nothing resumes it (UL-941).
   After a failed leave "About channel" stays open without the list row, for another try, until a removal has emptied the device. What leaves the device is what
   `channel:removed` removes, through the same code (`chats/GroupConversations.kt`). Leave goes to the
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.

@@ -86,11 +86,6 @@ annotation class ApplicationScope
 @Retention(AnnotationRetention.BINARY)
 annotation class SingleShot
 
-/** Session routes for what a leave asks about its own group: their answers are not noted in [ChannelAccess]. */
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class LeaveQuestion
-
 /** The client without the session's refresh logic: the refresh call itself goes through it. */
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
@@ -211,16 +206,6 @@ object AppModule {
         val client = sessionClient(base, store, refresher).newBuilder().addInterceptor(NoteChannelAccess(access)).build()
         return SessionRetrofit(retrofit(configuration, SignInCalls(client)))
     }
-
-    @Provides
-    @Singleton
-    @LeaveQuestion
-    fun leaveQuestionRetrofit(
-        configuration: AppConfiguration,
-        @RefreshClient base: OkHttpClient,
-        store: TokenStore,
-        refresher: TokenRefresher,
-    ): SessionRetrofit = SessionRetrofit(retrofit(configuration, SignInCalls(sessionClient(base, store, refresher))))
 
     @Provides
     @Singleton

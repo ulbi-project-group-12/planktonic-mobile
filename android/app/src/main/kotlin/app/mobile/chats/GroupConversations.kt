@@ -8,7 +8,6 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
-import app.mobile.di.LeaveQuestion
 import app.mobile.di.SingleShot
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
@@ -75,7 +74,6 @@ class GroupMembership @Inject constructor(
     private val sync: RealtimeSync,
     private val messages: MessageRepository,
     private val signIns: SignIns,
-    @param:LeaveQuestion private val questionApi: SessionApi<ChannelsApi> = channelsApi,
 ) {
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
@@ -102,10 +100,13 @@ class GroupMembership @Inject constructor(
      * | unclear, but the POST said 204 and only removals came since, or since a later "no" that nothing overtook: its own event | the group goes, LEFT |
      * | otherwise, also when the device could not delete | FAILED, for another try |
      *
-     * An answer that a change overtook decides nothing. The last comparison, the deletion and LEFT are one
-     * step, see [RealtimeSync.removeMembership]. LEFT closes the chat, and the draft goes with it. [slug]
-     * must be the group's own workspace. The group goes from the device whichever workspace is shown by
-     * then: channel ids are global.
+     * An answer that a change overtook decides nothing: any sign of the user in the group needs a clear answer
+     * to a later question. One that came only while the deletion waited for its locks gets one question more.
+     * After a 204 the group's live events need one such answer, and count no more once it is "no".
+     *
+     * The last comparison, the deletion and LEFT are one step, see [RealtimeSync.removeMembership]. LEFT closes
+     * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
+     * device whichever workspace is shown by then: channel ids are global.
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val before = sync.membership(channelId)
@@ -119,19 +120,36 @@ class GroupMembership @Inject constructor(
         var ended = before.takeIf { accepted }
         // Once for an answer that is not clear, and once more for one that a change overtook.
         var checks = 0
-        while (checks < 2 && (sync.membership(channelId) != asked || (checks == 0 && inGroup == null))) {
-            checks++
+        // After a 204 the group's live events cost one question: those still on their way are no sign once the server has said "no" again.
+        var eventsCount = true
+        fun RealtimeSync.Membership.counted() = if (eventsCount) this else copy(events = 0)
+        fun isAsAsked(now: RealtimeSync.Membership) = now.counted() == asked.counted()
+        fun isStillOver(now: RealtimeSync.Membership) = ended?.let { now.counted().hasNoSignOfReturnSince(it.counted()) } == true
+        suspend fun ask() {
             asked = sync.membership(channelId)
             inGroup = isInGroup(slug, channelId)
+            if (accepted && inGroup == false) eventsCount = false
             val now = sync.membership(channelId)
-            ended = if (accepted && inGroup == false && now == asked) asked else ended?.takeIf { now.hasNoSignOfReturnSince(it) }
+            if (accepted && inGroup == false && isAsAsked(now)) ended = asked
         }
-        val endedAs = ended
-        // Judged only under the locks: the leave's own event may come while the deletion waits for them.
-        val left = onDevice {
-            sync.removeMembership(channelId) { now ->
-                inGroup == false && now == asked || inGroup != true && endedAs != null && now.isOnlyRemovedSince(endedAs)
-            }
+        var open = inGroup == null || !isAsAsked(sync.membership(channelId))
+        while (checks < 2 && open) {
+            checks++
+            ask()
+            // "In the group" is the last word: nothing is deleted.
+            open = inGroup != true && !isAsAsked(sync.membership(channelId))
+        }
+        fun isLeft(now: RealtimeSync.Membership): Boolean =
+            inGroup == false && isAsAsked(now) || inGroup != true && isStillOver(now)
+
+        // Judged only under the locks: something may come while the deletion waits for them.
+        var refused = false
+        suspend fun delete(): Boolean = onDevice { sync.removeMembership(channelId) { now -> isLeft(now).also { refused = !it } } }
+        val wasLeft = isLeft(sync.membership(channelId))
+        var left = delete()
+        if (refused && wasLeft) {
+            ask()
+            left = delete()
         }
         if (left) LeaveResult.LEFT else LeaveResult.FAILED
     }
@@ -178,7 +196,7 @@ class GroupMembership @Inject constructor(
 
     /** What the server says of the group itself; null without a clear answer. */
     private suspend fun SignedIn.isInGroup(slug: String, channelId: String): Boolean? = try {
-        questionApi { channelGetById(slug, UUID.fromString(channelId)) }
+        channelsApi { channelGetById(slug, UUID.fromString(channelId)) }
         true
     } catch (cancelled: CancellationException) {
         throw cancelled

@@ -410,8 +410,14 @@ class MessageFilesTest {
         val empty = sync.membership(channel)
         composer.uploads.attach(channel, listOf(UploadSource.Picked(picked("3.txt"))))
         val withFile = sync.membership(channel)
-        assertFalse(withFile.isOnlyRemovedSince(empty))
-        assertTrue(empty.isOnlyRemovedSince(withFile))
+        assertFalse(withFile.hasNoSignOfReturnSince(empty))
+        assertTrue(empty.hasNoSignOfReturnSince(withFile))
+
+        // The tap that opened the camera or a picker has counted; closing it without a file is nothing new.
+        val writings = composer.messages.writings(channel)
+        composer.viewModel.attach(emptyList())
+        composer.viewModel.attachPhoto("nowhere", false)
+        assertEquals(writings, composer.messages.writings(channel))
     }
 
     /** The chat closes, so its composer keeps nothing, whenever it was added. */

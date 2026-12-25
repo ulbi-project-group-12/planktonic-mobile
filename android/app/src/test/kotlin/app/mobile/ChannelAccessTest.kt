@@ -20,6 +20,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
 /** Through the clients the app is built with: which answers show that the user is in a channel (UL-938). */
@@ -29,12 +30,17 @@ class ChannelAccessTest {
     @Volatile
     private var status = "200 OK"
 
+    /** Method and path of each request that has come. */
+    private val arrived = CopyOnWriteArrayList<String>()
+
     init {
         thread(isDaemon = true) {
             while (!listener.isClosed) {
                 try {
                     listener.accept().use { socket ->
                         val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val request = input.readLine() ?: return@use
+                        arrived += request.substringBeforeLast(' ').substringBefore('?')
                         var length = 0
                         while (true) {
                             val line = input.readLine() ?: break
@@ -63,10 +69,15 @@ class ChannelAccessTest {
 
     private val channel = UUID.fromString("ABCDEF00-0000-4000-8000-000000000001")
 
-    /** How many times [channel] was noted during [request]; the body is not one the client can read, which changes nothing. */
-    private fun <A> noted(api: SessionApi<A>, request: suspend A.() -> Unit): Int = runBlocking {
+    /**
+     * How many times [channel] was noted during [request], which must reach the server as [route].
+     * The body is not one the client can read, which changes nothing.
+     */
+    private fun <A> noted(api: SessionApi<A>, route: String, request: suspend A.() -> Unit): Int = runBlocking {
         val before = access.count(channel.toString())
+        arrived.clear()
         runCatching { store.signIns.bound { api { request() } } }
+        assertEquals(setOf(route), arrived.toSet())
         access.count(channel.toString().uppercase()) - before
     }
 
@@ -75,22 +86,23 @@ class ChannelAccessTest {
     @Test
     fun everyAnswerOfTheChannelCounts() {
         val messages = session.create(MessagesApi::class.java)
-        assertEquals("newest", 1, noted(messages) { messagesList(channel) })
-        assertEquals("older", 1, noted(messages) { messagesList(channel, beforeSeq = "5") })
-        assertEquals("newer", 1, noted(messages) { messagesList(channel, afterSeq = "5") })
-        assertEquals("window", 1, noted(messages) { messagesList(channel, aroundSeq = "5") })
-        assertEquals("details", 1, noted(channels(session)) { channelGetById("team", channel) })
-        assertEquals("members", 1, noted(channels(session)) { channelListMembers("team", channel) })
-        assertEquals("read mark", 1, noted(session.create(ReadStateApi::class.java)) { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) })
+        assertEquals("newest", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel) })
+        assertEquals("older", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, beforeSeq = "5") })
+        assertEquals("newer", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, afterSeq = "5") })
+        assertEquals("window", 1, noted(messages, "GET /api/channels/$channel/messages") { messagesList(channel, aroundSeq = "5") })
+        assertEquals("details", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) })
+        assertEquals("members", 1, noted(channels(session), "GET /api/workspaces/team/channels/$channel/members") { channelListMembers("team", channel) })
+        assertEquals("read mark", 1, noted(session.create(ReadStateApi::class.java), "POST /api/channels/$channel/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) })
     }
 
     @Test
     fun aRefusalAnotherChannelAndAListOfAProjectDoNot() {
-        assertEquals(0, noted(channels(session)) { channelGetById("team", UUID.randomUUID()) })
-        assertEquals(0, noted(channels(session)) { channelList("team", "key") })
+        val other = UUID.randomUUID()
+        assertEquals(0, noted(channels(session), "GET /api/workspaces/team/channels/$other") { channelGetById("team", other) })
+        assertEquals(0, noted(channels(session), "GET /api/workspaces/team/projects/key/channels") { channelList("team", "key") })
         for (refusal in listOf("403 Forbidden", "404 Not Found", "500 Internal Server Error")) {
             status = refusal
-            assertEquals(refusal, 0, noted(channels(session)) { channelGetById("team", channel) })
+            assertEquals(refusal, 0, noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) })
         }
     }
 
@@ -102,10 +114,8 @@ class ChannelAccessTest {
     }
 
     @Test
-    fun theLeavesOwnRequestsDoNot() {
-        val question = AppModule.leaveQuestionRetrofit(configuration, base, store, refresher)
+    fun theLeaveItselfDoesNot() {
         val post = AppModule.singleShotRetrofit(configuration, base, store, refresher)
-        assertEquals(0, noted(channels(question)) { channelGetById("team", channel) })
-        assertEquals(0, noted(channels(post)) { channelLeave("team", channel) })
+        assertEquals(0, noted(channels(post), "POST /api/workspaces/team/channels/$channel/leave") { channelLeave("team", channel) })
     }
 }

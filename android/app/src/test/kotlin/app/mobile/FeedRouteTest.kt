@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.HasDefaultViewModelProviderFactory
 import androidx.lifecycle.ViewModelProvider
@@ -96,6 +99,19 @@ class FeedRouteTest {
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
 
         compose.runOnIdle { assertTrue(messages.writings(CHANNEL.toString()) > before) }
+    }
+
+    /** At the tap: the picker is open for long, and its result says nothing about the group. */
+    @Test
+    fun openingAPickerCountsAsWritingInTheChannel() {
+        show()
+        val before = messages.writings(CHANNEL.toString())
+
+        compose.onNodeWithContentDescription("Attach a file").performClick()
+        compose.runOnIdle { assertEquals(before, messages.writings(CHANNEL.toString())) }
+        compose.onNodeWithText("Files").performClick()
+
+        compose.runOnIdle { assertEquals(before + 1, messages.writings(CHANNEL.toString())) }
     }
 
     @Test
