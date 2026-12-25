@@ -199,7 +199,6 @@ public final class ChannelDirectory {
         }
         let started = generation
         let requestedAt = eventClock
-        let sentAt = sessionClient.sightings.leaves
         if workspaceSlug != slug {
             // Never show one workspace's channels under another's name.
             scope += 1
@@ -350,7 +349,7 @@ public final class ChannelDirectory {
                     case .groups: groupsAnsweredAt
                     }
                 })
-            for id in listedIDs { sessionClient.sightings.note(id, sentAt: sentAt) }
+            for id in listedIDs { sessionClient.sightings.note(id) }
             for id in listedIDs.subtracting(listedBefore.map { $0.lowercased() }).union(unavailable.intersection(listedIDs)) {
                 listings[id, default: 0] += 1
             }
@@ -886,9 +885,6 @@ public final class ChannelDirectory {
                     && sightings == earlier.sightings && draft.isEmpty && files.isEmpty && editToken == nil)
         }
     }
-
-    /// Before the `Membership` a leave is asked about: what was sent until now is no sign of a return.
-    func leaveBegins(in channelID: String) { sessionClient.sightings.leaveBegins(in: channelID) }
 
     func membership(of channelID: String) -> Membership {
         let id = channelID.lowercased()

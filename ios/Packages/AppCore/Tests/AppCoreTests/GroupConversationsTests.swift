@@ -59,8 +59,10 @@ private actor GroupServer {
     var stores = false
     var detail = (
         200,
-        #"{"id":"\#(oldGroup)","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[{"userId":"\#(grace)","name":"Grace","active":true},{"userId":"\#(linus)","name":"Linus","active":false}]}"#
+        GroupServer.present
     )
+    static let present =
+        #"{"id":"\#(oldGroup)","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[{"userId":"\#(grace)","name":"Grace","active":true},{"userId":"\#(linus)","name":"Linus","active":false}]}"#
     private var held: [String: (arrived: Flag, release: Flag)] = [:]
 
     func update(_ change: @Sendable (isolated GroupServer) -> Void) { change(self) }
@@ -893,6 +895,46 @@ struct NewConversationTests {
         #expect(model.loadFailure == nil)
     }
 
+    /// Before the POST: nothing goes out for a sheet that has no say any more.
+    @Test(arguments: GroupInterruption.allCases)
+    private func theListsReadBeforeAGroupCanBeOvertaken(interruption: GroupInterruption) async throws {
+        let world = GroupWorld()
+        await world.server.update { $0.groupsStatus = 500 }
+        let model = try await world.sheet([grace, linus])
+        await world.server.update { $0.groupsStatus = 200 }
+        let list = await world.server.hold(groupsPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        await interruption.happen(world, model)
+        await list.release.raise()
+        #expect(await submit.value == false)
+        #expect(await world.posts(groupsPath).isEmpty)
+        #expect(model.notices == [])
+    }
+
+    /// After an unclear one: nothing opens, and the warning stays with its workspace and sign-in.
+    @Test(arguments: GroupInterruption.allCases)
+    private func theListReadAfterAnUnclearAnswerCanBeOvertaken(interruption: GroupInterruption) async throws {
+        let world = GroupWorld()
+        let model = try await world.sheet([grace, linus])
+        await world.server.update { $0.createGroup = (500, "") }
+        let list = await world.server.hold(groupsPath)
+        let submit = Task { await model.submit(opening: world.navigation) }
+        await list.arrived.untilRaised()
+        await interruption.happen(world, model)
+        await list.release.raise()
+        #expect(await submit.value == false)
+        #expect(world.navigation.channelID == nil)
+        #expect(await world.posts(groupsPath).count == 1)
+        if interruption == .sessionEnded || interruption == .signedOut {
+            world.tokens.save(SessionTokens(accessToken: "c1", refreshToken: "c2"))
+        }
+        world.screen.slug = "team"
+        await world.load()
+        let signedAnew = GroupInterruption.signIns.contains(interruption)
+        #expect(try world.choosing([grace, linus]).notices == (signedAnew ? [] : [.mayHaveBeenCreated]))
+    }
+
     @Test func theSheetStaysWhileAGroupIsBeingCreated() async throws {
         let world = GroupWorld()
         let model = try await world.sheet([grace, linus])
@@ -1438,55 +1480,73 @@ struct GroupAboutTests {
         }
     }
 
-    /// What was asked for before the leave is no sign of a return, whenever it is answered: the 204 decides.
-    @Test(arguments: Seen.allCases)
-    private func anOlderReadDoesNotStopALeave(seen: Seen) async throws {
-        let world = GroupWorld()
-        let about = try await world.about()
-        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
-        _ = try #require(feed.enqueue("unsent"))
-        let path = seen == .list ? groupsPath : seen == .messages ? messagesPath : detailPath
-        let read = await world.server.hold(path)
-        let reading = Task { await see(seen, world, about, feed) }
-        await read.arrived.untilRaised()
-        await leaving(world, 204)
-        let gate = await world.server.hold("leave")
-        let leave = Task { await about.leave(closing: world.navigation) }
-        await gate.arrived.untilRaised()
-        await read.release.raise()
-        await reading.value
-        await gate.release.raise()
-        await leave.value
-        await expectOut(world, about, feed)
-        #expect(await world.transport.count(detailPath) == (seen == .details ? 1 : 0))
+    /// Whenever it was asked for: the group is asked for, and without a clear answer nothing is deleted.
+    @Test(arguments: Seen.allCases, [false, true])
+    private func aSignOfAReturnNeedsAClearAnswer(seen: Seen, sentBefore: Bool) async throws {
+        for unclear in [false, true] {
+            let world = GroupWorld()
+            let about = try await world.about()
+            let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+            _ = try #require(feed.enqueue("written since"))
+            let read = await world.server.hold(seen == .list ? groupsPath : seen == .messages ? messagesPath : detailPath)
+            var reading: Task<Void, Never>?
+            if sentBefore {
+                reading = Task { await see(seen, world, about, feed) }
+                await read.arrived.untilRaised()
+            }
+            let gate = await world.server.hold("leave")
+            let leave = Task { await about.leave(closing: world.navigation) }
+            await gate.arrived.untilRaised()
+            await read.release.raise()
+            if let reading { await reading.value } else { await see(seen, world, about, feed) }
+            await world.server.update {
+                $0.groups = "[]"
+                $0.detail = unclear ? refusal(500) : notFound
+            }
+            await gate.release.raise()
+            await leave.value
+            #expect(await world.transport.count(detailPath) == (seen == .details ? 2 : 1))
+            guard unclear else {
+                await expectOut(world, about, feed)
+                continue
+            }
+            expectKept(world, about, feed)
+
+            // Retry asks again.
+            await world.server.update { $0.leave = notFound }
+            await about.leave(closing: world.navigation, told: about.unsent())
+            #expect(about.left)
+            #expect(!about.leaveFailed)
+        }
     }
 
-    /// Asked for since, it is one: the group is asked for, and without a clear answer nothing is deleted.
-    @Test(arguments: Seen.allCases, [false, true])
-    private func aSignOfAReturnNeedsAClearAnswer(seen: Seen, unclear: Bool) async throws {
+    /// "About channel" closed and opened again: the second leave takes nothing from what the first has seen.
+    @Test(arguments: [false, true])
+    func aSecondLeaveHidesNoSignFromTheFirst(unclear: Bool) async throws {
         let world = GroupWorld()
-        let about = try await world.about()
+        let first = try await world.about()
         let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
         _ = try #require(feed.enqueue("written since"))
-        let gate = await world.server.hold("leave")
-        let leave = Task { await about.leave(closing: world.navigation) }
-        await gate.arrived.untilRaised()
-        await see(seen, world, about, feed)
+        let post = await world.server.hold("leave")
+        let leaving = Task { await first.leave(closing: world.navigation) }
+        await post.arrived.untilRaised()
+        // Back in, a list with the group is on its way while the second leave starts and fails.
+        let list = await world.server.hold(groupsPath)
+        let reading = Task { await world.load() }
+        await list.arrived.untilRaised()
         await world.server.update {
-            $0.groups = "[]"
-            $0.detail = unclear ? refusal(500) : notFound
+            $0.leave = refusal(403)
+            $0.detail = unclear ? refusal(500) : $0.detail
         }
-        await gate.release.raise()
-        await leave.value
-        #expect(await world.transport.count(detailPath) == (seen == .details ? 2 : 1))
-        guard unclear else { return await expectOut(world, about, feed) }
-        expectKept(world, about, feed)
-
-        // Retry asks again.
-        await world.server.update { $0.leave = notFound }
-        await about.leave(closing: world.navigation, told: about.unsent())
-        #expect(about.left)
-        #expect(!about.leaveFailed)
+        let second = try #require(GroupAbout(directory: world.directory, channelID: oldGroup))
+        await second.leave(closing: world.navigation)
+        #expect(second.leaveFailed)
+        await list.release.raise()
+        await reading.value
+        await post.release.raise()
+        await leaving.value
+        expectKept(world, first, feed)
+        #expect(world.navigation.channelID == oldGroup)
     }
 
     /// The removal alone would leave a 204 as it is; not with a sign after it.
@@ -1821,6 +1881,159 @@ struct GroupAboutTests {
                     let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
                     #expect(feed.outbox.map(\.body) == bodies, order)
                     #expect(feed.draft == draft, order)
+                }
+            }
+        }
+    }
+
+    private enum Event: CaseIterable {
+        case nothing, listWithout, listWith, details, messages, removed, returned
+        case sent, delivered, retried, typed, file, edited
+        case secondWindow, otherWorkspace, signedOut
+
+        var writes: Bool { [.sent, .delivered, .retried, .typed, .file, .edited].contains(self) }
+    }
+
+    private struct OnDevice: Equatable {
+        let bodies: [String]
+        let draft: String
+        let files: Int
+        let edit: String?
+
+        @MainActor init(_ world: GroupWorld) {
+            let feed = world.directory.feed(for: oldGroup, authorID: me)
+            bodies = world.outbox.messages(in: oldGroup).map(\.body)
+            draft = feed?.draft ?? ""
+            files = feed?.uploads.items.count ?? 0
+            edit = feed?.changes.edit?.text
+        }
+    }
+
+    /// Whether the event is a change of the membership, and whether a 204 stands all the same.
+    private func happens(
+        _ event: Event, _ world: GroupWorld, _ about: GroupAbout, answered inGroup: Bool?, posted post: Int
+    ) async throws -> (changes: Bool, plain: Bool) {
+        func list(_ groups: String, _ slug: String = "team") async {
+            await world.server.update { $0.groups = groups }
+            await world.directory.load(workspace: slug)
+            await world.server.update { $0.groups = "[]" }
+        }
+        let with = "[\(group(oldGroup))]"
+        if event == .signedOut {
+            await GroupInterruption.signedOut.happen(world, nil)
+            return (false, false)
+        }
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        switch event {
+        case .nothing, .signedOut: return (false, true)
+        case .listWithout:
+            await list("[]")
+            return (false, true)
+        case .otherWorkspace:
+            await list("[]", "other")
+            return (false, true)
+        case .removed:
+            world.directory.forget(channels: [oldGroup])
+            return (true, true)
+        case .returned:
+            world.directory.forget(channels: [oldGroup])
+            await list(with)
+        case .listWith: await list(with)
+        case .details:
+            let detail = await world.server.detail
+            await world.server.update { $0.detail = (200, GroupServer.present) }
+            await about.load()
+            await world.server.update { $0.detail = detail }
+        case .messages: #expect(await feed.loadLatest())
+        case .sent: _ = try #require(feed.enqueue("written since"))
+        case .delivered: await feed.deliver(try #require(feed.enqueue("written since")))
+        case .retried: #expect(feed.prepareRetry(try #require(feed.outbox.first).clientMsgId))
+        case .typed: feed.draft = "typed since"
+        case .file: feed.uploads.attach([.bytes("a.txt")])
+        case .edited:
+            await feed.loadLatest()
+            feed.changes.beginEdit(sentMessage)
+            #expect(feed.changes.edit != nil)
+        case .secondWindow:
+            let second = try #require(GroupAbout(directory: world.directory, channelID: oldGroup))
+            let out = post != 2 || inGroup == false
+            if out { await world.server.update { $0.groups = "[]" } }
+            await second.leave(closing: AppNavigation())
+            #expect(second.left == out)
+            // Its own requests say nothing to this one; what it deleted is a removal.
+            return (out, true)
+        }
+        return (true, false)
+    }
+
+    /// Every event at every wait of a leave: the POST, the first question, the second. The waits before are
+    /// passed by a removal or by a list that has the group. What is on the device goes only with "left".
+    @Test(arguments: Event.allCases, 0..<3)
+    private func everyEventAtEveryWait(event: Event, wait: Int) async throws {
+        let gets: [(inGroup: Bool?, answer: (Int, String))] = [
+            (true, (200, GroupServer.present)), (false, notFound), (nil, refusal(500)),
+        ]
+        for passed in [Event.removed, .listWith] where wait > 0 || passed == .removed {
+            // Nothing can be written in a removed group, and it has no message to press Retry on.
+            if wait > 0, passed == .removed, event.writes { continue }
+            for (post, answer) in [(204, ""), notFound, (timeout, "")].enumerated() {
+                for get in gets {
+                    let world = GroupWorld()
+                    let about = try await world.about()
+                    let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+                    await feed.deliver(try #require(feed.enqueue("unsent")))
+                    await world.server.update {
+                        $0.leave = answer
+                        $0.detail = get.answer
+                        $0.stores = true
+                    }
+                    var gate = await world.server.hold("leave")
+                    let leave = Task { await about.leave(closing: world.navigation) }
+                    var here = OnDevice(world)
+                    var (inGroup, plain, asked) = (post == 2 ? nil : false as Bool?, post == 0, 0)
+                    var overtaken = false
+                    var others = 0
+                    for step in 0..<3 {
+                        await gate.arrived.untilRaised()
+                        // Never asked: one long wait says it, not one for each case.
+                        try #require(await gate.arrived.raised > 0)
+                        let before = await world.transport.count(detailPath)
+                        let what: Event = step < wait ? passed : step == wait ? event : .nothing
+                        let (changes, stands) = try await happens(what, world, about, answered: get.inGroup, posted: post)
+                        others += await world.transport.count(detailPath) - before
+                        here = OnDevice(world)
+                        if step > 0 { inGroup = get.inGroup }
+                        overtaken = changes
+                        plain = plain && stands
+                        let asks = step < 2 && (overtaken || (step == 0 && inGroup == nil)) && what != .signedOut
+                        let next = await world.server.hold(detailPath)
+                        await gate.release.raise()
+                        guard asks else {
+                            // One request too many fails the count below instead of waiting here.
+                            await next.release.raise()
+                            break
+                        }
+                        asked += 1
+                        gate = next
+                    }
+                    await leave.value
+
+                    let order: Comment = "passed \(passed), post \(post), in the group \(String(describing: get.inGroup))"
+                    #expect(await world.transport.count(detailPath) == asked + others, order)
+                    guard event != .signedOut || asked < wait else {
+                        #expect(!about.left && !about.leaveFailed, order)
+                        #expect(world.outbox.messages(in: oldGroup).map(\.body) == here.bodies, order)
+                        continue
+                    }
+                    let out = (inGroup == false && !overtaken) || (inGroup != true && plain)
+                    #expect(about.left == out, order)
+                    #expect(about.leaveFailed == !out, order)
+                    #expect(world.navigation.channelID == (out ? nil : oldGroup), order)
+                    if out {
+                        #expect(OnDevice(world) == OnDevice(GroupWorld()), order)
+                    } else {
+                        #expect(OnDevice(world) == here, order)
+                    }
                 }
             }
         }

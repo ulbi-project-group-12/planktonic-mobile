@@ -120,7 +120,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   is no reason to delete what was written there. An answer counts only for the
   membership it was asked about (`ChannelDirectory.Membership`: removals, listings, what was written, sent, retried,
   edited or attached here, and `ChannelSightings`: the group's details, any success under `/channels/:id/`, such as
-  a page of messages, or a list that has the group; not if it was asked for before the leave). Once that has changed, the group is asked for again after any answer, a 204 too, and the
+  a page of messages, or a list that has the group, whenever it was asked for). Once that has changed, the group is asked for again after any answer, a 204 too, and the
   deletion compares it once more: the reader can be back since, and no event says so. Without a clear answer then nothing is
   deleted and the screen says "Couldn't leave"; only a 204 followed by nothing but `channel:removed` needs none (the cases are in a
   table at `GroupAbout.leave`, the same as on Android). What leaves the device is what `channel:removed`

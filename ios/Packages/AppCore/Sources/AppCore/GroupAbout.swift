@@ -105,15 +105,14 @@ public final class GroupAbout: Identifiable {
     /// | unclear, but the POST said 204 and only removals came since: its own event | the same, left |
     /// | otherwise | failed, for another try |
     ///
-    /// An answer that a change overtook decides nothing. The group's details, messages or a list with it,
-    /// asked for since the leave began, are a change too.
+    /// An answer that a change overtook decides nothing. The group's details, messages or a list with it
+    /// are a change too, whenever they were asked for.
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         leaving = true
         defer { leaving = false }
         leaveFailed = false
         unsentSince = nil
-        directory.leaveBegins(in: channelID)
         var asked = directory.membership(of: channelID)
         let post = await isInGroupAfterLeave()
         var inGroup = post.inGroup

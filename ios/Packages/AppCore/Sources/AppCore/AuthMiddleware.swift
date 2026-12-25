@@ -118,6 +118,9 @@ struct AuthMiddleware: ClientMiddleware {
         guard response.status.code == 401,
             let fresh = await refresher.accessToken(after: session)
         else { return (response, responseBody) }
+        // Given up while the refresh was out, like a group creation past its deadline (UL-624): never
+        // sent again. The refresh is a task of its own and goes on for the others.
+        try Task.checkCancellation()
 
         signed.headerFields[.authorization] = "Bearer \(fresh)"
         return try await next(signed, data.map { HTTPBody($0) }, baseURL)
