@@ -8,6 +8,7 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.TokenRefresher
 import app.mobile.chats.ChannelAccess
+import app.mobile.chats.PendingRemovals
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.di.AppModule
@@ -15,6 +16,8 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -29,6 +32,10 @@ class ChannelAccessTest {
 
     @Volatile
     private var status = "200 OK"
+
+    /** Runs while a request is with the server. */
+    @Volatile
+    private var onRequest: () -> Unit = {}
 
     /** Method and path of each request that has come. */
     private val arrived = CopyOnWriteArrayList<String>()
@@ -48,6 +55,7 @@ class ChannelAccessTest {
                             if (line.isEmpty()) break
                         }
                         repeat(length) { input.read() }
+                        onRequest()
                         socket.getOutputStream().write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
                     }
                 } catch (_: IOException) {
@@ -61,11 +69,12 @@ class ChannelAccessTest {
     fun close() = listener.close()
 
     private val access = ChannelAccess()
+    private val removals = PendingRemovals()
     private val store = signedInStore()
     private val base = OkHttpClient()
     private val configuration = AppConfiguration.Ready(AppEnvironment.DEV, "http://127.0.0.1:${listener.localPort}")
     private val refresher = TokenRefresher(store, AppModule.refreshApi(configuration, base))
-    private val session = AppModule.sessionRetrofit(configuration, base, store, refresher, access)
+    private val session = AppModule.sessionRetrofit(configuration, base, store, refresher, access, removals)
 
     private val channel = UUID.fromString("ABCDEF00-0000-4000-8000-000000000001")
 
@@ -117,5 +126,25 @@ class ChannelAccessTest {
     fun theLeaveItselfDoesNot() {
         val post = AppModule.singleShotRetrofit(configuration, base, store, refresher)
         assertEquals(0, noted(channels(post), "POST /api/workspaces/team/channels/$channel/leave") { channelLeave("team", channel) })
+    }
+
+    /** UL-902. */
+    @Test
+    fun anAnswerTakesAnEarlierRemovalBackButNotOneNotedWhileItWasOut() {
+        val messages = session.create(MessagesApi::class.java)
+        val ask: suspend MessagesApi.() -> Unit = { messagesList(channel) }
+        removals.note("1", listOf(channel.toString().uppercase()))
+        onRequest = { removals.note("1", listOf(channel.toString())) }
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNotNull("asked before the removal", removals.of(channel.toString()))
+
+        onRequest = {}
+        status = "404 Not Found"
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNotNull("refused", removals.of(channel.toString()))
+
+        status = "200 OK"
+        noted(messages, "GET /api/channels/$channel/messages", ask)
+        assertNull(removals.of(channel.toString()))
     }
 }

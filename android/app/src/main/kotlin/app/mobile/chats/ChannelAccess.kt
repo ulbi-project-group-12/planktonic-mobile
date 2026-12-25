@@ -23,10 +23,16 @@ class ChannelAccess @Inject constructor() {
 }
 
 /** Every request of the session goes through here, so no read of a channel can be forgotten. */
-class NoteChannelAccess(private val access: ChannelAccess) : Interceptor {
+class NoteChannelAccess(private val access: ChannelAccess, private val removals: PendingRemovals) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
+        val asked = removals.notes
         val response = chain.proceed(chain.request())
-        if (response.isSuccessful) CHANNEL.find(chain.request().url.encodedPath)?.let { access.note(it.groupValues[1]) }
+        if (response.isSuccessful) {
+            CHANNEL.find(chain.request().url.encodedPath)?.groupValues?.get(1)?.let { channelId ->
+                access.note(channelId)
+                removals.returned(asked, listOf(channelId))
+            }
+        }
         return response
     }
 

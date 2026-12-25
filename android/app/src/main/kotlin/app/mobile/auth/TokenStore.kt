@@ -277,8 +277,8 @@ class KeystoreCipher : SecretCipher {
 }
 
 /** One Base64 value in a private preferences file; commit() so a rotated pair survives a kill. */
-class PreferencesSecretFile(context: Context, private val key: String = KEY) : SecretFile {
-    private val preferences = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+class PreferencesSecretFile(context: Context, private val key: String = KEY, file: String = "session") : SecretFile {
+    private val preferences = context.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     override fun read(): ByteArray? =
         preferences.getString(key, null)?.let {

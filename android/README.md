@@ -164,6 +164,8 @@ Versions without a path in their filter leave its links to the browser.
   every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; not the answer to
   the leave itself) and every answered list of groups that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
+  They are deleted later then, see "Removals that Room could not finish" below.
+  They are deleted later then, see "Removals that Room could not finish" below.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
   the user pressed Leave and the server said that they are out.
   One rule holds everywhere: any sign of the user in the group (a read, a list that has it, a tap) needs a clear answer to a later
@@ -175,6 +177,14 @@ Versions without a path in their filter leave its links to the browser.
   workspace the group was read in, and a confirmed leave removes the group whatever is shown by then.
   A workspace switch closes "About channel" and a request for a new conversation; after a sign-out a
   late answer changes nothing.
+- **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
+  its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
+  Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the
+  server has said `channel.not_found` again, and under the locks and the comparison of a leave; without a clear answer
+  the messages stay and the note waits. The request to leave is never repeated. Any sign of the user in the channel
+  after the note drops it, and the messages stay: an answer or a list that was asked for after the note, a live event,
+  and what counts as writing there. A note belongs to its sign-in and goes with it. A note does not say how sure the
+  removal was, so one may be written for a leave without a clear answer too (UL-941).
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and

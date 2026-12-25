@@ -106,7 +106,8 @@ class GroupMembership @Inject constructor(
      *
      * The last comparison, the deletion and LEFT are one step, see [RealtimeSync.removeMembership]. LEFT closes
      * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
-     * device whichever workspace is shown by then: channel ids are global.
+     * device whichever workspace is shown by then: channel ids are global. When the device could not delete, the
+     * leave is noted, and [RealtimeSync] deletes later; the POST is not repeated for that (UL-902).
      */
     suspend fun leave(slug: String, channelId: String): LeaveResult = signIns.boundOr(LeaveResult.ABANDONED) {
         val before = sync.membership(channelId)
@@ -207,7 +208,8 @@ class GroupMembership @Inject constructor(
     } catch (_: Exception) {
         null
     }
-
-    private fun HttpException.isChannelNotFound(): Boolean =
-        code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
 }
+
+/** The server's word that the user is not in the channel; another 404 may be a proxy's. Reads the body: ask once. */
+internal fun HttpException.isChannelNotFound(): Boolean =
+    code() == 404 && GitHubSignIn.errorCode(response()?.errorBody()?.string()) == "channel.not_found"
