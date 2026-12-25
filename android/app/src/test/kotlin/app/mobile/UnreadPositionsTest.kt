@@ -6,6 +6,7 @@ import app.mobile.chats.ChannelReadPosition
 import app.mobile.chats.firstUnreadPosition
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
+import app.mobile.chats.unreadBarLimit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -85,5 +86,26 @@ class UnreadPositionsTest {
         assertFalse(qualifiesForReading(rowStart = -60, rowEnd = 40, viewportStart = 0, viewportEnd = 100, coveredEnd = 30))
         assertTrue(qualifiesForReading(rowStart = -100, rowEnd = 200, viewportStart = 0, viewportEnd = 100, coveredEnd = 60))
         assertFalse(qualifiesForReading(rowStart = 0, rowEnd = 0, viewportStart = 0, viewportEnd = 200))
+    }
+
+    @Test
+    fun lessThanALineOfTextIsNotRead() {
+        // The bar leaves a strip of 10 in a very low list, and a line needs 24.
+        assertFalse(qualifiesForReading(rowStart = -100, rowEnd = 200, viewportStart = 0, viewportEnd = 100, coveredEnd = 90, line = 24))
+        assertTrue(qualifiesForReading(rowStart = -100, rowEnd = 200, viewportStart = 0, viewportEnd = 100, coveredEnd = 76, line = 24))
+        // Nothing lower than a line could ever be read otherwise.
+        assertTrue(qualifiesForReading(rowStart = 0, rowEnd = 10, viewportStart = 0, viewportEnd = 100, line = 24))
+        assertTrue(qualifiesForReading(rowStart = -100, rowEnd = 200, viewportStart = 0, viewportEnd = 20, line = 24))
+    }
+
+    @Test
+    fun theHighestBarStillLeavesEveryRowAPlaceWhereItIsRead() {
+        for (viewport in 1..300) for (line in listOf(1, 20, 60, 150)) {
+            val covered = unreadBarLimit(viewport, line)
+            for (row in 1..400) {
+                val readable = (-row..viewport).any { qualifiesForReading(it, it + row, 0, viewport, covered, line) }
+                assertTrue("a row of $row in $viewport with a line of $line", readable)
+            }
+        }
     }
 }

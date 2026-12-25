@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.Role
@@ -36,10 +37,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
@@ -115,6 +118,7 @@ class FeedUnreadUiTest {
         acceptNewerRequests: Boolean = true,
         height: Dp = 600.dp,
         width: Dp = 400.dp,
+        fontScale: Float = 1f,
     ) {
         items = messages
         ui = state
@@ -134,7 +138,8 @@ class FeedUnreadUiTest {
                         override val isWindowFocused get() = windowFocused
                     }
                 }
-                if (feedShown) CompositionLocalProvider(LocalWindowInfo provides info) { Box(Modifier.size(width, height)) {
+                val density = Density(LocalDensity.current.density, fontScale)
+                if (feedShown) CompositionLocalProvider(LocalWindowInfo provides info, LocalDensity provides density) { Box(Modifier.size(width, height)) {
                     ChannelFeed(
                         ui.copy(items = items),
                         onLoadOlder = { loadOlderCalls++ },
@@ -1202,5 +1207,41 @@ class FeedUnreadUiTest {
             assertEquals(before, onScreen.map { compose.onNodeWithText("msg $it").getBoundsInRoot() })
             assertEquals("nor does the feed go to its end", 0, jumpLatestCalls)
         }
+    }
+
+    /** Both actions of the bar put the focus on a row, but not while the reader writes. */
+    @Test
+    fun theBarsActionsLeaveTheFocusInTheFieldTheReaderWritesIn() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+        compose.onNode(hasSetTextAction()).performTextInput("half a sen")
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+
+        compose.onNodeWithText("Go to first unread").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jumped to the first unread message").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+
+        compose.onNodeWithText("Mark all read").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Channel marked as read").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun aFailedBarInLargeTextLeavesRoomToReadUnderIt() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3, failed = true)), height = 330.dp, width = 240.dp, fontScale = 2f)
+
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+        val bar = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasScrollToIndexAction().not()).getBoundsInRoot()
+        assertTrue("$bar in $list", (bar.bottom - bar.top) <= (list.bottom - list.top) / 2)
+        assertEquals("the row that fills the rest can be read", setOf(6L), seen)
+
+        // What does not fit is still there to press and to read.
+        compose.onNodeWithText("Could not mark the channel read.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Try again").performScrollTo().performClick()
+        assertEquals(1, markAllCalls)
     }
 }

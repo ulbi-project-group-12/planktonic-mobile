@@ -54,7 +54,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -84,6 +88,7 @@ import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
+import app.mobile.chats.unreadBarLimit
 import app.mobile.data.local.MessageStatus
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentLinkState
@@ -278,6 +283,7 @@ fun ChannelFeed(
     uploadActions: UploadActions = UploadActions(),
 ) {
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
+    var composing by remember { mutableStateOf(false) }
     // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
     // strings are what rotation restores. The row's disappearance closes it again.
     var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -349,6 +355,7 @@ fun ChannelFeed(
                         openedImageFileId = fileId
                         openedImageVisit = UUID.randomUUID().toString()
                     },
+                    composing = { composing },
                 )
             }
         }
@@ -363,7 +370,7 @@ fun ChannelFeed(
                 TextButton(onClick = actions.onDismissNotice) { Text(stringResource(R.string.action_close)) }
             }
         }
-        Composer(onSend, state, actions, uploadActions)
+        Composer(onSend, state, actions, uploadActions, onFocused = { composing = it })
     }
 
     val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
@@ -400,13 +407,13 @@ fun ChannelFeed(
  * the list for a row taller than it. `visibleItemsInfo` alone also has rows that only touch the
  * content padding, such as a message that arrived below the edge.
  */
-private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int, coveredEnd: Int = 0): List<LazyListItemInfo> {
+private fun LazyListLayoutInfo.seenItems(dividerKey: String?, dividerHeight: Int, line: Int, coveredEnd: Int = 0): List<LazyListItemInfo> {
     // Offsets start after the padding before the content; the padding after it does not count either.
     val bottom = viewportEndOffset - afterContentPadding
     return visibleItemsInfo.filter { item ->
         // The divider stands above its message in the same row, at the far end of the reversed list.
         val size = if (item.key == dividerKey) item.size - dividerHeight else item.size
-        qualifiesForReading(item.offset, item.offset + size, 0, bottom, coveredEnd)
+        qualifiesForReading(item.offset, item.offset + size, 0, bottom, coveredEnd, line)
     }
 }
 
@@ -432,6 +439,9 @@ private data class VisibleFeedState(
 
 /** Between the pill and the list's end. */
 private val PILL_MARGIN = 12.dp
+
+/** Above and below the messages; the unread bar starts under the upper one. */
+private val LIST_PADDING = 8.dp
 
 /** Runs [scroll], which a finger on the list cancels: then again once the finger lets go. */
 internal suspend fun scrollAfterFinger(listState: LazyListState, scroll: suspend () -> Unit) {
@@ -523,11 +533,14 @@ private fun MessageList(
     onDelete: (FeedItem) -> Unit,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
+    /** The text field has the focus. */
+    composing: () -> Boolean,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val currentComposing by rememberUpdatedState(composing)
     val newestFirstState = rememberUpdatedState(newestFirst)
     val currentState = rememberUpdatedState(state)
     val seqsByKey = rememberUpdatedState(
@@ -570,6 +583,8 @@ private fun MessageList(
 
     val currentDividerKey = rememberUpdatedState(dividerKey)
     var dividerHeight by remember { mutableIntStateOf(0) }
+    // A line of a message, as high as the reader's font size makes it.
+    val line = rememberUpdatedState(with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.roundToPx() })
 
     val composed = remember { ComposedRows() }
     SideEffect {
@@ -647,10 +662,10 @@ private fun MessageList(
             // The bar floats over the visual top, where the reversed list ends.
             val coveredEnd = if (currentState.value.unreadAbove != null) unreadBarHeight else 0
             val seqsOf = { rows: List<LazyListItemInfo> -> rows.mapNotNull { info -> (info.key as? String)?.let(seqsByKey.value::get) }.toSet() }
-            val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, coveredEnd))
+            val seen = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, line.value, coveredEnd))
             // It decides whether there is a bar, so the bar's own height must not change it: the bar
             // would go and come back for ever, and no row would ever be on screen for a second.
-            val firstSeq = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight)).minOrNull()
+            val firstSeq = seqsOf(listState.layoutInfo.seenItems(currentDividerKey.value, dividerHeight, line.value)).minOrNull()
             VisibleFeedState(
                 seen,
                 firstSeq,
@@ -716,7 +731,7 @@ private fun MessageList(
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            contentPadding = PaddingValues(vertical = 8.dp),
+            contentPadding = PaddingValues(vertical = LIST_PADDING),
             modifier = Modifier.fillMaxSize(),
         ) {
             if (showNewerRow) {
@@ -744,7 +759,8 @@ private fun MessageList(
                         // The focus target modifier is attached in this same composition.
                         withFrameNanos { }
                         focusWanted = false
-                        focusRequester.requestFocus()
+                        // Whoever is writing keeps the field and its keyboard; the result is announced anyway.
+                        if (!currentComposing()) focusRequester.requestFocus()
                     }
                 }
                 Column(
@@ -805,7 +821,13 @@ private fun MessageList(
                 unread,
                 onJumpToFirstUnread = onJumpToFirstUnread,
                 onMarkAllRead = onMarkAllRead,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).onSizeChanged { unreadBarHeight = it.height },
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = LIST_PADDING).onSizeChanged { unreadBarHeight = it.height }
+                    .layout { bar, room ->
+                        // The room starts below the list's upper padding: the lower one goes too.
+                        val limit = unreadBarLimit(room.maxHeight - LIST_PADDING.roundToPx(), line.value)
+                        val placed = bar.measure(room.copy(minHeight = 0, maxHeight = limit))
+                        layout(placed.width, placed.height) { placed.place(0, 0) }
+                    },
             )
         }
         accessibilityAnnouncement?.let { announcement ->
@@ -874,7 +896,8 @@ private fun UnreadAboveBar(
         shadowElevation = 3.dp,
         modifier = modifier,
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        // Text too large for the room it may take scrolls inside the bar.
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp)) {
             // Large text and narrow screens wrap one action under another rather than truncating it.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(end = 8.dp).align(Alignment.CenterVertically))
@@ -1037,7 +1060,7 @@ private fun MessageView(
 }
 
 @Composable
-private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: MessageActions, uploadActions: UploadActions) {
+private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: MessageActions, uploadActions: UploadActions, onFocused: (Boolean) -> Unit) {
     val editing = state.editing
     val unsent = state.unsentText
     // An edit cannot add files: they wait, out of sight, until it ends.
@@ -1108,7 +1131,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
                 isError = text.length > MESSAGE_BODY_MAX_LENGTH,
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).onFocusChanged { onFocused(it.isFocused) },
             )
             IconButton(
                 onClick = {
