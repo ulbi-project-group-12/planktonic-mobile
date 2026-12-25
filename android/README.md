@@ -181,9 +181,9 @@ Versions without a path in their filter leave its links to the browser.
   Whatever is left is deleted at the next start, connect or stored list (`RealtimeSync.retryRemovals`), but only after the
   server has said `channel.not_found` again, and under the locks and the comparison of a leave; without a clear answer
   the messages stay and the note waits. The request to leave is never repeated. Only the server drops a note without
-  deleting: an answer of the channel or a list with it that was asked for after the note. Writing there and live events
-  do not, since the chat may still be open and an event late; one that comes while the server is asked makes the app
-  ask again the next time. A note belongs to its sign-in and goes with it.
+  deleting: a successful read (GET) of the channel or a list with it that was asked for after the note. Writing there,
+  the server's answer to a write and live events do not, since the chat may still be open and an event late; one that
+  comes while the server is asked makes the app ask again the next time. A note belongs to its sign-in and goes with it.
 - **Unread** (UL-779, UL-789): every conversation row keeps the server's `lastReadSeq`, `unreadCount`
   and `mentionCount`. The count leaves out the reader's own messages, so it is never a distance
   between two `seq` values. `chats/UnreadState.kt` keeps the live positions of each channel in memory and
