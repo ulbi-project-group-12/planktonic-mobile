@@ -614,6 +614,34 @@ class MessageFilesTest {
         assertEquals(1, composer.uploads.of(channel).size)
     }
 
+    /** Known as lost and empty, so the chat was to close: what comes while Room works keeps it open, unless the server took the leave. */
+    @Test
+    fun whatIsAddedDuringAnEmptyDeletionKeepsTheChatOfALeaveThatIsNotConfirmed() {
+        for (added in listOf("a photo", "a word", "a photo of a tap before")) for (cause in listOf(RemovalCause.LEAVE, RemovalCause.CONFIRMED_LEAVE)) runTest {
+            val case = "$added, $cause"
+            val conversationDao = FakeConversationDao()
+            val composer = composer(FakeMessageDao(conversationDao))
+            val sync = leaving(composer, conversationDao)
+            sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(channel)) }) })
+            conversationDao.beforeDelete = {
+                when (added) {
+                    "a photo" -> composer.viewModel.attach(listOf(picked("1.txt")))
+                    "a word" -> composer.viewModel.noteDraft()
+                    else -> composer.uploads.attach(channel, listOf(UploadSource.Picked(picked("1.txt"))))
+                }
+            }
+
+            val stays = cause == RemovalCause.LEAVE
+            assertEquals(case, if (stays) RemovalResult.CHAT_STAYS else RemovalResult.CHAT_CLOSES, sync.removeMembership(channel, cause) { true })
+            advanceUntilIdle()
+
+            assertEquals(case, !stays, channel in departed)
+            assertEquals(case, if (stays && added != "a word") 1 else 0, composer.uploads.of(channel).size)
+            departed.closed(setOf(channel))
+            composer.uploads.removeChannels(listOf(channel))
+        }
+    }
+
     /** The user is out for certain: no byte more goes to the server, whatever Room does. */
     @Test
     fun aConfirmedLeaveEndsItsUploadsAlsoWhenRoomFails() = runTest {

@@ -57,12 +57,15 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.random.Random
 
 /** A channel lost while the phone was offline leaves it once the server says so, and only then (UL-889). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1426,7 +1429,7 @@ class LostChannelsTest {
 
                 assertEquals(case, if (end == "not known") LeaveResult.FAILED else LeaveResult.OUT, leaving.await())
                 val next = if (restarts && end == "not known") process().also { it.start() } else app.also { it.sync.onState(ConnectionState.CONNECTED) }
-                app.conversations.refresh("team")
+                next.conversations.refresh("team")
                 runCurrent()
 
                 assertEquals(case, listOf("newer"), stored().map { it.body })
@@ -1469,6 +1472,79 @@ class LostChannelsTest {
                 assertTrue(way, next.removals.notes.isEmpty())
             }
         }
+    }
+
+    /**
+     * The removal is done, but the disk still has its note without names. A 403 of the channel is a loss only since the
+     * background check: it takes what that has named itself, and by this note nothing. "Not found" repeats the removal (UL-902).
+     */
+    @Test
+    fun aNoteWithoutNamesThatOutlivedItsRemovalGivesA403NoRight() {
+        for (way in listOf("the event", "a leave during it", "that leave has ended")) for (notFound in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val case = "$way, not found: $notFound"
+                val app = loaded()
+                listing()
+                messageDao.afterClear = {
+                    val held = if (way == "the event") null else app.held()
+                    if (way == "that leave has ended") app.sync.releaseRemoval(held!!, open = true)
+                    preferences.broken = "channels"
+                }
+                app.removedByEvent()
+                messageDao.afterClear = {}
+                app.messages.send(lost, "newer")
+                messagesApi.accessAnswer = { if (notFound) refusal(404, "channel.not_found") else refusal(403, "channel.read_forbidden") }
+
+                val next = process()
+                preferences.broken = null
+                assertNull(case, next.removals.of(lost)!!.only)
+                next.start()
+                next.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals(case, listOf(lost), questions.distinct())
+                assertEquals(case, if (notFound) emptyList() else listOf("newer"), stored().map { it.body })
+                assertEquals("$case: it stays for who may act on it", !notFound, next.removals.of(lost) != null)
+            }
+        }
+    }
+
+    /** It is an answer about that channel only: the others are asked about too, also when nothing goes by its note. */
+    @Test
+    fun a403DoesNotEndTheRound() = runLostTest {
+        val (app, ids) = withUnlisted(2)
+        app.removals.note(tokens.signIns.currentId!!, ids.take(1))
+        messagesApi.accessAnswer = { refusal(403, "channel.read_forbidden") }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(ids, questions)
+        assertEquals(ids.take(1), messageDao.messages.value.map { it.channelId })
+    }
+
+    /** As before the background check: a removal that Room refused is repeated after "not found" only. */
+    @Test
+    fun a403DoesNotRepeatARemovalWithoutNames() = runLostTest {
+        val app = loaded()
+        listing()
+        messageDao.deleteChannelFailure = IOException("disk full")
+        runCatching { app.removedByEvent() }
+        messageDao.deleteChannelFailure = null
+        messagesApi.accessAnswer = { refusal(403, "channel.read_forbidden") }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(1, questions.size)
+        assertEquals(3, stored().size)
+        assertNotNull(app.removals.of(lost))
+
+        serverSaysOut()
+        advanceTimeBy(600_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertGone(app)
     }
 
     /** Nothing is there any more, so the leave ends as one; if Room refuses even that, its repetition takes nothing newer. */
@@ -1587,5 +1663,210 @@ class LostChannelsTest {
 
         assertGone(app)
         assertTrue(app.conversations.observe("team").first().isEmpty())
+    }
+
+    // In any order.
+
+    private enum class Take { EVENT, CONFIRMED_LEAVE, LEAVE, BACKGROUND }
+
+    /**
+     * Losses, events, leaves, returns and ends of the process in any order, while Room and the writes of the notes fail at
+     * any of their steps. A message that was written after the loss was known goes only by who had that right before the
+     * background check: the event, a confirmed leave, and "not found" for a note without names.
+     */
+    private inner class AnyOrder(private val scope: TestScope, private val random: Random) {
+        private val log = mutableListOf<String>()
+        private lateinit var app: Process
+        private var inside = true
+        private var written = 0
+
+        /** Unsent, and whether it is newer than a loss that was known. */
+        private val newer = mutableMapOf<String, Boolean>()
+
+        /** A removal without names is owed: by this process, and by what the disk may still have. */
+        private var wide = false
+            set(value) {
+                field = value
+                if (value) diskWide = true
+            }
+        private var diskWide = false
+        private var taking = Take.BACKGROUND
+        private var asked: Triple<Exception?, PendingRemovals.Note?, Set<String>>? = null
+
+        private fun unsent() = stored().filter { it.seq == null }.mapTo(mutableSetOf()) { it.body }
+        private fun note() = app.removals.of(lost)
+        private fun fail(what: String): Nothing = throw AssertionError("$what\n${log.joinToString("\n")}")
+
+        /** The server let the user in: whatever was known of a loss is over. */
+        private fun seen() = newer.keys.forEach { newer[it] = false }
+
+        /** After every deletion, with who made it. */
+        private fun deleted() {
+            val gone = newer.keys - unsent()
+            val (answer, note, there) = asked ?: Triple(null, null, emptySet())
+            log += "  $taking deletes $gone, note ${note()?.let { it.only ?: "all" }}"
+            for (id in gone) when (taking) {
+                Take.EVENT, Take.CONFIRMED_LEAVE -> Unit
+                Take.LEAVE -> if (newer[id] == true && !wide) fail("a leave took $id")
+                Take.BACKGROUND -> {
+                    if (id !in there) fail("$id was no part of the question")
+                    if (note != null && note.only == null) {
+                        if ((answer as HttpException).code() == 403) fail("a 403 took $id by a note without names")
+                    } else if (newer[id] == true) {
+                        fail("the background check took $id")
+                    }
+                }
+            }
+            newer -= gone
+            // What the note allowed is done, or was never what allowed it.
+            wide = false
+            newer.keys.forEach { newer[it] = true }
+        }
+
+        private suspend fun write() {
+            val body = "m${++written}"
+            app.messages.send(lost, body)
+            if (body in unsent()) newer[body] = !wide && (note()?.only != null || app.sync.isDone(lost))
+        }
+
+        private suspend fun event() {
+            val before = taking
+            taking = Take.EVENT
+            inside = false
+            wide = true
+            val worked = runCatching { app.removedByEvent() }.isSuccess
+            wide = !worked
+            taking = before
+        }
+
+        private suspend fun leave() {
+            val answer = random.nextInt(4)
+            val during = random.nextInt(4)
+            val known = note()?.only != null || app.sync.isDone(lost)
+            channelsApi.leave = {
+                when (during) {
+                    0 -> event()
+                    1 -> write()
+                    else -> Unit
+                }
+                if (random.nextInt(4) == 0) preferences.failing = 1
+                when (answer) {
+                    0 -> throw httpError(403)
+                    1 -> throw IOException("offline")
+                    2 -> if (inside) throw IOException("lost answer").also { inside = false } else throw refusal(404, "channel.not_found")
+                    else -> if (inside) inside = false else throw refusal(404, "channel.not_found")
+                }
+                taking = Take.CONFIRMED_LEAVE
+                wide = true
+            }
+            if (!known) wide = true
+            taking = Take.LEAVE
+            val result = app.membership.leave("team", lost)
+            log += "  leave $answer, during it $during: $result"
+            taking = Take.BACKGROUND
+            wide = note()?.let { it.only == null } == true && wide
+            app.departed.closed(setOf(lost))
+        }
+
+        private suspend fun restart() {
+            app = scope.process()
+            // Nothing is known of a loss any more: the background check decides again, and names itself what it takes.
+            if (note() == null) seen()
+            if (note()?.let { it.only == null } == true && !diskWide) fail("the disk allows more than was decided")
+            wide = note()?.let { it.only == null } == true
+            app.start()
+        }
+
+        private suspend fun step() {
+            val op = random.nextInt(14)
+            log += "$op inside $inside, wide $wide/$diskWide, note ${note()?.let { it.only ?: "all" }}, $newer"
+            when (op) {
+                0, 1 -> write()
+                2, 3 -> runCatching { app.conversations.refresh("team") }
+                4 -> app.connect()
+                5 -> inside = !inside
+                6 -> event()
+                7 -> leave()
+                8 -> preferences.failing = random.nextInt(1, 4)
+                9 -> preferences.broken = if (preferences.broken == null) "channels" else null
+                // The next deletion: Room refuses it, a leave begins in it, or the end of its note does not reach the disk.
+                10 -> messageDao.deleteChannelFailure = IOException("disk full").takeIf { messageDao.deleteChannelFailure == null }
+                11 -> duringDeletion = {
+                    val held = app.held()
+                    if (random.nextBoolean()) app.sync.releaseRemoval(held, open = random.nextBoolean())
+                }
+                12 -> duringDeletion = { preferences.broken = "channels" }
+                else -> restart()
+            }
+            scope.runCurrent()
+            if (random.nextInt(3) == 0) scope.advanceTimeBy(random.nextLong(1, 700_000))
+            settle()
+        }
+
+        private var duringDeletion: suspend () -> Unit = {}
+
+        private fun settle() {
+            val isWide = note()?.let { it.only == null } == true
+            if (isWide && !wide) fail("a note without names outlives what it was for")
+            wide = isWide
+            // The disk has caught up, or still has what it had.
+            val onDisk = PendingRemovals(preferences.copyOfDisk().file("channels")).of(lost)
+            diskWide = wide || onDisk != null && onDisk.only == null
+        }
+
+        suspend fun run() {
+            channelsApi.channels = {
+                if (random.nextInt(5) == 0) throw IOException("list")
+                if (inside) seen()
+                if (inside) listOf(channel("general").copy(id = UUID.fromString(lost))) else emptyList()
+            }
+            channelsApi.byId = { throw if (inside || random.nextInt(3) == 0) IOException("offline") else refusal(404, "channel.not_found") }
+            messagesApi.accessAnswer = {
+                val answer = when {
+                    random.nextInt(5) == 0 -> IOException("offline")
+                    inside -> null
+                    random.nextBoolean() -> refusal(403, "channel.read_forbidden")
+                    else -> refusal(404, "channel.not_found")
+                }
+                asked = Triple(answer, note(), unsent())
+                if (answer == null) seen()
+                answer
+            }
+            messageDao.afterClear = {
+                duringDeletion.also { duringDeletion = {} }()
+                deleted()
+            }
+            app = scope.process()
+            app.start()
+            runCatching { app.conversations.refresh("team") }
+            repeat(40) { step() }
+
+            inside = false
+            messageDao.deleteChannelFailure = null
+            duringDeletion = {}
+            preferences.broken = null
+            preferences.failing = 0
+            messagesApi.accessAnswer = { refusal(404, "channel.not_found").also { asked = Triple(it, note(), unsent()) } }
+            channelsApi.channels = { emptyList() }
+            repeat(2) {
+                log += "at last"
+                restart()
+                app.conversations.refresh("team")
+                scope.runCurrent()
+                scope.advanceTimeBy(700_000)
+            }
+            if (stored().isNotEmpty() || app.removals.notes.isNotEmpty()) fail("not cleaned: ${unsent()}")
+        }
+    }
+
+    @Test
+    fun inAnyOrderNothingNewerGoesWhateverTheDiskHas() {
+        for (seed in 1..(System.getenv("SEEDS")?.toInt() ?: 300)) with(LostChannelsTest()) {
+            try {
+                runLostTest { AnyOrder(this, Random(seed)).run() }
+            } catch (error: Throwable) {
+                throw AssertionError("seed $seed: ${error.message}", error)
+            }
+        }
     }
 }

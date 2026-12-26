@@ -233,7 +233,8 @@ Versions without a path in their filter leave its links to the browser.
   the note names the unsent messages and files that it was to take (`PendingRemovals.Note.only`), and the repeated
   deletion takes no others. That note is on the disk before Room is touched; when it cannot be written nothing is
   deleted, and the channel is asked about again. The note of an event or a leave names none, takes what is there then
-  (UL-902, UL-941) and waits for no disk. A leave over a note with names keeps them, on the disk too, until the server
+  (UL-902, UL-941) and waits for no disk. It can outlive its removal when the disk misses the end of it, so only a
+  `channel.not_found` repeats it; after a 403 it stays and nothing goes (`RealtimeSync.noteFor`). A leave over a note with names keeps them, on the disk too, until the server
   confirms it with a 204: then everything goes. Without a 204, a leave of a channel that is known as lost by the time
   of the deletion is a loss: by such a note no more than was named goes, and after a removal that is done, also one that
   `channel:removed` brought during the leave, nothing newer. The chat stays open with the rest. What stayed is

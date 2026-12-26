@@ -109,6 +109,9 @@ sealed interface ChannelAnswer {
     /** The user is not in it: a member never gets this from a read, of an archived channel either. */
     data object Lost : ChannelAnswer
 
+    /** The channel refuses the user (a 403 with a code of it). A loss too, but one that repeats no removal: see `RealtimeSync.noteFor`. */
+    data object Refused : ChannelAnswer
+
     /** No connection, a server that is down, a refusal that does not name the channel, as a proxy's 404. */
     data object Unclear : ChannelAnswer
 
@@ -1542,7 +1545,7 @@ class MessageRepository @Inject constructor(
             val refusal = UploadApiException.of(error, longestWaitMs = Double.MAX_VALUE)
             when {
                 refusal.status == 404 && refusal.code == "channel.not_found" -> ChannelAnswer.Lost
-                refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Lost
+                refusal.status == 403 && refusal.code?.startsWith("channel.") == true -> ChannelAnswer.Refused
                 refusal.status == 429 -> ChannelAnswer.Limited(refusal.retryAfterMs)
                 else -> ChannelAnswer.Unclear
             }

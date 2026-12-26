@@ -403,8 +403,11 @@ class RealtimeSync @Inject constructor(
 
     /** Why [removeMembership] is asked for: the server said that the user is out, and */
     enum class RemovalCause {
-        /** nobody was told of it ([LostChannels]). */
+        /** nobody was told of it ([LostChannels]): "not found", which also repeats a removal that was not done. */
         LOSS,
+
+        /** the same, but the channel refused the user, which repeats none. */
+        REFUSAL,
 
         /** the user has asked to leave, but the server did not confirm that: it may be a loss of before. */
         LEAVE,
@@ -436,9 +439,8 @@ class RealtimeSync @Inject constructor(
      * - What goes is what was there then. A repeated deletion takes the same ([PendingRemovals.Note.only]) if nobody
      *   told the user of the loss, and does not begin before that is on the disk: nothing is deleted when it does not get
      *   there. A confirmed leave takes everything, whatever was named before it.
-     * - Any other leave is a loss when the channel is known as lost at that moment: its removal is noted with names, or was
-     *   done and nothing has had the channel since. It takes what is named, or nothing that came later. With nothing on the
-     *   device the chat closes all the same, but the note still allows nothing newer.
+     * - Any other leave is a loss when the channel is known as lost at that moment, see [noteFor]. With nothing on the
+     *   device the chat closes all the same, unless something is written or attached meanwhile.
      * - Files go once Room has committed. Those of a chat that closes go first: the user is out for certain, and nothing
      *   more is sent.
      */
@@ -450,32 +452,28 @@ class RealtimeSync @Inject constructor(
     ): RemovalResult = signIns.bound {
         // What comes after this is a change that [isLeft] sees.
         val closesEmpty = cause == RemovalCause.LEAVE && isEmptied(channelId)
-        var closesChat = cause != RemovalCause.LOSS
+        val isLeave = cause == RemovalCause.LEAVE || cause == RemovalCause.CONFIRMED_LEAVE
+        var closesChat = isLeave
         var removed = false
         counting {
             lateinit var note: PendingRemovals.Note
             var files = emptySet<String>()
-            removed = messages.leaveChannel(channelId, { closesChat }) { unsent, delete ->
+            var writings = 0
+            // Once the rows are gone, and in one step with what is attached. A leave that takes everything closes in any case.
+            fun closes(): Boolean {
+                if (closesChat && note.only != null) closesChat = messages.writings(channelId) == writings && uploads?.closeIfEmpty(channelId) != false
+                return closesChat
+            }
+            removed = messages.leaveChannel(channelId, ::closes) { unsent, delete ->
                 // Compared with every lock in hand: from here on nothing waits but Room's own transaction.
                 conversations.removeChannels(
                     listOf(channelId),
                     confirm = {
-                        val signInId = signIns.currentId.orEmpty()
                         synchronized(removals) {
                             val now = membership(channelId)
                             if (!isAsNoted() || !isLeft(now)) return@removeChannels false
-                            val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
-                            note = when (cause) {
-                                RemovalCause.LOSS ->
-                                    noted ?: removals.noteOnDisk(signInId, channelId, unsent + now.uploads) ?: return@removeChannels false
-                                // As it is noted. Without a note the channel's removal was done meanwhile, or taken back.
-                                RemovalCause.LEAVE -> {
-                                    val only = emptySet<String>().takeIf { conversations.isRemoved(channelId) }
-                                    noted ?: removals.note(signInId, listOf(channelId), only).single()
-                                }
-                                RemovalCause.CONFIRMED_LEAVE ->
-                                    noted?.takeIf { it.only == null } ?: removals.note(signInId, listOf(channelId)).single()
-                            }
+                            note = noteFor(cause, channelId, there = unsent + now.uploads) ?: return@removeChannels false
+                            writings = now.writings
                             if (cause == RemovalCause.LEAVE) closesChat = note.only == null || closesEmpty
                             files = note.only?.intersect(now.uploads) ?: now.uploads
                         }
@@ -490,12 +488,36 @@ class RealtimeSync @Inject constructor(
                 forgetWaiting(listOf(channelId))
                 // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it
                 // was no part of the answer, and stays: the server refuses it, and the composer says so.
-                if (closesChat) uploads?.removeChannels(listOf(channelId)) else uploads?.removeAll(channelId, files)
+                if (closesChat && note.only == null) uploads?.removeChannels(listOf(channelId)) else uploads?.removeAll(channelId, files)
             }
         }
         // [LostChannels] asks once for all it removes.
-        if (removed && cause != RemovalCause.LOSS) askForList()
+        if (removed && isLeave) askForList()
         if (!removed) RemovalResult.NOTHING_DELETED else if (closesChat) RemovalResult.CHAT_CLOSES else RemovalResult.CHAT_STAYS
+    }
+
+    /**
+     * What a deletion may take, as its note: [PendingRemovals.Note.only], null for everything. Null when it may take
+     * nothing. The only place that decides it, with the notes' lock. A note may outlive its removal, since the disk can miss
+     * its end, so one without names counts only for those who had that right before there were names:
+     *
+     * | [cause] | no note | names | without names |
+     * |---|---|---|---|
+     * | [RemovalCause.LOSS] | names what is [there] | the names | everything: repeats that removal (UL-902, UL-941) |
+     * | [RemovalCause.REFUSAL] | names what is [there] | the names | nothing |
+     * | [RemovalCause.LEAVE] | nothing newer than a removal that is done, else everything | the names | everything |
+     * | [RemovalCause.CONFIRMED_LEAVE] | everything | everything | everything |
+     */
+    private fun noteFor(cause: RemovalCause, channelId: String, there: Set<String>): PendingRemovals.Note? {
+        val signInId = signIns.currentId.orEmpty()
+        val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
+        fun note(only: Set<String>?) = removals.note(signInId, listOf(channelId), only).single()
+        return when (cause) {
+            RemovalCause.LOSS -> noted ?: removals.noteOnDisk(signInId, channelId, there)
+            RemovalCause.REFUSAL -> if (noted == null) removals.noteOnDisk(signInId, channelId, there) else noted.takeIf { it.only != null }
+            RemovalCause.LEAVE -> noted ?: note(only = emptySet<String>().takeIf { conversations.isRemoved(channelId) })
+            RemovalCause.CONFIRMED_LEAVE -> noted?.takeIf { it.only == null } ?: note(only = null)
+        }
     }
 
     /** The server cannot be asked under the lock of this call: beside it. */

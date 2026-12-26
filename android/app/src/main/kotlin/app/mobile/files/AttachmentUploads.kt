@@ -202,6 +202,11 @@ class AttachmentUploads @Inject constructor(
         synchronized(lock) { forget(channelId) { it.id in ids } }.forEach(::end)
     }
 
+    /** Closes the chat, and nothing is attached to it any more; false when it has a file. */
+    fun closeIfEmpty(channelId: String): Boolean = synchronized(lock) {
+        of(channelId).isEmpty().also { if (it) departed.add(channelId) }
+    }
+
     /** Deletes what an ended process left. */
     suspend fun cleanUp() = files.deleteLeftovers { folder, takeAway ->
         // Together: a photo attached in between would lose its file.

@@ -33,7 +33,8 @@ import kotlinx.coroutines.launch
  * | The server says | Then |
  * |---|---|
  * | [ChannelAnswer.Lost], and nothing has changed since the question | the channel goes, as in a leave |
- * | [ChannelAnswer.Lost], but something has changed | nothing is deleted, a note stays, asked again |
+ * | [ChannelAnswer.Refused], and nothing has changed | the same, but nothing goes by a note without names: that stays |
+ * | either of them, but something has changed | nothing is deleted, a note stays, asked again |
  * | [ChannelAnswer.Readable] | the messages stay, a note goes |
  * | anything else | nothing is deleted, a note stays, asked again |
  *
@@ -130,8 +131,13 @@ internal class LostChannels(
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
                 // A leave, a removal or a read that took the note away since, whatever has become of it: the answer is older.
                 val isAsNoted = { removals.changes(candidate.id) == changes }
-                val result = if (answer != ChannelAnswer.Lost) RemovalResult.NOTHING_DELETED
-                else sync.removeMembership(candidate.id, RemovalCause.LOSS, isAsNoted) { now ->
+                val cause = when (answer) {
+                    ChannelAnswer.Lost -> RemovalCause.LOSS
+                    ChannelAnswer.Refused -> RemovalCause.REFUSAL
+                    else -> null
+                }
+                val result = if (cause == null) RemovalResult.NOTHING_DELETED
+                else sync.removeMembership(candidate.id, cause, isAsNoted) { now ->
                     now == asked && sync.notices(candidate.id) == notices
                 }
                 if (result != RemovalResult.NOTHING_DELETED) {
@@ -145,7 +151,7 @@ internal class LostChannels(
                 pause(candidate.id, asked.listings, readable = answer == ChannelAnswer.Readable)
                 if (answer is ChannelAnswer.Limited) limit(answer.retryAfterMs)
                 // The next channel would hear the same.
-                if (answer != ChannelAnswer.Lost && answer != ChannelAnswer.Readable) break
+                if (cause == null && answer != ChannelAnswer.Readable) break
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (ended: SignInChangedException) {
