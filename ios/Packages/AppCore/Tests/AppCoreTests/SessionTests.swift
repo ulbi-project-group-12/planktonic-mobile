@@ -516,7 +516,7 @@ struct SessionStoreTests {
         #expect(defaults.stringArray(forKey: "AppleLanguages") == ["ru"])
     }
 
-    @Test func quietTimeFollowsTheSignedInAccountAndRetires() async throws {
+    @Test func deviceSessionsFollowTheSignedInAccountAndRetireOnSignOut() async throws {
         let firstID = "000000000001"
         let secondID = "000000000002"
         let transport = ScriptedTransport { path, authorization, _ in
@@ -539,8 +539,6 @@ struct SessionStoreTests {
         #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
         let firstLinked = try #require(store.linkedAccounts)
         #expect(firstLinked.accountID == "00000000-0000-4000-8000-\(firstID)")
-        let firstQuietTime = try #require(store.quietTime)
-        #expect(firstQuietTime.accountID == "00000000-0000-4000-8000-\(firstID)")
         let firstAttachments = try #require(store.attachments)
         #expect(firstAttachments.accountID == "00000000-0000-4000-8000-\(firstID)")
 
@@ -548,10 +546,8 @@ struct SessionStoreTests {
 
         #expect(first.retired)
         #expect(firstLinked.retired)
-        #expect(firstQuietTime.retired)
         #expect(store.deviceSessions == nil)
         #expect(store.linkedAccounts == nil)
-        #expect(store.quietTime == nil)
         #expect(store.attachments == nil)
 
         #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
@@ -564,13 +560,90 @@ struct SessionStoreTests {
         #expect(secondLinked.accountID == "00000000-0000-4000-8000-\(secondID)")
         #expect(secondLinked !== firstLinked)
         #expect(!secondLinked.retired)
-        let secondQuietTime = try #require(store.quietTime)
-        #expect(secondQuietTime.accountID == "00000000-0000-4000-8000-\(secondID)")
-        #expect(secondQuietTime !== firstQuietTime)
-        #expect(!secondQuietTime.retired)
         let secondAttachments = try #require(store.attachments)
         #expect(secondAttachments.accountID == "00000000-0000-4000-8000-\(secondID)")
         #expect(secondAttachments !== firstAttachments)
+    }
+
+    @Test func quietTimeFollowsTheSignedInAccountAndRetires() async throws {
+        let firstID = "000000000001"
+        let secondID = "000000000002"
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                return authorization == "Bearer a2"
+                    ? (200, profileBody(idSuffix: secondID, email: "grace@example.com", name: "Grace"))
+                    : (200, profileBody(idSuffix: firstID, email: "ada@example.com", name: "Ada"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+
+        await store.refreshProfile()
+        let first = try #require(store.quietTime)
+        #expect(first.accountID == "00000000-0000-4000-8000-\(firstID)")
+
+        await store.signOut()
+
+        #expect(first.retired)
+        #expect(store.quietTime == nil)
+
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+
+        let second = try #require(store.quietTime)
+        #expect(second.accountID == "00000000-0000-4000-8000-\(secondID)")
+        #expect(second !== first)
+        #expect(!second.retired)
+    }
+
+    @Test func quietTimeRetiresWhenTheServerEndsTheSession() async throws {
+        let transport = ScriptedTransport { path, _, _ in
+            switch path {
+            case "/api/auth/me": return (200, profileBody(idSuffix: "000000000001", email: "ada@example.com", name: "Ada"))
+            default: return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        await store.refreshProfile()
+        let first = try #require(store.quietTime)
+
+        tokens.save(nil)
+        store.sessionEnded()
+
+        #expect(first.retired)
+        #expect(store.quietTime == nil)
+    }
+
+    @Test func quietTimeRetiresWhenANewSignInStartsAfterTokensWereLost() async throws {
+        let transport = ScriptedTransport { path, authorization, _ in
+            switch path {
+            case "/api/auth/login":
+                return (200, #"{"accessToken":"a2","refreshToken":"r2"}"#)
+            case "/api/auth/me":
+                return authorization == "Bearer a2"
+                    ? (200, profileBody(idSuffix: "000000000002", email: "grace@example.com", name: "Grace"))
+                    : (200, profileBody(idSuffix: "000000000001", email: "ada@example.com", name: "Ada"))
+            default:
+                return (200, "{}")
+            }
+        }
+        let tokens = InMemoryTokenStore(SessionTokens(accessToken: "a1", refreshToken: "r1"))
+        let store = SessionStore(client: client(transport, tokens), tokens: tokens, clock: ManualClock())
+        await store.refreshProfile()
+        let first = try #require(store.quietTime)
+
+        // Losing the pair locally does not itself retire the store; starting the next sign-in must.
+        tokens.save(nil)
+        #expect(await store.signIn(email: "grace@example.com", password: "correct horse") == nil)
+
+        #expect(first.retired)
+        #expect(store.quietTime != nil)
+        #expect(store.quietTime !== first)
     }
 
     @Test func quietTimeAnswerOfPreviousAccountCannotEnterNewStore() async throws {
