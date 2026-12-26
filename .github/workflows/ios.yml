@@ -38,7 +38,7 @@ jobs:
   ios:
     name: ios
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # Exact XcodeGen release (14-day rule), checked against its SHA-256 before it runs.
       XCODEGEN_VERSION: 2.48.0
