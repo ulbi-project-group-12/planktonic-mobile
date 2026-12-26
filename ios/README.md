@@ -161,6 +161,27 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
   meanwhile stays open with that warning, whatever the answer.
 
+## Forwarding
+
+- **Forward** (UL-607) is in the menu of a stored message, also in an archived channel: reading is enough to
+  forward from. Not on unsent rows, deleted messages or thread replies. The sheet (`ForwardMessage` in
+  AppCore, one per window through `AppNavigation.forwarding`) offers what the web offers: the open channels of
+  the reader's member projects, direct messages with an active peer, groups, never the source. A public
+  channel is offered only to a public source of the same project; when the source is not public the sheet
+  says why public channels are missing. The list follows the lists while the sheet is open, and a chosen
+  target that leaves it is not sent. The server decides about each request.
+- The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note: a retry
+  after a lost answer (30 seconds at most) gets the stored copy. A changed note takes a new key too, which is
+  stricter than the web: the server would answer a repeated key with the old note.
+- A refusal keeps the sheet and the note. After "channel not found" the source is read again to learn which
+  channel is gone; nothing of the source shows while that is unknown. After a sign-out, another account or
+  workspace a late answer changes nothing.
+- The copy is not inserted by hand: the target gets it by `message:new` or its next read. The sheet then
+  offers "Open", which jumps to it.
+- **A forwarded message** shows the note and under it a card: "Forwarded", the original's date, its text and
+  "Open original" (`messagesList?aroundMessageId=`). A reader who cannot see the original is told the message
+  is not available. The card names no channel, as on the web.
+
 ## Realtime
 
 Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, rather than a third-party package: `SocketProtocol.swift` and `RealtimeSocket.swift`.
