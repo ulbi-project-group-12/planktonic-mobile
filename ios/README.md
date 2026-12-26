@@ -134,6 +134,28 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
   workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
 
+## Tasks
+
+- **The Tasks tab** (UL-634): a project picked in the title (`toolbarTitleMenu`, projects without
+  channels too) and its tasks by number: key, title, status, assignee, due date. The choice is kept per
+  workspace for the sign-in, in memory. iPhone pushes the card, iPad shows it in the third column.
+- **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
+  outside the app does not open a task yet (UL-992).
+- **`TaskStore`** (AppCore) belongs to one sign-in and workspace and keeps everything in memory: tasks are
+  not readable offline. Reads of one list or card never overlap (one out, one waiting). A failed refresh
+  keeps the last rows. A 403 or 404 takes the project (or the task) off the screen until a read succeeds.
+- **Events** are hints: `task:updated` reads the loaded list and the open card again, `project:removed`
+  and `project:added` the project, a reconnect everything on screen. The realtime handler starts these
+  reads and never waits for them. A new task sends no such event, so another device's list shows it at
+  its next read.
+- **The card** is read only: title, key, status (the column's name in the colour of its category; an
+  unknown one is neutral), assignee, priority, due date, author, created, description as plain text and
+  the source message. "Open in channel" jumps to the message only when the app already holds it: no
+  route finds a message by id.
+- **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
+  idempotency key and is sent once per press; without a clear answer the list is read for a task by the
+  reader with the same texts and a higher number, else the sheet says it may have been created.
+
 ## Realtime
 
 Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, rather than a third-party package: `SocketProtocol.swift` and `RealtimeSocket.swift`.

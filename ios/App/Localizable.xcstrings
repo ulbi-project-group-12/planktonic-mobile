@@ -11,6 +11,16 @@
         }
       }
     },
+    "%lld of %lld characters": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld из %2$lld символов"
+          }
+        }
+      }
+    },
     "(edited)": {
       "localizations": {
         "ru": {
@@ -121,6 +131,16 @@
         }
       }
     },
+    "Assignee": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исполнитель"
+          }
+        }
+      }
+    },
     "At least %lld characters.": {
       "localizations": {
         "ru": {
@@ -147,6 +167,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вернуться ко входу"
+          }
+        }
+      }
+    },
+    "Back to tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "К списку задач"
           }
         }
       }
@@ -411,12 +441,52 @@
         }
       }
     },
+    "Couldn’t create the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось создать задачу"
+          }
+        }
+      }
+    },
     "Couldn’t leave the group conversation. Try again.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось выйти из групповой переписки. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Couldn’t load tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить задачи"
+          }
+        }
+      }
+    },
+    "Couldn’t load the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить задачу"
+          }
+        }
+      }
+    },
+    "Couldn’t refresh the tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось обновить задачи"
           }
         }
       }
@@ -471,6 +541,26 @@
         }
       }
     },
+    "Create task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать задачу"
+          }
+        }
+      }
+    },
+    "Created": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создана"
+          }
+        }
+      }
+    },
     "Creating…": {
       "localizations": {
         "ru": {
@@ -511,6 +601,78 @@
         }
       }
     },
+    "Description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Описание"
+          }
+        }
+      }
+    },
+    "Description must be %lld characters or fewer": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Description must be %lld character or fewer"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Description must be %lld characters or fewer"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Описание — не длиннее %lld символа"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Описание — не длиннее %lld символов"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Описание — не длиннее %lld символов"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Описание — не длиннее %lld символа"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Details, links or acceptance criteria": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подробности, ссылки или критерии приёмки"
+          }
+        }
+      }
+    },
     "Development": {
       "localizations": {
         "ru": {
@@ -537,6 +699,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Готово"
+          }
+        }
+      }
+    },
+    "Due": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Срок"
+          }
+        }
+      }
+    },
+    "Due %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Срок: %@"
+          }
+        }
+      }
+    },
+    "Due %@, overdue": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Срок: %@, просрочено"
           }
         }
       }
@@ -577,6 +769,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "English"
+          }
+        }
+      }
+    },
+    "Enter a task title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите название задачи"
           }
         }
       }
@@ -671,12 +873,32 @@
         }
       }
     },
+    "High": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Высокий"
+          }
+        }
+      }
+    },
     "If you send it anyway and the app closes before it goes out, the message is lost.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Если всё равно отправить его и приложение закроется раньше, чем оно уйдёт, сообщение потеряется."
+          }
+        }
+      }
+    },
+    "In progress": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В работе"
           }
         }
       }
@@ -717,6 +939,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вступить в «%@»?"
+          }
+        }
+      }
+    },
+    "Key": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ"
           }
         }
       }
@@ -821,12 +1053,52 @@
         }
       }
     },
+    "Loading tasks": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем задачи"
+          }
+        }
+      }
+    },
+    "Loading the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем задачу"
+          }
+        }
+      }
+    },
+    "Low": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Низкий"
+          }
+        }
+      }
+    },
     "Lowercase Latin letters, digits and hyphens, up to 40 characters.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Строчные латинские буквы, цифры и дефисы, до 40 символов."
+          }
+        }
+      }
+    },
+    "Medium": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Средний"
           }
         }
       }
@@ -902,6 +1174,16 @@
         }
       }
     },
+    "New task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новая задача"
+          }
+        }
+      }
+    },
     "New workspace": {
       "localizations": {
         "ru": {
@@ -969,6 +1251,26 @@
         }
       }
     },
+    "No description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Описания нет"
+          }
+        }
+      }
+    },
+    "No due date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Без срока"
+          }
+        }
+      }
+    },
     "No messages yet": {
       "localizations": {
         "ru": {
@@ -995,6 +1297,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Закреплённых сообщений пока нет. Закрепите сообщение из его меню, и оно будет здесь для всех участников канала."
+          }
+        }
+      }
+    },
+    "No projects yet": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проектов пока нет"
+          }
+        }
+      }
+    },
+    "No tasks yet": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задач пока нет"
           }
         }
       }
@@ -1029,6 +1351,16 @@
         }
       }
     },
+    "Only project members can open its tasks. Ask a project admin to add you.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задачи проекта открываются только его участникам. Попросите администратора проекта добавить вас."
+          }
+        }
+      }
+    },
     "Only you are left": {
       "localizations": {
         "ru": {
@@ -1045,6 +1377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открывает сообщение в канале"
+          }
+        }
+      }
+    },
+    "Overdue": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Просрочено"
           }
         }
       }
@@ -1109,6 +1451,16 @@
         }
       }
     },
+    "Priority": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приоритет"
+          }
+        }
+      }
+    },
     "Production": {
       "localizations": {
         "ru": {
@@ -1125,6 +1477,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Профиль"
+          }
+        }
+      }
+    },
+    "Project not found": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проект не найден"
           }
         }
       }
@@ -1189,6 +1551,16 @@
         }
       }
     },
+    "Review": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На проверке"
+          }
+        }
+      }
+    },
     "Russian": {
       "localizations": {
         "ru": {
@@ -1235,6 +1607,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Выберите канал"
+          }
+        }
+      }
+    },
+    "Select a task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите задачу"
           }
         }
       }
@@ -1309,6 +1691,16 @@
         }
       }
     },
+    "Showing the last loaded list. Check your connection and try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показан последний загруженный список. Проверьте соединение и попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "Sign in": {
       "localizations": {
         "ru": {
@@ -1369,12 +1761,32 @@
         }
       }
     },
+    "Source message": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исходное сообщение"
+          }
+        }
+      }
+    },
     "Staging": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Стейджинг"
+          }
+        }
+      }
+    },
+    "Status": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Статус"
           }
         }
       }
@@ -1389,22 +1801,38 @@
         }
       }
     },
+    "Task not found": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача не найдена"
+          }
+        }
+      }
+    },
+    "task.status.todo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To do"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сделать"
+          }
+        }
+      }
+    },
     "Tasks": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Задачи"
-          }
-        }
-      }
-    },
-    "Tasks are coming soon.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Задачи скоро появятся."
           }
         }
       }
@@ -1449,6 +1877,16 @@
         }
       }
     },
+    "The message was deleted.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение удалено."
+          }
+        }
+      }
+    },
     "The name cannot contain a null character.": {
       "localizations": {
         "ru": {
@@ -1479,6 +1917,16 @@
         }
       }
     },
+    "The project was deleted or you no longer have access to it.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проект удалён, или у вас больше нет к нему доступа."
+          }
+        }
+      }
+    },
     "The server cannot do this right now. Try again later.": {
       "localizations": {
         "ru": {
@@ -1495,6 +1943,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вход был прерван или истёк. Начните его заново."
+          }
+        }
+      }
+    },
+    "The task may have been created. Check the list.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возможно, задача создана. Проверьте список."
+          }
+        }
+      }
+    },
+    "The task was deleted or the key is wrong.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задача удалена, или в ключе ошибка."
           }
         }
       }
@@ -1739,6 +2207,68 @@
         }
       }
     },
+    "Title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Название"
+          }
+        }
+      }
+    },
+    "Title must be %lld characters or fewer": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Title must be %lld character or fewer"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Title must be %lld characters or fewer"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символа"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символов"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символов"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Название — не длиннее %lld символа"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Too many attempts. Try again in %lld h.": {
       "localizations": {
         "ru": {
@@ -1799,6 +2329,16 @@
         }
       }
     },
+    "Unassigned": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не назначен"
+          }
+        }
+      }
+    },
     "Unpin": {
       "localizations": {
         "ru": {
@@ -1845,6 +2385,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Обновление…"
+          }
+        }
+      }
+    },
+    "Urgent": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Срочный"
           }
         }
       }
@@ -2079,6 +2629,16 @@
         }
       }
     },
+    "What needs to be done": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Что нужно сделать"
+          }
+        }
+      }
+    },
     "Workspace name": {
       "localizations": {
         "ru": {
@@ -2149,6 +2709,16 @@
         }
       }
     },
+    "You cannot create or edit tasks in this project.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы не можете создавать и редактировать задачи этого проекта."
+          }
+        }
+      }
+    },
     "You cannot pin or unpin messages in this channel.": {
       "localizations": {
         "ru": {
@@ -2165,6 +2735,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Этому человеку нельзя написать."
+          }
+        }
+      }
+    },
+    "You can’t read the channel of this message.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы не можете читать канал этого сообщения."
+          }
+        }
+      }
+    },
+    "You can’t see the tasks of this project": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы не можете видеть задачи этого проекта"
           }
         }
       }
