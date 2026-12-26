@@ -22,10 +22,12 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageDao
+import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.attachments
 import app.mobile.di.apiJson
 import app.mobile.files.AttachmentUploads
+import app.mobile.files.UploadFailureReason
 import app.mobile.files.UploadFiles
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
@@ -414,6 +416,92 @@ class MessageFilesTest {
         runCurrent()
         assertTrue(composer.uploads.of(channel).isEmpty())
         assertFalse("the chat stays open, as after channel:removed", channel in departed)
+    }
+
+    private class Lost(val composer: Composer, val conversations: ConversationRepository, val rows: FakeConversationDao, val dao: FakeMessageDao)
+
+    /** A file is in a channel that no list has, and the server says that the user is out. */
+    private suspend fun TestScope.lost(): Lost {
+        val rows = FakeConversationDao()
+        val dao = FakeMessageDao(rows)
+        val composer = composer(dao)
+        val conversations = conversations(rows)
+        leaving(composer, rows, conversations)
+        composer.viewModel.attach(listOf(picked("1.txt")))
+        advanceUntilIdle()
+        workspaceApi.projects = { emptyList() }
+        api.accessAnswer = { httpError(404, """{"code":"channel.not_found"}""") }
+        return Lost(composer, conversations, rows, dao)
+    }
+
+    /** Room failed to put the other one's message aside: no file of this user brings the channel back into the question. */
+    @Test
+    fun aFileDoesNotNominateAChannelWhereAnotherSignInHasUnsentMessages() = runTest {
+        val app = lost()
+        val theirs = MessageEntity(
+            authorId = "ada", clientMsgId = "theirs", channelId = channel, id = null, seq = null, body = "theirs", createdAt = 1, editedAt = null,
+            deleted = false, deletedByModerator = false, version = 1, status = MessageStatus.FAILED, signInId = "before",
+        )
+        app.dao.upsert(listOf(theirs))
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(emptyList<String>(), api.accessQuestions)
+        assertEquals(listOf(theirs), app.dao.messages.value)
+        assertEquals(1, app.composer.uploads.of(channel).size)
+
+        app.dao.putAsideOthers(tokens.signIns.currentId!!, 1)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertTrue("a file alone is enough again", app.composer.uploads.of(channel).isEmpty())
+    }
+
+    /** The answer was about what was there before. The chat is still open, and the photo is the only copy. */
+    @Test
+    fun aPhotoTakenWhileALostChannelIsDeletedStaysAndSaysThatItCannotGo() = runTest {
+        val app = lost()
+        filesApi.createAnswer = { throw httpError(404, """{"code":"channel.not_found"}""") }
+        val photo = app.composer.viewModel.newPhoto()!!.apply { writeText("photo") }
+        app.rows.beforeDelete = { app.composer.viewModel.attachPhoto(photo.path, taken = true) }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        fun left() = app.composer.uploads.of(channel).single()
+        assertEquals("the file of before is gone", UploadFailureReason.FORBIDDEN, (left().state as UploadState.Failed).failure.reason)
+        assertTrue(photo.exists())
+        // No later question takes it away either, as long as no list has the channel again.
+        app.rows.beforeDelete = {}
+        advanceTimeBy(600_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertTrue(photo.exists())
+        assertEquals(1, api.accessQuestions.size)
+
+        app.composer.viewModel.removeUpload(left().id)
+        advanceUntilIdle()
+        assertFalse(photo.exists())
+    }
+
+    @Test
+    fun aMessageWrittenWhileALostChannelIsDeletedGoesBackToTheComposer() = runTest {
+        val app = lost()
+        app.rows.beforeDelete = { assertTrue(app.composer.viewModel.send("written")) }
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertTrue(app.dao.messages.value.isEmpty())
+        assertEquals("written", app.composer.viewModel.unsentText.value)
+        // Sent once more from the open chat: it stays there as not sent.
+        app.rows.beforeDelete = {}
+        app.composer.messages.send(channel, "again")
+        advanceTimeBy(600_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(listOf("again"), app.dao.messages.value.map { it.body })
+        assertEquals(1, api.accessQuestions.size)
     }
 
     /** Leaving a group: a file attached after the server was asked shows that the user is in it. */

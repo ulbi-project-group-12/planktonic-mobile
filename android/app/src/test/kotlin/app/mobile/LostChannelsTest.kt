@@ -9,6 +9,7 @@ import app.mobile.chats.ChannelAccess
 import app.mobile.chats.ConversationRepository
 import app.mobile.chats.DepartedChats
 import app.mobile.chats.GroupMembership
+import app.mobile.chats.LeaveResult
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.OpenResult
 import app.mobile.chats.PendingRemovals
@@ -44,6 +45,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -780,6 +782,33 @@ class LostChannelsTest {
         }
     }
 
+    /** Its note is newer than the question, and its answer may have been lost after the server let the user in again. */
+    @Test
+    fun aLeaveThatBeganAndFailedDuringTheQuestionMakesItAskAgain() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        val question = CompletableDeferred<Unit>()
+        messagesApi.accessAnswer = { question.await().let { refusal(404, "channel.not_found") } }
+        app.conversations.refresh("team")
+        runCurrent()
+        channelsApi.leave = { throw IOException("offline") }
+        channelsApi.byId = { throw IOException("offline") }
+        assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+        val note = app.removals.of(lost)
+        assertNotNull(note)
+
+        question.complete(Unit)
+        runCurrent()
+
+        assertEquals("nothing goes by the old answer", 3, stored().size)
+        assertSame("the note of the leave stays", note, app.removals.of(lost))
+        advanceTimeBy(10_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(2, questions.size)
+        assertGone(app)
+    }
+
     // A return.
 
     @Test
@@ -801,6 +830,44 @@ class LostChannelsTest {
 
         assertEquals(listOf("back"), stored().filter { it.seq == null }.map { it.body })
         assertEquals(1, questions.size)
+    }
+
+    /** Listed again in either way, or another user: what the removal said about later messages is over, and a loss is asked about. */
+    @Test
+    fun aChannelLostAgainAfterAReturnIsAskedAboutAgain() {
+        for (since in listOf("a list", "opened", "the next user")) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                app.conversations.refresh("team")
+                runCurrent()
+                assertGone(app)
+                app.messages.send(lost, "into the open chat")
+                app.conversations.refresh("team")
+                runCurrent()
+                assertEquals("stays as not sent", 1, stored().size)
+                assertEquals(1, questions.size)
+
+                when (since) {
+                    "a list" -> {
+                        listing(lost)
+                        app.conversations.refresh("team")
+                    }
+                    "opened" -> app.conversations.addCreated("team", lost, ConversationKind.DIRECT, "Ada")
+                    else -> {
+                        app.signOut()
+                        tokens.save(Tokens("access-2", "refresh-2"))
+                        messageDao.upsert(listOf(row("theirs", signIn = tokens.signIns.currentId)))
+                    }
+                }
+                serverSaysOut()
+                app.conversations.refresh("team")
+                runCurrent()
+
+                assertEquals(since, 2, questions.size)
+                assertGone(app)
+            }
+        }
     }
 
     /** The removal was handled while the question was out: what is written after it is of the next membership. */
@@ -888,6 +955,32 @@ class LostChannelsTest {
         assertEquals(listOf(aside), messageDao.kept.value)
         assertEquals(listOf(notYet), stored(other))
         assertEquals(listOf(lost), questions)
+    }
+
+    /** Room failed to put them aside, and this user loses the same channel, by whatever way: they wait for their author. */
+    @Test
+    fun aLossTakesNoUnsentMessageOfAnotherSignInAlong() {
+        for (way in listOf("the event", "a leave", "a question")) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                val theirs = row("theirs", signIn = "before")
+                messageDao.upsert(listOf(theirs, row("from before version 8", signIn = null)))
+                serverSaysOut()
+
+                when (way) {
+                    "the event" -> app.sync.onEvent("channel:removed", buildJsonObject { put("channelIds", buildJsonArray { add(JsonPrimitive(lost)) }) })
+                    "a leave" -> assertEquals(LeaveResult.LEFT, app.membership.leave("team", lost))
+                    else -> {
+                        app.removals.note(tokens.signIns.currentId!!, listOf(lost))
+                        app.conversations.refresh("team")
+                    }
+                }
+                runCurrent()
+
+                assertTrue(way, stored().isEmpty())
+                assertEquals(way, listOf(theirs.copy(keptAt = 1_765_000_000_000L)), messageDao.kept.value)
+            }
+        }
     }
 
     private fun row(id: String, signIn: String?) = MessageEntity(

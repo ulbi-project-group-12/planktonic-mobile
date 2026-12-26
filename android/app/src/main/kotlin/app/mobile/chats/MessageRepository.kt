@@ -1511,7 +1511,7 @@ class MessageRepository @Inject constructor(
     suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (delete: suspend () -> Unit) -> Boolean): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
-                if (!removeRow { dao.deleteChannelAndRow(channelId) }) return@withContext false
+                if (!removeRow { dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now()) }) return@withContext false
                 if (closesChat) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))
@@ -1545,12 +1545,12 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * The channels with anything of them on the device. Without those where a message of another sign-in waits to be put
-     * aside, since Room failed at that ([onStart]): what the user loses there must not take it along (UL-876).
+     * The channels with anything of them on the device, those with [attached] files too. Without those where a message
+     * of another sign-in waits to be put aside, since Room failed at that ([onStart]): they can wait for it (UL-876).
      */
-    suspend fun storedChannels(): Set<String> {
+    suspend fun storedChannels(attached: Set<String> = emptySet()): Set<String> {
         val signIn = signIns.currentId ?: return emptySet()
-        return dao.storedChannels().toSet() - dao.channelsWithUnsentOfOthers(signIn).toSet()
+        return (dao.storedChannels() + attached).toSet().without(dao.channelsWithUnsentOfOthers(signIn))
     }
 
     /** Whether any message of the channel is on the device, sent or not. */
@@ -1561,7 +1561,7 @@ class MessageRepository @Inject constructor(
         ids.forEach { id ->
             countRemoval(id)
             try {
-                dao.deleteChannel(id)
+                dao.deleteChannel(id, signIns.currentId, clock.now())
             } finally {
                 // Also of rows that stay: whoever is back finds them stale. At once: the deletion of the next one may throw.
                 forgetState(listOf(id))
@@ -1584,7 +1584,7 @@ class MessageRepository @Inject constructor(
         ownChangesState.update { it.without(ids) }
     }
 
-    private fun Set<String>.without(ids: List<String>): Set<String> =
+    private fun Set<String>.without(ids: Collection<String>): Set<String> =
         filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } }
 
     /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */

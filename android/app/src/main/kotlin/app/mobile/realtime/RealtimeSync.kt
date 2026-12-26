@@ -403,10 +403,16 @@ class RealtimeSync @Inject constructor(
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
-     * first, whatever becomes of the rest. Throws when the rows could not be deleted; they are all there then, and
+     * first, whatever becomes of the rest. [isAsNoted] is asked at the same moment about the channel's note, before
+     * this deletion makes its own. Throws when the rows could not be deleted; they are all there then, and
      * noted for [LostChannels].
      */
-    suspend fun removeMembership(channelId: String, closesChat: Boolean = true, isLeft: (Membership) -> Boolean): Boolean = signIns.bound {
+    suspend fun removeMembership(
+        channelId: String,
+        closesChat: Boolean = true,
+        isAsNoted: (PendingRemovals.Note?) -> Boolean = { true },
+        isLeft: (Membership) -> Boolean,
+    ): Boolean = signIns.bound {
         var removed = false
         counting {
             removed = messages.leaveChannel(channelId, closesChat) { delete ->
@@ -416,7 +422,9 @@ class RealtimeSync @Inject constructor(
                     confirm = {
                         // Noted before the comparison: an answer after it that has the channel takes the note away again.
                         val signInId = signIns.currentId.orEmpty()
-                        val earlier = removals.of(channelId)?.takeIf { it.signInId == signInId }
+                        val noted = removals.of(channelId)
+                        if (!isAsNoted(noted)) return@removeChannels false
+                        val earlier = noted?.takeIf { it.signInId == signInId }
                         if (earlier == null) removals.note(signInId, listOf(channelId))
                         val now = membership(channelId)
                         val left = isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
@@ -429,8 +437,9 @@ class RealtimeSync @Inject constructor(
             if (removed) {
                 removals.forget(listOf(channelId))
                 forgetWaiting(listOf(channelId))
-                // Attached during the deletion; from here on nothing is.
-                uploads?.removeChannels(listOf(channelId))
+                // Attached during the deletion, in a chat that closes; from here on nothing is. In one that stays open it
+                // was no part of the answer, and stays: the server refuses it, and the composer says so.
+                if (closesChat) uploads?.removeChannels(listOf(channelId))
             }
         }
         // Without a leave it is [LostChannels], which asks once for all it removes.

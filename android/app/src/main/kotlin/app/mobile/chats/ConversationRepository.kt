@@ -113,6 +113,9 @@ class ConversationRepository @Inject constructor(
     /** How often a list named a channel that was not listed here. */
     private val listings = ConcurrentHashMap<String, Int>()
 
+    /** See [isRemoved]; by lowercase id. */
+    private val removed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Channels whose count may be wrong, with the event time of the doubt. */
     private val unsettled = mutableMapOf<String, Long>()
 
@@ -163,6 +166,9 @@ class ConversationRepository @Inject constructor(
 
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0
+
+    /** The channel was removed from the device in this session, and has not been listed since. */
+    fun isRemoved(channelId: String): Boolean = channelId.lowercase() in removed
 
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
@@ -263,6 +269,7 @@ class ConversationRepository @Inject constructor(
         // Their ledgers are seeded while Room still has the rows.
         gone.forEach { ledgerFor(it) }
         dao.replaceWorkspace(slug, list + kept)
+        ids.forEach { removed -= it.lowercase() }
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
@@ -439,6 +446,7 @@ class ConversationRepository @Inject constructor(
                     createdAt[channelId] = ++eventClock
                     val position = (rows.maxOfOrNull { it.position } ?: -1) + 1
                     dao.insert(listOf(Conversation(channelId, kind, name).toEntity(slug, position)))
+                    removed -= channelId.lowercase()
                 }
             }
         }
@@ -463,6 +471,7 @@ class ConversationRepository @Inject constructor(
                 val at = ++eventClock
                 ids.forEach {
                     removedAt[it] = at
+                    removed += it.lowercase()
                     createdAt -= it
                     // Its row is gone: not read for a ledger.
                     ledgers.getOrPut(it) { UnreadLedger.empty() }
@@ -479,6 +488,7 @@ class ConversationRepository @Inject constructor(
             eventClock = 0
             answeredRequests.clear()
             removedAt.clear()
+            removed.clear()
             createdAt.clear()
             unsettled.clear()
             newestForeign.clear()

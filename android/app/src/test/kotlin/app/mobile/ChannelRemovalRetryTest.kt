@@ -1080,8 +1080,9 @@ class ChannelRemovalRetryTest {
         }
         val next = synchronized(app.removals) {
             leaving.start()
+            val deadline = System.nanoTime() + 10_000_000_000
             while (!leaving.waitsToHold()) {
-                check(leaving.isAlive)
+                check(leaving.isAlive && System.nanoTime() < deadline) { "the late leave never came to the lock: ${leaving.stackTrace.firstOrNull()}" }
                 Thread.yield()
             }
             tokens.save(null)

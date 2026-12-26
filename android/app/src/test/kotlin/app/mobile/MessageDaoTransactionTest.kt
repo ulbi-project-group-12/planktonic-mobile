@@ -57,8 +57,29 @@ class MessageDaoTransactionTest {
 
         assertEquals(setOf("general", "empty", "mine", "old", "theirs"), dao.storedChannels().toSet())
         assertEquals(listOf("theirs"), dao.channelsWithUnsentOfOthers("now"))
-        dao.deleteChannelAndRow("kept")
+        dao.deleteChannelAndRow("kept", "now", 5)
         assertEquals(1, dao.allKept().size)
+    }
+
+    /** The loss is of one sign-in. What another one has not sent waits for its author, or everything stays (UL-889). */
+    @Test
+    fun aDeletedChannelPutsTheUnsentMessagesOfOthersAside() {
+        fun unsent(id: String, signIn: String?, channel: String = "general") =
+            row(1).copy(clientMsgId = id, id = null, seq = null, channelId = channel, status = MessageStatus.PENDING, signInId = signIn)
+        val theirs = unsent("theirs", "before")
+        val elsewhere = unsent("elsewhere", "before", channel = "another")
+        runBlocking { dao.upsert(listOf(row(1), row(2).copy(signInId = "before"), theirs, elsewhere, unsent("mine", "now"), unsent("old", null))) }
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER refuse BEFORE INSERT ON kept_messages BEGIN SELECT RAISE(ABORT, 'refused'); END")
+
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannel("general", "now", 5) } }
+        assertEquals(4 to listOf(1L, 2L), runBlocking { dao.unsent().size to dao.seqs("general") })
+
+        sql.execSQL("DROP TRIGGER refuse")
+        runBlocking { dao.deleteChannel("general", "now", 5) }
+        assertEquals(listOf(theirs.copy(status = MessageStatus.FAILED, keptAt = 5)), runBlocking { dao.allKept() }.map { it.message })
+        assertEquals(listOf(elsewhere), runBlocking { dao.unsent() })
+        assertEquals(emptyList<Long>(), runBlocking { dao.seqs("general") })
     }
 
     /** A leave that could not delete everything keeps the unsent messages (UL-938). */
@@ -74,11 +95,11 @@ class MessageDaoTransactionTest {
         val sql = db.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER refuse BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'refused'); END")
 
-        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general") } }
+        assertThrows(SQLiteException::class.java) { runBlocking { dao.deleteChannelAndRow("general", "now", 5) } }
         assertEquals(everything, runBlocking { left() })
 
         sql.execSQL("DROP TRIGGER refuse")
-        runBlocking { dao.deleteChannelAndRow("general") }
+        runBlocking { dao.deleteChannelAndRow("general", "now", 5) }
         assertEquals(Triple(emptyList<Long>(), emptyList<String>(), emptyList<String>()), runBlocking { left() })
     }
 }

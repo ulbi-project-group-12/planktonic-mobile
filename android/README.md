@@ -210,8 +210,14 @@ Versions without a path in their filter leave its links to the browser.
   opened again, an accepted invitation, an upload link, a push of a message, a live event, a tap, a message, a file; and
   an event that a list changed around the channel, also when the list read for it fails, or that the user came into a
   project, for which no list is read) deletes nothing and is asked for again. A leave does not count
-  the pushes and these events: some are still on their way when it has worked. Messages kept for another account are not
-  touched (UL-876).
+  the pushes and these events: some are still on their way when it has worked. A leave or a removal noted
+  since the question, even one that is over, makes the answer too old as well. Messages kept for another account are not
+  touched (UL-876); those that Room could not put aside yet are put aside in the deletion itself, for `channel:removed`
+  and a leave too, or nothing is deleted.
+  What is added to the open chat while the channel is being deleted, or after, was no part of the question: a message
+  sent in that moment goes back to the composer, a later one stays as not sent, and a file or a photo stays with "You
+  cannot upload files here". They are asked about again once the channel was listed again, or after the next start.
+  Only a leave, which closes the chat, takes such a file along.
   - One question at a time, for these and the noted channels alike: after each stored list, on each connect, when a feed
     is refused, and for the noted ones at the start. An answer that is not clear (no connection, a 5xx, a refusal that
     does not name the channel) ends the round; the next one begins with the channels not asked about for longest. That
