@@ -18,6 +18,9 @@ public struct APIError: Error, Equatable, Sendable {
     public let retryAfter: Double?
     /// The second-factor ticket of `auth.two_factor_required`.
     public let twoFactorTicket: String?
+    /// The whole body of a 409, which can carry the state it conflicts with (`task.version_conflict`).
+    /// It has the user's texts: not for a log.
+    let conflictBody: Data?
 
     public init(
         status: Int, code: String? = nil, issueCode: String? = nil, retryAfterSeconds: Int? = nil,
@@ -29,15 +32,17 @@ public struct APIError: Error, Equatable, Sendable {
         self.retryAfterSeconds = retryAfterSeconds
         retryAfter = retryAfterSeconds.map(Double.init)
         self.twoFactorTicket = twoFactorTicket
+        conflictBody = nil
     }
 
-    private init(status: Int, json: [String: Any], retryAfter: Double?) {
+    private init(status: Int, json: [String: Any], retryAfter: Double?, conflictBody: Data?) {
         self.status = status
         code = json["code"] as? String
         issueCode = (json["issues"] as? [[String: Any]])?.first?["code"] as? String
         retryAfterSeconds = retryAfter.flatMap(Self.believableSeconds)
         self.retryAfter = retryAfter
         twoFactorTicket = json["twoFactorTicket"] as? String
+        self.conflictBody = conflictBody
     }
 
     /// Reads [body] leniently: any JSON object, any missing field. A body that is not JSON keeps
@@ -47,7 +52,7 @@ public struct APIError: Error, Equatable, Sendable {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         let header = retryAfterHeader.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         let wait = [Self.retryAfter(json), header].compactMap { $0 }.first { $0.isFinite && $0 > 0 }
-        self.init(status: status, json: json, retryAfter: wait)
+        self.init(status: status, json: json, retryAfter: wait, conflictBody: status == 409 ? body : nil)
     }
 
     /// The longest window of the api's default limits. A server set to a longer one gets the text
@@ -72,7 +77,8 @@ public struct APIError: Error, Equatable, Sendable {
 /// `auth.two_factor_required`, would otherwise fail as a decoding error. 426 passes through:
 /// `AppHeadersMiddleware` reads it.
 public struct APIErrorMiddleware: ClientMiddleware {
-    static let maxBodyBytes = 64 * 1024
+    /// Room for the 409 of a task with a full checklist: 100 items of 300 characters.
+    static let maxBodyBytes = 512 * 1024
 
     public init() {}
 

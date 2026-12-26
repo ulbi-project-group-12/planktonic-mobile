@@ -2207,6 +2207,16 @@
         }
       }
     },
+    "The task changed while this was being saved, so it was not saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока изменение сохранялось, задача поменялась, поэтому оно не сохранено. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "The task was deleted or the key is wrong.": {
       "localizations": {
         "ru": {
@@ -5681,6 +5691,236 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этом канале нельзя ставить реакции."
+          }
+        }
+      }
+    },
+    "Someone else changed the task": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Задачу успели изменить"
+          }
+        }
+      }
+    },
+    "Couldn’t save the title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить название"
+          }
+        }
+      }
+    },
+    "Couldn’t save the description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить описание"
+          }
+        }
+      }
+    },
+    "Couldn’t save the status": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить статус"
+          }
+        }
+      }
+    },
+    "Couldn’t save the assignee": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить исполнителя"
+          }
+        }
+      }
+    },
+    "Couldn’t save the priority": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить приоритет"
+          }
+        }
+      }
+    },
+    "Couldn’t save the due date": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить срок"
+          }
+        }
+      }
+    },
+    "Showing the current value. Your version: “%@”. Retry saves it over.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показано актуальное значение. Ваш вариант: «%@». «Повторить» сохранит его поверх."
+          }
+        }
+      }
+    },
+    "Showing the saved value. Your version: “%@”.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показано сохранённое значение. Ваш вариант: «%@»."
+          }
+        }
+      }
+    },
+    "The server took too long to answer. The change may have been saved.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер слишком долго не отвечает. Возможно, изменение сохранилось."
+          }
+        }
+      }
+    },
+    "Only a project member can be assigned.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исполнителем может быть только участник проекта."
+          }
+        }
+      }
+    },
+    "There is no such column in this project. Choose another one.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такой колонки в проекте нет. Выберите другую."
+          }
+        }
+      }
+    },
+    "The server did not accept this value.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер не принял это значение."
+          }
+        }
+      }
+    },
+    "empty": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пусто"
+          }
+        }
+      }
+    },
+    "Saving…": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняем…"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть"
+          }
+        }
+      }
+    },
+    "Edit title": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить название"
+          }
+        }
+      }
+    },
+    "Edit description": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить описание"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать"
+          }
+        }
+      }
+    },
+    "Not saved": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не сохранено"
+          }
+        }
+      }
+    },
+    "Couldn’t load the statuses of this project.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить статусы проекта."
+          }
+        }
+      }
+    },
+    "Couldn’t load the project members": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить участников проекта"
+          }
+        }
+      }
+    },
+    "Your unsaved text is kept until you sign out or close the app. It is back when the task opens again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Несохранённый текст останется, пока вы не выйдете из аккаунта или не закроете приложение. Он вернётся, когда задача снова откроется."
           }
         }
       }
