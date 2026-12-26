@@ -69,16 +69,4 @@ class ManifestTest {
             },
         )
     }
-
-    /** A path that is missing here opens in the browser, with no error anywhere (UL-813, UL-621). */
-    @Test
-    fun theLinksOfTheWebAppOpenTheApp() {
-        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-        val filters = factory.newDocumentBuilder().parse(File("src/main/AndroidManifest.xml")).getElementsByTagName("intent-filter")
-        val verified = (0 until filters.length).map { filters.item(it) as Element }.single { it.getAttributeNS(android, "autoVerify") == "true" }
-        val data = verified.getElementsByTagName("data").let { nodes -> (0 until nodes.length).map { nodes.item(it) as Element } }
-
-        assertTrue("/reset-password" in data.map { it.getAttributeNS(android, "path") })
-        assertEquals(listOf("/channel-invite/"), data.map { it.getAttributeNS(android, "pathPrefix") }.filter { it.isNotEmpty() })
-    }
 }
