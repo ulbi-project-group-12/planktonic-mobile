@@ -21,11 +21,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -197,10 +197,10 @@ class TaskRepository @Inject constructor(
 ) : SignOutHook {
     private val placesLock = Any()
     private val places = mutableMapOf<Place, WorkspaceTaskStore>()
-    private val reloads = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val reloads = Channel<Unit>(Channel.CONFLATED)
 
     /** A project was found gone: the conversation/project list is read again by RealtimeSync. */
-    val projectListReloads = reloads.asSharedFlow()
+    val projectListReloads = reloads.receiveAsFlow()
 
     /** The state of one sign-in and workspace; empty until the tab or a test opened it. */
     fun state(signIn: Int, slug: String): StateFlow<WorkspaceTasks> = store(signIn, slug).state
@@ -310,7 +310,7 @@ class TaskRepository @Inject constructor(
     /** Asks the store itself; used by tests and by the sheet. */
     fun store(signIn: Int, slug: String): WorkspaceTaskStore = synchronized(placesLock) {
         places.getOrPut(Place(signIn, slug)) {
-            WorkspaceTaskStore(Place(signIn, slug), tasksApi, signIns, scope) { reloads.tryEmit(Unit) }
+            WorkspaceTaskStore(Place(signIn, slug), tasksApi, signIns, scope) { reloads.trySend(Unit) }
         }
     }
 

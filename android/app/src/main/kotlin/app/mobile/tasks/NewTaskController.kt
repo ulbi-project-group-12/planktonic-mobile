@@ -87,12 +87,10 @@ class NewTaskController(
         }
         mutableState.update { it.copy(failure = null) }
         // Without the list a task made by this press cannot be told from an older one.
-        val rows = tasks.current(signIn, slug).lists[projectKey]?.items ?: run {
-            val failure = if (tasks.current(signIn, slug).lists[projectKey]?.failure == TaskFailure.FORBIDDEN) {
-                NewTaskFailure.FORBIDDEN
-            } else {
-                NewTaskFailure.REFUSED
-            }
+        val list = tasks.current(signIn, slug).lists[projectKey]
+        val rows = list?.items
+        if (rows == null) {
+            val failure = if (list?.failure == TaskFailure.FORBIDDEN) NewTaskFailure.FORBIDDEN else NewTaskFailure.REFUSED
             mutableState.update { it.copy(failure = failure) }
             return false
         }
