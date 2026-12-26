@@ -79,12 +79,13 @@ Versions without a path in their filter leave its links to the browser.
 
 - `PendingChannelInvite` keeps the opened link, `ChannelInviteViewModel` its dialog over the signed-in screens. In memory
   only: after the process ended the link is tapped again. One opened while signed out waits for whoever signs in next;
-  from then on it is that person's, through an ended session too, and goes when somebody else signs in. The sign-in forms
+  from the moment of that sign-in, before any screen shows (`follow` in `AuthViewModel`), it is that person's, through an ended session too, and goes when somebody else signs in. The sign-in forms
   mention it only while it is nobody's. A damaged link, also one that is no valid URI, says "unavailable" without a request.
 - The server tells the invited person nothing before they accept, not even the channel's name. An accepted invitation
   is deleted, so a second try gets the same 404 as a revoked one: after that, and after every answer that is not clear,
-  the app asks for the channel itself. If the user is in, it opens.
-- The workspace is found in the stored list, which is read once more when it is not there, and is switched only after
+  the app asks for the channel itself. If the user is in, it opens; only a private channel counts, since anybody in the
+  workspace may read a public one.
+- The workspace is found in the stored list, or else in the server's, which then adds only that workspace and never leaves the open one; it is switched only after
   the user is in the channel; the dialog says so before the press, with the name if the workspace is a stored one. The switch costs nothing written: a draft,
   chosen files and an open edit belong to their channel (`FeedViewModel`, `AttachmentUploads`) and wait there. The channel opens the way a tapped notification does. When the list of chats fails after
   the join, the dialog says that the user is in, and trying again reads only the list.
@@ -215,7 +216,8 @@ Versions without a path in their filter leave its links to the browser.
   `canInvite`, the pending invitations with their links, "Invite someone" and "Remove" (`canRemove`). These rights are
   the channel's own admins', not the workspace's, and are never worked out from a role. Nothing of it is stored on the device.
   `ChannelMembersViewModel` makes one change at a time, stops a read that is out when a change starts, and reads again after it: a missing
-  answer is settled by that read, or the text says that it may have happened. A 403 or 404 takes everything off the screen until
+  answer is settled by that read, or the text says that it may have happened, also when the right to see
+  the invitations went with the answer. What it says of a change ends when the screen is left, not with a rotation or in the background. A 403 or 404 takes everything off the screen until
   a later read works; `channel.not_found` also reads the list of chats, which takes the channel from the device (UL-902). A new role comes with `channel:changed`,
   so a stored list with the channel reads the people again, at most every 5 seconds and after a `Retry-After`.
   The invited person gets no notification (UL-1009): the admin sends the link. Leaving a private channel is the leave of a group with its own texts;

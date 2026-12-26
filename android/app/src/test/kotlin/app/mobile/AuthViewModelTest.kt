@@ -12,6 +12,7 @@ import app.mobile.auth.Session
 import app.mobile.auth.TokenResponse
 import app.mobile.auth.Tokens
 import app.mobile.ui.auth.Notice
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -215,6 +216,42 @@ class AuthViewModelTest {
 
         assertNotNull("it waits for the same person", pending.opened.value)
         assertFalse(viewModel.invitePending.value)
+    }
+
+    /** UL-621: the first who signs in owns the link, also when the session ends before any signed-in screen shows. */
+    @Test
+    fun anInvitationToAChannelIsTheFirstPersonsBeforeAnyScreenShows() = runTest {
+        val link = ChannelInviteLink("team", idOf("secret").toString(), idOf("invite").toString())
+        val pending = pendingChannelInvite(store.signIns)
+        val viewModel = authViewModel(repository, store, appLinks, SavedStateHandle(), channelInvite = pending)
+        store.save(null)
+        pending.open(link)
+        emailLinkSignIn.answer = { throw IOException("offline") }
+        viewModel.requestEmailLink("ada@example.com")
+        advanceUntilIdle()
+        viewModel.signInWithEmailCode("012345")
+        advanceUntilIdle()
+        assertTrue("a sign-in that failed is nobody's", viewModel.invitePending.value)
+
+        // The token names nobody: the profile says later who it is.
+        store.save(Tokens("a", "refresh"))
+        advanceUntilIdle()
+        store.noteUser("$ME")
+        advanceUntilIdle()
+        store.save(null)
+        advanceUntilIdle()
+        assertFalse(viewModel.invitePending.value)
+
+        store.save(Tokens(token(ME), "refresh"))
+        advanceUntilIdle()
+        assertEquals("the same person", link, pending.claim()?.link)
+        store.save(null)
+        advanceUntilIdle()
+
+        store.save(Tokens(token(idOf("user:Alan")), "refresh"))
+        advanceUntilIdle()
+        assertNull(pending.claim())
+        assertNull(pending.opened.value)
     }
 
     @Test

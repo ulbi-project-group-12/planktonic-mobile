@@ -224,6 +224,15 @@ class ChannelMembersUiTest {
         compose.onNodeWithText("Invite").assertDoesNotExist()
     }
 
+    @Test
+    fun withoutTheRightsALostAnswerIsNotCalledARefusal() {
+        val state = ChannelMembersState(roster = roster.withoutRights(), invitations = emptyList(), notice = MembersNotice.INVITE_UNCLEAR)
+        form({ state })
+
+        compose.onNodeWithText("The server’s answer was lost, so the change may have been made. You can’t see the invitations of this channel any more.").assert(polite)
+        compose.onNodeWithText("Only an admin can do this, and only while the channel is not archived.").assertDoesNotExist()
+    }
+
     // An opened invitation.
 
     @Test

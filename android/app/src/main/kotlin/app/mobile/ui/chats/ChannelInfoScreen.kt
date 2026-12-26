@@ -1,5 +1,6 @@
 package app.mobile.ui.chats
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,10 +97,7 @@ private fun ProjectChannelInfo(
     viewModel: ChannelMembersViewModel = viewModel(key = "members:${state.channelId}"),
 ) {
     val members by viewModel.state.collectAsStateWithLifecycle()
-    LifecycleStartEffect(viewModel, slug, state.channelId) {
-        viewModel.start(slug, state.channelId)
-        onStopOrDispose { viewModel.stop() }
-    }
+    MembersVisit(viewModel, slug, state.channelId)
     val actions = remember(viewModel) {
         MembersActions(
             onRetry = { viewModel.load() },
@@ -109,6 +108,20 @@ private fun ProjectChannelInfo(
         )
     }
     ChannelInfoScreen(state, onBack = onBack, onRetry = actions.onRetry, onLeave = onLeave, draft = draft, members = members, actions = actions)
+}
+
+/** Tells [viewModel] when its screen is in front, and when it is left for good. */
+@Composable
+internal fun MembersVisit(viewModel: ChannelMembersViewModel, slug: String, channelId: String) {
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        // The composition also goes with an activity that is made anew, after a rotation.
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.leave() }
+    }
+    LifecycleStartEffect(viewModel, slug, channelId) {
+        viewModel.start(slug, channelId)
+        onStopOrDispose { viewModel.stop() }
+    }
 }
 
 /**

@@ -186,6 +186,7 @@
     <string name="channel_revoke_label">Отозвать приглашение для %1$s</string>
     <string name="channel_revoke_question">Отозвать приглашение для %1$s? Ссылка перестанет действовать.</string>
     <string name="channel_change_unclear">Ответ сервера потерян: изменение могло пройти. Обновите списки, прежде чем пробовать снова.</string>
+    <string name="channel_change_unclear_hidden">Ответ сервера потерян: изменение могло пройти. Приглашения этого канала вам больше не видны.</string>
     <string name="channel_joined_meanwhile">%1$s уже в канале: приглашение было принято раньше.</string>
     <string name="channel_revoke_failed">Не удалось отозвать приглашение</string>
     <string name="channel_invite">Пригласить</string>

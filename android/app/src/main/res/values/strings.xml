@@ -180,6 +180,7 @@
     <string name="channel_revoke_label">Revoke invitation for %1$s</string>
     <string name="channel_revoke_question">Revoke the invitation for %1$s? The link will stop working.</string>
     <string name="channel_change_unclear">The server’s answer was lost, so the change may have been made. Read the lists again before another try.</string>
+    <string name="channel_change_unclear_hidden">The server’s answer was lost, so the change may have been made. You can’t see the invitations of this channel any more.</string>
     <string name="channel_joined_meanwhile">%1$s has already accepted the invitation and is in the channel.</string>
     <string name="channel_revoke_failed">Could not revoke the invitation</string>
     <string name="channel_invite">Invite</string>

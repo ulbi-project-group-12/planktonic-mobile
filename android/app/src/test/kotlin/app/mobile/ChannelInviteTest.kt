@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -348,6 +349,22 @@ class ChannelInviteTest {
         assertEquals(target, open.target.value)
     }
 
+    /** T50: anybody in the workspace may read a public channel, and an invitation leads to a private one only. */
+    @Test
+    fun onlyAPrivateChannelMeansThatTheUserIsIn() = runTest {
+        for (type in listOf("PUBLIC", "DIRECT", "GROUP")) {
+            for (failure in listOf(notFound("invite.not_found"), IOException("lost"))) {
+                listed = listOf("secret")
+                channelsApi.byId = { channelDetails(type, id = it) }
+                channelsApi.accept = { throw failure }
+
+                assertEquals("$type, $failure", AcceptResult.UNAVAILABLE, accepted().result)
+                assertNull(open.target.value)
+                assertEquals("team", current.slug.value)
+            }
+        }
+    }
+
     /** T10 */
     @Test
     fun aRevokedOneLeavesTheUserWhereTheyAre() = runTest {
@@ -426,6 +443,30 @@ class ChannelInviteTest {
         advanceUntilIdle()
 
         assertEquals(target, open.target.value)
+    }
+
+    /** T51: only a used invitation leads to another workspace, also when the open one is in the list no more. */
+    @Test
+    fun aListWithoutTheOpenWorkspaceSwitchesNothing() = runTest {
+        joined = listOf("team")
+        val viewModel = shown()
+        joined = listOf("fresh", "other")
+        val answer = CompletableDeferred<Unit>()
+        channelsApi.accept = {
+            answer.await()
+            throw notFound("invite.not_found")
+        }
+
+        viewModel.accept()
+        runCurrent()
+        assertEquals("team", workspaces.current.first()?.slug)
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(AcceptResult.UNAVAILABLE, viewModel.result)
+        assertEquals("team", workspaces.current.first()?.slug)
+        assertEquals("team", current.slug.value)
+        assertNull(open.target.value)
     }
 
     /** T16 */

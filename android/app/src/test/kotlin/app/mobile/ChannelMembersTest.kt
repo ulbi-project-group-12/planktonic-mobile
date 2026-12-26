@@ -488,7 +488,7 @@ class ChannelMembersTest {
         }
 
         revokeWithoutARead(gone)
-        viewModel.stop()
+        viewModel.leave()
         api.roster = { answer() }
         start()
         assertEquals("closed", emptyList<String>(), joined)
@@ -510,7 +510,7 @@ class ChannelMembersTest {
             }
             viewModel.revoke(inviteId("Grace").toString())
             runCurrent()
-            viewModel.stop()
+            viewModel.leave()
             pending.clear()
             people += "Grace"
             answered.complete(Unit)
@@ -642,15 +642,15 @@ class ChannelMembersTest {
         viewModel.stop()
     }
 
-    /** T48: the rights went, or the person got in by another way. */
+    /** T48, T52: without the rights nobody says what became of it until they are back; or the person got in by another way. */
     @Test
     fun aLaterReadEndsWhatWasUnclearAlsoWithoutTheRights() = runTest {
         start()
         api.invite = { throw IOException("lost") }
         api.revoke = { throw IOException("lost") }
-        for ((change, notice) in listOf<Pair<() -> Unit, MembersNotice>>(
-            { viewModel.invite(user("Linus").toString(), "Linus") } to MembersNotice.INVITE_FORBIDDEN,
-            { viewModel.revoke(inviteId("Grace").toString()) } to MembersNotice.FORBIDDEN,
+        for ((change, unclear, failed) in listOf<Triple<() -> Unit, MembersNotice, MembersNotice>>(
+            Triple({ viewModel.invite(user("Linus").toString(), "Linus") }, MembersNotice.INVITE_UNCLEAR, MembersNotice.INVITE_FAILED),
+            Triple({ viewModel.revoke(inviteId("Grace").toString()) }, MembersNotice.REVOKE_UNCLEAR, MembersNotice.REVOKE_FAILED),
         )) {
             isAdmin = true
             api.roster = { answer() }
@@ -663,9 +663,13 @@ class ChannelMembersTest {
             api.roster = { answer() }
             viewModel.load()
             runCurrent()
-            assertEquals(notice, state.notice)
+            assertEquals(unclear, state.notice)
+
+            isAdmin = true
+            viewModel.load()
+            runCurrent()
+            assertEquals(failed, state.notice)
         }
-        isAdmin = true
         api.roster = { throw IOException("offline") }
         viewModel.invite(user("Linus").toString(), "Linus")
         runCurrent()
@@ -674,6 +678,42 @@ class ChannelMembersTest {
         viewModel.load()
         runCurrent()
         assertEquals(MembersNotice.ALREADY_MEMBER, state.notice)
+        viewModel.stop()
+    }
+
+    /** T53: a rotation or the background: the same visit goes on. */
+    @Test
+    fun aPauseKeepsWhatWasSaidAndWhatIsStillToSettle() = runTest {
+        revokeWithoutARead(IOException("lost"))
+        viewModel.stop()
+        assertEquals(MembersNotice.REVOKE_UNCLEAR, state.notice)
+        api.roster = { answer() }
+        start()
+        assertNull(state.notice)
+        assertEquals(listOf("Grace"), joined)
+        viewModel.stop()
+        start()
+        assertEquals(listOf("Grace"), joined)
+
+        // Out over the pause, and the person was faster.
+        people.remove("Grace")
+        pending += "Grace"
+        viewModel.load()
+        runCurrent()
+        val answered = CompletableDeferred<Unit>()
+        api.revoke = {
+            answered.await()
+            throw refusal(404, "invite.not_found")
+        }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        viewModel.stop()
+        start()
+        pending.clear()
+        people += "Grace"
+        answered.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Grace"), joined)
         viewModel.stop()
     }
 
@@ -734,7 +774,7 @@ class ChannelMembersTest {
         assertEquals(MembersNotice.entries.toSet(), starts.keys.filterNotNull().toSet())
         val ends = mapOf<String, () -> Unit>(
             "visit" to {
-                viewModel.stop()
+                viewModel.leave()
                 api.roster = { answer() }
                 viewModel.start("team", channelId.toString())
             },

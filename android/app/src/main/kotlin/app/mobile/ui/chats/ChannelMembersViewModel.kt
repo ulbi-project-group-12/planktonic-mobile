@@ -87,6 +87,9 @@ class ChannelMembersViewModel @Inject constructor(
     private var changeJob: Job? = null
     private var watchJob: Job? = null
 
+    /** How often the screen was left. */
+    private var visits = 0
+
     /** After a 429, for the reads that nobody pressed for. */
     private var waitMs = 0L
 
@@ -100,7 +103,7 @@ class ChannelMembersViewModel @Inject constructor(
         // The activity keeps this model across accounts.
         viewModelScope.launch {
             signIns.changes.drop(1).collect {
-                stop()
+                leave()
                 changeJob?.cancel()
                 waitMs = 0
                 mutableState.value = ChannelMembersState()
@@ -122,11 +125,17 @@ class ChannelMembersViewModel @Inject constructor(
         }
     }
 
-    /** A change that is out goes on. What was said of the ones before is over with the visit. */
+    /** The screen is not in front. A change that is out goes on. */
     fun stop() {
         watchJob?.cancel()
         watchJob = null
         readJob?.cancel()
+    }
+
+    /** The screen is left, which a rotation or the background is not: what was said of the changes is over. */
+    fun leave() {
+        stop()
+        visits++
         doubt = null
         unsettled = emptyList()
         mutableState.update { it.copy(notice = null, joinedMeanwhile = emptyList()) }
@@ -155,7 +164,7 @@ class ChannelMembersViewModel @Inject constructor(
         if (mutableState.value.busy != null) return
         readJob?.cancel()
         doubt = null
-        val visit = watchJob
+        val visit = visits
         val revoked = (target as? MemberTarget.Revoke)?.let { asked -> mutableState.value.invitations?.firstOrNull { it.id == asked.inviteId } }
         mutableState.update { it.copy(busy = target, notice = null, joinedMeanwhile = emptyList(), created = if (target is MemberTarget.Invite) null else it.created) }
         changeJob = viewModelScope.launch {
@@ -168,7 +177,7 @@ class ChannelMembersViewModel @Inject constructor(
             }
             if (result == MemberChange.Unclear || result == MemberChange.Gone) {
                 // Not revoked by this: another admin did it, it expired, or the person is in.
-                if (revoked != null && visit != null && watchJob === visit) unsettled = unsettled.filterNot { it.id == revoked.id } + revoked
+                if (revoked != null && visits == visit) unsettled = unsettled.filterNot { it.id == revoked.id } + revoked
             }
             if (result == MemberChange.Unclear) {
                 // Only the server can tell what became of it.
@@ -225,14 +234,13 @@ class ChannelMembersViewModel @Inject constructor(
             is MemberTarget.Invite -> when {
                 read.invitations?.any { it.userId == target.userId } == true -> null
                 isIn(target.userId) -> MembersNotice.ALREADY_MEMBER
-                !read.roster.canInvite -> MembersNotice.INVITE_FORBIDDEN
-                read.invitations == null -> target.unclear
+                // Without the rights the invitations are not told: only a read with them settles it.
+                !read.roster.canInvite || read.invitations == null -> target.unclear
                 else -> MembersNotice.INVITE_FAILED
             }
             is MemberTarget.Revoke -> when {
                 joined.any { it.id == target.inviteId } -> null
-                !read.roster.canInvite -> MembersNotice.FORBIDDEN
-                read.invitations == null -> target.unclear
+                !read.roster.canInvite || read.invitations == null -> target.unclear
                 read.invitations.none { it.id == target.inviteId } -> null
                 else -> MembersNotice.REVOKE_FAILED
             }

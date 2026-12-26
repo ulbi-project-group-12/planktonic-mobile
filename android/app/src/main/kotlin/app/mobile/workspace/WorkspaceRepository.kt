@@ -128,6 +128,16 @@ class WorkspaceRepository @Inject constructor(
         }
     }
 
+    /**
+     * The server id of the workspace [slug] by the server's list, null when the user is not in it. It is added to the
+     * stored list, and nothing else changes: [refresh] leaves the open workspace when the new list lacks it.
+     */
+    suspend fun find(slug: String): String? = signIns.bound {
+        val found = workspaceApi { workspaceList() }.firstOrNull { it.slug == slug } ?: return@bound null
+        write { dao.upsert(listOf(WorkspaceEntity(found.slug, found.id.toString(), found.name, dao.nextPosition()))) }
+        found.id.toString()
+    }
+
     /** The stored workspace with server id [id] (a push names it so, UL-520). */
     suspend fun slugOf(id: String): String? = dao.slugOf(id.lowercase())
 

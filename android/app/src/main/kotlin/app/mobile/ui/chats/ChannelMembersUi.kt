@@ -54,6 +54,7 @@ import app.mobile.R
 import app.mobile.chats.ChannelPerson
 import app.mobile.chats.Member
 import app.mobile.chats.PendingInvitation
+import app.mobile.chats.Roster
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -86,7 +87,7 @@ internal fun LazyListScope.channelMembers(
     }
     // The form says itself what is about it, as long as it is open.
     state.notice?.takeUnless { it.aboutInvite && isInviting }?.let { notice ->
-        item(key = "notice") { ErrorText(stringResource(textOf(notice)), Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        item(key = "notice") { ErrorText(stringResource(textOf(notice, state.roster)), Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     }
     state.joinedMeanwhile.forEach { person ->
         item(key = "joined:${person.id}") {
@@ -242,12 +243,12 @@ fun InviteForm(state: ChannelMembersState, draft: InviteDraft, onDraft: (InviteD
     val roster = state.roster
     Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
         Text(stringResource(R.string.channel_invite_someone), style = MaterialTheme.typography.titleLarge, modifier = inset.semantics { heading() })
-        state.notice?.takeIf { it.aboutInvite }?.let { ErrorText(stringResource(textOf(it)), inset) }
+        state.notice?.takeIf { it.aboutInvite }?.let { ErrorText(stringResource(textOf(it, roster)), inset) }
         when {
             state.created != null -> Created(state.created, onAnother = actions.onForgetInvite)
             roster == null && state.failed -> FailedRead(R.string.channel_members_failed, actions.onRetry)
             roster == null -> CircularProgressIndicator(Modifier.padding(24.dp))
-            !roster.canInvite -> if (state.notice != MembersNotice.INVITE_FORBIDDEN) ErrorText(stringResource(R.string.channel_members_forbidden), inset)
+            !roster.canInvite -> if (state.notice != MembersNotice.INVITE_FORBIDDEN && state.notice != MembersNotice.INVITE_UNCLEAR) ErrorText(stringResource(R.string.channel_members_forbidden), inset)
             else -> Candidates(state, roster.candidates, draft, onDraft, actions)
         }
     }
@@ -336,14 +337,14 @@ internal fun ConfirmDialog(title: String, text: String?, confirm: Int, onConfirm
     )
 }
 
-private fun textOf(notice: MembersNotice): Int = when (notice) {
+private fun textOf(notice: MembersNotice, roster: Roster?): Int = when (notice) {
     MembersNotice.ALREADY_MEMBER -> R.string.channel_invite_already_member
     MembersNotice.NOT_IN_PROJECT -> R.string.channel_invite_not_in_project
     MembersNotice.INVITE_FORBIDDEN -> R.string.channel_members_forbidden
     MembersNotice.INVITE_FAILED -> R.string.channel_invite_failed_to_create
-    MembersNotice.INVITE_UNCLEAR -> R.string.channel_change_unclear
+    MembersNotice.INVITE_UNCLEAR, MembersNotice.REVOKE_UNCLEAR ->
+        if (roster?.canInvite == false) R.string.channel_change_unclear_hidden else R.string.channel_change_unclear
     MembersNotice.REVOKE_FAILED -> R.string.channel_revoke_failed
-    MembersNotice.REVOKE_UNCLEAR -> R.string.channel_change_unclear
     MembersNotice.REMOVE_FAILED -> R.string.channel_remove_failed
     MembersNotice.REMOVE_UNCLEAR -> R.string.channel_change_unclear
     MembersNotice.FORBIDDEN -> R.string.channel_members_forbidden

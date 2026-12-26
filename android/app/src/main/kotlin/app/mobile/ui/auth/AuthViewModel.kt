@@ -178,6 +178,7 @@ class AuthViewModel @Inject constructor(
                 if (it == null) linkedAccounts.forgetEndedSession()
             }
         }
+        viewModelScope.launch { pendingChannelInvite.follow() }
         // A finished password reset: the ticket and its recovery are over, also while a code is on its way.
         viewModelScope.launch {
             repository.unfinishedEnded.drop(1).collect {

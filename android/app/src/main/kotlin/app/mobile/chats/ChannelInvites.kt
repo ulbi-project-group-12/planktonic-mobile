@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withTimeoutOrNull
@@ -110,6 +111,12 @@ class PendingChannelInvite @Inject constructor(configuration: AppConfiguration, 
         }?.takeIf { it.signIn == signIn }
     }
 
+    /**
+     * Claims for each sign-in as it begins, for as long as the caller runs: the signed-in screens may show only after the
+     * session of the first person has ended, and the link would be the next one's.
+     */
+    suspend fun follow() = combine(signIns.changes, signIns.user) { _, _ -> }.collect { claim() }
+
     /** Nothing when a newer one was opened meanwhile. */
     fun close(link: ChannelInviteLink?) {
         val now = state.value ?: return
@@ -153,11 +160,8 @@ class ChannelInvites @Inject constructor(
      */
     suspend fun accept(link: ChannelInviteLink): AcceptResult = signIns.boundOr(AcceptResult.SIGN_IN_ENDED) {
         val workspaceId = try {
-            workspaces.idOf(link.slug) ?: run {
-                // Joined since the list was stored.
-                workspaces.refresh()
-                workspaces.idOf(link.slug)
-            }
+            // Joined since the list was stored.
+            workspaces.idOf(link.slug) ?: workspaces.find(link.slug)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
@@ -196,11 +200,11 @@ class ChannelInvites @Inject constructor(
             }
         } catch (_: Exception) {
         }
-        return when (isInChannel(channelsApi, link.slug, link.channelId)) {
-            true -> null
-            false -> otherwise
-            null -> AcceptResult.UNCLEAR
-        }
+        // Anybody in the workspace may read a public channel: that says nothing of an invitation, which is to a private one.
+        val seen = askChannel(channelsApi, link.slug, link.channelId, gone = otherwise) {
+            if (it.type == "PRIVATE") AcceptResult.JOINED else AcceptResult.UNAVAILABLE
+        } ?: AcceptResult.UNCLEAR
+        return seen.takeUnless { it == AcceptResult.JOINED }
     }
 
     /** Opens the channel the way a tapped notification does, which also switches the workspace. */
