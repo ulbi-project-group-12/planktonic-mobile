@@ -1162,6 +1162,41 @@ class LostChannelsTest {
         }
     }
 
+    /** "Not in the group" may be the loss of before, whatever led to the question: only a 204 is the server's word about the leave. */
+    @Test
+    fun aLeaveThatOnlyFindsTheUserOutTakesNoMoreThanWasNamed() {
+        val answers = mapOf<String, Process.() -> Throwable>(
+            "403, overtaken" to { access.note(lost).let { httpError(403) } },
+            "429, overtaken" to { access.note(lost).let { httpError(429) } },
+            "out already" to { refusal(404, "channel.not_found") },
+            "no answer" to { IOException("offline") },
+        )
+        for ((name, answer) in answers) for (roomFails in listOf(false, true)) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = refusedByRoom()
+                if (!roomFails) messageDao.deleteChannelFailure = null
+                channelsApi.leave = { throw app.answer() }
+                channelsApi.byId = { throw refusal(404, "channel.not_found") }
+                app.sync.onState(ConnectionState.CONNECTED)
+                runCurrent()
+                val listsBefore = lists
+
+                assertEquals(name, if (roomFails) LeaveResult.FAILED else LeaveResult.LEFT, app.membership.leave("team", lost))
+
+                if (!roomFails) assertEquals(name, listOf("after it"), stored().map { it.body })
+                assertFalse("$name: the chat stays, with what is left in it", lost in app.departed)
+                runCurrent()
+                assertEquals("$name: a list read before may bring it back", if (roomFails) 0 else 1, lists - listsBefore)
+                messageDao.deleteChannelFailure = null
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+                assertEquals("$name, Room fails: $roomFails, restarts: $restarts", listOf("after it"), stored().map { it.body })
+                assertTrue(conversationDao.rows.value.isEmpty())
+                assertTrue(next.removals.notes.isEmpty())
+            }
+        }
+    }
+
     /** The user is out by their own word and the server's: everything goes, now or when Room can. */
     @Test
     fun aConfirmedLeaveOverARefusedDeletionTakesEverything() {
@@ -1200,6 +1235,12 @@ class LostChannelsTest {
 
         assertEquals(listOf("after it"), stored().map { it.body })
         assertTrue(next.removals.notes.isEmpty())
+
+        // No list has the channel, so nobody sees it: the start after that asks about it as about any lost channel.
+        val third = process().also { it.start() }
+        third.conversations.refresh("team")
+        runCurrent()
+        assertGone(third)
     }
 
     /** A leave begins while Room commits the deletion before it: that one takes only its own note away. */

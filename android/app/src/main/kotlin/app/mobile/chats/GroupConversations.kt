@@ -138,6 +138,10 @@ class GroupMembership(
      * to a later question. One that came only while the deletion waited for its locks gets one question more.
      * After a 204 the group's live events need one such answer, and count no more once it is "no".
      *
+     * "Not in the group" is no word about this leave unless the POST said 204: over a note with names
+     * ([PendingRemovals.Note.only]) it may be the loss that was noted. The group goes as a lost channel does then, with
+     * no more than was named, and the chat stays with the rest (UL-889).
+     *
      * The last comparison, the deletion and LEFT are one step, see [RealtimeSync.removeMembership]. LEFT closes
      * the chat, and the draft goes with it. [slug] must be the group's own workspace. The group goes from the
      * device whichever workspace is shown by then: channel ids are global. When the device could not delete, the
@@ -152,14 +156,14 @@ class GroupMembership(
         var open = true
         try {
             withContext(io) { note = sync.holdRemoval(this@boundOr, channelId) }
-            leave(slug, channelId) { open = false }
+            leave(slug, channelId, isNamed = note?.only != null) { open = false }
         } finally {
             withContext(NonCancellable + io) { note?.let { sync.releaseRemoval(it, open) } }
         }
     }
 
-    /** [stays]: the server's last word is that the user is in the group. */
-    private suspend fun SignedIn.leave(slug: String, channelId: String, stays: () -> Unit): LeaveResult {
+    /** [isNamed]: what may go was named before, see [leave]. [stays]: the server's last word is that the user is in the group. */
+    private suspend fun SignedIn.leave(slug: String, channelId: String, isNamed: Boolean, stays: () -> Unit): LeaveResult {
         val before = sync.membership(channelId)
         var asked = before
         var accepted = false
@@ -167,6 +171,7 @@ class GroupMembership(
             leaveApi { channelLeave(slug, UUID.fromString(channelId)) }
             accepted = true
         }
+        val isOwnLeave = accepted || !isNamed
         // After a 204: the membership that is over, as long as nothing shows a return. A change is looked at below.
         var ended = before.takeIf { accepted }
         // Once for an answer that is not clear, and once more for one that a change overtook.
@@ -197,7 +202,7 @@ class GroupMembership(
         var refused = false
         // Not on the caller's thread, the main one: the removal is noted on the disk while it has the locks.
         suspend fun delete(): Boolean = onDevice {
-            withContext(io) { sync.removeMembership(channelId) { now -> isLeft(now).also { refused = !it } } }
+            withContext(io) { sync.removeMembership(channelId, closesChat = isOwnLeave) { now -> isLeft(now).also { refused = !it } } }
         }
         val wasLeft = isLeft(sync.membership(channelId))
         var left = delete()
@@ -205,6 +210,7 @@ class GroupMembership(
             ask()
             left = delete()
         }
+        if (left && !isOwnLeave) sync.askForList()
         if (!left && inGroup == true) stays()
         return if (left) LeaveResult.LEFT else LeaveResult.FAILED
     }

@@ -402,7 +402,7 @@ class RealtimeSync @Inject constructor(
     )
 
     /**
-     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
+     * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and [closesChat], but
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. Throws when the rows could
      * not be deleted; they are all there then, and noted for [LostChannels].
@@ -412,7 +412,8 @@ class RealtimeSync @Inject constructor(
      *   moment is noted before, and [isAsNoted] tells, or after, and its note is not this one's.
      * - What goes is what was there then. A repeated deletion takes the same ([PendingRemovals.Note.only]) if nobody
      *   told the user of the loss, and does not begin before that is on the disk: false when it does not get there.
-     *   A leave that is confirmed ([closesChat]) takes everything, whatever was named before it.
+     *   The user's own leave ([closesChat]) takes everything, whatever was named before it: `GroupMembership.leave`
+     *   decides whether it is one.
      * - Files go once Room has committed. Those of a leave ([closesChat]) go first: the user is out for certain, and
      *   nothing more is sent.
      */
