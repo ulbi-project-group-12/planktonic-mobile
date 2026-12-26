@@ -1,0 +1,94 @@
+package app.mobile
+
+import app.mobile.api.apis.TasksApi
+import app.mobile.api.models.BoardGet200Response
+import app.mobile.api.models.InviteList200ResponseInnerCreatedBy
+import app.mobile.api.models.NotificationList200ResponseItemsInnerActor
+import app.mobile.api.models.TaskCreateRequest
+import app.mobile.api.models.TaskList200ResponseInner
+import app.mobile.api.models.TaskList200ResponseInnerSourceMessage
+import app.mobile.api.models.TaskListMine200ResponseInnerColumn
+import app.mobile.api.models.TaskMentions200ResponseInner
+import app.mobile.api.models.TaskMove200Response
+import app.mobile.api.models.TaskMoveRequest
+import app.mobile.api.models.TaskUpdateRequest
+import java.time.OffsetDateTime
+import java.util.UUID
+
+fun task(
+    project: String = "WEB",
+    number: Int = 1,
+    version: Int = 1,
+    title: String = "task $number",
+    description: String = "details $number",
+    author: UUID = ME,
+    category: String = "TODO",
+    columnName: String = "To do",
+    priority: String = "MEDIUM",
+    dueAt: OffsetDateTime? = null,
+    source: TaskList200ResponseInnerSourceMessage? = null,
+): TaskList200ResponseInner = TaskList200ResponseInner(
+    assignee = null,
+    author = InviteList200ResponseInnerCreatedBy(id = author, name = if (author == ME) "Me" else "Other"),
+    blockedReason = null,
+    column = TaskListMine200ResponseInnerColumn(category = category, id = idOf("column:$project:$columnName"), name = columnName),
+    createdAt = OffsetDateTime.parse("2026-01-01T10:00:00Z"),
+    description = description,
+    dueAt = dueAt,
+    id = idOf("task:$project:$number"),
+    key = "$project-$number",
+    number = number,
+    priority = priority,
+    status = category,
+    title = title,
+    version = version,
+    sourceMessage = source,
+)
+
+fun taskSource(channel: String = "general", message: String = "message", preview: String? = "words") =
+    TaskList200ResponseInnerSourceMessage(
+        authorName = "Me",
+        channelId = idOf(channel),
+        channelReadable = true,
+        deleted = false,
+        messageId = idOf(message),
+        preview = preview,
+    )
+
+class FakeTasksApi : TasksApi {
+    var list: suspend (slug: String, key: String) -> List<TaskList200ResponseInner> = { _, _ -> emptyList() }
+    val listCalls = mutableListOf<Pair<String, String>>()
+
+    var byKey: suspend (slug: String, key: String, taskKey: String) -> TaskList200ResponseInner = { _, _, taskKey ->
+        task(number = taskKey.substringAfterLast('-').toIntOrNull() ?: 1)
+    }
+    val cardCalls = mutableListOf<Triple<String, String, String>>()
+
+    var create: suspend (slug: String, key: String, request: TaskCreateRequest) -> TaskList200ResponseInner = { _, key, request ->
+        task(project = key, number = 1, title = request.title, description = request.description.orEmpty())
+    }
+    val createCalls = mutableListOf<Triple<String, String, TaskCreateRequest>>()
+
+    override suspend fun taskList(slug: String, key: String): List<TaskList200ResponseInner> {
+        listCalls += slug to key
+        return list(slug, key)
+    }
+
+    override suspend fun taskGetByKey(slug: String, key: String, taskKey: String): TaskList200ResponseInner {
+        cardCalls += Triple(slug, key, taskKey)
+        return byKey(slug, key, taskKey)
+    }
+
+    override suspend fun taskCreate(slug: String, key: String, taskCreateRequest: TaskCreateRequest): TaskList200ResponseInner {
+        createCalls += Triple(slug, key, taskCreateRequest)
+        return create(slug, key, taskCreateRequest)
+    }
+
+    override suspend fun boardColumnList(slug: String, key: String) = unused()
+    override suspend fun boardGet(slug: String, key: String): BoardGet200Response = unused()
+    override suspend fun taskListAssignees(slug: String, key: String) = unused()
+    override suspend fun taskListMine(slug: String) = unused()
+    override suspend fun taskMentions(slug: String, key: String, keys: String): List<TaskMentions200ResponseInner> = unused()
+    override suspend fun taskMove(slug: String, key: String, taskKey: String, taskMoveRequest: TaskMoveRequest): TaskMove200Response = unused()
+    override suspend fun taskUpdate(slug: String, key: String, taskKey: String, taskUpdateRequest: TaskUpdateRequest): TaskList200ResponseInner = unused()
+}
