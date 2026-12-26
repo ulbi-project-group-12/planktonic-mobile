@@ -218,7 +218,7 @@ class NewTaskSheetRandomTest {
     }
 
     private companion object {
-        const val SEEDS = 60
+        const val SEEDS = 150
         val OPEN = Regex(""""slug":"(\w+)","projectKey":"(\w+)",[^}]*"open":true""")
     }
 }

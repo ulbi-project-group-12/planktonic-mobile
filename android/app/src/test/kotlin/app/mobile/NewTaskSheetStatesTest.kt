@@ -7,11 +7,13 @@ import app.mobile.auth.Tokens
 import app.mobile.chats.ConversationRepository
 import app.mobile.tasks.NewTaskController
 import app.mobile.tasks.NewTaskFailure
+import app.mobile.tasks.NewTaskState
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
 import app.mobile.ui.feed.SavedTexts
 import app.mobile.ui.tasks.NewTaskDrafts
+import app.mobile.ui.tasks.NewTaskKey
 import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -275,6 +277,15 @@ class NewTaskSheetStatesTest {
         next.loadProjects("team", "WEB")
         advanceUntilIdle()
         assertNull(next.sheet)
+    }
+
+    @Test
+    fun aSheetComesBackOnlyToTheSignInThatOpenedIt() {
+        val drafts = NewTaskDrafts(SavedStateHandle(), SavedTexts())
+        val key = NewTaskKey("one", "team", "WEB")
+        drafts.put(key, NewTaskState(title = "private"), open = true)
+        assertNull(drafts.openIn("two", "team"))
+        assertEquals(key, drafts.openIn("one", "team"))
     }
 
     @Test
@@ -764,6 +775,8 @@ class NewTaskSheetStatesTest {
         advanceUntilIdle()
         process.viewModel.updateNewTaskDetails("x".repeat(NewTaskDrafts.MAX_LENGTH))
         runCurrent()
+        // Also where the app has room for more: one text does not take it from the unsent messages.
+        assertEquals(false, process.sheet?.keptInFull)
         assertDoubt(reborn(process))
     }
 

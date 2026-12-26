@@ -87,6 +87,9 @@ class TasksWidthTest {
             assertTrue("$bounds at $fontScale", bounds.width >= 48 && bounds.height >= 40)
             assertTrue("$bounds leaves the screen at $fontScale", bounds.left >= 0 && bounds.right <= screen)
         }
+        // The two share their row: neither takes the other's room.
+        val picker = compose.onNodeWithContentDescription(projectName).fetchSemanticsNode().boundsInRoot
+        assertTrue("$picker of $screen at $fontScale", picker.width >= screen * 0.4f)
         for (text in listOf(workspaceName, projectName, newTask, overdue, "To do", "Сделать", "WEB-1", "task 1", "Konstantin Konstantinopolsky the Third")) {
             val node = compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
             if (node == null && text in listOf("To do", "Сделать")) continue
