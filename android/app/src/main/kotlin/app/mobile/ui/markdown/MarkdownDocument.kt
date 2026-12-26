@@ -73,9 +73,9 @@ object MarkdownDocument {
     private val ENTITY = Regex("&(amp|lt|gt|quot|#39|nbsp);")
 
     /**
-     * `<!here>` is an HTML declaration to CommonMark: dropped, with the rest of its line when it starts one. So it goes
-     * through the parser as this text, as on the web (remark-mentions.ts), and is `<!here>` again wherever it is no
-     * mention. The character is taken out of the body first, so nobody can write the stand-in themself.
+     * `<!here>` goes through the parser as this text, as on the web (remark-mentions.ts): after it, an escaped one
+     * would look the same, and no version of the parser can take it for an HTML declaration. It is `<!here>` again
+     * wherever it is no mention. The character is taken out of the body first, so nobody can write the stand-in themself.
      */
     private const val HERE_STAND_IN = "\uE000here\uE000"
 

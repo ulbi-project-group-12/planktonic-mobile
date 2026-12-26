@@ -161,7 +161,6 @@ class MarkdownDocumentTest {
         )
     }
 
-    /** CommonMark takes it for an HTML declaration: without the stand-in the whole line was dropped. */
     @Test
     fun hereTokenIsNotHtml() {
         assertEquals(

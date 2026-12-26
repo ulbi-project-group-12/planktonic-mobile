@@ -163,9 +163,6 @@ fun replaceMentions(text: String, picks: List<MentionPick>, replacement: (Mentio
 fun encodeMentions(text: String, picks: List<MentionPick>): String =
     replaceMentions(text, picks) { if (it.userId == HERE_PICK_ID) HERE_MENTION else "<@${it.userId.lowercase()}>" }
 
-/** As long as [HERE_MENTION], which reads as raw HTML that swallows the code after it on its line. */
-private const val HERE_STAND_IN = "\uE000here\uE000\uE000"
-
 private data class Token(val start: Int, val end: Int, val id: String)
 
 /**
@@ -177,7 +174,7 @@ private data class Token(val start: Int, val end: Int, val id: String)
 fun decodeMentions(body: String, candidates: List<MentionCandidate>): Pair<String, List<MentionPick>> {
     if (!body.contains("<@") && !body.contains(HERE_MENTION)) return body to emptyList()
     val labels = candidates.filter { it.label.isNotEmpty() }.associate { it.userId.lowercase() to it.label } + (HERE_PICK_ID to HERE_PICK_ID)
-    val code = codeRanges(body.replace(HERE_MENTION, HERE_STAND_IN))
+    val code = codeRanges(body)
     val people = USER_MENTION.findAll(body).map { Token(it.range.first, it.range.last + 1, it.groupValues[1]) }
     val here = Regex(HERE_MENTION).findAll(body).map { Token(it.range.first, it.range.last + 1, HERE_PICK_ID) }
     val tokens = (people + here).sortedBy { it.start }.filter { token ->
