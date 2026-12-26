@@ -5,6 +5,7 @@ import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.models.ChannelMarkReadRequest
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
+import app.mobile.api.models.ProjectList200ResponseInner
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
@@ -204,19 +205,7 @@ class ConversationRepository @Inject constructor(
      * Replaces the workspace's stored list with the server's; throws when a request fails or the
      * sign-in changed meanwhile: then the list is another account's, and it is dropped.
      */
-    suspend fun refresh(slug: String) {
-        val askedSignIn = signIns.current
-        try {
-            refreshInSignIn(slug)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            if (askedSignIn != null && signIns.current == askedSignIn) projects?.noteFailure(askedSignIn, slug)
-            throw error
-        }
-    }
-
-    private suspend fun refreshInSignIn(slug: String) = signIns.bound {
+    suspend fun refresh(slug: String) = signIns.bound {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
@@ -225,10 +214,12 @@ class ConversationRepository @Inject constructor(
             channelIds.forEach { access.note(it.toString()) }
             removals.returned(noted, channelIds.map { it.toString() })
         }
-        val answer = coroutineScope {
-            val directs = async { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } }
-            val groups = async { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } }
-            val projectRows = workspaceApi { projectList(slug) }
+        val rows = coroutineScope {
+            // Their failure waits: the project list is told whatever becomes of the chats.
+            val directs = async { outcome { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } } }
+            val groups = async { outcome { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } } }
+            val projectRows = readProjects(slug, request)
+            for (read in listOf(directs, groups)) if (read.isCompleted) read.await().getOrThrow()
             val channels = projectRows
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
@@ -248,33 +239,51 @@ class ConversationRepository @Inject constructor(
                         )
                     }
                 }
-            val dms = directs.await().map { dm ->
+            val dms = directs.await().getOrThrow().map { dm ->
                 Conversation(
                     dm.channelId.toString(), ConversationKind.DIRECT, dm.peer.name, active = dm.peer.active,
                     lastReadSeq = readSeq(dm.lastReadSeq), unreadCount = dm.unreadCount, mentionCount = dm.mentionCount,
                 )
             }
-            val groupRows = groups.await().map { group ->
+            val groupRows = groups.await().getOrThrow().map { group ->
                 Conversation(
                     group.channelId.toString(), ConversationKind.GROUP, group.participants.joinToString(", ") { it.name },
                     lastReadSeq = readSeq(group.lastReadSeq), unreadCount = group.unreadCount, mentionCount = group.mentionCount,
                 )
             }
-            projectRows to (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
+            (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
-        val (projectRows, rows) = answer
         write {
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
-                if (request < (answeredRequests[slug] ?: 0)) return@withLock emptyList<String>()
+                if (request < (answeredRequests[slug] ?: 0)) return@withLock
                 // The list and what is known of it change together or, when Room fails, not at all.
                 val gone = store(slug, rows, request, requestedAt)
-                projects?.replace(signIn, slug, projectRows)
-                tasks?.keepProjects(slug, projectRows.mapTo(mutableSetOf()) { it.key })
                 if (gone.isNotEmpty()) tasks?.channelsLost(gone, slug)
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
+    }
+
+    /** The workspace's projects, stored at once for the Tasks tab (UL-635): the chats read after them may still fail. */
+    private suspend fun SignedIn.readProjects(slug: String, request: Long): List<ProjectList200ResponseInner> {
+        val rows = outcome { workspaceApi { projectList(slug) } }
+        if (projects != null) {
+            write {
+                rows.onFailure { projects.noteFailure(signIn, slug, request) }.onSuccess { list ->
+                    if (projects.replace(signIn, slug, request, list)) tasks?.keepProjects(slug, list.mapTo(mutableSetOf()) { it.key })
+                }
+            }
+        }
+        return rows.getOrThrow()
+    }
+
+    private suspend fun <T> outcome(read: suspend () -> T): Result<T> = try {
+        Result.success(read())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     /** Under [unreadLock]: merges a list answer with the live state and replaces the stored list. */

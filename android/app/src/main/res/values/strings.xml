@@ -444,6 +444,8 @@
     <string name="task_create_failed">Couldn’t create the task</string>
     <string name="task_create_forbidden">You can’t create tasks in this project</string>
     <string name="task_create_unknown">The task may have been created. Check the list.</string>
+    <string name="task_create_text_cut">Only the beginning of your text was kept when the app closed.</string>
+    <string name="task_create_text_not_kept">This text is too long to be kept in full if the app closes.</string>
     <string name="task_create_title_placeholder">What needs to be done</string>
     <string name="task_create_description_placeholder">Details, links or acceptance criteria</string>
     <string name="task_form_title">Title</string>

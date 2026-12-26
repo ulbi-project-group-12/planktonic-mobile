@@ -456,6 +456,8 @@
     <string name="task_create_failed">Не удалось создать задачу</string>
     <string name="task_create_forbidden">Вы не можете создавать задачи в этом проекте</string>
     <string name="task_create_unknown">Возможно, задача создана. Проверьте список.</string>
+    <string name="task_create_text_cut">После закрытия приложения сохранилось только начало текста.</string>
+    <string name="task_create_text_not_kept">Текст слишком длинный: если приложение закроется, сохранится только его начало.</string>
     <string name="task_create_title_placeholder">Что нужно сделать</string>
     <string name="task_create_description_placeholder">Подробности, ссылки или критерии приёмки</string>
     <string name="task_form_title">Название</string>

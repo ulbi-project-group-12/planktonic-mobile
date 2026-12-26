@@ -60,14 +60,11 @@ fun NewTaskSheet(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(vertical = 8.dp).semantics { heading() },
             )
-            state.failure?.let { failure ->
-                Text(
-                    stringResource(newTaskFailureText(failure), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
+            state.failure?.let { Message(stringResource(newTaskFailureText(it), NewTaskController.TITLE_MAX, NewTaskController.DESCRIPTION_MAX)) }
+            // Another failure does not take back that an earlier press may have made the task.
+            if (state.mayExist && state.failure != NewTaskFailure.MAY_HAVE_BEEN_CREATED) Message(stringResource(R.string.task_create_unknown))
+            if (state.cut) Message(stringResource(R.string.task_create_text_cut))
+            if (!state.keptInFull) Message(stringResource(R.string.task_create_text_not_kept))
             OutlinedTextField(
                 value = state.title,
                 onValueChange = onTitle,
@@ -87,11 +84,22 @@ fun NewTaskSheet(
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
             )
-            Button(onClick = onSubmit, enabled = !state.submitting, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(if (state.submitting) R.string.task_create_submitting else R.string.task_create_submit))
+            val busy = state.submitting || state.waiting
+            Button(onClick = onSubmit, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (busy) R.string.task_create_submitting else R.string.task_create_submit))
             }
         }
     }
+}
+
+@Composable
+private fun Message(text: String) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable

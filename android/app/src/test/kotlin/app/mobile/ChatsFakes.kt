@@ -176,8 +176,8 @@ fun signedInStore() = MemoryTokenStore(Tokens("access", "refresh"))
 class FakeChannelsApi : ChannelsApi {
     /** Channels per project key. */
     var channels: suspend (String) -> List<ChannelList200ResponseInner> = { emptyList() }
-    var directMessages: (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
-    var groups: (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
+    var directMessages: suspend (String) -> List<ChannelListDirectMessages200ResponseInner> = { emptyList() }
+    var groups: suspend (String) -> List<ChannelListGroupConversations200ResponseInner> = { emptyList() }
     var open: (UUID) -> ChannelOpenDirectMessage200Response = { ChannelOpenDirectMessage200Response(idOf("dm:$it")) }
     val opened = mutableListOf<Pair<String, UUID>>()
 

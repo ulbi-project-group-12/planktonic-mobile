@@ -6,6 +6,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.TaskRoute
+import app.mobile.ui.tasks.NewTaskDrafts
 import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
@@ -136,10 +137,10 @@ class TasksViewModelTest {
     @Test
     fun newTaskWaitsForTheList() = runTest {
         val fixture = fixture()
+        fixture.taskApi.list = { _, _ -> throw java.net.UnknownHostException() }
         fixture.signedInto("team")
         fixture.loadProjects("team", listOf("WEB"))
         val viewModel = fixture.viewModel
-        fixture.taskApi.list = { _, _ -> throw java.net.UnknownHostException() }
         backgroundScope.launch { viewModel.ui.collect {} }
         advanceUntilIdle()
         viewModel.startNewTask()
@@ -302,10 +303,10 @@ class TasksViewModelTest {
         runCurrent()
         createEntered.await()
         assertEquals(1, fixture.taskApi.createCalls.size)
-        val saved = fixture.savedState.get<String>(TasksViewModel.SAVED_NEW_TASK)
+        val saved = fixture.savedState.get<String>(NewTaskDrafts.SAVED)
         assertNotNull(saved)
 
-        val restoredState = SavedStateHandle(mapOf(TasksViewModel.SAVED_NEW_TASK to saved))
+        val restoredState = SavedStateHandle(mapOf(NewTaskDrafts.SAVED to saved))
         val restored = TasksViewModel(
             fixture.workspaces,
             fixture.conversations,
@@ -335,13 +336,13 @@ class TasksViewModelTest {
         viewModel.startNewTask()
         viewModel.updateNewTaskTitle("first account text")
         runCurrent()
-        val saved = fixture.savedState.get<String>(TasksViewModel.SAVED_NEW_TASK)
+        val saved = fixture.savedState.get<String>(NewTaskDrafts.SAVED)
         assertNotNull(saved)
 
         fixture.tokens.save(null)
         fixture.tokens.save(app.mobile.auth.Tokens("other-access", "other-refresh"))
         advanceUntilIdle()
-        val restoredState = SavedStateHandle(mapOf(TasksViewModel.SAVED_NEW_TASK to saved))
+        val restoredState = SavedStateHandle(mapOf(NewTaskDrafts.SAVED to saved))
         val restored = TasksViewModel(
             fixture.workspaces,
             fixture.conversations,
