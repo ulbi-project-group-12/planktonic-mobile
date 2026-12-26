@@ -48,7 +48,10 @@ data class ReactionDoubt(val messageId: String, val seq: Long)
  *
  * After the server refused a channel nothing of it shows until a read that was asked for later has the row.
  *
- * [limit]: past it the messages heard of longest ago are forgotten, see [forgetSurplus].
+ * Nor does a message whose own mark is not known: after a lost answer an event tells the new counts, but not whether
+ * the reader is in them, and a tap on such a chip would do the opposite of what it says.
+ *
+ * [limit]: how many messages are remembered that no screen has had, see [forgetSurplus].
  */
 class ReactionLedger(private val limit: Int = 1_000) {
     private class Own(val at: Long, val mine: Boolean)
@@ -60,6 +63,18 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
         /** The emoji whose request was out: whether the count has the reader in it is not known. */
         var uncertain: String? = null
+
+        /** The emoji whose last request has no known end, and since when. */
+        var lost: String? = null
+        var lostAt = 0L
+
+        /** Counts were heard after [lost], so which of them has the reader in it is not known. */
+        var isUnknown = false
+
+        fun found() {
+            lost = null
+            isUnknown = false
+        }
 
         /** The chips with `mine` from [base] while only events told of the message: they do not say it ([mineAt]). */
         fun over(base: () -> List<Reaction>): List<Reaction> {
@@ -97,6 +112,9 @@ class ReactionLedger(private val limit: Int = 1_000) {
     private val readAt = mutableMapOf<String, Long>()
     private val readsOut = mutableListOf<Long>()
 
+    /** By channel, the messages that a page or a screen has had: there may be a copy that only this keeps right. */
+    private val loaded = mutableMapOf<String, MutableSet<String>>()
+
     /** Messages whose row in Room has not got the last word yet, by when that was. */
     private val unsaved = LinkedHashMap<String, Long>()
 
@@ -114,7 +132,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
         val id = row.id ?: return row
         val entry = known[id]
         val json = when {
-            row.deleted || isHidden(row.channelId, id) -> null
+            row.deleted || isHidden(row.channelId, id) || entry?.isUnknown == true -> null
             entry == null -> row.reactionsJson
             else -> encodeReactions(entry.over(row::reactions))
         }
@@ -125,6 +143,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
     fun shown(row: MessageEntity): List<Reaction> = synchronized(lock) {
         val id = row.id
         if (id == null || row.deleted || row.status != MessageStatus.SENT) return emptyList()
+        loaded.getOrPut(row.channelId) { mutableSetOf() } += id
         over(row).reactions().with(queues[row.channelId].orEmpty().filter { it.messageId == id })
     }
 
@@ -143,7 +162,9 @@ class ReactionLedger(private val limit: Int = 1_000) {
         entry.chips = entry.over { shown }
         entry.mineAt = entry.mineAt ?: 0
         val queue = queues.getOrPut(channelId) { mutableListOf() }
-        val chips = entry.chips.with(queue.filter { it.messageId == messageId })
+        // What is not shown is not taken back.
+        val visible = if (entry.isUnknown || isHidden(channelId, messageId)) emptyList() else entry.chips
+        val chips = visible.with(queue.filter { it.messageId == messageId })
         queue += ReactionToggle(channelId, messageId, seq, emoji, on = !chips.has(emoji), signIn)
     }
 
@@ -180,18 +201,24 @@ class ReactionLedger(private val limit: Int = 1_000) {
         entry.at = now
         entry.mineAt = now
         entry.uncertain = null
-        // A page asked for before this, and one after the request, may both be from before it.
-        for (emoji in answer.map { it.emoji } + toggle.emoji) {
-            if ((entry.own[emoji]?.at ?: 0) <= sentAt) entry.own[emoji] = Own(now, answer.has(emoji))
-        }
         touched(id, entry)
-        if (inOrder) settle(id, sentAt) else doubt(toggle)
+        if (inOrder) {
+            entry.found()
+            refusals[toggle.channelId]?.readBack?.add(id)
+            settle(id, sentAt)
+        } else {
+            doubt(toggle)
+        }
     }
 
     /** The server did not take [toggle], or nobody knows ([unclear]). False when it was dropped meanwhile. */
     fun fail(toggle: ReactionToggle, unclear: Boolean): Boolean = change {
         if (!remove(toggle)) return@change false
         if ((unclear || toggle.disturbed) && !toggle.deleted) doubt(toggle)
+        if (unclear) known[toggle.messageId]?.let { entry ->
+            entry.lost = toggle.emoji
+            entry.lostAt = moment
+        }
         true
     }
 
@@ -213,6 +240,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
         var chips = change.counts.map { chip ->
             Reaction(chip.emoji, chip.count, mine = if (isOwn && chip.emoji == change.emoji) change.actorReacted else held.has(chip.emoji))
         }
+        if (isOwn && change.emoji == entry.lost) entry.found() else if (entry.lost != null) entry.isUnknown = true
         entry.uncertain = null
         queues[change.channelId]?.firstOrNull()?.takeIf { it.messageId == id && it.sentAt != null }?.let { sent ->
             val isSame = isOwn && change.emoji == sent.emoji
@@ -229,6 +257,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
     /** [rows] are the server's copies in a history page of the channel, asked for at [askedAt]. */
     fun take(channelId: String, rows: List<MessageEntity>, askedAt: Long): Unit = change {
+        loaded.getOrPut(channelId) { mutableSetOf() } += rows.mapNotNull { it.id }
         val refusal = refusals[channelId]
         if (askedAt <= floor || askedAt <= (refusal?.at ?: 0)) return@change
         readAt[channelId] = maxOf(askedAt, readAt[channelId] ?: 0)
@@ -239,6 +268,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
             settle(id, askedAt)
             val entry = known[id] ?: continue
             val mineAt = entry.mineAt
+            if (entry.lostAt < askedAt) entry.found()
             if (entry.at <= askedAt) {
                 entry.at = askedAt
                 entry.chips = row.reactions()
@@ -317,19 +347,20 @@ class ReactionLedger(private val limit: Int = 1_000) {
     fun saved(messageId: String, at: Long): Unit = synchronized(lock) { if (unsaved[messageId] == at) unsaved -= messageId }
 
     /**
-     * Forgets the messages heard of longest ago when there are too many, and returns their channels: a row outside of
-     * Room may have older chips. Never one that a tap or a doubt is about, that Room has not got, or that changed after
-     * a page on its way was asked for: that page would win.
+     * Forgets the messages heard of longest ago when there are too many that nobody has loaded: their rows, if any, are
+     * right in Room. Never one that a tap or a doubt is about, that Room has not got, or that changed after a page on
+     * its way was asked for: that page would win. When the channel was read last is kept: forgetting is no answer of
+     * the server.
      */
-    fun forgetSurplus(): Set<String> = synchronized(lock) {
-        if (known.size <= limit) return emptySet()
+    fun forgetSurplus(): Unit = synchronized(lock) {
+        if (known.size <= limit) return
+        val unloaded = known.filter { (id, entry) -> loaded[entry.channelId]?.contains(id) != true }
+        if (unloaded.size <= limit) return
         val needed = queues.values.flatten().mapTo(mutableSetOf()) { it.messageId } + doubts.keys + unsaved.keys
         val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
-        val surplus = known.entries.filter { (id, entry) -> id !in needed && entry.at < oldestRead }.take(known.size - limit * 9 / 10)
-        val channels = surplus.mapTo(mutableSetOf()) { it.value.channelId }
-        surplus.map { it.key }.forEach(known::remove)
-        if (surplus.isNotEmpty()) changesState.value += 1
-        channels
+        unloaded.entries.filter { (id, entry) -> id !in needed && entry.at < oldestRead }
+            .take(unloaded.size - limit * 9 / 10)
+            .forEach { known -= it.key }
     }
 
     // The end.
@@ -341,6 +372,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
         unsaved -= ids
         doubts.values.removeAll { it.channelId == channelId }
         refusals -= channelId
+        loaded -= channelId
     }
 
     /** The channel left the device: what waits is never sent, and late answers change nothing. */
@@ -349,6 +381,6 @@ class ReactionLedger(private val limit: Int = 1_000) {
     /** The session is over: `mine` is of its reader. */
     fun clear() = change {
         floor = ++moment
-        for (all in listOf(known, doubts, queues, refusals, readAt, unsaved)) all.clear()
+        for (all in listOf(known, doubts, queues, refusals, readAt, unsaved, loaded)) all.clear()
     }
 }

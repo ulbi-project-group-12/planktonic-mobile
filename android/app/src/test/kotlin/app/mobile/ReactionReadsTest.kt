@@ -7,17 +7,21 @@ import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
 import app.mobile.chats.ReactionDoubt
 import app.mobile.chats.ReactionLedger
+import app.mobile.chats.ReactionToggle
+import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
 import app.mobile.data.local.Reaction
 import app.mobile.data.local.encodeReactions
 import app.mobile.data.local.reactions
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.UUID
 
 /** Every way to read history against the changes around it (UL-602). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -280,15 +284,135 @@ class ReactionReadsTest {
         val askedAt = ledger.asking()
         repeat(12) { ledger.event("m$it") }
         ledger.save()
-        assertEquals(emptySet<String>(), ledger.forgetSurplus())
+        ledger.forgetSurplus()
         ledger.take("$CHANNEL", listOf(ledgerRow("m0")), askedAt)
-        assertEquals(1, ledger.over(ledgerRow("m0")).reactions().size)
         ledger.answered(askedAt)
+        assertEquals("👍1", ledger.over(ledgerRow("m0")).reactions().text())
         ledger.save()
+        ledger.forgetSurplus()
+        assertEquals("loaded", "👍1", ledger.over(ledgerRow("m0")).reactions().text())
+        assertEquals("the oldest", "", ledger.over(ledgerRow("m1")).reactions().text())
+        assertEquals("the latest", "👍1", ledger.over(ledgerRow("m11")).reactions().text())
+    }
 
-        assertEquals("the rows on screen are read again", setOf("$CHANNEL"), ledger.forgetSurplus())
-        assertEquals("the oldest", 0, ledger.over(ledgerRow("m1")).reactions().size)
-        assertEquals("the latest", 1, ledger.over(ledgerRow("m11")).reactions().size)
+    /** Room does not have a window's rows, and their `mine` is of the page: only the ledger knows of a later tap. */
+    @Test
+    fun theOverflowForgetsNothingThatIsOnScreen() {
+        val ledger = ReactionLedger(limit = 10)
+        val row = ledgerRow("window", Reaction("👍", 1, mine = true))
+        ledger.shown(row)
+        ledger.apply(ReactionChange("$CHANNEL", "window", "$ME", "👍", false, emptyList()), "$ME")
+        repeat(30) { ledger.event("m$it"); ledger.save(); ledger.forgetSurplus() }
+        ledger.event("window")
+        assertEquals("👍1", ledger.shown(row).text())
+        assertEquals("", ledger.over(ledgerRow("m0")).reactions().text())
+    }
+
+    /** Forgetting is no answer of the server: a refusal of a page asked for before it still counts. */
+    @Test
+    fun anOverflowDoesNotOutdateARefusal() {
+        val ledger = ReactionLedger(limit = 10)
+        val row = ledgerRow("m", Reaction("👍", 1, mine = true))
+        val askedAt = ledger.asking()
+        ledger.answered(askedAt)
+        repeat(30) { ledger.event("m$it") }
+        ledger.save()
+        ledger.forgetSurplus()
+        assertTrue(ledger.refuse("$CHANNEL", askedAt))
+        assertEquals("", ledger.shown(row).text())
+        ledger.event("m")
+        assertEquals("", ledger.shown(row).text())
+    }
+
+    // What came after the end of a tap, or a page around it.
+
+    private fun ReactionLedger.sent(row: MessageEntity, emoji: String): ReactionToggle {
+        tap(row.channelId, row.id!!, 1, shown(row), emoji, signIn = 1)
+        return next(row.channelId)!!.also { sending(it) }
+    }
+
+    private fun event(actor: UUID, emoji: String, on: Boolean, vararg counts: ReactionCount) = ReactionChange("$CHANNEL", "m", "$actor", emoji, on, counts.toList())
+
+    @Test
+    fun aDroppedTapIsNotSentAndItsEndChangesNothing() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        val waiting = ledger.run { tap(row.channelId, "m", 1, shown(row), "🎉", signIn = 1); next(row.channelId)!! }
+        ledger.forget(listOf(row.channelId))
+        assertNull(ledger.sending(waiting))
+        for (end in listOf<ReactionLedger.(ReactionToggle) -> Unit>({ land(it, listOf(Reaction("🎉", 1, mine = true))) }, { assertFalse(fail(it, unclear = true)) })) {
+            val sent = ledger.sent(row, "🎉")
+            ledger.forget(listOf(row.channelId))
+            ledger.apply(event(BOB, "👍", true, ReactionCount("👍", 2)), "$ME")
+            ledger.end(sent)
+            assertEquals("👍2", ledger.shown(row).text())
+            assertNull(ledger.nextDoubt(row.channelId))
+        }
+    }
+
+    /** The page has the reader in the count already, and the event's count was kept off the chip that is out. */
+    @Test
+    fun aPageOfBeforeAnEventDuringATapCountsTheReaderOnce() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        ledger.sent(row, "👍")
+        val askedAt = ledger.asking()
+        ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
+        ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true))), askedAt)
+        assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** Whether the reader is in the new counts is not known: a chip without the mark would put what is there already. */
+    @Test
+    fun anEventAfterALostAnswerShowsNoChipsUntilARead() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        val old = ledger.asking()
+        ledger.fail(ledger.sent(row, "👍"), unclear = true)
+        assertEquals("nothing new was heard", "👍1", ledger.shown(row).text())
+        ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
+        assertEquals("", ledger.shown(row).text())
+        ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 1, mine = false))), old)
+        assertEquals("a page of before the tap", "", ledger.shown(row).text())
+        ledger.take(row.channelId, listOf(ledgerRow("m", Reaction("👍", 2, mine = true), Reaction("🔥", 1, mine = false))), ledger.asking())
+        assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** What is not shown cannot be meant to be taken back. The answer tells the rest. */
+    @Test
+    fun aTapWhileNothingIsShownPuts() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("🎉", 1, mine = true))
+        ledger.fail(ledger.sent(row, "👍"), unclear = true)
+        ledger.apply(event(BOB, "🔥", true, ReactionCount("🎉", 1), ReactionCount("👍", 1), ReactionCount("🔥", 1)), "$ME")
+        val again = ledger.sent(row, "🎉")
+        assertTrue(again.on)
+        assertEquals("🎉1*", ledger.shown(row).text())
+        ledger.land(again, listOf(Reaction("🎉", 1, mine = true), Reaction("👍", 1, mine = true), Reaction("🔥", 1, mine = false)))
+        assertEquals("🎉1* 👍1* 🔥1", ledger.shown(row).text())
+    }
+
+    /** Its own event answers for the request. */
+    @Test
+    fun theOwnEventOfALostAnswerTellsTheMark() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        ledger.fail(ledger.sent(row, "👍"), unclear = true)
+        ledger.apply(event(BOB, "🔥", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
+        ledger.apply(event(ME, "👍", true, ReactionCount("👍", 2), ReactionCount("🔥", 1)), "$ME")
+        assertEquals("👍2* 🔥1", ledger.shown(row).text())
+    }
+
+    /** The answer has every chip, so the row counts as read. */
+    @Test
+    fun anAnswerAfterTheReturnIntoAChannelShowsTheChips() {
+        val ledger = ReactionLedger()
+        val row = ledgerRow("m", Reaction("👍", 2, mine = true))
+        ledger.refuse(row.channelId, ledger.asking())
+        ledger.take(row.channelId, emptyList(), ledger.asking())
+        val put = ledger.sent(row, "🎉")
+        ledger.land(put, listOf(Reaction("👍", 2, mine = true), Reaction("🎉", 1, mine = true)))
+        assertEquals("👍2* 🎉1*", ledger.shown(row).text())
     }
 
     @Test

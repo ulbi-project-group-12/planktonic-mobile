@@ -781,7 +781,7 @@ class MessageRepository @Inject constructor(
     /** The rows in Room get what [reactions] has. When Room fails they get it the next time: the screens have it already. */
     suspend fun saveReactions() = signIns.boundOr(Unit) {
         if (reactions.unsaved().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
-        reactions.forgetSurplus().forEach(::doubt)
+        reactions.forgetSurplus()
     }
 
     /** Under [runMutex]. Looked up here, so that a newer row or a later change wins. */

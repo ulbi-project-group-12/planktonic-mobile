@@ -139,6 +139,24 @@ class ReactionsUiTest {
         compose.onNodeWithText("Reactions").assertDoesNotExist()
     }
 
+    /** The list is laid out from its end: chips anywhere, also as many gone as come, leave the last message in view. */
+    @Test
+    fun theEndOfTheFeedStaysWhenChipsComeAndGo() {
+        fun items(withChips: (Int) -> Boolean) = (1..30).map {
+            item.copy(clientMsgId = "k$it", id = "m$it", seq = it.toLong(), body = "text $it", reactions = if (withChips(it)) chips else emptyList())
+        }
+        ui = FeedUi(items { it == 29 })
+        feed()
+        compose.onNodeWithText("text 30").assertIsDisplayed()
+        val bottom = compose.onNodeWithText("text 29", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
+        ui = FeedUi(items { it == 30 })
+        described("👍 2 reactions, including yours. Remove yours").assertIsDisplayed()
+        compose.onNodeWithText("text 30").assertIsDisplayed()
+        ui = FeedUi(items { it == 29 })
+        compose.waitForIdle()
+        assertEquals(bottom, compose.onNodeWithText("text 29", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom)
+    }
+
     @Test
     fun aTapThatWasNotSavedIsSaid() {
         ui = FeedUi(listOf(item), notice = FeedNotice.REACTION_FAILED)
