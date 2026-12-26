@@ -15,6 +15,7 @@ import app.mobile.chats.PendingRemovals
 import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.di.AppModule
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -120,6 +121,25 @@ class ChannelAccessTest {
         for (refusal in listOf("403 Forbidden", "404 Not Found", "500 Internal Server Error")) {
             status = refusal
             assertEquals(refusal, 0, noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) })
+        }
+    }
+
+    /** UL-596: every route of the channel, listed or not; an answer that is no refusal says nothing. */
+    @Test
+    fun aRefusedRequestOfTheChannelIsALoss() {
+        val messages = session.create(MessagesApi::class.java)
+        val message = UUID.randomUUID()
+        val path = "/api/channels/$channel"
+        val losses = { runBlocking { access.observeLosses(channel.toString().uppercase()).first() } }
+        for ((answer, isLoss) in mapOf("403 Forbidden" to 1, "404 Not Found" to 1, "409 Conflict" to 0, "500 Internal Server Error" to 0, "200 OK" to 0)) {
+            status = answer
+            val before = losses()
+            noted(messages, "GET $path/messages") { messagesList(channel) }
+            noted(messages, "PATCH $path/messages/$message") { messagesUpdate(channel, message, MessagesUpdateRequest(body = "hi", version = 1)) }
+            noted(session.create(ReadStateApi::class.java), "POST $path/read") { channelMarkRead(channel, ChannelMarkReadRequest(seq = "5")) }
+            noted(channels(session), "GET /api/workspaces/team/channels/$channel") { channelGetById("team", channel) }
+            noted(channels(session), "GET /api/workspaces/team/channels/${UUID(0, 1)}") { channelGetById("team", UUID(0, 1)) }
+            assertEquals(answer, isLoss * 4, losses() - before)
         }
     }
 

@@ -19,6 +19,7 @@ import app.mobile.files.UploadRefusedException
 import app.mobile.files.UploadSource
 import app.mobile.files.UploadState
 import app.mobile.files.heifToJpeg
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +136,7 @@ class AttachmentUploadsTest {
         uploads.attach(other, listOf(text()))
         runCurrent()
         assertEquals(listOf(1, 0), listOf(access.count(channel), access.count(other)))
+        assertEquals("a loss of that channel only", listOf(0, 1), listOf(channel, other).map { access.observeLosses(it).first() })
     }
 
     @Test

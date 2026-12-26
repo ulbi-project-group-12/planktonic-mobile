@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
 import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
+import app.mobile.chats.MentionPeople
 import app.mobile.chats.SeqAuthorship
 import app.mobile.chats.newDividerSeq
 import app.mobile.chats.qualifiesForReading
@@ -95,6 +96,7 @@ import app.mobile.files.AttachmentLinkState
 import app.mobile.files.UploadItem
 import app.mobile.realtime.ConnectionState
 import app.mobile.ui.markdown.Markdown
+import app.mobile.ui.markdown.MentionNames
 import app.mobile.ui.realtime.ConnectionBanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -136,8 +138,6 @@ data class FeedUi(
     /** The [jumpToken] that leads to the first unread message because the reader asked for it. */
     val firstUnreadToken: Int = 0,
     val markAllOutcome: MarkAllOutcome? = null,
-    /** Text that could not be stored: back into the composer. */
-    val unsentText: String? = null,
     val attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     val attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     /** The files attached in the composer (UL-615). */
@@ -145,25 +145,28 @@ data class FeedUi(
     val skippedUploads: SkippedUploads? = null,
     /** The channel is archived (UL-834). */
     val archived: Boolean = false,
+    /** Whom an `@` offers (UL-596), and what the mentions of the feed are shown with. */
+    val mentionable: MentionPeople? = null,
+    val memberNames: Map<String, String> = emptyMap(),
+    val readerId: String? = null,
 )
 
 /** What the user can do to their own messages (UL-519), and a moderator to others' (UL-613: [onDelete]). */
 data class MessageActions(
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
-    val onSaveEdit: (String) -> Boolean = { false },
-    val onEditText: (String) -> Unit = {},
+    val onSaveEdit: (ComposerText) -> Boolean = { false },
+    val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
-    val onSaveEditOver: (String, Int) -> Unit = { _, _ -> },
+    val onSaveEditOver: (ComposerText, Int) -> Unit = { _, _ -> },
     val onReadLatestText: () -> Unit = {},
-    val onSendEditAsNew: (String) -> Unit = {},
+    val onSendEditAsNew: (ComposerText) -> Unit = {},
     val onCancelEdit: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
-    val onUnsentTextTaken: () -> Unit = {},
     /** Something was typed that is not an edit. */
     val onDraft: () -> Unit = {},
-    /** Whether the composer holds typed text, when the composer appears and on each change. */
-    val onTyped: (Boolean) -> Unit = {},
+    /** An `@` is being typed. */
+    val onMention: () -> Unit = {},
     /** Whether an edit is open, when the composer appears and on each change. */
     val onEditOpen: (Boolean) -> Unit = {},
 )
@@ -208,11 +211,13 @@ fun ChannelFeedRoute(channelId: String) {
     val markAllOutcome by viewModel.markAllOutcome.collectAsStateWithLifecycle()
     val navigationLoading by viewModel.navigationLoading.collectAsStateWithLifecycle()
     val windowActive by viewModel.windowActive.collectAsStateWithLifecycle()
-    val unsentText by viewModel.unsentText.collectAsStateWithLifecycle()
     val attachmentLinks by viewModel.attachmentLinkStates.collectAsStateWithLifecycle()
     val attachmentDownloads by viewModel.attachmentDownloadStates.collectAsStateWithLifecycle()
     val uploads by viewModel.uploads.collectAsStateWithLifecycle()
     val archived by viewModel.archived.collectAsStateWithLifecycle()
+    val mentionable by viewModel.mentionable.collectAsStateWithLifecycle()
+    val memberNames by viewModel.memberNames.collectAsStateWithLifecycle()
+    val readerId by viewModel.readerId.collectAsStateWithLifecycle()
     val drafts = LocalComposerDrafts.current
     val skippedUploads by viewModel.skippedUploads.collectAsStateWithLifecycle()
     ChannelFeed(
@@ -220,12 +225,15 @@ fun ChannelFeedRoute(channelId: String) {
             items, hasMore, loadingOlder, refreshing, syncFailed, connection, editing, notice,
             hasMoreAfter, loadingNewer, newerFailed, firstUnreadSeq, jumpSeq, jumpToken,
             ownSendToken, newBelowCount, unreadAbove, navigationLoading, windowActive, viewModel.restorationId,
-            firstUnreadToken, markAllOutcome, unsentText,
+            firstUnreadToken, markAllOutcome,
             attachmentLinks = attachmentLinks,
             attachmentDownloads = attachmentDownloads,
             uploads = uploads,
             skippedUploads = skippedUploads,
             archived = archived,
+            mentionable = mentionable,
+            memberNames = memberNames,
+            readerId = readerId,
         ),
         onLoadOlder = viewModel::loadOlder,
         onLoadNewer = viewModel::loadNewer,
@@ -243,14 +251,13 @@ fun ChannelFeedRoute(channelId: String) {
             onDelete = viewModel::delete,
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
-            onSaveEditOver = { text, version -> viewModel.saveEdit(text, version) },
+            onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
             onReadLatestText = viewModel::readLatestText,
             onSendEditAsNew = { viewModel.sendEditAsNew(it) },
             onCancelEdit = viewModel::cancelEdit,
             onDismissNotice = viewModel::consumeNotice,
-            onUnsentTextTaken = viewModel::consumeUnsentText,
             onDraft = viewModel::noteDraft,
-            onTyped = { typed -> drafts?.note(channelId, typed) },
+            onMention = viewModel::askMentionable,
             onEditOpen = { open -> drafts?.noteEdit(channelId, open, viewModel.restorationId) },
         ),
         attachmentActions = AttachmentActions(
@@ -267,6 +274,7 @@ fun ChannelFeedRoute(channelId: String) {
             retry = viewModel::retryUpload,
             remove = viewModel::removeUpload,
         ),
+        composer = viewModel.composer(channelId),
     )
 }
 
@@ -275,7 +283,7 @@ fun ChannelFeed(
     state: FeedUi,
     onLoadOlder: () -> Unit,
     onRefresh: () -> Unit,
-    onSend: (String) -> Boolean,
+    onSend: (ComposerText) -> Boolean,
     onRetry: (FeedItem) -> Unit,
     modifier: Modifier = Modifier,
     onLoadNewer: () -> Boolean = { false },
@@ -288,9 +296,13 @@ fun ChannelFeed(
     actions: MessageActions = MessageActions(),
     attachmentActions: AttachmentActions = AttachmentActions(),
     uploadActions: UploadActions = UploadActions(),
+    composer: ComposerState = remember { ComposerState() },
 ) {
+    val unknownName = stringResource(R.string.feed_unknown_author)
+    val mentions = remember(state.memberNames, state.readerId, unknownName) { MentionNames(state.memberNames, state.readerId, unknownName) }
+    val field = rememberComposerField(composer, state.editing, state.mentionable, state.archived)
+    val fieldFocus = remember { FocusRequester() }
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
-    var composing by remember { mutableStateOf(false) }
     // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
     // strings are what rotation restores. The row's disappearance closes it again.
     var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -341,30 +353,42 @@ fun ChannelFeed(
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val items = state.items
-            when {
-                items == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                items.isEmpty() && !state.hasMoreBefore -> Text(
-                    stringResource(R.string.feed_empty),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                )
-                else -> MessageList(
-                    items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
-                    onJumpToFirstUnread, onMarkAllRead,
-                    onEdit = actions.onEdit,
-                    onDelete = { deleting = it },
-                    attachmentActions = attachmentActions,
-                    onOpenImage = { item, fileId ->
-                        openedImageMessageKey = item.key
-                        openedImageFileId = fileId
-                        openedImageVisit = UUID.randomUUID().toString()
-                    },
-                    composing = { composing },
-                )
+            Box(Modifier.fillMaxSize().closesOnTouch(field.suggestions.isNotEmpty(), field::close)) {
+                val items = state.items
+                when {
+                    items == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    items.isEmpty() && !state.hasMoreBefore -> Text(
+                        stringResource(R.string.feed_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    )
+                    else -> MessageList(
+                        items, state, onLoadOlder, onLoadNewer, onJumpToLatest, onClearNewBelow, onRetry, onVisibleSeqs,
+                        onJumpToFirstUnread, onMarkAllRead,
+                        onEdit = actions.onEdit,
+                        onDelete = { deleting = it },
+                        attachmentActions = attachmentActions,
+                        onOpenImage = { item, fileId ->
+                            openedImageMessageKey = item.key
+                            openedImageFileId = fileId
+                            openedImageVisit = UUID.randomUUID().toString()
+                        },
+                        composing = { field.focus.onField },
+                        mentions = mentions,
+                    )
+                }
             }
+            MentionSuggestions(
+                field,
+                onPick = { person ->
+                    changeField(field, field.text.picked(person), state.editing != null, actions)
+                    // A keyboard or a screen reader may have moved the focus to the list, which is gone now.
+                    fieldFocus.requestFocus()
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
         state.notice?.let { notice ->
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -377,7 +401,7 @@ fun ChannelFeed(
                 TextButton(onClick = actions.onDismissNotice) { Text(stringResource(R.string.action_close)) }
             }
         }
-        Composer(onSend, state, actions, uploadActions, onFocused = { composing = it })
+        Composer(field, composer, onSend, state, actions, uploadActions, mentions, fieldFocus)
     }
 
     val openedMessage = openedImageMessageKey?.let { key -> state.items?.firstOrNull { it.key == key } }
@@ -542,6 +566,7 @@ private fun MessageList(
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
     composing: () -> Boolean,
+    mentions: MentionNames,
 ) {
     // Newest at the bottom: the list is reversed, so it opens at the end and grows upward.
     val newestFirst = remember(items) { items.asReversed() }
@@ -796,6 +821,7 @@ private fun MessageList(
                         attachmentActions,
                         onOpenImage = { fileId -> onOpenImage(item, fileId) },
                         editing = state.editing,
+                        mentions = mentions,
                     )
                 }
             }
@@ -968,6 +994,7 @@ private fun MessageView(
     attachmentActions: AttachmentActions = AttachmentActions(),
     onOpenImage: (String) -> Unit = {},
     editing: MessageEdit? = null,
+    mentions: MentionNames,
 ) {
     val failed = item.status == MessageStatus.FAILED
     // One edit at a time, and its message stays while its text is not saved.
@@ -1022,7 +1049,7 @@ private fun MessageView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                Markdown(item.body)
+                Markdown(item.body, mentions = mentions)
                 MessageAttachments(
                     item.attachments,
                     attachmentLinks,
@@ -1078,27 +1105,50 @@ private fun MessageView(
     }
 }
 
+/** The draft in [composer], or a copy of the open edit while there is one. */
 @Composable
-private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: MessageActions, uploadActions: UploadActions, onFocused: (Boolean) -> Unit) {
+private fun rememberComposerField(composer: ComposerState, editing: MessageEdit?, people: MentionPeople?, archived: Boolean): ComposerField {
+    // The text field stays when an edit begins or ends, and says nothing of the focus it has kept.
+    val focus = remember { ComposerFocus() }
+    val field = remember(composer, editing?.token) { ComposerField(composer, editing?.field(), focus) }
+    SideEffect {
+        field.people = people
+        field.archived = archived
+    }
+    return field
+}
+
+private fun changeField(field: ComposerField, next: ComposerText, editing: Boolean, actions: MessageActions) {
+    // A pick may leave the text as it was, and is sent as something else; a moved caret writes nothing.
+    val typed = next.text != field.text.text || next.picks != field.text.picks
+    field.set(next)
+    if (editing) actions.onEditText(next) else if (typed) actions.onDraft()
+}
+
+@Composable
+private fun Composer(
+    field: ComposerField,
+    composer: ComposerState,
+    onSend: (ComposerText) -> Boolean,
+    state: FeedUi,
+    actions: MessageActions,
+    uploadActions: UploadActions,
+    mentions: MentionNames,
+    focus: FocusRequester,
+) {
     val editing = state.editing
-    val unsent = state.unsentText
     // An edit cannot add files: they wait, out of sight, until it ends.
     val uploads = if (editing == null) state.uploads else emptyList()
-    var draft by rememberSaveable { mutableStateOf("") }
-    // The edit has a text of its own, so the draft is still there after it. The view model keeps every
-    // change of it; the field reads this copy, which never lags behind the keyboard.
-    var edited by remember(editing?.token) { mutableStateOf(editing?.text.orEmpty()) }
-    val text = if (editing != null) edited else draft
-    val typed = draft.isNotBlank()
-    LaunchedEffect(typed) { actions.onTyped(typed) }
+    val text = field.text
+    val body = text.body
     LaunchedEffect(editing != null) { actions.onEditOpen(editing != null) }
-    // Before what was typed since; an edit has the field to itself until it ends.
-    LaunchedEffect(unsent, editing?.token) {
-        if (unsent != null && editing == null) {
-            draft = if (draft.isBlank()) unsent else "$unsent\n$draft"
-            actions.onUnsentTextTaken()
-        }
+    val trigger = field.triggerStart
+    val currentOnMention by rememberUpdatedState(actions.onMention)
+    LaunchedEffect(trigger) {
+        if (trigger != field.closedAt) field.closedAt = null
+        if (trigger != null) currentOnMention()
     }
+    DisposableEffect(composer) { onDispose(composer::endComposition) }
     // Send takes the place of Save: the second tap of a double one must not send the draft.
     var editJustEnded by remember { mutableStateOf(false) }
     LaunchedEffect(editing == null) {
@@ -1110,9 +1160,9 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
         }
     }
     val canSend = !state.archived && if (editing != null) {
-        editing.canSave() && (editing.isUnchanged(text) || FeedViewModel.canSend(text))
+        editing.canSave() && (editing.isUnchanged(body) || FeedViewModel.canSend(body))
     } else {
-        FeedViewModel.canSend(text, uploads) && !editJustEnded
+        FeedViewModel.canSend(body, uploads) && !editJustEnded
     }
     val sendWaits = sendWaitsText(uploads)
     Column(Modifier.fillMaxWidth()) {
@@ -1125,7 +1175,7 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        if (editing != null) MessageEditBar(editing, edited, actions, state.archived)
+        if (editing != null) MessageEditBar(editing, text, actions, mentions, state.archived)
         if (editing == null) UploadStrip(uploads, state.skippedUploads, uploadActions, state.archived)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1133,31 +1183,29 @@ private fun Composer(onSend: (String) -> Boolean, state: FeedUi, actions: Messag
         ) {
             if (editing == null) AttachButton(uploads.size, uploadActions, enabled = !state.archived)
             OutlinedTextField(
-                value = text,
+                value = text.value,
                 enabled = !state.archived,
-                onValueChange = {
-                    if (editing != null) {
-                        edited = it
-                        actions.onEditText(it)
-                    } else {
-                        draft = it
-                        actions.onDraft()
-                    }
-                },
+                onValueChange = { changeField(field, field.text.typed(it), editing != null, actions) },
                 placeholder = { Text(stringResource(R.string.feed_composer_hint)) },
-                supportingText = if (text.length > MESSAGE_BODY_MAX_LENGTH - COUNTER_FROM) {
-                    { Text("${text.length} / $MESSAGE_BODY_MAX_LENGTH") }
+                supportingText = if (body.length > MESSAGE_BODY_MAX_LENGTH - COUNTER_FROM) {
+                    { Text("${body.length} / $MESSAGE_BODY_MAX_LENGTH") }
                 } else {
                     null
                 },
-                isError = text.length > MESSAGE_BODY_MAX_LENGTH,
+                isError = body.length > MESSAGE_BODY_MAX_LENGTH,
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.weight(1f).onFocusChanged { onFocused(it.isFocused) },
+                modifier = Modifier.weight(1f).leadsToList(field).focusRequester(focus).onFocusChanged { field.focus.onField = it.isFocused },
             )
             IconButton(
                 onClick = {
-                    if (editing != null) actions.onSaveEdit(text) else if (onSend(text)) draft = ""
+                    if (editing != null) {
+                        actions.onSaveEdit(text)
+                    } else {
+                        // Emptied first: a refusal may give the text back before this returns.
+                        val sent = composer.take()
+                        if (!onSend(sent)) composer.set(sent)
+                    }
                 },
                 enabled = canSend,
                 modifier = if (sendWaits == null) Modifier else Modifier.semantics { stateDescription = sendWaits },

@@ -286,7 +286,7 @@ class AttachmentUploads @Inject constructor(
             // The system may empty the cache at any time; the server was told this size.
             if (file.file.length() != file.size) throw UploadRefusedException(UploadFailureReason.UNREADABLE)
             progress(entry, 0)
-            val issued = asked {
+            val issued = askedFor(entry.channelId) {
                 filesApi {
                     filesCreateUploadUrl(
                         FilesCreateUploadUrlRequest(
@@ -333,6 +333,14 @@ class AttachmentUploads @Inject constructor(
         request()
     } catch (error: HttpException) {
         throw UploadApiException.of(error)
+    }
+
+    /** The route names no channel in its path: a refusal is noted here. */
+    private suspend fun <T> askedFor(channelId: String, request: suspend () -> T): T = try {
+        asked(request)
+    } catch (error: UploadApiException) {
+        if (error.status == 403 || error.status == 404) access.noteRefused(channelId)
+        throw error
     }
 
     /** `complete` says that the file is gone, never arrived or was refused for good. */

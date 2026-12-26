@@ -1,5 +1,10 @@
 package app.mobile.chats
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import okhttp3.Interceptor
 import okhttp3.Response
 import java.util.concurrent.ConcurrentHashMap
@@ -22,6 +27,9 @@ class ChannelAccess @Inject constructor() {
     /** The number of the last removal of each channel, by lowercase id, until the user is seen in it again. */
     private val removed = ConcurrentHashMap<String, Int>()
     private val removals = AtomicInteger()
+
+    /** How often each channel was removed, or the server refused a request for it, by lowercase id. */
+    private val losses = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     fun count(channelId: String): Int = (counts[channelId.lowercase()] ?: 0) + everywhere.get()
 
@@ -49,7 +57,19 @@ class ChannelAccess @Inject constructor() {
 
     fun noteRemoved(channelId: String) {
         removed[channelId.lowercase()] = removals.incrementAndGet()
+        noteLoss(channelId)
     }
+
+    /**
+     * A 403 or 404 to a request for the channel, listed or not (UL-596). It may be about one message only, so nothing
+     * is deleted for it: what is known of the channel's people is asked for again.
+     */
+    fun noteRefused(channelId: String) = noteLoss(channelId)
+
+    private fun noteLoss(channelId: String) = losses.update { it + (channelId.lowercase() to (it[channelId.lowercase()] ?: 0) + 1) }
+
+    /** Grows with each removal and refusal of the channel, the count of now first. */
+    fun observeLosses(channelId: String): Flow<Int> = losses.map { it[channelId.lowercase()] ?: 0 }.distinctUntilChanged()
 
     /** For [noteRead], when the read is sent. */
     fun lastRemoval(): Int = removals.get()
@@ -72,14 +92,15 @@ class NoteChannelAccess(private val access: ChannelAccess, private val removals:
         val asked = removals.notes
         val askedAt = access.lastRemoval()
         val response = chain.proceed(chain.request())
+        val channelId = CHANNEL.find(chain.request().url.encodedPath)?.groupValues?.get(1) ?: return response
         if (response.isSuccessful) {
-            CHANNEL.find(chain.request().url.encodedPath)?.groupValues?.get(1)?.let { channelId ->
-                access.note(channelId)
-                if (chain.request().method == "GET") {
-                    access.noteRead(channelId, askedAt)
-                    removals.returned(asked, listOf(channelId))
-                }
+            access.note(channelId)
+            if (chain.request().method == "GET") {
+                access.noteRead(channelId, askedAt)
+                removals.returned(asked, listOf(channelId))
             }
+        } else if (response.code == 403 || response.code == 404) {
+            access.noteRefused(channelId)
         }
         return response
     }

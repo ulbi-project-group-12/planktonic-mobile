@@ -256,26 +256,6 @@ class FeedUnreadUiTest {
     }
 
     @Test
-    fun textThatCouldNotBeStoredIsBackInTheComposerBeforeWhatWasTypedSince() {
-        var current by mutableStateOf(FeedUi(items = listOf(message(1))))
-        compose.setContent {
-            AppTheme {
-                Box(Modifier.size(400.dp, 600.dp)) {
-                    ChannelFeed(
-                        current, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {},
-                        actions = MessageActions(onUnsentTextTaken = { current = current.copy(unsentText = null) }),
-                    )
-                }
-            }
-        }
-        compose.onNode(hasSetTextAction()).performTextInput("typed since")
-        current = current.copy(unsentText = "lost")
-        compose.waitForIdle()
-        compose.onNodeWithText("lost\ntyped since").assertIsDisplayed()
-        assertNull(current.unsentText)
-    }
-
-    @Test
     fun aFirstJumpAfterProcessDeathIsNotSwallowedByTheRestoredTokens() {
         val rows = (1L..40L).map(::message)
         var current = FeedUi(

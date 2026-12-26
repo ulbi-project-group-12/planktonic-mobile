@@ -199,6 +199,8 @@
     <string name="feed_failed">Не отправлено. Нажмите, чтобы отправить ещё раз.</string>
     <string name="feed_failed_archived">Не отправлено.</string>
     <string name="feed_composer_hint">Сообщение</string>
+    <string name="mention_list_opened">Кого упомянуть: %1$d</string>
+    <string name="mention_here_hint">Все в этом канале</string>
     <string name="feed_send">Отправить</string>
     <string name="feed_action_edit">Изменить</string>
     <string name="feed_action_delete">Удалить</string>

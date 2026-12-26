@@ -170,6 +170,9 @@ class ConversationRepository @Inject constructor(
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
 
+    /** See [ChannelAccess.observeLosses]. */
+    fun observeLosses(channelId: String): Flow<Int> = access.observeLosses(channelId)
+
     /** See [ChannelAccess.pushes]. */
     fun pushes(channelId: String): Int = access.pushes(channelId)
 
@@ -403,6 +406,34 @@ class ConversationRepository @Inject constructor(
         }
     }
 
+    /**
+     * Whom a channel shown in [slug] offers after `@` (UL-596), its current people only: the members of a project
+     * channel, the other person of a direct message, the participants of a group. `@here` has a meaning where more
+     * than one person reads. Null when the server refuses; throws when it cannot be read.
+     */
+    suspend fun mentionable(slug: String, channelId: String): MentionPeople? = signIns.boundOr(null) {
+        val rows = dao.channelRows(channelId)
+        val row = rows.firstOrNull { it.workspaceSlug == slug } ?: rows.firstOrNull()
+        val place = row?.workspaceSlug ?: slug
+        val id = UUID.fromString(channelId)
+        try {
+            // Opened before the list said what it is: the channel itself tells.
+            val details = if (row?.kind == ConversationKind.CHANNEL) null else channelsApi { channelGetById(place, id) }
+            if (details != null && details.type in CONVERSATION_TYPES) {
+                val people = listOfNotNull(details.directMessagePeer) + details.groupParticipants.orEmpty()
+                MentionPeople(
+                    people.filter { it.active }.map { MentionCandidate(it.userId.toString(), it.name) },
+                    offersHere = details.type != DIRECT_MESSAGE,
+                )
+            } else {
+                val members = channelsApi { channelListMembers(place, id) }.members
+                MentionPeople(members.map { MentionCandidate(it.userId.toString(), it.name) }, offersHere = true)
+            }
+        } catch (error: HttpException) {
+            if (error.code() == 403 || error.code() == 404) null else throw error
+        }
+    }
+
     /** A role this app does not know is none of these. */
     private suspend fun SignedIn.isWorkspaceAdmin(slug: String): Boolean =
         workspaceApi { workspaceGetBySlug(slug) }.role in WORKSPACE_ADMINS
@@ -515,7 +546,8 @@ class ConversationRepository @Inject constructor(
 
         /** DMs and groups come from their own lists, never from a project's. */
         val CHANNEL_TYPES = setOf("PUBLIC", PRIVATE_CHANNEL)
-        val CONVERSATION_TYPES = setOf("DM", "GROUP")
+        const val DIRECT_MESSAGE = "DM"
+        val CONVERSATION_TYPES = setOf(DIRECT_MESSAGE, "GROUP")
         val WORKSPACE_ADMINS = setOf("OWNER", "ADMIN")
 
         fun readSeq(value: String): Long = value.toLongOrNull() ?: 0

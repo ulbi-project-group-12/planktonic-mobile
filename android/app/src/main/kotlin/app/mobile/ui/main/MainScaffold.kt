@@ -82,8 +82,6 @@ fun MainScaffold(
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
     // Above the tabs: "About channel" asks what the composer under it holds (UL-939).
     val drafts = rememberComposerDrafts()
-    // Another tab takes the chats screens out of the composition, and the composer's text with them.
-    LaunchedEffect(destination) { if (destination != Destination.CHATS) drafts.clear() }
     LaunchedEffect(openedChannel) {
         val id = openedChannel ?: return@LaunchedEffect
         destination = Destination.CHATS

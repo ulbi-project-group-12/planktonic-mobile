@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import app.mobile.data.local.MessageStatus
 import app.mobile.ui.feed.ChannelFeed
+import app.mobile.ui.feed.ComposerState
 import app.mobile.ui.feed.EditProblem
 import app.mobile.ui.feed.FeedItem
 import app.mobile.ui.feed.FeedUi
@@ -49,6 +50,9 @@ class MessageEditingUiTest {
     private val sentAsNew = mutableListOf<String>()
     private var reads = 0
 
+    /** The view model's, which outlives the screen. */
+    private val composer = ComposerState()
+
     /** What is typed goes into the edit, as the view model does it. */
     private fun show(edit: MessageEdit?) {
         ui = ui.copy(editing = edit)
@@ -57,12 +61,13 @@ class MessageEditingUiTest {
                 ChannelFeed(
                     ui, onLoadOlder = {}, onRefresh = {}, onSend = { true }, onRetry = {},
                     actions = MessageActions(
-                        onEditText = { ui = ui.copy(editing = ui.editing?.copy(text = it)) },
-                        onSaveEdit = { saves += it to null; true },
-                        onSaveEditOver = { text, version -> saves += text to version },
+                        onEditText = { ui = ui.copy(editing = ui.editing?.with(it)) },
+                        onSaveEdit = { saves += it.text to null; true },
+                        onSaveEditOver = { text, version -> saves += text.text to version },
                         onReadLatestText = { reads += 1 },
-                        onSendEditAsNew = { sentAsNew += it },
+                        onSendEditAsNew = { sentAsNew += it.text },
                     ),
+                    composer = composer,
                 )
             }
         }
