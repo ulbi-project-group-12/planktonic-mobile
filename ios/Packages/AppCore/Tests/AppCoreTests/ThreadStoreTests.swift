@@ -911,9 +911,9 @@ struct ThreadStoreTests {
                 id: id, clientMsgId: id, seq: 1, authorId: grace, body: "", createdAt: .now,
                 thread: replies.map { ThreadSummary(replyCount: $0, lastReplyAt: .now, recentReplierIDs: []) })
         }
-        func lines(_ rows: [FeedMessage], reactions: Int = 0) -> FeedRowLines {
+        func lines(_ rows: [FeedMessage], reactions: Int = 0, onA: Int = 0) -> FeedRowLines {
             FeedRowLines(rows) { row in
-                row.id == "b" ? (0..<reactions).map { Reaction(emoji: "\($0)", count: 1, mine: false) } : []
+                (0..<(row.id == "b" ? reactions : onA)).map { Reaction(emoji: "\($0)", count: 1, mine: false) }
             }
         }
         let before = lines([row("a"), row("b")])
@@ -926,6 +926,9 @@ struct ThreadStoreTests {
         #expect(lines([row("a"), row("b")], reactions: 1).grew(since: before))
         #expect(lines([row("a"), row("b")], reactions: 2).grew(since: lines([row("a"), row("b")], reactions: 1)))
         #expect(!before.grew(since: lines([row("a"), row("b")], reactions: 1)))
+        // One read took a reaction, or a line, from a row and gave another row its first.
+        #expect(lines([row("a"), row("b")], reactions: 1, onA: 1).grew(since: lines([row("a"), row("b")], onA: 2)))
+        #expect(lines([row("a"), row("b", replies: 1)]).grew(since: lines([row("a", replies: 1), row("b")])))
     }
 
     private func reply(_ seq: Int, by author: String = grace) -> ThreadReply {
