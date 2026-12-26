@@ -170,6 +170,9 @@ class ConversationRepository @Inject constructor(
     /** See [ChannelAccess]. */
     fun accesses(channelId: String): Int = access.count(channelId)
 
+    /** See [ChannelAccess.observeLosses]. */
+    fun observeLosses(channelId: String): Flow<Int> = access.observeLosses(channelId)
+
     /** See [ChannelAccess.pushes]. */
     fun pushes(channelId: String): Int = access.pushes(channelId)
 
