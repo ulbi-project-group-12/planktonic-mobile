@@ -14,6 +14,8 @@ import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserDao
+import app.mobile.tasks.ProjectRepository
+import app.mobile.tasks.TaskRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -101,6 +103,8 @@ class ConversationRepository @Inject constructor(
     private val signIns: SignIns,
     private val access: ChannelAccess = ChannelAccess(),
     private val removals: PendingRemovals = PendingRemovals(),
+    private val projects: ProjectRepository? = null,
+    private val tasks: TaskRepository? = null,
 ) : SignOutHook {
     /** One position-aware ledger per channel; Room holds only its public state. */
     private val ledgers = mutableMapOf<String, UnreadLedger>()
@@ -209,10 +213,11 @@ class ConversationRepository @Inject constructor(
             channelIds.forEach { access.note(it.toString()) }
             removals.returned(noted, channelIds.map { it.toString() })
         }
-        val rows = coroutineScope {
+        val answer = coroutineScope {
             val directs = async { channelsApi { channelListDirectMessages(slug) }.also { list -> returned(list.map { it.channelId }) } }
             val groups = async { channelsApi { channelListGroupConversations(slug) }.also { list -> returned(list.map { it.channelId }) } }
-            val channels = workspaceApi { projectList(slug) }
+            val projectRows = workspaceApi { projectList(slug) }
+            val channels = projectRows
                 .map { project -> async { project to channelsApi { channelList(slug, project.key) }.also { list -> returned(list.map { it.id }) } } }
                 .awaitAll()
                 .flatMap { (project, list) ->
@@ -243,21 +248,25 @@ class ConversationRepository @Inject constructor(
                     lastReadSeq = readSeq(group.lastReadSeq), unreadCount = group.unreadCount, mentionCount = group.mentionCount,
                 )
             }
-            (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
+            projectRows to (channels + dms + groupRows).mapIndexed { index, it -> it.toEntity(slug, index) }
         }
+        val (projectRows, rows) = answer
         write {
             unreadLock.withLock {
                 // A later request was answered first: this list and its counts are the older ones.
-                if (request < (answeredRequests[slug] ?: 0)) return@withLock
+                if (request < (answeredRequests[slug] ?: 0)) return@withLock emptyList<String>()
                 // The list and what is known of it change together or, when Room fails, not at all.
-                store(slug, rows, request, requestedAt)
+                val gone = store(slug, rows, request, requestedAt)
+                projects?.replace(signIn, slug, projectRows)
+                tasks?.keepProjects(slug, projectRows.mapTo(mutableSetOf()) { it.key })
+                if (gone.isNotEmpty()) tasks?.channelsLost(gone, slug)
                 storedListsFlow.emit(dao.workspaceRows(slug).mapTo(mutableSetOf()) { it.id })
             }
         }
     }
 
     /** Under [unreadLock]: merges a list answer with the live state and replaces the stored list. */
-    private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long) {
+    private suspend fun store(slug: String, rows: List<ConversationEntity>, request: Long, requestedAt: Long): List<String> {
         val changes = mutableMapOf<String, UnreadChange>()
         val merged = mutableMapOf<String, UnreadLedger>()
         val listed = rows.filterNot { (removedAt[it.id] ?: -1) > requestedAt }
@@ -293,6 +302,7 @@ class ConversationRepository @Inject constructor(
         }
         gone.forEach { unlist(it) }
         if (hasUnsettled(slug)) settlements.tryEmit(Unit)
+        return gone
     }
 
     /** A live message in a channel whose feed may never have been opened. */
@@ -515,6 +525,7 @@ class ConversationRepository @Inject constructor(
                     unlist(it)
                 }
             }
+            tasks?.channelsLost(ids)
             true
         }
     }
