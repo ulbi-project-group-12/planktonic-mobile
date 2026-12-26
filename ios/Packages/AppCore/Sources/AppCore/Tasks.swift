@@ -28,7 +28,7 @@ public enum TaskStatusKind: Sendable {
     }
 
     /// The name the api seeds for the base column of this category.
-    fileprivate var seededName: String? {
+    var seededName: String? {
         switch self {
         case .todo: "To do"
         case .inProgress: "In progress"
@@ -42,7 +42,7 @@ public enum TaskStatusKind: Sendable {
 public enum TaskPriorityKind: Sendable {
     case low, medium, high, urgent, unknown
 
-    init(_ priority: String) {
+    public init(_ priority: String) {
         switch priority {
         case "LOW": self = .low
         case "MEDIUM": self = .medium
@@ -58,23 +58,19 @@ public struct TaskItem: Equatable, Identifiable, Sendable {
     public let id: String
     public let key: String
     public let number: Int
-    public let title: String
-    public let description: String
-    public let columnName: String
-    public let category: String
+    public internal(set) var title: String
+    public internal(set) var description: String
+    public internal(set) var column: TaskColumn
     public let authorID: String
     public let authorName: String
-    public let assigneeName: String?
-    public let priority: String
-    public let dueAt: Date?
+    public internal(set) var assignee: TaskPerson?
+    public internal(set) var priority: String
+    public internal(set) var dueAt: Date?
     public let createdAt: Date
     public let version: Int
 
-    public var statusKind: TaskStatusKind { TaskStatusKind(category) }
+    public var statusKind: TaskStatusKind { column.statusKind }
     public var priorityKind: TaskPriorityKind { TaskPriorityKind(priority) }
-    /// A base column is shown under its category's translated name, any other as it was named
-    /// (the web's `columnLabel`).
-    public var hasBaseName: Bool { columnName == statusKind.seededName }
 
     /// The deadline is an instant: no calendar day and no time zone. A finished task is never overdue.
     public func isOverdue(now: Date) -> Bool {
@@ -87,24 +83,45 @@ extension TaskItem {
     init(_ task: Operations.TaskList.Output.Ok.Body.JsonPayloadPayload) {
         self.init(
             id: task.id, key: task.key, number: task.number, title: task.title, description: task.description,
-            columnName: task.column.name, category: task.column.category, authorID: task.author.id,
-            authorName: task.author.name, assigneeName: task.assignee?.name, priority: task.priority,
+            column: TaskColumn(id: task.column.id, name: task.column.name, category: task.column.category),
+            authorID: task.author.id, authorName: task.author.name,
+            assignee: task.assignee.map { TaskPerson(id: $0.id, name: $0.name) }, priority: task.priority,
             dueAt: task.dueAt, createdAt: task.createdAt, version: task.version)
     }
 
     init(_ task: Operations.TaskGetByKey.Output.Ok.Body.JsonPayload) {
         self.init(
             id: task.id, key: task.key, number: task.number, title: task.title, description: task.description,
-            columnName: task.column.name, category: task.column.category, authorID: task.author.id,
-            authorName: task.author.name, assigneeName: task.assignee?.name, priority: task.priority,
+            column: TaskColumn(id: task.column.id, name: task.column.name, category: task.column.category),
+            authorID: task.author.id, authorName: task.author.name,
+            assignee: task.assignee.map { TaskPerson(id: $0.id, name: $0.name) }, priority: task.priority,
             dueAt: task.dueAt, createdAt: task.createdAt, version: task.version)
     }
 
     init(_ task: Operations.TaskCreate.Output.Created.Body.JsonPayload) {
         self.init(
             id: task.id, key: task.key, number: task.number, title: task.title, description: task.description,
-            columnName: task.column.name, category: task.column.category, authorID: task.author.id,
-            authorName: task.author.name, assigneeName: task.assignee?.name, priority: task.priority,
+            column: TaskColumn(id: task.column.id, name: task.column.name, category: task.column.category),
+            authorID: task.author.id, authorName: task.author.name,
+            assignee: task.assignee.map { TaskPerson(id: $0.id, name: $0.name) }, priority: task.priority,
+            dueAt: task.dueAt, createdAt: task.createdAt, version: task.version)
+    }
+
+    init(_ task: Operations.TaskUpdate.Output.Ok.Body.JsonPayload) {
+        self.init(
+            id: task.id, key: task.key, number: task.number, title: task.title, description: task.description,
+            column: TaskColumn(id: task.column.id, name: task.column.name, category: task.column.category),
+            authorID: task.author.id, authorName: task.author.name,
+            assignee: task.assignee.map { TaskPerson(id: $0.id, name: $0.name) }, priority: task.priority,
+            dueAt: task.dueAt, createdAt: task.createdAt, version: task.version)
+    }
+
+    init(_ task: Operations.TaskUpdate.Output.Conflict.Body.JsonPayload.TaskPayload) {
+        self.init(
+            id: task.id, key: task.key, number: task.number, title: task.title, description: task.description,
+            column: TaskColumn(id: task.column.id, name: task.column.name, category: task.column.category),
+            authorID: task.author.id, authorName: task.author.name,
+            assignee: task.assignee.map { TaskPerson(id: $0.id, name: $0.name) }, priority: task.priority,
             dueAt: task.dueAt, createdAt: task.createdAt, version: task.version)
     }
 }
@@ -169,6 +186,8 @@ public final class TaskStore {
     private enum Read: Hashable {
         case list(String)
         case card(TaskRoute)
+        case columns(String)
+        case people(String)
     }
 
     public let workspaceSlug: String
@@ -176,6 +195,12 @@ public final class TaskStore {
     public private(set) var lists: [String: ProjectList] = [:]
     /// By task key, which is unique in a workspace.
     public private(set) var cards: [String: Card] = [:]
+    /// What the card's pickers offer, by project key.
+    public private(set) var columns: [String: TaskChoices<TaskColumn>] = [:]
+    public private(set) var people: [String: TaskChoices<TaskPerson>] = [:]
+    /// The saves that run or failed, and what is typed, by task key (`TaskEditing.swift`).
+    var edits: [String: [TaskField: TaskEdit]] = [:]
+    var drafts: [String: [TaskField: TaskDraft]] = [:]
 
     @ObservationIgnored private weak var directory: ChannelDirectory?
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
@@ -202,6 +227,10 @@ public final class TaskStore {
         retired = true
         lists = [:]
         cards = [:]
+        columns = [:]
+        people = [:]
+        edits = [:]
+        drafts = [:]
         shown = [:]
     }
 
@@ -213,8 +242,17 @@ public final class TaskStore {
 
     // MARK: what a screen shows
 
-    /// The head of a card: the newer of what the card's own read and the project's list brought.
-    public func item(_ route: TaskRoute) -> TaskItem? {
+    /// The head of a card, with the values that are being saved.
+    public func item(_ route: TaskRoute) -> TaskItem? { server(route).map(overlaid) }
+
+    /// The rows of a list, with the values that are being saved.
+    public func rows(_ projectKey: String) -> [TaskItem]? {
+        let items = lists[projectKey]?.items
+        return edits.isEmpty ? items : items?.map(overlaid)
+    }
+
+    /// As the server sent it: the newer of what the card's own read and the project's list brought.
+    func server(_ route: TaskRoute) -> TaskItem? {
         let card = cards[route.taskKey]
         // A lost project took its rows along; a list may still name a task that its own read did not find.
         if card?.failure == .taskGone { return nil }
@@ -253,6 +291,7 @@ public final class TaskStore {
             switch read {
             case .list(let project): held.insert(project)
             case .card(let route): held.insert(route.projectKey)
+            case .columns(let project), .people(let project): held.insert(project)
             }
         }
         for project in held.subtracting(listed) { askAnew(project) }
@@ -282,10 +321,33 @@ public final class TaskStore {
         return start(.card(route))
     }
 
+    /// A card opens: the task, and what its pickers offer.
+    public func open(_ route: TaskRoute) {
+        readCard(route)
+        readColumns(route.projectKey)
+        readPeople(route.projectKey)
+    }
+
+    @discardableResult
+    public func readColumns(_ projectKey: String) -> Task<Void, Never> {
+        if isLive { columns[projectKey, default: TaskChoices()].failure = nil }
+        return start(.columns(projectKey))
+    }
+
+    @discardableResult
+    public func readPeople(_ projectKey: String) -> Task<Void, Never> {
+        if isLive { people[projectKey, default: TaskChoices()].failure = nil }
+        return start(.people(projectKey))
+    }
+
     /// A card appeared in the view [id], or went away (nil). Events and reconnects read the shown ones.
     public func show(_ route: TaskRoute?, in id: UUID, window: UUID) {
+        let before = shown[id]?.route
         shown[id] = route.map { (window, $0) }
+        if let before, !isShown(before) { closeUntouched(before.taskKey) }
     }
+
+    func isShown(_ route: TaskRoute) -> Bool { shown.values.contains { $0.route == route } }
 
     /// The window is gone, and its screens may not have said so.
     func windowClosed(_ window: UUID) {
@@ -363,6 +425,16 @@ public final class TaskStore {
         switch read {
         case .list(let projectKey): await performList(projectKey)
         case .card(let route): await performCard(route)
+        case .columns(let projectKey):
+            await performChoices(projectKey, \.columns) {
+                try await $0.boardColumnList(path: .init(slug: $1, key: projectKey)).ok.body.json
+                    .map { TaskColumn(id: $0.id, name: $0.name, category: $0.category) }
+            }
+        case .people(let projectKey):
+            await performChoices(projectKey, \.people) {
+                try await $0.taskListAssignees(path: .init(slug: $1, key: projectKey)).ok.body.json
+                    .map { TaskPerson(id: $0.id, name: $0.name) }
+            }
         }
     }
 
@@ -376,13 +448,16 @@ public final class TaskStore {
         do {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
-            // The answer says which tasks there are; a row that is newer than it stays as it is.
+            // The answer says which tasks there are; what is known newer than it stays as it is.
+            let own = cards.compactMap { $0.key.hasPrefix("\(projectKey)-") ? $0.value.item : nil }
             let known = Dictionary(
-                (lists[projectKey]?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                ((lists[projectKey]?.items ?? []) + own).map { ($0.id, $0) },
+                uniquingKeysWith: { $0.version >= $1.version ? $0 : $1 })
             let items = answer.map(TaskItem.init).map { item in
                 known[item.id].flatMap { $0.version > item.version ? $0 : nil } ?? item
             }
             lists[projectKey] = ProjectList(items: items)
+            for key in edits.keys where key.hasPrefix("\(projectKey)-") { settle(key, in: projectKey) }
             forgetRefusals(projectKey)
         } catch {
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
@@ -421,7 +496,9 @@ public final class TaskStore {
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
             ).ok.body.json
             guard isSame(route.projectKey, epoch) else { return }
-            let item = TaskItem(answer)
+            // It can be older than the answer to a save that went out after it was asked.
+            let read = TaskItem(answer)
+            let item = cards[route.taskKey]?.item.flatMap { $0.version > read.version ? $0 : nil } ?? read
             let source = answer.sourceMessage.map {
                 TaskSource(
                     channelID: $0.channelId, messageID: $0.messageId, readable: $0.channelReadable,
@@ -434,15 +511,13 @@ public final class TaskStore {
             } else {
                 cards[route.taskKey] = Card(item: item, source: source)
             }
-            if let index = lists[route.projectKey]?.items?.firstIndex(where: { $0.id == item.id }),
-                let row = lists[route.projectKey]?.items?[index], row.version <= item.version
-            {
-                lists[route.projectKey]?.items?[index] = item
-            }
+            put(item, in: route.projectKey)
+            if isShown(route) { readMissingChoices(route.projectKey) }
         } catch {
             guard isSame(route.projectKey, epoch) else { return }
             switch TaskFailure(error) {
             case .taskGone:
+                refuseEdits { $0 == route.taskKey }
                 cards[route.taskKey] = Card(failure: .taskGone)
                 lists[route.projectKey]?.items?.removeAll { $0.key == route.taskKey }
             case let failure where failure.isLoss:
@@ -457,9 +532,51 @@ public final class TaskStore {
         }
     }
 
+    /// A task as the server has it, for the card and the row that are not newer. What is not kept is not
+    /// brought back.
+    func put(_ item: TaskItem, in projectKey: String) {
+        if cards[item.key] != nil, cards[item.key]?.item.map({ $0.version <= item.version }) != false {
+            cards[item.key]?.item = item
+        }
+        if let index = lists[projectKey]?.items?.firstIndex(where: { $0.id == item.id }),
+            let row = lists[projectKey]?.items?[index], row.version <= item.version
+        {
+            lists[projectKey]?.items?[index] = item
+        }
+        settle(item.key, in: projectKey)
+    }
+
+    /// They went with a lost project, or their read failed.
+    private func readMissingChoices(_ projectKey: String) {
+        if columns[projectKey] == nil || columns[projectKey]?.failure != nil { readColumns(projectKey) }
+        if people[projectKey] == nil || people[projectKey]?.failure != nil { readPeople(projectKey) }
+    }
+
+    private func performChoices<Value>(
+        _ projectKey: String, _ choices: ReferenceWritableKeyPath<TaskStore, [String: TaskChoices<Value>]>,
+        ask: (Client, String) async throws -> [Value]
+    ) async {
+        guard isLive else { return }
+        let epoch = epoch(of: projectKey)
+        do {
+            let items = try await ask(client, workspaceSlug)
+            guard isSame(projectKey, epoch) else { return }
+            self[keyPath: choices][projectKey] = TaskChoices(items: items)
+        } catch {
+            guard isSame(projectKey, epoch) else { return }
+            let failure = TaskFailure(error)
+            // Whether the task itself may be shown is for its own read to say.
+            if failure.isLoss { self[keyPath: choices][projectKey]?.items = nil }
+            self[keyPath: choices][projectKey]?.failure = failure
+        }
+    }
+
     /// Everything kept of a project goes; [failure] says why, nil while it is asked again.
     private func drop(_ projectKey: String, failure: TaskFailure?) {
         epochs[projectKey, default: 0] += 1
+        refuseEdits { $0.hasPrefix("\(projectKey)-") }
+        columns[projectKey] = nil
+        people[projectKey] = nil
         if lists[projectKey] != nil { lists[projectKey] = ProjectList(failure: failure) }
         for key in cards.keys where key.hasPrefix("\(projectKey)-") { cards[key] = Card(failure: failure) }
         // A project that is gone leaves the picker with the next list of projects.
@@ -488,8 +605,8 @@ public final class TaskStore {
 public final class NewTask: Identifiable {
     /// `TASK_TITLE_MAX_LENGTH` and `TASK_DESCRIPTION_MAX_LENGTH` in packages/contracts, which count
     /// UTF-16 units.
-    public static let titleMax = 80
-    public static let descriptionMax = 1000
+    public nonisolated static let titleMax = 80
+    public nonisolated static let descriptionMax = 1000
     /// The longest the sheet is held by the POST.
     private static let deadline: Duration = .seconds(30)
 

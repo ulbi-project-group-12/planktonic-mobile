@@ -168,7 +168,7 @@ struct TasksTests {
         let task = try #require(store.item(web))
         #expect(task.statusKind == .unknown)
         #expect(task.priorityKind == .unknown)
-        #expect(!task.hasBaseName)
+        #expect(!task.column.hasBaseName)
     }
 
     @Test func aBaseColumnIsKnownByItsSeededNameAndItsCategory() async throws {
@@ -177,7 +177,7 @@ struct TasksTests {
             $0.tasks = (200, list(taskJSON(1), taskJSON(2, status: "REVIEW", column: "QA"), taskJSON(3, column: "Done")))
         }
         let store = try await world.loaded()
-        #expect(store.lists["WEB"]?.items?.map(\.hasBaseName) == [true, false, false])
+        #expect(store.lists["WEB"]?.items?.map(\.column.hasBaseName) == [true, false, false])
     }
 
     @Test func twoThousandTasksDecode() async throws {
@@ -192,9 +192,9 @@ struct TasksTests {
         let now = Date(timeIntervalSince1970: 1_000_000)
         func task(_ due: Date?, _ category: String) -> TaskItem {
             TaskItem(
-                id: "1", key: "WEB-1", number: 1, title: "t", description: "", columnName: "c", category: category,
-                authorID: me, authorName: "Ada", assigneeName: nil, priority: "LOW", dueAt: due, createdAt: now,
-                version: 1)
+                id: "1", key: "WEB-1", number: 1, title: "t", description: "",
+                column: TaskColumn(id: "c", name: "c", category: category), authorID: me, authorName: "Ada",
+                assignee: nil, priority: "LOW", dueAt: due, createdAt: now, version: 1)
         }
         #expect(task(now - 1, "TODO").isOverdue(now: now))
         #expect(!task(now - 1, "DONE").isOverdue(now: now))
