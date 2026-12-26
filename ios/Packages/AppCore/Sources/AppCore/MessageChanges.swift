@@ -117,6 +117,10 @@ public final class MessageChanges {
     /// may hold their text. A newer version settles it.
     @ObservationIgnored private var unsettled: [String: Int] = [:]
 
+    /// The server's copies heard while a change of theirs is out. A thread may be closed by then, and would not
+    /// have them (UL-988).
+    @ObservationIgnored private(set) var heard: [String: FeedMessage] = [:]
+
     @ObservationIgnored weak var target: (any ChangeTarget)?
     private let client: Client
     private let workspaceSlug: String
@@ -261,6 +265,7 @@ public final class MessageChanges {
         let id = current.messageID
         let base = current.baseVersion
         pending[id] = .edit(body: body, markdown: MessageMarkdown(body), baseVersion: base)
+        defer { heard[id] = nil }
         do {
             let answer = try await target.update(id, body: body, version: base)
             guard !retired else { return .superseded }
@@ -351,6 +356,7 @@ public final class MessageChanges {
 
     /// The server's copy of a message as the feed now has it, from a page, a live event or an answer.
     func noteConfirmed(_ copy: FeedMessage) {
+        if pending[copy.id] != nil { heard[copy.id] = copy.replacing(heard[copy.id]) }
         guard let current = edit, current.messageID == copy.id else { return }
         if copy.deletedAt != nil {
             edit = nil
@@ -364,7 +370,8 @@ public final class MessageChanges {
     }
 
     private func confirmed(_ messageID: String) -> FeedMessage? {
-        target?.confirmed(messageID)
+        let shown = target?.confirmed(messageID)
+        return heard[messageID]?.replacing(shown) ?? shown
     }
 
     // MARK: deletion
@@ -379,6 +386,7 @@ public final class MessageChanges {
         else { return false }
         let own = isOwn(known)
         pending[known.id] = .delete(at: Date(), byModerator: !own)
+        defer { heard[known.id] = nil }
         do {
             let answer = try await target.delete(known.id)
             guard !retired else { return false }

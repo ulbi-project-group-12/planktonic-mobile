@@ -448,14 +448,22 @@ struct ThreadComposerTests {
         await world.server.next(.refused(500, "server.internal"))
         world.directory.retry(refused, of: world.feed, thread: world.composer)
         #expect(await world.settles { world.shown.last == "refused failed" })
-        let last = world.send("last")!
-        #expect(await world.settles { world.shown.suffix(2) == ["last", "refused failed"] })
-        await world.server.next(.refused(500, "server.internal"))
-        world.send("more")
-        #expect(await world.settles { world.shown.last == "more failed" })
-        world.directory.retry(world.composer.unsent[1].id, of: world.feed, thread: world.composer)
-        #expect(await world.settles { world.shown.suffix(3) == ["last", "refused", "more"] })
-        #expect(await world.server.posts.contains { $0.clientMsgId == last })
+        world.send("last")
+        #expect(await world.settles { world.shown.suffix(2) == ["refused", "last"] })
+    }
+
+    /// As in the channel, where a new message waits behind those that will be sent again.
+    @Test(arguments: [false, true]) func aNewReplyDoesNotOvertakeTheFailedOnes(stored: Bool) async {
+        let world = await ReplyWorld()
+        await world.server.next(.refused(403, "message.send_forbidden"), stored ? .lost : .refused(500, "server.internal"))
+        let refused = world.send("refused")!
+        let one = world.send("one")!
+        let two = world.send("two")!
+        #expect(await world.settles { world.composer.unsent.map(\.delivery) == [.failed, .failed, .failed] })
+        let three = world.send("three")!
+        #expect(await world.settles { world.shown == ["re", "re", "one", "two", "three", "refused failed"] })
+        #expect(await world.server.posts.map(\.clientMsgId) == [refused, one, one, two, three])
+        #expect(await world.server.rows.count == 5)
     }
 
     @Test func aRefusedReplyStaysWithItsTextAndTheNextGoesOn() async {
@@ -709,6 +717,24 @@ struct ThreadComposerTests {
         #expect(world.composer.unsent.isEmpty)
     }
 
+    /// Learned while the first of two was on its way: nobody pressed anything for the second since.
+    @Test(arguments: [false, true]) func anArchiveStopsTheQueue(away: Bool) async {
+        let world = await ReplyWorld()
+        await world.server.holdWrites()
+        world.send("one")
+        world.send("two")
+        #expect(await eventually { await world.server.isHolding })
+        await world.server.archive()
+        await world.directory.load(workspace: "team")
+        let composer = world.composer
+        if away { await world.leaveWorkspace() }
+        await world.server.release()
+        #expect(await world.settles { composer.unsent.map(\.delivery) == [.failed] })
+        await quiet()
+        #expect(composer.unsent.map(\.body) == ["two"])
+        #expect(await world.server.posts.map(\.body) == ["one"])
+    }
+
     /// The thread was opened from a search and closed before the answer.
     @Test(arguments: [2, 3]) func theCounterWaitsForARootThatIsNotLoaded(pageCount: Int) async {
         let world = await ReplyWorld()
@@ -752,6 +778,30 @@ struct ThreadComposerTests {
         let before = world.directory.membership(of: channel)
         world.composer.recordMentionPick(label: "Grace", userId: grace)
         #expect(world.directory.membership(of: channel) != before)
+    }
+
+    /// Each of them alone keeps the thread's work for the return.
+    @Test func anOpenEditIsKept() async {
+        let world = await withOwnReply()
+        world.edit(3, to: "edited")
+        await world.leaveWorkspace()
+        await world.comeBack()
+        #expect(world.composer.composerText == "edited")
+    }
+
+    @Test func aChangeOnItsWayIsKept() async {
+        let world = await withOwnReply()
+        await world.server.next(.refused(500, "server.internal"))
+        await world.server.holdWrites()
+        let (composer, message) = (world.composer, world.thread.replies[2].message)
+        let deleting = Task { await composer.changes.delete(message) }
+        #expect(await eventually { await world.server.isHolding })
+        await world.leaveWorkspace()
+        await world.server.release()
+        #expect(await !deleting.value)
+        // Its failure is told after the return.
+        await world.comeBack()
+        #expect(world.composer.changes.notice == .deleteFailed(message))
     }
 
     @Test func aThreadWithNothingWrittenIsNotKept() async {
@@ -1265,6 +1315,40 @@ struct ThreadComposerTests {
         await world.handle(changed(own(3).edited("late", version: 9)))
         #expect(world.shown.last == "deleted")
         #expect(world.feed.messages[0].thread?.replyCount == 3)
+    }
+
+    /// The event is the answer that got lost, and no thread is open to hold it.
+    @Test func aDeletionConfirmedWithItsThreadClosedHasNotFailed() async {
+        let world = await withOwnReply()
+        await world.server.next(.lost)
+        await world.server.holdWrites()
+        let (composer, message) = (world.composer, world.thread.replies[2].message)
+        let deleting = Task { await composer.changes.delete(message) }
+        #expect(await eventually { await world.server.isHolding })
+        world.show(nil)
+        await world.handle(changed(own(3).gone()))
+        await world.server.release()
+        #expect(await deleting.value)
+        #expect(composer.changes.notice == nil)
+        #expect(composer.changes.heard.isEmpty)
+    }
+
+    @Test func anEditConfirmedWithItsThreadClosedHasNotFailed() async {
+        let world = await withOwnReply()
+        world.edit(3, to: "edited")
+        await world.server.next(.lost)
+        await world.server.holdWrites()
+        let composer = world.composer
+        let saving = Task { await world.save() }
+        #expect(await eventually { await world.server.isHolding })
+        world.show(nil)
+        await world.handle(changed(own(3).edited("edited")))
+        // Heard late, an older copy changes nothing.
+        await world.handle(changed(own(3)))
+        await world.server.release()
+        #expect(await saving.value == .saved)
+        #expect(composer.changes.edit == nil)
+        #expect(composer.changes.heard.isEmpty)
     }
 
     @Test(arguments: [403, 429, 500]) func aRefusedDeletionBringsTheRowBack(status: Int) async {

@@ -113,6 +113,9 @@ public final class GroupAbout: Identifiable {
     ///
     /// The leave is noted on the device before the POST (UL-945). Unless it ends with the group gone, or with a
     /// "yes" to a question asked meanwhile, the server is asked again later: see `LostChannels`.
+    ///
+    /// A removal heard before the end has taken what was there. Without a 204 the leave only found it, so what
+    /// was written after the removal stays, in the open channel (UL-988, as on Android).
     func leave(closing navigation: AppNavigation) async {
         guard !leaving, !left else { return }
         // Nothing is asked for: Retry asks the question anew, with what is unsent.
@@ -149,6 +152,10 @@ public final class GroupAbout: Identifiable {
             return
         }
         left = true
+        if !post.accepted, directory.isRemoved(channelID), !unsent().isEmpty {
+            queue?.leaveFoundRemoval(channelID)
+            return await directory.reload()
+        }
         directory.leftConversation(channelID)
         if navigation.channelID?.caseInsensitiveCompare(channelID) == .orderedSame {
             navigation.channelID = nil

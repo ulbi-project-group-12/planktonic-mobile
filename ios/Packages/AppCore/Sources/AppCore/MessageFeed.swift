@@ -193,6 +193,8 @@ public final class MessageFeed: ComposerDraft {
     /// What the reader writes in the threads (UL-988), by root id. The outbox keeps it, also while another
     /// workspace is open.
     public var threadComposers: [String: ThreadComposer] { retired ? [:] : unsent.threadComposers[channelID] ?? [:] }
+    /// Set by the directory, which knows it from the lists.
+    @ObservationIgnored var isArchived: @MainActor () -> Bool = { false }
     /// Which thread each window shows.
     @ObservationIgnored private var shownThreads: [UUID: String] = [:]
     /// The unsent messages of the sign-in, this channel's among them.

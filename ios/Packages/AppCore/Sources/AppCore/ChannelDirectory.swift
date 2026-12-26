@@ -442,6 +442,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.

@@ -492,6 +492,9 @@ public final class Outbox {
         notes.leaveBegan(id, unsent: Set(messages(in: id).map(\.clientMsgId)))
     }
 
+    /// The leave only found what a removal has already emptied: nothing is left to ask about.
+    func leaveFoundRemoval(_ channelID: String) { notes.lose([channelID.lowercased()], owing: []) }
+
     /// A leave is over. [readableAt]: when the read was asked for that has the group.
     func leaveEnded(_ channelID: String, readableAt: Int?) {
         let id = channelID.lowercased()

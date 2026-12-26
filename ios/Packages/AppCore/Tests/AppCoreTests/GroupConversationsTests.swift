@@ -1244,6 +1244,39 @@ struct GroupAboutTests {
         #expect(about.unsentSince == nil)
     }
 
+    private enum Ending: CaseIterable { case confirmed, notFound, unclear }
+
+    /// Written after the group's removal had taken what the question named: only a 204 takes that too, any
+    /// other answer may be about the removal.
+    @Test(arguments: Ending.allCases)
+    private func onlyAConfirmedLeaveTakesWhatCameAfterARemoval(ending: Ending) async throws {
+        let world = GroupWorld()
+        let about = try await world.about()
+        try #require(world.directory.feed(for: oldGroup, authorID: me)).draft = "named"
+        await leaving(world, ending == .confirmed ? 204 : ending == .notFound ? 404 : timeout)
+        let gate = await world.server.hold("leave")
+        let leave = Task { await about.leave(closing: world.navigation, told: about.unsent()) }
+        await gate.arrived.untilRaised()
+        world.directory.forget(channels: [oldGroup])
+        let feed = try #require(world.directory.feed(for: oldGroup, authorID: me))
+        #expect(feed.draft.isEmpty)
+        feed.draft = "later"
+        await gate.release.raise()
+        await leave.value
+
+        guard ending != .confirmed else { return await expectOut(world, about, feed) }
+        // The screen closes, and the channel stays open with the text.
+        #expect(about.left)
+        #expect(!about.leaveFailed)
+        #expect(world.navigation.channelID == oldGroup)
+        #expect(world.rows.isEmpty)
+        #expect(feed.draft == "later")
+        // Nothing asks about the channel again, which would take it.
+        #expect(!world.directory.possiblyLost.contains(oldGroup))
+        await quiet()
+        #expect(feed.draft == "later")
+    }
+
     /// Also what an earlier run left, before its feed is open.
     @Test func theQuestionKnowsOfMessagesWithoutAFeed() async throws {
         let world = GroupWorld()

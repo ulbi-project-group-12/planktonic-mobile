@@ -28,7 +28,7 @@ public final class ThreadComposer: ComposerDraft {
     private let authorID: String
     private weak var feed: MessageFeed?
     /// Without a feed: whether the replies already sent still go out one after another, as the channel's
-    /// messages do in another workspace. Not if the lists had lost the channel.
+    /// messages do in another workspace. Not if the lists had lost the channel or had it archived.
     @ObservationIgnored private var sendsAlone = false
     /// One at a time: the replies keep the order they were written in.
     @ObservationIgnored private(set) var sender: Task<Void, Never>?
@@ -69,20 +69,25 @@ public final class ThreadComposer: ComposerDraft {
                 id: key, clientMsgId: key, seq: nil, authorId: authorID, body: body, createdAt: .now,
                 delivery: .sending))
         (draft, mentionPicks) = ("", [])
+        rearm()
         startSending()
         return key
     }
 
     public func canRetry(_ id: String) -> Bool { !refusedForGood.contains(id) }
 
-    /// Sends a failed reply again, under its own `clientMsgId`. Those that a failure of the sending stopped go
-    /// with it, in their place, as in the channel: a later one does not overtake them. A refused one goes only
-    /// when it is asked for.
+    /// Sends a failed reply again, under its own `clientMsgId`. A refused one goes only when it is asked for.
     func retry(_ id: String) {
         guard canSend, canRetry(id), unsent.contains(where: { $0.id == id && $0.delivery == .failed }) else { return }
         refused.remove(id)
-        for index in unsent.indices where !refused.contains(unsent[index].id) { unsent[index].delivery = .sending }
+        rearm()
         startSending()
+    }
+
+    /// Those that a failure of the sending stopped go with a Retry or a new reply, in their place: neither
+    /// overtakes them, as in the channel.
+    private func rearm() {
+        for index in unsent.indices where !refused.contains(unsent[index].id) { unsent[index].delivery = .sending }
     }
 
     /// Drops a failed reply. One the server may have after all is looked for.
@@ -98,10 +103,12 @@ public final class ThreadComposer: ComposerDraft {
         sender = Task { await sendAll() }
     }
 
+    private static func takesReplies(_ feed: MessageFeed) -> Bool { feed.canSend && !feed.isArchived() }
+
     private func sendAll() async {
         while let reply = unsent.first(where: { $0.delivery == .sending }) {
-            // The channel was lost after the press.
-            guard feed == nil ? sendsAlone : canSend else {
+            // The channel was lost or archived after the press.
+            guard feed.map(Self.takesReplies) ?? sendsAlone else {
                 failAll()
                 break
             }
@@ -155,7 +162,7 @@ public final class ThreadComposer: ComposerDraft {
     }
 
     func detach(from feed: MessageFeed) {
-        sendsAlone = feed.canSend
+        sendsAlone = Self.takesReplies(feed)
         self.feed = nil
     }
 
