@@ -142,6 +142,13 @@ private struct TaskWorld {
         await realtime.handle(SocketEvent(payload: #"["\#(name)",\#(payload)]"#)!)
     }
 
+    /// Somebody else's first message of the channel.
+    func message() async {
+        let payload =
+            #"{"message":{"id":"0190f5c4-0000-7000-9000-000000000009","seq":"1","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"0190f5c4-0000-7000-9000-00000000000a","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}"#
+        await realtime.handle(SocketEvent(payload: #"["message:new",\#(payload)]"#)!)
+    }
+
     func sheet(_ store: TaskStore, title: String, details: String = "") -> NewTask {
         let model = NewTask(store: store, projectKey: "WEB", currentUserID: { me }, clock: clock)
         model.title = title
@@ -618,9 +625,114 @@ struct TasksTests {
         _ = try await world.store()
         let before = await world.reads(projectsPath)
         await world.event(event, workspace: "other")
-        #expect(await world.reads(projectsPath) == before)
+        #expect(!world.directory.wantsReload)
         await world.event(event)
-        #expect(await world.reads(projectsPath) == before + 1)
+        await world.event(event)
+        #expect(await until { await world.reads(projectsPath) == before + 1 && !world.directory.wantsReload })
+    }
+
+    @Test func aProjectListThatDoesNotAnswerHoldsNoMessage() async throws {
+        let world = TaskWorld()
+        _ = try await world.store()
+        let gate = await world.server.hold(projectsPath)
+        // One after another, as the socket hands them over.
+        let handled = Task {
+            await world.event("project:added")
+            await world.message()
+        }
+        #expect(await until { world.directory.unread(for: channel)?.unreadCount == 1 })
+        await gate.arrived.untilRaised()
+        #expect(await gate.release.raised == 0)
+        await gate.release.raise()
+        await handled.value
+    }
+
+    @Test func aListThatReadsAgainTakesTheRefusalOffItsCards() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        store.show(web, in: UUID(), window: UUID())
+        let gate = await world.server.hold(cardPath("WEB-1"))
+        let held = store.readCard(web)
+        await gate.arrived.untilRaised()
+        // An older refusal of the list drops the card's answer on its way.
+        await world.server.update { $0.tasks = refusal(403, "task.read_forbidden") }
+        await store.readList("WEB").value
+        await gate.release.raise()
+        await held.value
+        #expect(store.cards["WEB-1"]?.failure == .forbidden)
+
+        await world.server.update { $0.tasks = (200, list(taskJSON(1))) }
+        await store.readList("WEB").value
+        #expect(await until { !store.isReading })
+        #expect(store.cards["WEB-1"]?.failure == nil)
+        #expect(store.source(web)?.preview == "Ship it")
+    }
+
+    enum Typed: CaseIterable { case title, details }
+
+    @Test(arguments: Typed.allCases)
+    func whatWasTypedWhileTheTaskWasLookedForStays(typed: Typed) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (502, "{}")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let sent = Task { await model.submit(opening: world.navigation) }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        switch typed {
+        case .title: model.title = "Something else"
+        case .details: model.details = "More"
+        }
+        await read.release.raise()
+        #expect(await sent.value == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(typed == .title ? model.title == "Something else" : model.details == "More")
+        #expect(world.navigation.tasksPath.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func whatWasTypedWhileThePostWasOutStays(projectLost: Bool) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let gate = await world.server.hold("POST")
+        let model = world.sheet(store, title: "New one")
+        let sent = Task { await model.submit(opening: world.navigation) }
+        await gate.arrived.untilRaised()
+        if projectLost {
+            await world.server.update { $0.card = refusal(403, "task.read_forbidden") }
+            await store.readCard(web).value
+        }
+        model.title = "Something else"
+        await gate.release.raise()
+        #expect(await sent.value == false)
+        #expect(model.failure == .mayHaveBeenCreated)
+        #expect(model.title == "Something else")
+        #expect(world.navigation.tasksPath.isEmpty)
+    }
+
+    @Test func aSecondPressWhileTheFirstIsLookedForMakesItsOwnTask() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update {
+            $0.create = (502, "{}")
+            $0.afterCreate = (200, list(taskJSON(1), taskJSON(2, title: "New one")))
+        }
+        let read = await world.server.hold(listPath)
+        let model = world.sheet(store, title: "New one")
+        let first = Task { await model.submit(opening: world.navigation) }
+        await read.arrived.untilRaised()
+        #expect(await until { !model.submitting })
+        model.title = "Another"
+        await world.server.update { $0.create = (201, taskJSON(3, title: "Another")) }
+        #expect(await model.submit(opening: world.navigation))
+        await read.release.raise()
+        #expect(await first.value == false)
+        #expect(world.navigation.tasksPath == [TaskRoute(projectKey: "WEB", taskKey: "WEB-3")])
+        #expect(await world.posts() == 2)
     }
 
     @Test func aClosedWindowsCardIsNotReadAgain() async throws {
@@ -659,12 +771,10 @@ struct TasksTests {
         let world = TaskWorld()
         let store = try await world.loaded()
         let gate = await world.server.hold(listPath)
-        let payload =
-            #"{"message":{"id":"0190f5c4-0000-7000-9000-000000000009","seq":"1","channelId":"\#(channel)","authorId":"\#(grace)","clientMsgId":"0190f5c4-0000-7000-9000-00000000000a","body":"hi","createdAt":"2026-12-10T10:00:00.000Z","version":1,"editedAt":null,"deletedAt":null,"deletedByModerator":false}}"#
         // One after another, as the socket hands them over.
         let handled = Task {
             await world.event("task:updated")
-            await world.realtime.handle(SocketEvent(payload: #"["message:new",\#(payload)]"#)!)
+            await world.message()
         }
         await gate.arrived.untilRaised()
         #expect(await until { world.directory.unread(for: channel)?.unreadCount == 1 })

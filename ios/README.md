@@ -155,7 +155,8 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   route finds a message by id.
 - **New task** takes a title (80) and a description (1000), all the route takes. The POST has no
   idempotency key and is sent once per press; without a clear answer (30 seconds at most) the sheet is free again and the list is read for a task by the
-  reader with the same texts and a higher number, else the sheet says it may have been created.
+  reader with the same texts and a higher number, else the sheet says it may have been created. A form changed
+  meanwhile stays open with that warning, whatever the answer.
 
 ## Realtime
 

@@ -720,6 +720,13 @@ public final class ChannelDirectory {
         wantedReload = (generation, clock.now + settlePause, true)
     }
 
+    /// The reader's projects changed (`project:added`, `project:removed`). Events are not held up by the
+    /// read, and several make one.
+    func noteProjectsChanged() { requestReload() }
+
+    /// For tests.
+    var wantsReload: Bool { wantedReload != nil }
+
     /// Asks for one list reload and returns at once. It belongs to this workspace and session, and
     /// never overtakes a load in flight: that answer is for somebody who is waiting.
     private func requestReload(after pause: Duration = .zero) {

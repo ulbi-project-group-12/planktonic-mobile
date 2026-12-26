@@ -339,6 +339,7 @@ public final class TaskStore {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             lists[projectKey] = ProjectList(items: answer.map(TaskItem.init))
+            forgetRefusals(projectKey)
         } catch {
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             let failure = TaskFailure(error)
@@ -355,6 +356,16 @@ public final class TaskStore {
     /// other's answers without end.
     private func askAgain(_ projectKey: String) {
         if isLive, lists[projectKey] != nil { wanted.insert(.list(projectKey)) }
+    }
+
+    /// The project can be read: what its cards were refused before says nothing now. The shown ones are
+    /// read again.
+    private func forgetRefusals(_ projectKey: String) {
+        for (key, card) in cards
+        where key.hasPrefix("\(projectKey)-") && (card.failure == .forbidden || card.failure == .projectGone) {
+            cards[key] = Card()
+            for route in shownRoutes where route.taskKey == key { readCard(route) }
+        }
     }
 
     private func performCard(_ route: TaskRoute) async {
@@ -463,7 +474,8 @@ public final class NewTask: Identifiable {
     /// The sheet went away: a late answer opens nothing.
     public func close() { closed = true }
 
-    /// True when the sheet has nothing left to do: the task exists, and was opened.
+    /// True when the sheet has nothing left to do: the task exists, was opened, and the form holds
+    /// nothing else.
     public func submit(opening navigation: AppNavigation) async -> Bool {
         guard store.isLive, !submitting else { return false }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -496,7 +508,7 @@ public final class NewTask: Identifiable {
             made = try await create(title: title, details: details)
             guard store.isLive else { return false }
             // The project was lost meanwhile: nothing of it is stored or opened.
-            guard store.epoch(of: projectKey) == epoch else { return true }
+            guard store.epoch(of: projectKey) == epoch else { return holdsOnly(title: title, details: details) }
             store.add(made, to: projectKey)
         } catch {
             guard store.isLive else { return false }
@@ -521,10 +533,24 @@ public final class NewTask: Identifiable {
             guard let found else { return false }
             made = found
         }
+        guard holdsOnly(title: title, details: details) else { return false }
         if !closed, navigation.moves == moves {
             navigation.open(task: TaskRoute(projectKey: projectKey, taskKey: made.key))
         }
         return true
+    }
+
+    /// The form can be typed in while a task is made and looked for. What was typed since is not in that
+    /// task: the sheet stays with it, says that a task may exist, and nothing is opened.
+    private func holdsOnly(title sentTitle: String, details sentDetails: String) -> Bool {
+        if closed
+            || (title.trimmingCharacters(in: .whitespacesAndNewlines) == sentTitle
+                && details.trimmingCharacters(in: .whitespacesAndNewlines) == sentDetails)
+        {
+            return true
+        }
+        failure = .mayHaveBeenCreated
+        return false
     }
 
     /// Sent once, and given up after `deadline`: without an answer the task may exist. The request is not

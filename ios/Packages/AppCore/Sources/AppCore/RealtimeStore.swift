@@ -627,7 +627,7 @@ public final class RealtimeStore {
             // The list of projects follows too, also for a project without channels.
             guard let changed = try? event.argument(ProjectEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
-            await reloadLists()
+            directory.noteProjectsChanged()
         default:
             break
         }
