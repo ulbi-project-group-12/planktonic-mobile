@@ -21,9 +21,10 @@ struct MainShell: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var navigation = AppNavigation()
     @State private var showsCreate = false
-    /// "New message" (UL-624), and "About channel" of a group.
+    /// "New message" (UL-624), and "About channel" of a group or of a project's channel (UL-620).
     @State private var newMessage: NewConversation?
     @State private var about: GroupAbout?
+    @State private var channelAbout: ChannelAbout?
     /// "New task" (UL-634).
     @State private var newTask: NewTask?
 
@@ -83,11 +84,12 @@ struct MainShell: View {
         }
         .onChange(of: workspaces.currentSlug, initial: true) { old, new in
             navigation.canCompose = new != nil
+            navigation.shows(workspace: new)
             // Another workspace, not the first settling of the list at launch.
             if old != nil, old != new {
-                navigation.workspaceChanged()
                 newMessage = nil
                 about = nil
+                channelAbout = nil
                 newTask = nil
             }
         }
@@ -118,11 +120,23 @@ struct MainShell: View {
         .sheet(item: Bindable(workspaces).pendingInvite) { invite in
             InviteSheet(workspaces: workspaces, invite: invite).coversFeed(navigation)
         }
+        // An invitation to a private channel (UL-620). One of an earlier sign-in is not shown.
+        .onAppear { workspaces.claimChannelInvite() }
+        .sheet(item: channelInvite) { invite in
+            ChannelInviteSheet(
+                model: ChannelInvitation(invite: invite, workspaces: workspaces, directory: directory),
+                navigation: navigation
+            )
+            .coversFeed(navigation)
+        }
         .sheet(item: $newMessage) { model in
             NewMessageSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
         .sheet(item: $about) { model in
             GroupAboutSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .sheet(item: $channelAbout) { model in
+            ChannelAboutSheet(model: model, directory: directory, navigation: navigation).coversFeed(navigation)
         }
         .sheet(item: $newTask) { model in
             NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
@@ -141,8 +155,18 @@ struct MainShell: View {
         }
     }
 
+    private var channelInvite: Binding<PendingChannelInvite?> {
+        let shown = workspaces.channelInvite
+        // The sheet that goes is the one that was drawn, not one opened since.
+        return Binding(get: { shown }, set: { if $0 == nil, let shown { workspaces.closeChannelInvite(shown.id) } })
+    }
+
     private func showAbout(_ channelID: String) {
         about = GroupAbout(directory: directory, channelID: channelID)
+        if about == nil {
+            channelAbout = ChannelAbout(
+                directory: directory, channelID: channelID, site: configuration.apiBaseURL)
+        }
     }
 
     private func showNewTask(_ projectKey: String) {
@@ -152,13 +176,16 @@ struct MainShell: View {
 
     /// Where the sign-in asked to go (an emailed link with `next`, UL-501).
     private func openDestination() async {
-        switch session.consumeDestination() {
+        let destination = session.consumeDestination()
+        switch destination {
         case .invite(let token)?:
             workspaces.pendingInvite = PendingInvite(token: token)
         case .workspace(let slug)?:
             await workspaces.select(slug)
-        case .channelInvite?, .home?, nil:
-            // Channel invitations need the channels (UL-504).
+        case .channelInvite?:
+            // Signed out again before it came to this: it is not the next account's.
+            if !Task.isCancelled, let destination { workspaces.open(channelInvite: destination) }
+        case .home?, nil:
             break
         }
     }
@@ -191,7 +218,7 @@ private struct TabShell: View {
                             ChannelFeedView(
                                 directory: directory, channelID: channelID, user: user,
                                 attachments: session.attachments, navigation: navigation, threadCovers: true)
-                            .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
+                            .modifier(AboutChannelButton(directory: directory, channelID: channelID, onAbout: onAbout))
                         case .thread(let target):
                             ThreadView(
                                 directory: directory, target: target, user: user, attachments: session.attachments,
@@ -277,7 +304,7 @@ private struct SplitShell: View {
                     ChannelFeedView(
                         directory: directory, channelID: channelID, user: user,
                         attachments: session.attachments, navigation: navigation, threadCovers: false)
-                    .modifier(GroupAboutButton(directory: directory, channelID: channelID, onAbout: onAbout))
+                    .modifier(AboutChannelButton(directory: directory, channelID: channelID, onAbout: onAbout))
                     .inspector(isPresented: showsThread) {
                         if let target = navigation.thread {
                             ThreadView(
