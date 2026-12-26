@@ -422,7 +422,10 @@ private struct FeedContent: View {
                 menuContent: AnyView(messageMenuItems(for: message)),
                 canRetry: directory.composerBlock(for: feed) == nil,
                 onRetry: { directory.retry(message.clientMsgId, of: feed) },
-                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } })
+                onDiscard: { if !feed.discard(message.clientMsgId) { discardFailed = true } },
+                onOpenOriginal: { original in
+                    Task { await directory.openOriginal(original, navigation: navigation) }
+                })
                 .contextMenu { messageMenuItems(for: message) }
         } footer: {
             let reactions = feed.reactions(of: message)
@@ -642,6 +645,12 @@ private struct FeedContent: View {
         if message.delivery == .sent, message.deletedAt == nil, !archived {
             Button { navigation.open(thread: message.id, in: feed.channelID) } label: {
                 Label("Reply in thread", systemImage: "arrowshape.turn.up.left")
+            }
+        }
+        // Also in an archived channel: reading is enough to forward from.
+        if directory.canForward(message, from: feed) {
+            Button { navigation.forwarding = ForwardMessage(directory: directory, feed: feed, message: message) } label: {
+                Label("Forward", systemImage: "arrowshape.turn.up.right")
             }
         }
         pinMenuItems(for: message)
@@ -943,7 +952,7 @@ private struct PinnedMessagesSheet: View {
 
     private func row(_ pin: ChannelPin) -> some View {
         let author = authorName(pin.message.authorId)
-        let text = preview(pin.message.body)
+        let text = preview(pin.message.previewBody)
         let date = pin.message.createdAt.formatted(.dateTime.day().month().year().hour().minute())
         return Button {
             guard let seq = pin.message.seq else { return }
@@ -1157,6 +1166,7 @@ struct MessageRow: View {
     var offersRetry = true
     let onRetry: () -> Void
     let onDiscard: () -> Void
+    let onOpenOriginal: (ForwardedOriginal) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1192,8 +1202,16 @@ struct MessageRow: View {
                     .font(.callout.italic())
                     .foregroundStyle(.secondary)
             } else {
-                MarkdownBody(markdown: message.markdown, names: names, currentUserID: currentUserID)
-                    .opacity(message.delivery == .sent ? 1 : 0.6)
+                // A forwarded copy without a note has an empty body: only the card shows.
+                if message.forwarded == nil || !message.body.isEmpty {
+                    MarkdownBody(markdown: message.markdown, names: names, currentUserID: currentUserID)
+                        .opacity(message.delivery == .sent ? 1 : 0.6)
+                }
+                if let original = message.forwarded {
+                    ForwardedCard(
+                        original: original, names: names, currentUserID: currentUserID,
+                        open: { onOpenOriginal(original) })
+                }
                 if message.isUnsent {
                     if !message.attachments.isEmpty {
                         UnsentFiles(files: message.attachments)
@@ -1227,7 +1245,8 @@ struct MessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // Attachment buttons must stay separately activatable; a combined element would swallow them.
         // The files of an unsent message are text only.
-        .accessibilityElement(children: message.attachments.isEmpty || message.isUnsent ? .combine : .contain)
+        .accessibilityElement(
+            children: (message.attachments.isEmpty || message.isUnsent) && message.forwarded == nil ? .combine : .contain)
     }
 }
 
@@ -1252,8 +1271,46 @@ private struct DeliveryMark: View {
     }
 }
 
+/// The quoted original under a forwarded message (UL-607): the mark, its date, the way to it and its text.
+private struct ForwardedCard: View {
+    let original: ForwardedOriginal
+    let names: [String: String]
+    let currentUserID: String
+    let open: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { mark; openButton }
+                VStack(alignment: .leading, spacing: 4) { mark; openButton }
+            }
+            MarkdownBody(markdown: original.markdown, names: names, currentUserID: currentUserID)
+        }
+        .padding(.leading, 10)
+        .overlay(alignment: .leading) { Rectangle().fill(.tertiary).frame(width: 2) }
+    }
+
+    private var mark: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrowshape.turn.up.right")
+                .accessibilityHidden(true)
+            Text("Forwarded")
+            Text(original.createdAt, format: .dateTime.day().month().year().hour().minute())
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var openButton: some View {
+        Button("Open original", action: open)
+            .font(.caption)
+            .buttonStyle(.borderless)
+    }
+}
+
 /// The blocks of a message, drawn with the web's chat styles in mind.
-private struct MarkdownBody: View {
+struct MarkdownBody: View {
     let markdown: MessageMarkdown
     let names: [String: String]
     let currentUserID: String

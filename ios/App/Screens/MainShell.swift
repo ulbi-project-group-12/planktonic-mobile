@@ -127,6 +127,18 @@ struct MainShell: View {
         .sheet(item: $newTask) { model in
             NewTaskSheet(model: model, navigation: navigation).coversFeed(navigation)
         }
+        .sheet(item: Bindable(navigation).forwarding) { model in
+            ForwardSheet(model: model, navigation: navigation).coversFeed(navigation)
+        }
+        .alert(
+            navigation.originalNotOpened == .failed
+                ? "Couldn't open the message." : "This message is not available.",
+            isPresented: Binding(
+                get: { navigation.originalNotOpened != nil },
+                set: { if !$0 { navigation.originalNotOpened = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        }
         .sheet(isPresented: Bindable(navigation).showsChannelSwitcher) {
             ChannelSwitcherSheet(directory: directory, navigation: navigation).coversFeed(navigation)
         }
