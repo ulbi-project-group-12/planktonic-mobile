@@ -184,6 +184,8 @@ public final class MessageFeed: ComposerDraft {
     public let pins: ChannelPins
     /// The user's own saved marks for this channel (UL-250).
     public let saved: ChannelSavedMessages
+    /// The reactions of the messages (UL-601).
+    public let reactions: ChannelReactions
     /// The user's edits and deletions of stored messages, and the open editor (UL-507).
     public let changes: MessageChanges
     /// The files attached in the composer (UL-614), kept like the draft.
@@ -195,6 +197,8 @@ public final class MessageFeed: ComposerDraft {
     public var threadComposers: [String: ThreadComposer] { retired ? [:] : unsent.threadComposers[channelID] ?? [:] }
     /// Set by the directory, which knows it from the lists.
     @ObservationIgnored var isArchived: @MainActor () -> Bool = { false }
+    /// The same: the channel is one where the reader may react.
+    @ObservationIgnored var allowsReactions: @MainActor () -> Bool = { true }
     /// Which thread each window shows.
     @ObservationIgnored private var shownThreads: [UUID: String] = [:]
     /// The unsent messages of the sign-in, this channel's among them.
@@ -347,6 +351,7 @@ public final class MessageFeed: ComposerDraft {
         self.authorID = authorID
         pins = ChannelPins(client: client, channelID: channelID)
         self.saved = saved ?? ChannelSavedMessages(client: client, channelID: channelID)
+        reactions = ChannelReactions(client: client, channelID: channelID, readerID: authorID)
         unsent = outbox ?? Outbox(client: client, accountID: authorID)
         self.uploads = AttachmentUploads(client: client, channelID: channelID, support: uploads, clock: clock)
         changes = MessageChanges(
@@ -375,6 +380,7 @@ public final class MessageFeed: ComposerDraft {
         readTracker = makeReadTracker()
         unsent.attach(self)
         changes.target = self
+        reactions.feed = self
     }
 
     /// Everything to show, oldest first: the stored messages, with the user's own changes over them,
@@ -385,6 +391,33 @@ public final class MessageFeed: ComposerDraft {
 
     /// False once the channel is gone, for now or for good.
     public var canSend: Bool { available && !retired }
+
+    /// Whether the reader can put and take back reactions here now. The server decides about each one.
+    public var takesReactions: Bool { canSend && !accessRefused && allowsReactions() }
+
+    /// The chips under [message]. None on a deleted one, also while its deletion has no answer.
+    public func reactions(of message: FeedMessage) -> [Reaction] {
+        guard message.deletedAt == nil else { return [] }
+        return reactions.shown(message.id)
+    }
+
+    /// Whether [message] takes a reaction now.
+    public func canReact(to message: FeedMessage) -> Bool {
+        takesReactions && !message.isUnsent && message.deletedAt == nil
+    }
+
+    /// Puts [emoji] on [message], or takes it back if the reader has it. What was open or under a finger
+    /// may be older than the channel's state, so that is asked again here.
+    public func toggleReaction(_ emoji: String, on message: FeedMessage) {
+        guard let row = timeline.first(where: { $0.id == message.id }), canReact(to: row) else { return }
+        reactions.toggle(emoji, on: row.id)
+    }
+
+    /// `reaction:changed`.
+    func apply(_ change: ReactionChange) {
+        // As for the edits: the rows of a page on its way are read again.
+        if !reactions.apply(change) { returns += 1 }
+    }
 
     /// Whether `@here` is offered: in project channels and groups, not in a direct message.
     public var offersHere: Bool { !isConversation || groupConversation }
@@ -677,7 +710,7 @@ public final class MessageFeed: ComposerDraft {
         for _ in 0..<Self.forwardPages {
             let last = messages.last?.seq ?? 0
             let catchUpsAtRequest = catchUps
-            let returnsAtRequest = returns
+            let asked = askedNow
             do {
                 let page = try await answer(by: deadline) { [client, channelID] in
                     try await client.messagesList(
@@ -685,9 +718,9 @@ public final class MessageFeed: ComposerDraft {
                     ).ok.body.json
                 }
                 guard started == historyGeneration, !retired else { return nil }
-                let rows = page.messages.compactMap(Self.message)
-                merge(rows, askedAt: returnsAtRequest)
-                if !toEnd { endFailedJump(reaching: rows.compactMap(\.seq)) }
+                let history = History(page)
+                merge(history, asked: asked)
+                if !toEnd { endFailedJump(reaching: history.rows.compactMap(\.seq)) }
                 let end = messages.last?.seq ?? 0
                 if !toEnd, end != last {
                     // History the reader asked for, not arrivals: they stay where they are.
@@ -705,6 +738,7 @@ public final class MessageFeed: ComposerDraft {
                 highestArrivalSeq = max(arrival, end)
                 if !hasNewer || (page.hasMore && !toEnd) { return nil }
             } catch {
+                noteRefusedPage(error, asked: asked)
                 // A page superseded while it was in flight must not mark the newer window's controls.
                 if started == historyGeneration, !retired, !Self.isCancellation(error) { newerFailed = true }
                 return error
@@ -756,7 +790,7 @@ public final class MessageFeed: ComposerDraft {
         beginNavigation()
         let started = historyGeneration
         let catchUpsAtRequest = catchUps
-        let returnsAtRequest = returns
+        let asked = askedNow
         destination?.load = started
         destination?.failed = false
         endLoads += 1
@@ -774,7 +808,7 @@ public final class MessageFeed: ComposerDraft {
             guard started == historyGeneration, !retired else { return .superseded }
             // Pages asked for while this one was on its way belong to the rows it replaces.
             beginNavigation()
-            replaceRows(with: page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
+            replaceRows(with: History(page), asked: asked)
             hasOlder = page.hasMore
             // The schema lets any answer omit `hasMoreAfter` (only `aroundSeq` sends it). Absent
             // means unknown, not "nothing newer": keep the window's forward navigation — the
@@ -804,6 +838,7 @@ public final class MessageFeed: ComposerDraft {
             if !isConversation, !namesRequested { Task { await loadNames() } }
             return .opened
         } catch {
+            noteRefusedPage(error, asked: asked)
             // Only the request that still owns the navigation reports its failure; a newer navigation
             // owns the outcome and the banner state now.
             guard started == historyGeneration, !retired else { return .superseded }
@@ -968,7 +1003,7 @@ public final class MessageFeed: ComposerDraft {
         endLoads += 1
         defer { endLoads -= 1 }
         let started = historyGeneration
-        let returnsAtRequest = returns
+        let asked = askedNow
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(end))
@@ -976,12 +1011,70 @@ public final class MessageFeed: ComposerDraft {
             guard started == historyGeneration, !hasNewer, !retired else { return false }
             // Too far behind, as in `catchUp`: the newest page takes over.
             if page.hasMore { return await loadLatest() }
-            merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest)
+            merge(History(page), asked: asked)
             highestArrivalSeq = max(highestArrivalSeq ?? 0, messages.last?.seq ?? 0)
             return true
         } catch {
+            noteRefusedPage(error, asked: asked)
             return false
         }
+    }
+
+    // MARK: history reads
+
+    /// When a page was asked for: what changed since then may be missing in it.
+    private struct Asked {
+        let returns: Int
+        let access: [Int]
+        let reactions: Int
+    }
+
+    private var askedNow: Asked {
+        Asked(returns: returns, access: accessMoment, reactions: reactions.moment)
+    }
+
+    /// A page that the server refuses says the same as a refused mark. An answer older than another one
+    /// about the access does not decide.
+    private func noteRefusedPage(_ error: any Error, asked: Asked) {
+        guard let status = error.apiError?.status, status == 403 || status == 404, asked.access == accessMoment, !accessRefused
+        else { return }
+        noteRefused()
+    }
+
+    /// A page of the history. Only such a read has the reactions: other copies do not tell them.
+    private struct History {
+        var rows: [FeedMessage]
+        let reactions: [String: [Reaction]]
+
+        init(_ page: Operations.MessagesList.Output.Ok.Body.JsonPayload) {
+            rows = page.messages.compactMap(MessageFeed.message)
+            reactions = Dictionary(
+                page.messages.map { message in
+                    (message.id, (message.reactions ?? []).map {
+                        Reaction(emoji: $0.emoji, count: $0.count, mine: $0.mine)
+                    })
+                }, uniquingKeysWith: { _, new in new })
+        }
+    }
+
+    private func merge(_ page: History, asked: Asked) {
+        for row in page.rows {
+            reactions.take(page.reactions[row.id] ?? [], of: row.id, askedAt: asked.reactions)
+        }
+        merge(page.rows, askedAt: asked.returns)
+    }
+
+    /// Reactions whose order the answers did not tell are read again, like rows that missed an event:
+    /// until it succeeds, and only while the channel is on screen.
+    func rereadDoubtful() {
+        guard !retired else { return }
+        unverified.formUnion(doubtfulSeqs)
+        verifyRows()
+    }
+
+    private var doubtfulSeqs: [Int64] {
+        let ids = reactions.doubtful
+        return ids.isEmpty ? [] : messages.filter { ids.contains($0.id) }.compactMap(\.seq)
     }
 
     // MARK: rows kept through an absence
@@ -1038,23 +1131,30 @@ public final class MessageFeed: ComposerDraft {
             verification = nil
             return nil
         }
-        let returnsAtRequest = returns
+        let asked = askedNow
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(first - 1))
             ).ok.body.json
             guard !Task.isCancelled else { return nil }
-            let rows = page.messages.compactMap(Self.message)
+            var history = History(page)
+            let last = history.rows.last?.seq ?? .max
             let loaded = Set(messages.compactMap(\.seq))
             // Only what is shown: this page says nothing about the end of the feed.
-            merge(rows.filter { $0.seq.map(loaded.contains) ?? false }, askedAt: returnsAtRequest)
+            history.rows.removeAll { !($0.seq.map(loaded.contains) ?? false) }
+            merge(history, asked: asked)
             // A row the server no longer has is not asked for again.
-            if returnsAtRequest == returns {
-                let last = rows.last?.seq ?? .max
+            for row in messages where row.seq.map({ $0 >= first && $0 <= last }) ?? false {
+                reactions.settleDoubt(row.id, askedAt: asked.reactions)
+            }
+            if asked.returns == returns {
                 unverified = unverified.filter { $0 < first || $0 > last }
+                // Doubted since this page was asked for.
+                unverified.formUnion(doubtfulSeqs)
             }
             return true
         } catch {
+            if !Task.isCancelled { noteRefusedPage(error, asked: asked) }
             return false
         }
     }
@@ -1364,6 +1464,7 @@ public final class MessageFeed: ComposerDraft {
         unsent.detach(self)
         uploads.retire()
         changes.retire()
+        reactions.retire()
         draft = ""
         mentionPicks = []
         endCheck?.cancel()
@@ -1589,7 +1690,20 @@ public final class MessageFeed: ComposerDraft {
         uncountedEnd = nil
         // Pages asked for before the refusal do not take it back.
         returns += 1
+        // No reaction shows until a read succeeds, so one is asked for. The lists may end that.
+        reactions.refuse()
+        unverified = Set(messages.compactMap(\.seq))
         onDoubt(nil)
+        verifyRows()
+    }
+
+    /// Changes when the server lets the reader in, or the channel comes back: a refusal asked for before
+    /// that is an old answer.
+    var accessMoment: [Int] { [grants, returns] }
+
+    /// A refusal that is too old to decide. The lists say what became of the channel.
+    func noteOldRefusal() {
+        if !retired { onDoubt(nil) }
     }
 
     /// What the bar over the feed says; nil: there is nothing to say.
@@ -1696,7 +1810,7 @@ public final class MessageFeed: ComposerDraft {
             checkEnd()
         }
         let catchUpsAtRequest = catchUps
-        let returnsAtRequest = returns
+        let asked = askedNow
         beginNavigation()
         // This load owns the navigation while the generation stays at its own increment. The
         // gap branch advances it once more for itself; anyone else's advance means the rows and
@@ -1707,17 +1821,17 @@ public final class MessageFeed: ComposerDraft {
             // A window requested after this page must not be replaced by the older answer.
             guard ownership == historyGeneration else { return false }
             let arrivalBeforeCommit = highestArrivalSeq
-            let latest = page.messages.compactMap(Self.message)
-            if let oldestNew = latest.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
+            let latest = History(page)
+            if let oldestNew = latest.rows.first?.seq, let newestKept = contiguousEnd, oldestNew > newestKept + 1 {
                 // A gap: what was shown is no longer contiguous with the newest page.
                 beginNavigation()
                 ownership = historyGeneration
-                replaceRows(with: latest, askedAt: returnsAtRequest)
+                replaceRows(with: latest, asked: asked)
                 hasOlder = page.hasMore
                 olderFailed = false
             } else {
                 let wasEmpty = messages.isEmpty
-                merge(latest, askedAt: returnsAtRequest)
+                merge(latest, asked: asked)
                 if !loadedOnce || wasEmpty { hasOlder = page.hasMore }
             }
             loadedOnce = true
@@ -1748,6 +1862,7 @@ public final class MessageFeed: ComposerDraft {
             }
             fetched = true
         } catch {
+            noteRefusedPage(error, asked: asked)
             if ownership == historyGeneration, !Self.isCancellation(error) { loadFailure = WorkspaceFailure(error) }
         }
         if !isConversation, !namesRequested { await loadNames() }
@@ -1934,7 +2049,7 @@ public final class MessageFeed: ComposerDraft {
             return await loadLatest()
         }
         let started = historyGeneration
-        let returnsAtRequest = returns
+        let asked = askedNow
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(afterSeq: String(end))
@@ -1944,9 +2059,10 @@ public final class MessageFeed: ComposerDraft {
                 behind = true
                 return true
             }
-            if !page.hasMore { merge(page.messages.compactMap(Self.message), askedAt: returnsAtRequest) }
+            if !page.hasMore { merge(History(page), asked: asked) }
             return await loadLatest()
         } catch {
+            noteRefusedPage(error, asked: asked)
             return Self.isCancellation(error)
         }
     }
@@ -1957,7 +2073,7 @@ public final class MessageFeed: ComposerDraft {
         loadingOlder = true
         defer { loadingOlder = false }
         let started = historyGeneration
-        let returnsAtRequest = returns
+        let asked = askedNow
         do {
             let page = try await client.messagesList(
                 path: .init(channelId: channelID), query: .init(beforeSeq: String(first))
@@ -1965,14 +2081,15 @@ public final class MessageFeed: ComposerDraft {
             guard started == historyGeneration else { return }
             let basis = lastReadSeq ?? messages.last?.seq ?? 0
             let foreign = foreignRows(after: basis)
-            let rows = page.messages.compactMap(Self.message)
-            merge(rows, askedAt: returnsAtRequest)
-            endFailedJump(reaching: rows.compactMap(\.seq))
+            let history = History(page)
+            merge(history, asked: asked)
+            endFailedJump(reaching: history.rows.compactMap(\.seq))
             // These rows explain a part of the settled count, and nothing that was lost since.
             answeredQuestion?.unexplained -= foreignRows(after: basis) - foreign
             hasOlder = page.hasMore
             olderFailed = false
         } catch {
+            noteRefusedPage(error, asked: asked)
             if started == historyGeneration, !Self.isCancellation(error) { olderFailed = true }
         }
     }
@@ -2166,7 +2283,7 @@ public final class MessageFeed: ComposerDraft {
 
     private func rereadAttachmentPage(around seq: Int64, fileIDs: [String], covered: inout Set<String>) async {
         let started = historyGeneration
-        let returnsAtRequest = returns
+        let asked = askedNow
         // Even a failed read is one of the file's bounded attempts, and it is never chosen again
         // in this round. Colocated files are counted below only when the page really covers them.
         var counted: Set<String> = []
@@ -2181,8 +2298,8 @@ public final class MessageFeed: ComposerDraft {
                 query: .init(aroundSeq: String(seq), limit: String(Self.livePageSize))
             ).ok.body.json
             guard started == historyGeneration, !retired else { return }
-            let rows = page.messages.compactMap(Self.message)
-            for row in rows {
+            let history = History(page)
+            for row in history.rows {
                 for attachment in row.attachments where attachment.isInlineImage && attachment.status == .pending {
                     covered.insert(attachment.fileId)
                     if counted.insert(attachment.fileId).inserted {
@@ -2190,7 +2307,7 @@ public final class MessageFeed: ComposerDraft {
                     }
                 }
             }
-            merge(rows, askedAt: returnsAtRequest)
+            merge(history, asked: asked)
         } catch {}
     }
 
@@ -2207,11 +2324,13 @@ public final class MessageFeed: ComposerDraft {
 
     /// Puts [page] in the place of the rows shown. A row in both keeps its newer version: its edit or
     /// deletion can have come after the page was read.
-    private func replaceRows(with page: [FeedMessage], askedAt: Int) {
+    private func replaceRows(with page: History, asked: Asked) {
         cancelVerification()
         let shown = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        var page = page
+        page.rows = page.rows.map { $0.replacing(shown[$0.id]) }
         messages = []
-        merge(page.map { $0.replacing(shown[$0.id]) }, askedAt: askedAt)
+        merge(page, asked: asked)
     }
 
     /// Adds [incoming] by `seq`, a stored message replacing its older copy (same id). [askedAt]:
@@ -2230,6 +2349,7 @@ public final class MessageFeed: ComposerDraft {
                 readTracker?.noteOwn(seq: seq)
             }
         }
+        reactions.keep(Set(byID.keys))
         messages = byID.values.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
         noteProvenEnd(messages.last?.seq ?? 0)
         if let edited = changes.edit?.messageID, let copy = byID[edited] { changes.noteConfirmed(copy) }
@@ -2245,6 +2365,7 @@ public final class MessageFeed: ComposerDraft {
                 unverified.formUnion(seqs)
             }
         }
+        unverified.formUnion(doubtfulSeqs)
         unverified.formIntersection(loadedSeqs)
         verifyRows()
         if !visibleSeqs.isSubset(of: loadedSeqs) {

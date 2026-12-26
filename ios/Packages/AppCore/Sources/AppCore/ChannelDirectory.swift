@@ -443,6 +443,7 @@ public final class ChannelDirectory {
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
         feed.isArchived = { [weak self] in self?.isArchived(id) ?? false }
+        feed.allowsReactions = { [weak self] in self?.allowsReactions(id) ?? false }
         feed.uploads.onAccess = { [noteSeen] in noteSeen([id]) }
         if let ledger = ledgers[id] { tellFacts(of: ledger, to: feed) }
         // A view that still shows a removed channel asks for a feed again.
@@ -540,6 +541,12 @@ public final class ChannelDirectory {
     /// Whether the latest channel list marks the channel archived. Conversations cannot be archived.
     public func isArchived(_ channelID: String) -> Bool {
         archivedChannels.contains(channelID.lowercased())
+    }
+
+    /// The server takes reactions from whoever may write: not in an archive, and not in a direct message
+    /// whose other person has left.
+    private func allowsReactions(_ id: String) -> Bool {
+        !isArchived(id) && !conversations.contains { $0.id.lowercased() == id && !$0.isGroup && !$0.active }
     }
 
     /// Why nothing can be written in a channel now.
