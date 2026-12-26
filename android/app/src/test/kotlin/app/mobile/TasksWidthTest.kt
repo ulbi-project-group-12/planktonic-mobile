@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.navigation3.runtime.rememberNavBackStack
 import app.mobile.realtime.ConnectionState
@@ -130,4 +131,29 @@ class TasksWidthTest {
         val spinners = compose.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate), useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(0, spinners.size)
     }
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+    fun aFailedProjectListShowsAnErrorAndRetry() {
+        var retries = 0
+        compose.setContent {
+            AppTheme {
+                TasksListDetail(
+                    rememberNavBackStack(TaskListKey),
+                    TasksUiState(projects = emptyList(), projectsFailed = true),
+                    ConnectionState.CONNECTED,
+                    currentWindowAdaptiveInfo(),
+                    onPickProject = {},
+                    onRefresh = { retries += 1 },
+                    onNewTask = {},
+                    card = { _, _, _ -> },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Couldn’t load the projects").assertExists()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(1, retries)
+    }
+
 }

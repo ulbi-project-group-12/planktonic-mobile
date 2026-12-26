@@ -41,6 +41,7 @@ class NewTaskController(
     private val slug: String,
     val projectKey: String,
     private val deadlineMs: Long = 30_000L,
+    initialState: NewTaskState = NewTaskState(),
     private val currentUserId: () -> String?,
 ) {
     companion object {
@@ -49,7 +50,7 @@ class NewTaskController(
         const val DESCRIPTION_MAX = 1000
     }
 
-    private val mutableState = MutableStateFlow(NewTaskState())
+    private val mutableState = MutableStateFlow(initialState)
     val state: StateFlow<NewTaskState> = mutableState.asStateFlow()
 
     @Volatile

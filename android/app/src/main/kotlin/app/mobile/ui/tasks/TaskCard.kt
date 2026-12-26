@@ -54,7 +54,10 @@ fun TaskCardRoute(
     onOpenChannel: (String) -> Unit,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    LaunchedEffect(route) { viewModel.showCard(route) }
+    val placeKey by viewModel.placeKey.collectAsStateWithLifecycle()
+    LaunchedEffect(route, placeKey) {
+        if (placeKey != null) viewModel.showCard(route)
+    }
     DisposableEffect(route) {
         onDispose { viewModel.hideCard(route) }
     }
@@ -110,6 +113,18 @@ fun TaskCard(
                     }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
+                    if (failure != null) {
+                        item(key = "refresh-failed") {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Text(stringResource(R.string.task_view_refresh_failed), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    stringResource(R.string.task_view_refresh_failed_hint),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
                     item(key = "head") {
                         TaskHead(item)
                     }

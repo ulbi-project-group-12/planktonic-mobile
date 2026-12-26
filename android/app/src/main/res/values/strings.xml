@@ -452,6 +452,7 @@
     <string name="task_validation_title_required">Enter a task title</string>
     <string name="task_validation_title_too_long">Title must be %1$d characters or fewer</string>
     <string name="task_validation_description_too_long">Description must be %2$d characters or fewer</string>
+    <string name="task_projects_load_failed">Couldn’t load the projects</string>
     <string name="task_list_loading">Loading tasks</string>
     <string name="task_list_empty">No tasks yet</string>
     <string name="task_list_load_failed">Couldn’t load tasks</string>
@@ -478,6 +479,8 @@
     <string name="task_view_forbidden">You can’t see the tasks of this project</string>
     <string name="task_view_forbidden_hint">Only project members can open its tasks. Ask a project admin to add you.</string>
     <string name="task_view_load_failed">Couldn’t load the task</string>
+    <string name="task_view_refresh_failed">Couldn’t refresh the task</string>
+    <string name="task_view_refresh_failed_hint">Showing the last loaded copy. Check your connection and try again.</string>
     <string name="task_view_back">Back to tasks</string>
     <string name="task_view_assignee">Assignee</string>
     <string name="task_view_priority">Priority</string>

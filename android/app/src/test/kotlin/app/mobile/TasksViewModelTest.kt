@@ -244,11 +244,14 @@ class TasksViewModelTest {
         val fixture = fixture()
         fixture.signedInto("team")
         fixture.workspaceApi.projects = { throw java.io.IOException("500") }
+        backgroundScope.launch { fixture.viewModel.ui.collect {} }
+        advanceUntilIdle()
 
         fixture.viewModel.refresh()
         advanceUntilIdle()
 
         assertNotNull(fixture.viewModel.ui.value.projects)
+        assertTrue(fixture.viewModel.ui.value.projectsFailed)
     }
 
     @Test

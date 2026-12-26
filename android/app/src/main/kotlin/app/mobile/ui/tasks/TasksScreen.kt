@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -150,9 +152,13 @@ fun TaskListPane(
             },
         )
         ConnectionBanner(connection)
-        PullToRefreshBox(isRefreshing = list?.items == null && list?.failure == null, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        val waitingForList = project != null && list?.items == null && list?.failure == null
+        PullToRefreshBox(isRefreshing = state.projects == null || waitingForList, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize()) {
                 when {
+                    state.projectsFailed && state.projects.isNullOrEmpty() -> item(key = "projects-failed") {
+                        ProjectListFailure(onRefresh)
+                    }
                     state.projects == null -> item(key = "loading") { CenteredMessage(stringResource(R.string.task_list_loading), progress = true) }
                     state.projects.isEmpty() -> item(key = "no-projects") { CenteredMessage(stringResource(R.string.tasks_no_projects)) }
                     project == null -> item(key = "no-project") { CenteredMessage(stringResource(R.string.tasks_no_projects)) }
@@ -164,6 +170,16 @@ fun TaskListPane(
                     }
                     list?.items == null -> item(key = "loading") { CenteredMessage(stringResource(R.string.task_list_loading), progress = true) }
                     else -> {
+                        if (state.projectsFailed) {
+                            item(key = "projects-refresh-failed") {
+                                Text(
+                                    stringResource(R.string.task_projects_load_failed),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
                         if (list.failure != null) {
                             item(key = "refresh-failed") {
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -193,10 +209,21 @@ fun TaskListPane(
 @Composable
 private fun ProjectPicker(projects: List<Project>?, selected: String?, onPick: (String) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }, enabled = !projects.isNullOrEmpty()) {
-            val selectedName = projects?.firstOrNull { it.key == selected }?.name ?: selected
-            Text(selectedName ?: stringResource(R.string.task_project_picker), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val selectedName = projects?.firstOrNull { it.key == selected }?.name ?: selected
+    val pickerLabel = selectedName ?: stringResource(R.string.task_project_picker)
+    val fontScale = LocalDensity.current.fontScale
+    val pickerMaxWidth = when {
+        fontScale >= 1.5f -> 72.dp
+        fontScale >= 1.2f -> 100.dp
+        else -> 128.dp
+    }
+    Box(Modifier.widthIn(max = pickerMaxWidth)) {
+        TextButton(
+            onClick = { open = true },
+            enabled = !projects.isNullOrEmpty(),
+            modifier = Modifier.semantics { contentDescription = pickerLabel },
+        ) {
+            Text(pickerLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             projects.orEmpty().forEach { project ->
@@ -229,13 +256,13 @@ private fun TaskListItem(item: TaskItem, selected: Boolean, onOpen: () -> Unit) 
         headlineContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(item.key, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             }
         },
         supportingContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TaskStatusChip(item)
-                Text(assignee, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                Text(assignee, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 Text(
                     if (overdue) stringResource(R.string.task_due_overdue) else due,
                     maxLines = 1,
@@ -274,6 +301,18 @@ fun statusLabel(item: TaskItem): String = when {
     item.statusKind == TaskStatusKind.REVIEW -> stringResource(R.string.task_status_review)
     item.statusKind == TaskStatusKind.DONE -> stringResource(R.string.task_status_done)
     else -> item.columnName
+}
+
+@Composable
+private fun ProjectListFailure(onRetry: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(R.string.task_projects_load_failed), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+    }
 }
 
 @Composable

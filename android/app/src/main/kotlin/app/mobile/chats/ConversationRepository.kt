@@ -204,7 +204,19 @@ class ConversationRepository @Inject constructor(
      * Replaces the workspace's stored list with the server's; throws when a request fails or the
      * sign-in changed meanwhile: then the list is another account's, and it is dropped.
      */
-    suspend fun refresh(slug: String) = signIns.bound {
+    suspend fun refresh(slug: String) {
+        val askedSignIn = signIns.current
+        try {
+            refreshInSignIn(slug)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (askedSignIn != null && signIns.current == askedSignIn) projects?.noteFailure(askedSignIn, slug)
+            throw error
+        }
+    }
+
+    private suspend fun refreshInSignIn(slug: String) = signIns.bound {
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
