@@ -86,6 +86,10 @@ public final class AppNavigation {
     /// Counts the changes of the section, channel, thread and task, and every channel or message opened,
     /// also in the channel on screen: a late answer can tell that the reader went elsewhere.
     private(set) var moves = 0
+    /// The message being forwarded (UL-607): its sheet stands over the window.
+    public var forwarding: ForwardMessage?
+    /// Why "Open original" of a forwarded message opened nothing.
+    public var originalNotOpened: ChannelDirectory.OriginalOutcome?
     /// ⌘K: jump to a channel.
     public var showsChannelSwitcher = false
     /// ⌘N: bumped on each request for a new message; the composer (UL-505) follows it.
@@ -188,6 +192,8 @@ public final class AppNavigation {
         channelID = nil
         messageTarget = nil
         tasksPath = []
+        forwarding = nil
+        originalNotOpened = nil
     }
 
     public func requestCompose() {

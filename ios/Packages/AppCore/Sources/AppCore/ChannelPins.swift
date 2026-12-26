@@ -182,7 +182,8 @@ public final class ChannelPins {
             id: payload.message.id, clientMsgId: payload.message.clientMsgId.lowercased(), seq: seq,
             authorId: payload.message.authorId, body: payload.message.body, createdAt: payload.message.createdAt,
             editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt,
-            deletedByModerator: payload.message.deletedByModerator, version: payload.message.version)
+            deletedByModerator: payload.message.deletedByModerator, version: payload.message.version,
+            forwarded: ForwardedOriginal(payload.message.forwarded))
         return ChannelPin(
             channelID: payload.channelId, messageID: payload.messageId, pinnedByID: payload.pinnedById,
             pinnedAt: payload.pinnedAt, message: message)
@@ -198,6 +199,8 @@ public final class ChannelPins {
 /// The message fields every generated pin payload shares. The generator makes a separate type per
 /// operation; the small protocol lets the store convert the list and the pin answer the same way.
 private protocol RESTPinMessage {
+    associatedtype Forwarded: RESTForwarded
+    var forwarded: Forwarded? { get }
     var id: String { get }
     var clientMsgId: String { get }
     var seq: String { get }

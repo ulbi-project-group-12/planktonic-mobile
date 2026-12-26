@@ -486,6 +486,8 @@ protocol RESTMessage {
     var deletedByModerator: Bool { get }
     var version: Int { get }
     var attachments: [Attachment]? { get }
+    associatedtype Forwarded: RESTForwarded
+    var forwarded: Forwarded? { get }
 }
 
 protocol RESTMessageAttachment {
@@ -514,6 +516,6 @@ extension FeedMessage {
                 FeedAttachment(
                     fileId: $0.fileId, name: $0.name, mime: $0.mime, size: $0.size,
                     status: FeedAttachmentStatus(rawValue: $0.status), width: $0.width, height: $0.height)
-            })
+            }, forwarded: ForwardedOriginal(payload.forwarded))
     }
 }

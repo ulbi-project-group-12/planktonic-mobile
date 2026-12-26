@@ -39,24 +39,33 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
     /// Its thread, once somebody replied (UL-599). Only a history read and `thread:reply:new` bring it:
     /// nil in any other copy means "not told", never "no replies".
     public internal(set) var thread: ThreadSummary?
+    /// The original a forwarded copy quotes (UL-607); [body] is then the note. Every copy of the message
+    /// carries it, and it never changes. Nil for a deleted one.
+    public let forwarded: ForwardedOriginal?
+
+    /// The body, or for a forwarded copy without a note the original's: what a one-line preview shows.
+    public var previewBody: String {
+        body.allSatisfy(\.isWhitespace) ? forwarded?.body ?? body : body
+    }
 
     public init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date? = nil, deletedAt: Date? = nil, deletedByModerator: Bool = false,
         delivery: Delivery = .sent, version: Int = 0, attachments: [FeedAttachment] = [],
-        thread: ThreadSummary? = nil
+        thread: ThreadSummary? = nil, forwarded: ForwardedOriginal? = nil
     ) {
         self.init(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
             editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: delivery,
-            version: version, attachments: attachments, thread: thread,
+            version: version, attachments: attachments, thread: thread, forwarded: forwarded,
             markdown: MessageMarkdown(deletedAt == nil ? body : ""))
     }
 
     private init(
         id: String, clientMsgId: String, seq: Int64?, authorId: String, body: String, createdAt: Date,
         editedAt: Date?, deletedAt: Date?, deletedByModerator: Bool, delivery: Delivery, version: Int,
-        attachments: [FeedAttachment], thread: ThreadSummary?, markdown: MessageMarkdown
+        attachments: [FeedAttachment], thread: ThreadSummary?, forwarded: ForwardedOriginal?,
+        markdown: MessageMarkdown
     ) {
         self.id = id
         self.clientMsgId = clientMsgId
@@ -71,6 +80,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         self.version = version
         self.attachments = attachments
         self.thread = thread
+        self.forwarded = deletedAt == nil ? forwarded : nil
         self.markdown = markdown
     }
 
@@ -82,7 +92,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         FeedMessage(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body, createdAt: createdAt,
             editedAt: editedAt, deletedAt: deletedAt, deletedByModerator: deletedByModerator, delivery: .sending,
-            version: version, attachments: attachments, thread: thread, markdown: markdown)
+            version: version, attachments: attachments, thread: thread, forwarded: forwarded, markdown: markdown)
     }
 
     /// The row while the user's own deletion has no answer.
@@ -90,7 +100,8 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
         FeedMessage(
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: "", createdAt: createdAt,
             editedAt: editedAt, deletedAt: date, deletedByModerator: byModerator, delivery: .sending,
-            version: version, attachments: attachments, thread: thread, markdown: MessageMarkdown(""))
+            version: version, attachments: attachments, thread: thread, forwarded: forwarded,
+            markdown: MessageMarkdown(""))
     }
 
     /// The same message with another attachment list; delivery is this device's state, not part
@@ -100,7 +111,7 @@ public struct FeedMessage: Equatable, Identifiable, Sendable {
             id: id, clientMsgId: clientMsgId, seq: seq, authorId: authorId, body: body,
             createdAt: createdAt, editedAt: editedAt, deletedAt: deletedAt,
             deletedByModerator: deletedByModerator, delivery: delivery, version: version,
-            attachments: attachments, thread: thread)
+            attachments: attachments, thread: thread, forwarded: forwarded)
         return copy
     }
 
@@ -2406,7 +2417,7 @@ public final class MessageFeed: ComposerDraft {
             thread: payload.thread.map {
                 ThreadSummary(
                     replyCount: $0.replyCount, lastReplyAt: $0.lastReplyAt, recentReplierIDs: $0.recentReplierIds)
-            })
+            }, forwarded: ForwardedOriginal(payload.forwarded))
     }
 
     private nonisolated static func attachments(
@@ -2427,7 +2438,8 @@ public final class MessageFeed: ComposerDraft {
             id: payload.id, clientMsgId: payload.clientMsgId.lowercased(), seq: seq, authorId: payload.authorId,
             body: payload.body, createdAt: payload.createdAt, editedAt: payload.editedAt,
             deletedAt: payload.deletedAt, deletedByModerator: payload.deletedByModerator,
-            version: payload.version, attachments: attachments(payload.attachments))
+            version: payload.version, attachments: attachments(payload.attachments),
+            forwarded: ForwardedOriginal(payload.forwarded))
     }
 
     private nonisolated static func attachments(
