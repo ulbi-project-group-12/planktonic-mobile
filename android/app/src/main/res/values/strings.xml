@@ -215,6 +215,19 @@
     <string name="feed_edit_interrupted">Saving was interrupted. Save the text again.</string>
     <string name="feed_change_forbidden">You cannot change this message.</string>
     <string name="feed_change_gone">This message no longer exists.</string>
+    <string name="feed_add_reaction">Add reaction</string>
+    <string name="feed_reactions">Reactions</string>
+    <string name="feed_react_with">React with %1$s</string>
+    <plurals name="feed_reaction_count">
+        <item quantity="one">%d reaction</item>
+        <item quantity="other">%d reactions</item>
+    </plurals>
+    <string name="feed_reaction">%1$s %2$s. React too</string>
+    <string name="feed_reaction_mine">%1$s %2$s, including yours. Remove yours</string>
+    <string name="feed_reaction_label">%1$s %2$s</string>
+    <string name="feed_reaction_mine_label">%1$s %2$s, including yours</string>
+    <string name="feed_reaction_failed">The reaction was not saved. Try again.</string>
+    <string name="feed_reaction_forbidden">You cannot react to messages in this channel.</string>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_syncing">Catching up…</string>
     <string name="connection_reconnecting">Connection lost. Reconnecting…</string>

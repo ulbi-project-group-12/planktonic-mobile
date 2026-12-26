@@ -1,0 +1,332 @@
+package app.mobile
+
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.chats.LiveMessageKind
+import app.mobile.chats.ReactionChange
+import app.mobile.chats.ReactionCount
+import app.mobile.chats.ReactionDoubt
+import app.mobile.chats.ReactionLedger
+import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.Reaction
+import app.mobile.data.local.encodeReactions
+import app.mobile.data.local.reactions
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+/** Every way to read history against the changes around it (UL-602). */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ReactionReadsTest {
+    /** One way to read, and a message that its page has. Seven to nine are stored, ten was missed. */
+    private class Way(val name: String, val seq: Long, val read: suspend ReactionWorld.() -> Unit)
+
+    private val ways = listOf(
+        Way("newest", 8) { messages.refreshLatest(channel) },
+        Way("catch-up", 10) { messages.catchUp(channel) },
+        Way("older", 5) { messages.loadOlder(channel) },
+        Way("window around", 8) { messages.readWindowAround(channel, 8, 3) },
+        Way("window before", 8) { messages.readWindowBefore(channel, 9, 3) },
+        Way("window after", 8) { messages.readWindowAfter(channel, 7, 3) },
+        Way("one again", 8) { messages.readAgain(channel, ReactionDoubt("${idOf("message:8")}", 8)) },
+    )
+
+    private fun onEachWay(test: suspend ReactionWorld.(Way) -> Unit) = ways.forEach { way ->
+        reactionWorld(count = 9, before = { for (seq in 1L..10) { react(BOB, "👍", seq); react(ME, "🎉", seq) } }) {
+            // Written with its reactions while the phone was away.
+            api.server += serverMessage(10)
+            server.react(BOB, "👍", 10)
+            try {
+                test(way)
+            } catch (error: AssertionError) {
+                throw AssertionError("${way.name}: ${error.message}", error)
+            }
+        }
+    }
+
+    /** What the page, once stored or shown, leaves of the message. */
+    private fun ReactionWorld.assertShown(way: Way, expected: String) {
+        testAdvance(1)
+        if (feed.items.value!!.none { it.seq == way.seq }) return assertTrue("not in the feed", way.seq == 10L || way.seq == 5L)
+        assertEquals(expected, chips(way.seq))
+        assertEquals(expected, stored(way.seq))
+    }
+
+    @Test
+    fun aPageAskedForBeforeAnEventDoesNotBringOldCountsBack() {
+        onEachWay { way ->
+            val page = holdPages()
+            val reading = begin { way.read(this) }
+            hear(server.react(BOB, "🔥", way.seq))
+            page.complete(Unit)
+            reading.await()
+            assertShown(way, "👍1 🎉1* 🔥1")
+        }
+        onEachWay { way ->
+            val page = holdPages()
+            val reading = begin { way.read(this) }
+            hear(server.react(ME, "🎉", way.seq, on = false), server.react(ME, "👍", way.seq))
+            page.complete(Unit)
+            reading.await()
+            assertShown(way, "👍2*")
+        }
+    }
+
+    @Test
+    fun aPageAskedForBeforeATapDoesNotTakeItBack() = onEachWay { way ->
+        if (feed.items.value!!.none { it.seq == way.seq }) return@onEachWay
+        val page = holdPages()
+        val reading = begin { way.read(this) }
+        tap("👍", way.seq)
+        tap("🎉", way.seq)
+        page.complete(Unit)
+        reading.await()
+        assertShown(way, "👍2*")
+    }
+
+    /** It is of after the tap, whose answer has not come. */
+    @Test
+    fun aPageDuringATapCountsTheReaderOnce() = onEachWay { way ->
+        if (feed.items.value!!.none { it.seq == way.seq }) return@onEachWay
+        val answer = holdPages()
+        server.held = answer
+        tap("👍", way.seq)
+        api.afterList = null
+        way.read(this)
+        testAdvance(1)
+        assertEquals("👍2* 🎉1*", chips(way.seq))
+        answer.complete(Unit)
+        assertShown(way, "👍2* 🎉1*")
+    }
+
+    /** Missed, so only the page tells of it. */
+    @Test
+    fun aPageAskedForAfterAnEventIsTaken() = onEachWay { way ->
+        hear(server.react(BOB, "🔥", way.seq))
+        server.react(BOB, "🔥", way.seq, on = false)
+        way.read(this)
+        assertShown(way, "👍1 🎉1*")
+    }
+
+    @Test
+    fun aRefusedPageHidesTheChips() = onEachWay { way ->
+        api.listFailure = { httpError(403) }
+        runCatching { way.read(this) }
+        testAdvance(1)
+        assertEquals(listOf("", ""), listOf(chips(8), stored(8)))
+        api.listFailure = null
+        messages.readAgain(channel, ReactionDoubt("${idOf("message:8")}", 8))
+        testAdvance(1)
+        assertEquals("👍1 🎉1*", chips(8))
+    }
+
+    @Test
+    fun anOldRefusedPageDoesNotHideTheChips() = onEachWay { way ->
+        val page = holdPages()
+        api.afterList = null
+        api.beforeList = { _, _, _ -> page.await(); throw httpError(403) }
+        val reading = begin { runCatching { way.read(this) } }
+        api.beforeList = null
+        messages.refreshLatest(channel)
+        page.complete(Unit)
+        reading.await()
+        testAdvance(1)
+        assertEquals("👍1 🎉1*", chips(9))
+    }
+
+    // MessageRepository: what a stored row keeps.
+
+    /** What every history copy may have beside the text. */
+    private fun ReactionWorld.withThread(seq: Int) {
+        val thread = MessagesList200ResponseMessagesInnerThread(replyCount = 3, recentReplierIds = emptyList(), lastReplyAt = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z"))
+        api.server[seq - 1] = api.server[seq - 1].copy(thread = thread)
+    }
+
+    private fun ReactionWorld.row(seq: Long) = dao.messages.value.first { it.seq == seq }
+
+    @Test
+    fun anEditEventKeepsTheChipsAndTheThreadLine() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        withThread(3)
+        messages.refreshLatest(channel)
+        hearEdit(3)
+        assertEquals(listOf("new", "👍1", 3), listOf(row(3).body, stored(3), row(3).threadReplyCount))
+        assertNotNull(row(3).threadJson)
+        assertEquals("👍1", chips(3))
+    }
+
+    @Test
+    fun aDeleteEventDropsTheChipsAndKeepsTheThreadLine() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        withThread(3)
+        messages.refreshLatest(channel)
+        hearEdit(3, deleted = true)
+        assertEquals(listOf(true, "", 3), listOf(row(3).deleted, stored(3), row(3).threadReplyCount))
+        assertNotNull(row(3).threadJson)
+    }
+
+    @Test
+    fun aHistoryReadWithoutReactionsClearsThem() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        withThread(3)
+        messages.refreshLatest(channel)
+        server.react(BOB, "👍", 3, on = false)
+        api.server[2] = api.server[2].copy(thread = null)
+        messages.refreshLatest(channel)
+        testAdvance(1)
+        assertEquals(listOf("", "", 0), listOf(chips(3), stored(3), row(3).threadReplyCount))
+        assertNull(row(3).threadJson)
+    }
+
+    /** The page is older than the edit, but its reactions and thread are the last that anybody told. */
+    @Test
+    fun aPageWithAnOlderTextStillBringsWhatOnlyAPageHas() = reactionWorld {
+        server.react(BOB, "👍", 3)
+        withThread(3)
+        val page = holdPages()
+        val reading = begin { messages.refreshLatest(channel) }
+        hearEdit(3)
+        page.complete(Unit)
+        reading.await()
+        assertEquals(listOf("new", "👍1", 3), listOf(row(3).body, stored(3), row(3).threadReplyCount))
+    }
+
+    /** The answer of an own edit has none of them. */
+    @Test
+    fun anOwnEditKeepsTheChipsAndTheThreadLine() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        api.server[2] = api.server[2].copy(authorId = ME)
+        messages.removeChannels(listOf(channel))
+        withThread(3)
+        messages.refreshLatest(channel)
+        messages.edit("$ME", row(3).clientMsgId, "changed")
+        testAdvance(1)
+        assertEquals(listOf("changed", "👍1", 3), listOf(row(3).body, stored(3), row(3).threadReplyCount))
+        assertEquals("👍1", chips(3))
+    }
+
+    @Test
+    fun aForwardedMessageKeepsItsQuoteWithEveryCopy() = reactionWorld {
+        val live = serverMessage(4).copy(forwarded = FORWARDED)
+        api.server += live
+        messages.receiveLive(LiveMessageKind.NEW, live)
+        assertNotNull(row(4).forwardedJson)
+    }
+
+    // The feed.
+
+    @Test
+    fun aReReadAfterReconnectBringsNewChips() = reactionWorld(before = { react(ME, "👍", 2) }) {
+        feed.noteVisibleSeqs(setOf(1L, 2L, 3L))
+        server.react(BOB, "👍", 2)
+        server.react(BOB, "🎉", 3)
+        reconnect()
+        settle()
+        assertEquals(listOf("👍2*", "🎉1"), listOf(chips(2), chips(3)))
+    }
+
+    /** A window is not in Room: only the ledger and the page tell of its chips. */
+    @Test
+    fun aJumpShowsTheChipsOfItsWindowAndFollowsThem() = reactionWorld(count = 200, before = { react(ME, "👍", 10); react(BOB, "👍", 10) }) {
+        feed.jumpTo(10)
+        settle()
+        assertTrue(dao.messages.value.none { it.seq == 10L })
+        assertEquals("👍2*", chips(10))
+        hear(server.react(BOB, "🎉", 10))
+        assertEquals("👍2* 🎉1", chips(10))
+        hearEdit(10)
+        assertEquals(listOf("new", "👍2* 🎉1"), listOf(item(10).body, chips(10)))
+        tap("🎉", 10)
+        settle()
+        assertEquals("👍2* 🎉2*", chips(10))
+        server.losesAnswer = true
+        server.react(BOB, "👍", 10, on = false)
+        tap("🎉", 10)
+        settle()
+        assertEquals("read again", "👍1* 🎉1", chips(10))
+    }
+
+    /** Known only from an event: whose the chips are comes with the page. */
+    @Test
+    fun anEventForAMessageThatIsNotHeldWaitsForItsPage() = reactionWorld(count = 9, before = { react(ME, "👍", 5) }) {
+        hear(server.react(BOB, "👍", 5))
+        messages.loadOlder(channel)
+        testAdvance(1)
+        assertEquals("👍2*", chips(5))
+    }
+
+    @Test
+    fun anEventIsStoredWithTheNextWriteWhenRoomFails() = reactionWorld {
+        dao.reactionsFailure = IOException("disk full")
+        hear(server.react(BOB, "👍", 3))
+        assertEquals(listOf("👍1", ""), listOf(chips(3), stored(3)))
+        dao.reactionsFailure = null
+        messages.saveReactions()
+        assertEquals("👍1", stored(3))
+    }
+
+    // The bound of the ledger.
+
+    private fun ledgerRow(id: String, vararg chips: Reaction) = reactionRow().copy(id = id, reactionsJson = encodeReactions(chips.toList()))
+
+    private fun ReactionLedger.event(id: String) = apply(ReactionChange("$CHANNEL", id, "$BOB", "👍", true, listOf(ReactionCount("👍", 1))), "$ME")
+
+    private fun ReactionLedger.save() = unsaved().forEach { (id, at) -> saved(id, at) }
+
+    /** A page still out from before the change would win over what was forgotten. */
+    @Test
+    fun theOverflowForgetsNothingThatAnOlderPageMayUndo() {
+        val ledger = ReactionLedger(limit = 10)
+        val askedAt = ledger.asking()
+        repeat(12) { ledger.event("m$it") }
+        ledger.save()
+        assertEquals(emptySet<String>(), ledger.forgetSurplus())
+        ledger.take("$CHANNEL", listOf(ledgerRow("m0")), askedAt)
+        assertEquals(1, ledger.over(ledgerRow("m0")).reactions().size)
+        ledger.answered(askedAt)
+        ledger.save()
+
+        assertEquals("the rows on screen are read again", setOf("$CHANNEL"), ledger.forgetSurplus())
+        assertEquals("the oldest", 0, ledger.over(ledgerRow("m1")).reactions().size)
+        assertEquals("the latest", 1, ledger.over(ledgerRow("m11")).reactions().size)
+    }
+
+    @Test
+    fun theOverflowForgetsNothingThatIsStillNeeded() {
+        val ledger = ReactionLedger(limit = 10)
+        ledger.tap("$CHANNEL", "tapped", 1, listOf(Reaction("🎉", 2, mine = false)), "👍", signIn = 1)
+        ledger.event("unsaved")
+        val kept = ledger.unsaved()
+        repeat(12) { ledger.event("m$it") }
+        (ledger.unsaved() - kept.keys).forEach { (id, at) -> ledger.saved(id, at) }
+        ledger.forgetSurplus()
+        assertEquals("🎉2 👍1*", ledger.shown(ledgerRow("tapped")).text())
+        assertEquals(1, ledger.over(ledgerRow("unsaved")).reactions().size)
+        assertEquals(0, ledger.over(ledgerRow("m0")).reactions().size)
+    }
+
+    /** One that is kept over a sign-out is not a server's copy, whatever its columns say. */
+    @Test
+    fun aRestoredKeptRowHasNoChips() {
+        val row = ledgerRow("m", Reaction("👍", 1, mine = true))
+        assertEquals("👍1*", ReactionLedger().shown(row).text())
+        for (status in MessageStatus.entries - MessageStatus.SENT) assertEquals("", ReactionLedger().shown(row.copy(status = status)).text())
+    }
+
+    /** A page of the last account that comes now says whose the chips were then. */
+    @Test
+    fun aPageOfBeforeTheEndTellsNothing() {
+        val ledger = ReactionLedger()
+        val askedAt = ledger.asking()
+        ledger.clear()
+        ledger.event("m")
+        ledger.take("$CHANNEL", listOf(ledgerRow("m", Reaction("👍", 1, mine = true))), askedAt)
+        assertEquals("👍1", ledger.over(ledgerRow("m")).reactions().text())
+    }
+
+    private companion object {
+        val FORWARDED: MessagesList200ResponseMessagesInnerForwarded = MessagesList200ResponseMessagesInnerForwarded(
+            body = "quoted", channelId = idOf("other"), createdAt = java.time.OffsetDateTime.parse("2026-12-10T10:00:00Z"), messageId = idOf("m"),
+        )
+    }
+}

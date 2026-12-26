@@ -16,6 +16,8 @@ import app.mobile.chats.MESSAGE_BODY_MAX_LENGTH
 import app.mobile.chats.MentionCandidate
 import app.mobile.chats.MentionPeople
 import app.mobile.chats.MessageRepository
+import app.mobile.chats.ReactionNotice
+import app.mobile.chats.ReactionRepository
 import app.mobile.chats.SendResult
 import app.mobile.chats.SeqRange
 import app.mobile.chats.SeqAuthorship
@@ -35,6 +37,8 @@ import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.attachments
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.Reaction
+import app.mobile.data.local.withExtrasOf
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentDownloadState
 import app.mobile.files.AttachmentDownloader
@@ -110,6 +114,10 @@ data class FeedItem(
     val canModerate: Boolean = false,
     /** Its channel is archived (UL-834): nothing of it changes. */
     val archived: Boolean = false,
+    /** The chips with the reader's own taps (UL-602). */
+    val reactions: List<Reaction> = emptyList(),
+    /** The reader may put and take back reactions here. */
+    val canReact: Boolean = false,
 ) {
     /** Stable across the local copy and the server's: (author, clientMsgId). */
     val key: String get() = "$authorId:$clientMsgId"
@@ -128,8 +136,8 @@ data class FeedItem(
 /** The read mark's sign-in is over, or its answer says no position. */
 private class MarkNotTaken : Exception()
 
-/** Why the last delete did not go through (UL-519), or an edit ended by itself; shown once, then cleared. */
-enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE }
+/** Why the last delete did not go through (UL-519) or a reaction was not saved, or an edit ended by itself; shown once, then cleared. */
+enum class FeedNotice { NOT_STORED, FORBIDDEN, GONE, OFFLINE, UNAVAILABLE, REACTION_FAILED, REACTION_FORBIDDEN }
 
 /** The floating unread-above bar; a failure keeps its actions available instead of dropping it. */
 data class UnreadAboveUi(
@@ -232,6 +240,7 @@ class FeedViewModel @Inject constructor(
     private val attachmentUploads: AttachmentUploads? = null,
     private val savedState: SavedStateHandle = SavedStateHandle(),
     private val savedTexts: SavedTexts = SavedTexts(),
+    private val reactions: ReactionRepository? = null,
 ) : ViewModel() {
     /** The live connection (UL-518): new messages arrive through it while CONNECTED. */
     val connection: StateFlow<ConnectionState> = realtime.state
@@ -311,8 +320,13 @@ class FeedViewModel @Inject constructor(
     /** The channel whose stored row has been read: until then [archivedState] says nothing of it. */
     private val markedChannel = MutableStateFlow<String?>(null)
 
-    /** Who reads, once known, and whether they moderate here. */
-    private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState) { me, moderates, archived -> Triple(me, moderates, archived) }
+    /** The open channel is in the lists and not one where the server refuses reactions. */
+    private val takesReactionsState = MutableStateFlow(false)
+
+    /** Who reads, once known, and what they may do here. */
+    private data class Reader(val id: String?, val moderates: Boolean, val archived: Boolean, val reacts: Boolean)
+
+    private val reader = combine(messages.observeCurrentUserId(), moderation.held, archivedState, takesReactionsState, ::Reader)
 
     private val windowState = MutableStateFlow<PresentedWindow?>(null)
 
@@ -325,10 +339,11 @@ class FeedViewModel @Inject constructor(
             if (id == null) {
                 flowOf(null)
             } else {
-                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements) { rows, settlements ->
+                // The chips are looked up below, for the rows as they are shown.
+                val storedRows = combine(messages.observeConfirmed(id), messages.fileSettlements, messages.reactions.changes) { rows, settlements, _ ->
                     rows.map { messages.withFileSettlements(it, settlements) } to settlements
                 }
-                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, (me, moderates, archived), shownWindow, own ->
+                combine(storedRows, names, reader, windowState, messages.ownChanges) { stored, authors, reader, shownWindow, own ->
                     val (rows, settlements) = stored
                     val window = if (takeRun(id, rows)) windowState.value else shownWindow
                     // An event the device missed may have reached Room with a page: the window has it too.
@@ -348,8 +363,9 @@ class FeedViewModel @Inject constructor(
                     }
                     val shown = confirmed.map(own::over).map { messages.withFileSettlements(it, settlements) }
                     val tracker = ensureReadTracker()
-                    if (tracker != null && me != null) tracker.notePassable(passableIn(shown, me))
-                    val feedItems = shown.map { it.toItem(authors, me, moderates, archived) }
+                    if (tracker != null && reader.id != null) tracker.notePassable(passableIn(shown, reader.id))
+                    val reacts = reader.reacts && !messages.reactions.isRefused(id.lowercase())
+                    val feedItems = shown.map { it.toItem(authors, reader, messages.reactions.shown(it), reacts) }
                     loadedItems = id to feedItems
                     if (id == channel.value) {
                         noteVisitSeq(feedItems.mapNotNull { it.seq }.maxOrNull())
@@ -634,6 +650,7 @@ class FeedViewModel @Inject constructor(
                 visit?.let { (id) -> conversations.observeListed(id).map { id to it } } ?: flowOf(null)
             }.collect { read ->
                 val listed = read?.second
+                takesReactionsState.value = listed?.takesReactions == true
                 if (listed != null) {
                     conversationSeen = true
                     // A row that goes keeps the last word: a lost archived channel does not open up again.
@@ -709,6 +726,21 @@ class FeedViewModel @Inject constructor(
             messages.liveMessages.collect(::onLiveMessage)
         }
         viewModelScope.launch {
+            messages.rereads.collect { row ->
+                if (!row.channelId.equals(channel.value, ignoreCase = true)) return@collect
+                detachedWindow()?.let { windowState.value = it.copy(window = it.window.replaceChanged(row, isRead = true)) }
+            }
+        }
+        viewModelScope.launch {
+            reactions?.notices?.filter { it.channelId.equals(channel.value, ignoreCase = true) }?.collect {
+                noticeState.value = when (it.kind) {
+                    ReactionNotice.Kind.FAILED -> FeedNotice.REACTION_FAILED
+                    ReactionNotice.Kind.FORBIDDEN -> FeedNotice.REACTION_FORBIDDEN
+                    ReactionNotice.Kind.MESSAGE_GONE -> FeedNotice.GONE
+                }
+            }
+        }
+        viewModelScope.launch {
             messages.doubts.filter { it.equals(channel.value, ignoreCase = true) }.collectLatest {
                 doubted = true
                 checkVisibleLater()
@@ -735,6 +767,7 @@ class FeedViewModel @Inject constructor(
                     // Whose rows are the reader's own has changed.
                     loadedItems = null
                     archivedState.value = false
+                    takesReactionsState.value = false
                     clearNavigationState()
                     changes.coroutineContext.cancelChildren()
                     noticeState.value = null
@@ -885,6 +918,7 @@ class FeedViewModel @Inject constructor(
         conversationSeen = false
         if (switching) {
             archivedState.value = false
+            takesReactionsState.value = false
             roster.forget()
         }
         visitSignIn = tokens.session.value?.signIn
@@ -1307,7 +1341,7 @@ class FeedViewModel @Inject constructor(
 
     /** [rows] of a page with the live changes that came while it was out. */
     private fun withLiveChanges(rows: List<MessageEntity>): List<MessageEntity> = rows.map { row ->
-        changesDuringReads[row.id]?.takeUnless { MessageRepository.isStaleCopy(row, it) } ?: row
+        changesDuringReads[row.id]?.takeUnless { MessageRepository.isStaleCopy(row, it) }?.withExtrasOf(row) ?: row
     }
 
     private fun endWindowRead() {
@@ -1894,7 +1928,7 @@ class FeedViewModel @Inject constructor(
             messages.storeReread(id, rows, removals)
             // Read after Room's write, which a live change may have overtaken.
             detachedWindow()?.let { current ->
-                val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row) }
+                val updated = rows.fold(current.window) { window, row -> window.replaceChanged(row, isRead = true) }
                 val settled = settle(if (updated != current.window) current.copy(window = updated) else current)
                 if (settled != current) windowState.value = settled
                 if (settled.joinWaits && settled.doubtful.isEmpty()) joinShown(id)
@@ -2241,6 +2275,13 @@ class FeedViewModel @Inject constructor(
                 // Room failed: the message still says "not sent".
             }
         }
+    }
+
+    /** Puts [emoji] on the message, or takes it back if the reader has it (UL-602). */
+    fun react(item: FeedItem, emoji: String) {
+        // The item may be older than what the channel takes now.
+        if (!item.canReact || !takesReactionsState.value || item.id == null || item.seq == null) return
+        reactions?.toggle((channel.value ?: return).lowercase(), item.id, item.seq, item.reactions, emoji)
     }
 
     /** Not while another edit is open: its text would be lost. */
@@ -2654,7 +2695,7 @@ class FeedViewModel @Inject constructor(
             (text.isNotBlank() || uploads.isNotEmpty()) && text.length <= MESSAGE_BODY_MAX_LENGTH &&
                 uploads.all { it.state is UploadState.Ready && !it.sending }
 
-        private fun MessageEntity.toItem(authors: Map<String, String>, me: String?, moderates: Boolean, archived: Boolean) = FeedItem(
+        private fun MessageEntity.toItem(authors: Map<String, String>, reader: Reader, reactions: List<Reaction>, reacts: Boolean) = FeedItem(
             authorId = authorId,
             clientMsgId = clientMsgId,
             authorName = authors[authorId],
@@ -2665,13 +2706,15 @@ class FeedViewModel @Inject constructor(
             deletedByModerator = deletedByModerator,
             status = status,
             seq = seq,
-            own = me != null && authorId == me,
+            own = reader.id != null && authorId == reader.id,
             attachments = attachments(),
             filesInvalid = hasInvalidFiles(),
             id = id,
             version = version,
-            canModerate = moderates && me != null && authorId != me,
-            archived = archived,
+            canModerate = reader.moderates && reader.id != null && authorId != reader.id,
+            archived = reader.archived,
+            reactions = reactions,
+            canReact = reacts && status == MessageStatus.SENT && !deleted && seq != null,
         )
     }
 }
