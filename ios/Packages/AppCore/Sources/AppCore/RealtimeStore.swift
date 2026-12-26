@@ -618,6 +618,9 @@ public final class RealtimeStore {
             guard let changed = try? event.argument(ChannelEvent.self), changed.workspaceSlug == directory.workspaceSlug
             else { return }
             await reloadLists()
+        // Not awaited: a slow task read must not hold up the messages behind it.
+        case "task:updated", "project:added", "project:removed":
+            directory.tasks?.handle(event)
         default:
             break
         }

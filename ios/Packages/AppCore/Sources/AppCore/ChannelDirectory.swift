@@ -88,6 +88,8 @@ public final class ChannelDirectory {
     /// The current workspace's "Saved" list, once the screen has asked for it. Kept so live
     /// events reach it and so its write path shares the channels' queues.
     public private(set) var savedMessagesList: SavedMessagesList?
+    /// The current workspace's tasks (UL-634), kept as long as `search`.
+    public private(set) var tasks: TaskStore?
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -225,6 +227,8 @@ public final class ChannelDirectory {
             search?.retire()
             search = MessageSearch(client: client, workspaceSlug: slug, seen: noteSeen)
             workspaceSlug = slug
+            tasks?.retire()
+            tasks = requestTicket().map { TaskStore(directory: self, ticket: $0) }
             loadedSlug = nil
             loadFailure = nil
         }
@@ -493,6 +497,7 @@ public final class ChannelDirectory {
         disconnected = false
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
+        tasks?.refresh()
     }
 
     /// The feed of [channelID] if it is open and its channel available.
@@ -1110,6 +1115,8 @@ public final class ChannelDirectory {
         filterChannels = [:]
         search?.retire()
         search = nil
+        tasks?.retire()
+        tasks = nil
         projects = []
         conversations = []
         workspaceSlug = nil
