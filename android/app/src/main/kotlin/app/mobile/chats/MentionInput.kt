@@ -145,24 +145,56 @@ fun keepPresentPicks(text: String, picks: List<MentionPick>): List<MentionPick> 
 
 /** [text] with [replacement] for each picked `@label` outside code. */
 fun replaceMentions(text: String, picks: List<MentionPick>, replacement: (MentionPick) -> String): String {
-    val byLabel = picks.associateBy { it.label }
-    val found = mentionsIn(text, byLabel.keys)
+    val found = pickedIn(text, picks)
     if (found.isEmpty()) return text
-    val code = codeRanges(text)
     return buildString {
         var from = 0
-        for ((at, label) in found) {
-            if (code.any { at in it }) continue
-            append(text, from, at).append(replacement(byLabel.getValue(label)))
-            from = at + 1 + label.length
+        for ((at, pick) in found) {
+            append(text, from, at).append(replacement(pick))
+            from = at + 1 + pick.label.length
         }
         append(text, from, text.length)
     }
 }
 
+/** Each picked `@label` outside code, with where its `@` is. */
+private fun pickedIn(text: String, picks: List<MentionPick>): List<Pair<Int, MentionPick>> {
+    val byLabel = picks.associateBy { it.label }
+    val found = mentionsIn(text, byLabel.keys)
+    if (found.isEmpty()) return emptyList()
+    val code = codeRanges(text)
+    return found.filter { (at) -> code.none { at in it } }.map { (at, label) -> at to byLabel.getValue(label) }
+}
+
+private val MentionPick.token: String get() = if (userId == HERE_PICK_ID) HERE_MENTION else "<@${userId.lowercase()}>"
+
+/** Where the place [offset] of [text] is in its body ([encodeMentions]); a place inside a mention is the end of it there. */
+fun offsetInBody(text: String, picks: List<MentionPick>, offset: Int): Int {
+    var shift = 0
+    for ((at, pick) in pickedIn(text, picks)) {
+        val end = at + 1 + pick.label.length
+        if (at >= offset) break
+        shift += pick.token.length - (end - at)
+        if (offset < end) return end + shift
+    }
+    return offset + shift
+}
+
+/** The reverse of [offsetInBody]: where the place [offset] of the body is in [text]. */
+fun offsetInText(text: String, picks: List<MentionPick>, offset: Int): Int {
+    var shift = 0
+    for ((at, pick) in pickedIn(text, picks)) {
+        val end = at + 1 + pick.label.length
+        if (at + shift >= offset) break
+        shift += pick.token.length - (end - at)
+        if (offset < end + shift) return end
+    }
+    return offset - shift
+}
+
 /** What the server gets: each picked `@label` outside code as its token. A name typed by hand stays text. */
 fun encodeMentions(text: String, picks: List<MentionPick>): String =
-    replaceMentions(text, picks) { if (it.userId == HERE_PICK_ID) HERE_MENTION else "<@${it.userId.lowercase()}>" }
+    replaceMentions(text, picks) { it.token }
 
 private data class Token(val start: Int, val end: Int, val id: String)
 

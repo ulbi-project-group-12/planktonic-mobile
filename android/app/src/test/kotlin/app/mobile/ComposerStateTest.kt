@@ -9,6 +9,7 @@ import app.mobile.ui.feed.ComposerState
 import app.mobile.ui.feed.ComposerText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Random
 
@@ -121,6 +122,32 @@ class ComposerStateTest {
         assertEquals("in", composer.draft.text.substring(composer.draft.value.selection.start, composer.draft.value.selection.end))
     }
 
+    @Test
+    fun theCaretStaysBetweenTwoNamesThatAreWrittenOtherwise() {
+        fun caretAfter(offset: Int, picks: List<MentionPick> = listOf(MentionPick("Ann", ann)), sent: ComposerText = ComposerText("@Ann lost")): String {
+            val composer = ComposerState(ComposerText(TextFieldValue("@Ann x @Ann", TextRange(offset)), picks))
+            composer.giveBack(sent)
+            return composer.draft.text.substring(0, composer.draft.value.selection.start)
+        }
+        assertEquals("@Ann lost\n@Ann (1) x", caretAfter(6))
+        assertEquals("@Ann lost\n", caretAfter(0))
+        assertEquals("after a name it was in", "@Ann lost\n@Ann (1)", caretAfter(2))
+        assertEquals("@Ann lost\n@Ann (1) x @Ann (1)", caretAfter(11))
+        assertEquals("nothing is written otherwise", "lost\n@A", caretAfter(2, sent = ComposerText("lost")))
+    }
+
+    /** The server takes any name. */
+    @Test
+    fun aNameWithALineBreakKeepsTheOrderAndThePeople() {
+        val composer = ComposerState(ComposerText("since"))
+        val sent = ComposerText("@A\nB lost", listOf(MentionPick("A\nB", ann)))
+        composer.giveBack(sent)
+        composer.giveBack(ComposerText("second"))
+
+        assertEquals("<@$ann> lost\nsecond\nsince", composer.draft.body)
+        assertEquals(composer.draft.text.length, composer.draft.value.selection.end)
+    }
+
     /** What is sent after any give-backs is what each text said, one after the other. */
     @Test
     fun whatCameBackMeansWhatItMeant() {
@@ -142,6 +169,8 @@ class ComposerStateTest {
                 if (sent.body.isBlank()) return@repeat
                 composer.giveBack(sent)
                 bodies += sent.body
+                val caret = composer.draft.value.selection.start
+                assertTrue("$caret", caret in 0..composer.draft.text.length)
                 assertEquals((bodies + listOfNotNull(since.body.takeIf { since.text.isNotBlank() })).joinToString("\n"), composer.draft.body)
             }
         }

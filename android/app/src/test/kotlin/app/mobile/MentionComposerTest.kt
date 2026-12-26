@@ -584,9 +584,9 @@ class MentionComposerTest {
         assertEquals(listOf(false, true, true), saved())
         assertEquals(large, models[0].draftOf(channel))
 
-        models[0].composer(channel).set(ComposerText(large))
+        models[0].composer(channel).set(ComposerText(large + "!"))
         assertEquals("changed last", listOf(true, false, true), saved())
-        models[1].composer(channel).set(ComposerText(large))
+        models[1].composer(channel).set(ComposerText(large + "!"))
         assertEquals(listOf(false, true, true), saved())
 
         models[1].composer(channel).set(ComposerText())
@@ -598,7 +598,7 @@ class MentionComposerTest {
         val other = SavedStateHandle()
         opened(other, next).composer(channel).set(ComposerText(large))
         assertNull(states[0].get<String>(FeedViewModel.SAVED_DRAFTS))
-        assertEquals(large, restored.draftOf(channel))
+        assertEquals(large + "!", restored.draftOf(channel))
     }
 
     @Test
@@ -614,5 +614,52 @@ class MentionComposerTest {
         store.clear()
 
         assertNotNull(other.get<String>(FeedViewModel.SAVED_DRAFTS))
+    }
+
+    @Test
+    fun aMovedCaretIsSavedButMakesNoTextNewer() = runTest {
+        val large = "x".repeat(SavedTexts.MAX_LENGTH / 2)
+        val model = opened()
+        fun saved() = listOf(FeedViewModel.SAVED_DRAFTS, FeedViewModel.SAVED_EDIT).map { savedState.get<String>(it) != null }
+        val draft = model.composer(channel)
+        draft.set(ComposerText(large))
+        model.startEdit(model.items.value!!.single())
+        model.setEditText(large)
+        assertEquals(listOf(false, true), saved())
+
+        draft.set(draft.draft.typed(draft.draft.value.copy(selection = TextRange(3))))
+        assertEquals("the edit was written later", listOf(false, true), saved())
+        draft.set(ComposerText(large, ann))
+        assertEquals("who is meant is a change", listOf(true, false), saved())
+        model.setEditText(model.editing.value!!.field().let { it.typed(it.value.copy(selection = TextRange(3))) })
+        assertEquals(listOf(true, false), saved())
+
+        draft.set(draft.draft.typed(draft.draft.value.copy(selection = TextRange(7))))
+        model.cancelEdit()
+        assertEquals(TextRange(7), opened().composer(channel).draft.value.selection)
+    }
+
+    /** The send outlives the model, and its refusal must not take room from the drafts of others. */
+    @Test
+    fun aRefusalAfterTheFeedWasClearedTakesNoRoom() = runTest {
+        val large = "x".repeat(SavedTexts.MAX_LENGTH - 5_000)
+        val stored = CompletableDeferred<Unit>()
+        val store = ViewModelStore()
+        val model = opened().also { store.put("feed", it) }
+        val other = SavedStateHandle()
+        val live = opened(other)
+        dao.afterUpsert = { stored.await(); throw IOException("disk") }
+        assertTrue(model.send(ComposerText("late".repeat(1_000))))
+        advanceUntilIdle()
+
+        store.clear()
+        stored.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("late".repeat(1_000), model.draftOf(channel))
+        live.composer(channel).set(ComposerText(large))
+        model.composer(channel).set(ComposerText(large))
+
+        assertNotNull(other.get<String>(FeedViewModel.SAVED_DRAFTS))
+        assertNull(savedState.get<String>(FeedViewModel.SAVED_DRAFTS))
     }
 }

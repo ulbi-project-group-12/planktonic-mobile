@@ -11,6 +11,8 @@ import app.mobile.chats.filterMentionCandidates
 import app.mobile.chats.findMentionTrigger
 import app.mobile.chats.insertMention
 import app.mobile.chats.keepPresentPicks
+import app.mobile.chats.offsetInBody
+import app.mobile.chats.offsetInText
 import app.mobile.chats.withMentionLabels
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -188,5 +190,19 @@ class MentionInputTest {
             val (text, picks) = decodeMentions(body, people)
             assertEquals(body, encodeMentions(text, picks))
         }
+    }
+
+    @Test
+    fun aPlaceInTheTextIsFoundInTheBodyAndBack() {
+        val token = "<@$ann>".length
+        val text = "a @Ann b @Ann `@Ann` c"
+        fun inBody(offset: Int) = offsetInBody(text, pickAnn, offset)
+        fun inText(offset: Int) = offsetInText(text, pickAnn, offset)
+
+        assertEquals(listOf(0, 2, 2 + token, 3 + token), listOf(0, 2, 6, 7).map(::inBody))
+        assertEquals("in a name: after it", 2 + token, inBody(4))
+        assertEquals("in a token: after its name", 6, inText(5))
+        assertEquals("code has no mention", encodeMentions(text, pickAnn).length, inBody(text.length))
+        for (offset in text.indices - (3..5) - (10..12)) assertEquals(offset, inText(inBody(offset)))
     }
 }

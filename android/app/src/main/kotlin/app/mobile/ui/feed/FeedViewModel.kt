@@ -2179,16 +2179,19 @@ class FeedViewModel @Inject constructor(
     private fun saveDrafts() {
         val signIn = tokens.session.value?.signInId
         val written = composers.filterValues { it.draft.text.isNotEmpty() }.mapValues { SavedText(it.value.draft) }
-        saveText(SAVED_DRAFTS, if (signIn == null || written.isEmpty()) null else Json.encodeToString(SavedDrafts.serializer(), SavedDrafts(signIn, written)))
+        val content = written.mapValues { (_, saved) -> saved.text to saved.picks }
+        saveText(SAVED_DRAFTS, content, if (signIn == null || written.isEmpty()) null else Json.encodeToString(SavedDrafts.serializer(), SavedDrafts(signIn, written)))
     }
 
-    /** [text] stays in memory only when there is no room for it, see [SavedTexts]. */
-    private fun saveText(key: String, text: String?) {
-        if (text == null) {
+    /** [text] stays in memory only when there is no room for it, see [SavedTexts]; [content] is what of it the user wrote. */
+    private fun saveText(key: String, content: Any?, text: String?) {
+        // A send that outlived the model may still give its text back: it has no room to take.
+        if (cleared) return
+        if (text == null || content == null) {
             savedTexts.remove(this to key)
             savedState.remove<String>(key)
         } else {
-            savedTexts.put(this to key, text.length) { fits -> if (fits) savedState[key] = text else savedState.remove<String>(key) }
+            savedTexts.put(this to key, content, text.length) { fits -> if (fits) savedState[key] = text else savedState.remove<String>(key) }
         }
     }
 
@@ -2471,7 +2474,7 @@ class FeedViewModel @Inject constructor(
     private fun setEdit(edit: MessageEdit?) {
         editState.value = edit
         val signIn = tokens.session.value?.signInId
-        saveText(SAVED_EDIT, if (edit == null || signIn == null) null else Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit)))
+        saveText(SAVED_EDIT, edit?.let { it.text to it.picks }, if (edit == null || signIn == null) null else Json.encodeToString(SavedEdit.serializer(), SavedEdit(signIn, edit)))
     }
 
     /**
@@ -2605,7 +2608,10 @@ class FeedViewModel @Inject constructor(
         }
     }
 
+    private var cleared = false
+
     override fun onCleared() {
+        cleared = true
         for (key in listOf(SAVED_DRAFTS, SAVED_EDIT)) savedTexts.remove(this to key)
         readTracker?.dispose(sending = true)
         readTracker = null

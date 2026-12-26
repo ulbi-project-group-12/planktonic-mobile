@@ -16,6 +16,8 @@ import app.mobile.chats.encodeMentions
 import app.mobile.chats.findMentionTrigger
 import app.mobile.chats.insertMention
 import app.mobile.chats.keepPresentPicks
+import app.mobile.chats.offsetInBody
+import app.mobile.chats.offsetInText
 import kotlinx.serialization.Serializable
 
 /** What a field holds (UL-596): the text with names, the caret, and which of the names were picked. */
@@ -91,19 +93,23 @@ class ComposerState(draft: ComposerText = ComposerText(), private val onChange: 
         val earlier = now.text.take(givenBack)
         val typedSince = now.text.drop(typedFrom)
         val isTyping = typedSince.isNotBlank()
-        // A name has no line break, so a body has the lines of its text.
-        val lines = if (givenBack == 0) 0 else earlier.lineCount()
-        val bodyFrom = now.body.lineStart(lines)
+        val bodyFrom = offsetInBody(now.text, now.picks, typedFrom)
         fun joined(earlier: String, back: String, typed: String) =
             listOfNotNull(earlier.takeIf { givenBack > 0 }, back, typed.takeIf { isTyping }).joinToString("\n")
 
         val merged = joined(earlier, sent.text, typedSince)
         val body = joined(now.body.take((bodyFrom - 1).coerceAtLeast(0)), sent.body, now.body.drop(bodyFrom))
         val all = (now.picks + sent.picks).distinct()
-        val (text, picks) = if (encodeMentions(merged, all) == body) merged to all else decodeMerged(body, all)
-        val head = if (isTyping) text.lineStart(lines + sent.text.lineCount()) - 1 else text.length
-        fun moved(offset: Int) =
-            if (offset < typedFrom) offset.coerceAtMost(text.length) else head + 1 + movedOffset(typedSince, text.substring(head + 1), offset - typedFrom)
+        val asItWas = encodeMentions(merged, all) == body
+        val (text, picks) = if (asItWas) merged to all else decodeMerged(body, all)
+        // The body is the same whatever the names are written as, so a place is found by its place there.
+        fun moved(offset: Int): Int {
+            val isBefore = offset < typedFrom
+            if (asItWas) return if (isBefore) offset else offset + merged.length - now.text.length
+            val inBody = offsetInBody(now.text, now.picks, offset)
+            return offsetInText(text, picks, if (isBefore) inBody else inBody + body.length - now.body.length).coerceIn(0, text.length)
+        }
+        val head = if (isTyping) moved(typedFrom) - 1 else text.length
         val caret = if (isTyping) TextRange(moved(now.value.selection.start), moved(now.value.selection.end)) else TextRange(text.length)
         draft = ComposerText(TextFieldValue(text, caret), picks)
         givenBack = head
@@ -114,19 +120,4 @@ class ComposerState(draft: ComposerText = ComposerText(), private val onChange: 
     fun endComposition() {
         if (draft.value.composition != null) draft = draft.copy(value = draft.value.copy(composition = null))
     }
-}
-
-private fun String.lineCount() = count { it == '\n' } + 1
-
-/** Where the line with the index [line] starts, after its line break; after the end when there is none. */
-private fun String.lineStart(line: Int): Int {
-    var start = 0
-    repeat(line) { start = indexOf('\n', start).let { if (it < 0) return length + 1 else it + 1 } }
-    return start
-}
-
-/** The place [offset] of [old] in [new], where some names are written otherwise: never inside one of them. */
-private fun movedOffset(old: String, new: String, offset: Int): Int {
-    val after = old.commonSuffixWith(new).length
-    return if (offset <= old.commonPrefixWith(new).length) offset else new.length - minOf(after, old.length - offset)
 }
