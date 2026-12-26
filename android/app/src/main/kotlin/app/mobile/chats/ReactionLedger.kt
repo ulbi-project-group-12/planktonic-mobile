@@ -90,6 +90,9 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
         /** The messages that have been read or written since. */
         val readBack = mutableSetOf<String>()
+
+        /** Room has no chips of the others any more. */
+        var isCleared = false
     }
 
     private class Doubt(val channelId: String, val seq: Long, val at: Long)
@@ -103,6 +106,12 @@ class ReactionLedger(private val limit: Int = 1_000) {
     /** By message id, the one changed last at the end. */
     private val known = LinkedHashMap<String, Known>()
     private val doubts = LinkedHashMap<String, Doubt>()
+
+    /**
+     * Those of [known] that only pages told of, the one read last at the end. They are there for pages that overlap: the
+     * answer that comes last may be the older one. So the latest [limit] are enough.
+     */
+    private val pageOnly = LinkedHashSet<String>()
 
     /** By channel, in the order tapped. */
     private val queues = mutableMapOf<String, MutableList<ReactionToggle>>()
@@ -160,8 +169,11 @@ class ReactionLedger(private val limit: Int = 1_000) {
 
     /** Puts [emoji] on the message, or takes it back if the reader has it. [shown] are its chips on screen, null if not known. */
     fun tap(channelId: String, messageId: String, seq: Long, shown: List<Reaction>?, emoji: String, signIn: Int) = change {
+        // The screen may be behind: what is known here stays known.
+        val isUnknown = shown == null && known[messageId]?.mineAt == null
         val entry = known.getOrPut(messageId) { Known(channelId, at = 0, chips = shown.orEmpty(), mineAt = 0) }
-        if (shown == null) entry.isUnknown = true
+        pageOnly -= messageId
+        if (isUnknown) entry.isUnknown = true
         entry.chips = entry.over { shown.orEmpty() }
         entry.mineAt = entry.mineAt ?: 0
         val queue = queues.getOrPut(channelId) { mutableListOf() }
@@ -269,7 +281,12 @@ class ReactionLedger(private val limit: Int = 1_000) {
             val id = row.id ?: continue
             refusal?.readBack?.add(id)
             settle(id, askedAt)
-            val entry = known[id] ?: continue
+            if (id !in known) {
+                if (row.deleted) continue
+                known[id] = Known(channelId, at = 0, chips = emptyList(), mineAt = null)
+                pageOnly += id
+            }
+            val entry = known.getValue(id)
             val mineAt = entry.mineAt
             if (entry.lostAt < askedAt) entry.found()
             if (entry.at <= askedAt) {
@@ -284,7 +301,16 @@ class ReactionLedger(private val limit: Int = 1_000) {
                 continue
             }
             entry.mineAt = askedAt
-            unsaved[id] = ++moment
+            // Its row in Room is not cleared after a refusal, see [hidden], and a change that was heard has to get there also when the page is of a window.
+            if (refusal != null || id !in pageOnly) unsaved[id] = ++moment
+            if (pageOnly.remove(id)) pageOnly += id
+        }
+        val oldestRead = readsOut.minOrNull() ?: Long.MAX_VALUE
+        while (pageOnly.size > limit) {
+            val oldest = pageOnly.first()
+            if (oldest in unsaved || known.getValue(oldest).at > oldestRead) break
+            pageOnly -= oldest
+            known -= oldest
         }
     }
 
@@ -300,6 +326,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
                 if (queue.isEmpty()) queues -= channelId
             }
             known -= messageId
+            pageOnly -= messageId
             doubts -= messageId
             unsaved -= messageId
         }
@@ -315,6 +342,14 @@ class ReactionLedger(private val limit: Int = 1_000) {
         refusals[channelId] = Refusal(++moment)
         true
     }
+
+    /** Refused channels whose chips Room may still have, with the moment for [cleared]. */
+    fun uncleared(): Map<String, Long> = synchronized(lock) { refusals.filterValues { !it.isCleared }.mapValues { it.value.at } }
+
+    /** Those of [messageIds] that nobody has read since the channel was refused, also when another page of it was. */
+    fun hidden(channelId: String, messageIds: List<String>): List<String> = synchronized(lock) { messageIds.filter { isHidden(channelId, it) } }
+
+    fun cleared(channelId: String, at: Long): Unit = synchronized(lock) { refusals[channelId]?.takeIf { it.at == at }?.isCleared = true }
 
     // Messages to read again.
 
@@ -341,6 +376,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
     private fun touched(id: String, entry: Known) {
         known -= id
         known[id] = entry
+        pageOnly -= id
         unsaved[id] = moment
     }
 
@@ -372,6 +408,7 @@ class ReactionLedger(private val limit: Int = 1_000) {
         queues -= channelId
         val ids = known.filterValues { it.channelId == channelId }.keys.toSet()
         known -= ids
+        pageOnly -= ids
         unsaved -= ids
         doubts.values.removeAll { it.channelId == channelId }
         refusals -= channelId
@@ -385,5 +422,6 @@ class ReactionLedger(private val limit: Int = 1_000) {
     fun clear() = change {
         floor = ++moment
         for (all in listOf(known, doubts, queues, refusals, readAt, unsaved, loaded)) all.clear()
+        pageOnly.clear()
     }
 }

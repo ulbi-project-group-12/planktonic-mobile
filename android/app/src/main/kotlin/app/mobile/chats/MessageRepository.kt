@@ -752,7 +752,8 @@ class MessageRepository @Inject constructor(
             // Here no reactions means that there are none.
             val rows = page.messages.map(::entityFromWire).map { row -> if (row.deleted) row else row.copy(reactionsJson = row.reactionsJson ?: NO_REACTIONS) }
             reactions.take(channelId.lowercase(), rows, askedAt)
-            return History(rows, page.hasMore, page.hasMoreAfter)
+            // A page asked for later may have been answered before.
+            return History(rows.map(reactions::over), page.hasMore, page.hasMoreAfter)
         } finally {
             reactions.answered(askedAt)
         }
@@ -760,17 +761,11 @@ class MessageRepository @Inject constructor(
 
     /** See [ReactionLedger.refuse]. The rows on screen are read again, which ends it once the server allows that. */
     private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long): Boolean {
-        if (!reactions.refuse(channelId.lowercase(), askedAt)) return false
-        doubt(channelId)
-        try {
-            // Not once the channel was read again: its rows may have new chips.
-            write { runMutex.withLock { if (reactions.isRefused(channelId.lowercase())) dao.clearReactions(channelId) } }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Hidden all the same while this process lives.
-        }
-        return true
+        val isNews = reactions.refuse(channelId.lowercase(), askedAt)
+        if (isNews) doubt(channelId)
+        // While Room fails they are hidden all the same, and this or the next write tries again.
+        saveReactions()
+        return isNews
     }
 
     /** The server refused a reaction, sent at [askedAt], because of the channel. False when it was read since. */
@@ -784,13 +779,17 @@ class MessageRepository @Inject constructor(
 
     /** The rows in Room get what [reactions] has. When Room fails they get it the next time: the screens have it already. */
     suspend fun saveReactions() = signIns.boundOr(Unit) {
-        if (reactions.unsaved().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
+        if (reactions.unsaved().isNotEmpty() || reactions.uncleared().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
         reactions.forgetSurplus()
     }
 
     /** Under [runMutex]. Looked up here, so that a newer row or a later change wins. */
     private suspend fun storeReactions() {
         try {
+            for ((channelId, at) in reactions.uncleared()) {
+                reactions.hidden(channelId, dao.reactedIds(channelId)).chunked(CLEAR_CHUNK).forEach { dao.clearReactions(it) }
+                reactions.cleared(channelId, at)
+            }
             for ((id, at) in reactions.unsaved()) {
                 val row = dao.findById(id)
                 if (row != null) reactions.over(row).takeIf { it != row }?.let { dao.setReactions(row.channelId, id, it.reactionsJson) }
@@ -1878,6 +1877,9 @@ class MessageRepository @Inject constructor(
 
         /** The channel cannot be read now, and asking again will not change that. */
         private val REFUSALS = setOf(403, 404)
+
+        /** SQLite takes no more than 999 values in one statement on older phones. */
+        private const val CLEAR_CHUNK = 500
 
         /** Known, and none. */
         private val NO_REACTIONS = encodeReactions(emptyList())

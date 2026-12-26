@@ -2,6 +2,7 @@ package app.mobile
 
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
 import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
+import app.mobile.chats.HistoryWindow
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.ReactionChange
 import app.mobile.chats.ReactionCount
@@ -444,6 +445,123 @@ class ReactionReadsTest {
         settle()
         assertTrue(dao.messages.value.none { it.seq == 10L })
         assertEquals("👍1", chips(10))
+    }
+
+    /** An edit was heard while the page was out: its text wins, and the rest is still the last that anybody told. */
+    @Test
+    fun aWindowKeepsTheNewerTextAndTakesTheRestOfAnOlderCopy() {
+        val shown = reactionRow().copy(body = "new", version = 2, reactionsJson = "[]")
+        val read = reactionRow().copy(body = "old", reactionsJson = encodeReactions(listOf(Reaction("👍", 1, mine = true))), threadJson = "{}", threadReplyCount = 2, tasksJson = "[1]")
+        fun after(row: MessageEntity) = HistoryWindow(1, listOf(row), hasMoreBefore = false, hasMoreAfter = false).replaceChanged(read, isRead = true).messages.single()
+
+        val kept = after(shown)
+        assertEquals(listOf("new", 2, "👍1*", 2, "[1]"), listOf(kept.body, kept.version, kept.reactions().text(), kept.threadReplyCount, kept.tasksJson))
+        val deleted = after(shown.copy(body = "", deleted = true, reactionsJson = null))
+        assertEquals(listOf("", true, null, 2), listOf(deleted.body, deleted.deleted, deleted.reactionsJson, deleted.threadReplyCount))
+    }
+
+    // Two pages on their way, and nothing else was heard.
+
+    /** The answer that comes last was asked for first. */
+    @Test
+    fun theOlderOfTwoPagesDoesNotBringOldChipsBack() = onEachWay { way ->
+        val old = holdPages()
+        val reading = begin { way.read(this) }
+        api.afterList = null
+        server.react(ME, "👍", way.seq)
+        way.read(this)
+        old.complete(Unit)
+        reading.await()
+        testAdvance(1)
+        if (feed.items.value!!.none { it.seq == way.seq }) return@onEachWay
+        assertEquals("👍2* 🎉1*", chips(way.seq))
+        // A window's page is not stored.
+        if (!way.name.startsWith("window")) assertEquals("👍2* 🎉1*", stored(way.seq))
+    }
+
+    /** What the caller puts into its window is right by itself, however little is remembered later. */
+    @Test
+    fun theOlderOfTwoWindowPagesHasTheNewerChips() = reactionWorld(count = 9) {
+        val old = holdPages()
+        val reading = begin { messages.readWindowAround(channel, 8, 3) }
+        api.afterList = null
+        server.react(ME, "👍", 8)
+        messages.readWindowAround(channel, 8, 3)
+        old.complete(Unit)
+        assertEquals("👍1*", reading.await().messages.first { it.seq == 8L }.reactions().text())
+    }
+
+    /** The page of before the refusal comes when a later one has shown the channel again. */
+    @Test
+    fun aPageOfBeforeARefusalDoesNotBringOldChipsBack() = onEachWay { way ->
+        val old = holdPages()
+        val reading = begin { way.read(this) }
+        api.afterList = null
+        messages.noteRefused(channel, messages.reactions.asking())
+        server.react(ME, "👍", way.seq)
+        way.read(this)
+        old.complete(Unit)
+        reading.await()
+        assertShown(way, "👍2* 🎉1*")
+    }
+
+    @Test
+    fun onlyTheLatestReadsAreRemembered() {
+        val ledger = ReactionLedger(limit = 10)
+        val none = ledgerRow("m0")
+        repeat(30) { ledger.take("$CHANNEL", listOf(ledgerRow("m$it", Reaction("👍", 1, mine = true))), ledger.asking().also(ledger::answered)) }
+        assertEquals("", ledger.over(none).reactions().text())
+        assertEquals("👍1*", ledger.over(ledgerRow("m29")).reactions().text())
+        // Not while a page is out that would win then.
+        val old = ledger.asking()
+        repeat(30) { ledger.take("$CHANNEL", listOf(ledgerRow("n$it", Reaction("👍", 1, mine = true))), ledger.asking().also(ledger::answered)) }
+        ledger.take("$CHANNEL", listOf(ledgerRow("n0")), old)
+        assertEquals("👍1*", ledger.over(ledgerRow("n0")).reactions().text())
+    }
+
+    /** Its answer needs what the tap was over. */
+    @Test
+    fun aTappedMessageIsRememberedWhateverIsReadMeanwhile() {
+        val ledger = ReactionLedger(limit = 10)
+        val row = ledgerRow("m", Reaction("👍", 1, mine = false))
+        ledger.take(row.channelId, listOf(row), ledger.asking().also(ledger::answered))
+        val sent = ledger.sent(row, "🎉")
+        repeat(30) { ledger.take(row.channelId, listOf(ledgerRow("m$it")), ledger.asking().also(ledger::answered)) }
+        ledger.land(sent, listOf(Reaction("👍", 1, mine = false), Reaction("🎉", 1, mine = true)))
+        assertEquals("👍1 🎉1*", ledger.shown(row).text())
+    }
+
+    // Room after a refusal: a new process has nothing else.
+
+    @Test
+    fun aClearThatFailedIsRepeatedWithTheNextRefusalOrWrite() {
+        for (next in listOf<suspend ReactionWorld.() -> Unit>({ runCatching { messages.refreshLatest(channel) } }, { hear(server.react(BOB, "🎉", 2)) })) {
+            reactionWorld(before = { react(BOB, "👍", 3) }) {
+                assertEquals("👍1", stored(3))
+                feed.noteHidden()
+                api.listFailure = { httpError(403) }
+                dao.reactionsFailure = IOException("disk full")
+                runCatching { messages.refreshLatest(channel) }
+                assertEquals("👍1", stored(3))
+                dao.reactionsFailure = null
+                next()
+                assertNull(row(3).reactionsJson)
+            }
+        }
+    }
+
+    /** The channel answers again before Room was cleared, with a page that has only some of the messages. */
+    @Test
+    fun aPartialPageAfterARefusalLeavesNoOldChipsOfTheOthers() = reactionWorld(count = 9, before = { react(BOB, "👍", 9); react(BOB, "👍", 4) }) {
+        messages.loadOlder(channel)
+        assertEquals(listOf("👍1", "👍1"), listOf(stored(4), stored(9)))
+        dao.reactionsFailure = IOException("disk full")
+        messages.noteRefused(channel, messages.reactions.asking())
+        server.react(BOB, "🎉", 9)
+        dao.reactionsFailure = null
+        messages.readWindowAround(channel, 9, 3)
+        assertNull(row(4).reactionsJson)
+        assertEquals("👍1 🎉1", stored(9))
     }
 
     /** Known only from an event: whose the chips are comes with the page. */

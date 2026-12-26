@@ -364,9 +364,12 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         messages.value = messages.value.map { if (it.channelId == channelId && it.id == messageId) it.copy(reactionsJson = json) else it }
     }
 
-    override suspend fun clearReactions(channelId: String) {
+    override suspend fun reactedIds(channelId: String): List<String> =
+        messages.value.filter { it.channelId == channelId && it.reactionsJson != null }.mapNotNull { it.id }
+
+    override suspend fun clearReactions(messageIds: List<String>) {
         reactionsFailure?.let { throw it }
-        messages.value = messages.value.map { if (it.channelId == channelId) it.copy(reactionsJson = null) else it }
+        messages.value = messages.value.map { if (it.id in messageIds) it.copy(reactionsJson = null) else it }
     }
 
     override suspend fun failPending(channelId: String) {

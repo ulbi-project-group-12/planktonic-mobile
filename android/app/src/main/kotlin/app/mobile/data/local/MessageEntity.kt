@@ -145,9 +145,12 @@ abstract class MessageDao {
     @Query("UPDATE messages SET reactionsJson = :json WHERE channelId = :channelId AND id = :messageId")
     abstract suspend fun setReactions(channelId: String, messageId: String, json: String?)
 
-    /** The server refused the channel: its chips are not shown again before it is read. */
-    @Query("UPDATE messages SET reactionsJson = NULL WHERE channelId = :channelId")
-    abstract suspend fun clearReactions(channelId: String)
+    @Query("SELECT id FROM messages WHERE channelId = :channelId AND id IS NOT NULL AND reactionsJson IS NOT NULL")
+    abstract suspend fun reactedIds(channelId: String): List<String>
+
+    /** The server refused their channel: the chips are not shown again before each message is read. */
+    @Query("UPDATE messages SET reactionsJson = NULL WHERE id IN (:messageIds)")
+    abstract suspend fun clearReactions(messageIds: List<String>)
 
     /** Before its first request: from then on the server may have it. */
     @Query(

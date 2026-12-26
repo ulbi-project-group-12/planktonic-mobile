@@ -343,6 +343,37 @@ class ReactionRepositoryTest {
         assertEquals(1, server.sent.size)
     }
 
+    /** The reader of the doubt had left it to the tap that waited. */
+    @Test
+    fun aDroppedTapLeavesNoDoubtBehind() = reactionWorld {
+        val first = hold(this)
+        tap("👍", 3)
+        tap("🎉", 3)
+        hear(server.react(BOB, "👍", 3))
+        val listing = CompletableDeferred<Unit>()
+        conversationDao.beforeObserveChannel = { listing.await() }
+        first.complete(Unit)
+        testAdvance(1)
+        list(archived = true)
+        listing.complete(Unit)
+        settle()
+        assertEquals(listOf("PUT 3 👍"), server.sent)
+        assertEquals("👍2*", chips(3))
+    }
+
+    /** The screen is behind: it was drawn before the chips were known. */
+    @Test
+    fun aTapFromAnOlderScreenKeepsWhatIsKnown() = reactionWorld(before = { react(BOB, "👍", 3) }) {
+        val old = item(3).copy(reactions = emptyList(), knowsReactions = false)
+        hear(server.react(BOB, "🔥", 3))
+        messages.refreshLatest(channel)
+        server.failures += httpError(429)
+        feed.react(old, "🎉")
+        testAdvance(1)
+        assertEquals("👍1 🔥1", chips(3))
+        assertTrue(item(3).knowsReactions)
+    }
+
     /** The screen may still have the chips of before. */
     @Test
     fun aTapOnAnOldChipOfAnArchivedChannelIsNotTaken() = reactionWorld {

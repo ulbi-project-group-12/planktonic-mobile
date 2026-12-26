@@ -87,6 +87,7 @@ class ReactionRepository @Inject constructor(
             // Not when it was lost meanwhile, and the taps with it.
             if (ledger.drop(toggle)) noticesFlow.emit(ReactionNotice(channelId, ReactionNotice.Kind.FORBIDDEN))
             ledger.dropAll(channelId)
+            readDoubts(channelId)
             return
         }
         val accesses = conversations.accesses(channelId)
@@ -103,8 +104,11 @@ class ReactionRepository @Inject constructor(
         }
         notice?.let { noticesFlow.emit(ReactionNotice(channelId, it)) }
         messages.saveReactions()
-        runWhile(readers, channelId, next = { ledger.nextDoubt(channelId) }) { readAgain(channelId, it) }
+        readDoubts(channelId)
     }
+
+    /** After every end of a tap: a doubt waits while a tap of its message does. */
+    private fun readDoubts(channelId: String) = runWhile(readers, channelId, next = { ledger.nextDoubt(channelId) }) { readAgain(channelId, it) }
 
     /** Asked before each one: the channel may have been archived while it waited. When Room fails the server decides. */
     private suspend fun takesReactions(channelId: String): Boolean = try {

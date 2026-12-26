@@ -47,11 +47,17 @@ data class HistoryWindow(
 
     /**
      * A live edit or deletion, or a copy read again ([isRead]), applied only to a message the window already shows.
-     * Only the latter has reactions, the thread and tasks: any other keeps those of the window.
+     * Only the latter has reactions, the thread and tasks: they count also when its text is older than the one shown,
+     * and any other copy keeps those of the window.
      */
     fun replaceChanged(message: MessageEntity, isRead: Boolean = false): HistoryWindow {
         val shown = shownMessage(message) ?: return this
-        return merged(listOf(if (isRead) message else message.withExtrasOf(shown)))
+        val copy = when {
+            !isRead -> message.withExtrasOf(shown)
+            MessageRepository.isStaleCopy(shown, message) -> shown.withExtrasOf(message)
+            else -> message
+        }
+        return merged(listOf(copy))
     }
 
     /** The later copies that Room's [rows] have of messages shown here. */
