@@ -39,6 +39,8 @@ private actor TaskServer {
     var tasks = (200, list(taskJSON(1)))
     var card = (200, taskJSON(1, extra: source))
     var create = (201, taskJSON(2, title: "New one"))
+    var projects = #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":false}]"#
+    var channels = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
     /// Becomes the list once a POST arrives, as if the server had made the task.
     var afterCreate: (Int, String)?
     private var held: [String: (arrived: Flag, release: Flag)] = [:]
@@ -61,10 +63,8 @@ private actor TaskServer {
             answer = create
             if let afterCreate { tasks = afterCreate }
         case listPath: answer = tasks
-        case projectsPath:
-            answer = (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Web","key":"WEB","description":"","canCreateChannel":false}]"#)
-        case "\(projectsPath)/WEB/channels":
-            answer = (200, #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+        case projectsPath: answer = (200, projects)
+        case "\(projectsPath)/WEB/channels": answer = (200, channels)
         case _ where path.hasPrefix(listPath): answer = card
         case _ where path.hasSuffix("direct-messages"), _ where path.hasSuffix("group-conversations"),
             "/api/workspaces/other/projects":
@@ -279,14 +279,142 @@ struct TasksTests {
         #expect(store.source(web)?.preview == "Ship it")
     }
 
-    @Test func theWordsOfALostChannelLeaveTheCard() async throws {
+    enum Loss: CaseIterable { case event, list }
+
+    @Test(arguments: Loss.allCases)
+    func theSourceOfALostChannelWaitsForALaterRead(loss: Loss) async throws {
         let world = TaskWorld()
         let store = try await world.loaded()
         await store.readCard(web).value
+        await world.server.update {
+            $0.card = (500, "{}")
+            $0.channels = "[]"
+        }
+        switch loss {
+        case .event: world.directory.forget(channels: [channel.uppercased()])
+        case .list: await world.directory.load(workspace: "team")
+        }
+        #expect(store.source(web) == nil)
+        #expect(store.item(web) != nil)
+
+        // Listed again: that alone brings nothing back.
+        await world.server.update {
+            $0.channels = #"[{"id":"\#(channel)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+        }
+        await world.directory.load(workspace: "team")
+        await store.readCard(web).value
+        #expect(store.source(web) == nil)
+
+        await world.server.update { $0.card = (200, taskJSON(1, extra: source)) }
+        await store.readCard(web).value
+        #expect(store.source(web)?.preview == "Ship it")
+    }
+
+    @Test func aShownCardIsReadAgainAfterItsChannelWasLost() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        store.show(web, in: UUID(), window: UUID())
+        await store.readCard(web).value
         world.directory.forget(channels: [channel])
-        #expect(store.source(web)?.readable == false)
-        #expect(store.source(web)?.preview == nil)
-        #expect(store.source(web)?.authorName == nil)
+        #expect(await until { store.source(web) != nil && !store.isReading })
+        #expect(await world.reads(cardPath("WEB-1")) == 2)
+    }
+
+    @Test func anAnswerAskedBeforeTheChannelWasLostBringsNoWords() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        let gate = await world.server.hold(cardPath("WEB-1"))
+        let held = store.readCard(web)
+        await gate.arrived.untilRaised()
+        await world.server.update { $0.card = (500, "{}") }
+        world.directory.forget(channels: [channel])
+        await gate.release.raise()
+        await held.value
+        #expect(store.source(web) == nil)
+        #expect(store.item(web) != nil)
+    }
+
+    @Test func aProjectTheListNoLongerHasLeavesTheCard() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        store.show(web, in: UUID(), window: UUID())
+        await store.readCard(web).value
+        await world.server.update {
+            $0.projects = "[]"
+            $0.tasks = (500, "{}")
+            $0.card = (500, "{}")
+        }
+        await world.directory.load(workspace: "team")
+        #expect(store.item(web) == nil)
+        #expect(store.source(web) == nil)
+        #expect(await until { !store.isReading })
+        #expect(store.item(web) == nil)
+        #expect(store.lists["WEB"]?.items == nil)
+    }
+
+    @Test func aCardAskedBeforeTheProjectLeftTheListIsDropped() async throws {
+        let world = TaskWorld()
+        let store = try await world.store()
+        let gate = await world.server.hold(cardPath("WEB-1"))
+        let held = store.readCard(web)
+        await gate.arrived.untilRaised()
+        await world.server.update {
+            $0.projects = "[]"
+            $0.card = (500, "{}")
+        }
+        await world.directory.load(workspace: "team")
+        await gate.release.raise()
+        await held.value
+        #expect(store.item(web) == nil)
+    }
+
+    @Test func aListNeverPutsAnOlderVersionOverANewerRow() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.card = (200, taskJSON(1, title: "Newer", version: 3)) }
+        await store.readCard(web).value
+        await world.server.update { $0.tasks = (200, list(taskJSON(1, title: "Older", version: 2))) }
+        await store.readList("WEB").value
+        #expect(store.lists["WEB"]?.items?.map(\.title) == ["Newer"])
+
+        await world.server.update { $0.tasks = (200, list(taskJSON(2))) }
+        await store.readList("WEB").value
+        #expect(store.lists["WEB"]?.items?.map(\.key) == ["WEB-2"])
+    }
+
+    @Test(arguments: [(404, "task.not_found"), (403, "task.read_forbidden"), (404, "project.not_found")])
+    func aFailedRetryDoesNotTakeBackARefusal(status: Int, code: String) async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.card = refusal(status, code) }
+        await store.readCard(web).value
+        let refused = try #require(store.cards["WEB-1"]?.failure)
+        // A list asked before the task went: its row is back.
+        await world.server.update { $0.card = (timeout, "") }
+        if refused == .taskGone { await store.readList("WEB").value }
+        await store.readCard(web).value
+        #expect(store.cards["WEB-1"]?.failure == refused)
+        #expect(store.item(web) == nil)
+    }
+
+    @Test func aFailedRetryDoesNotTakeBackARefusedList() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        await world.server.update { $0.tasks = refusal(403, "task.read_forbidden") }
+        await store.readList("WEB").value
+        await world.server.update { $0.tasks = (timeout, "") }
+        await store.readList("WEB").value
+        #expect(store.lists["WEB"]?.failure == .forbidden)
+    }
+
+    @Test func tasksMadeInEitherOrderAreListedByNumber() async throws {
+        let world = TaskWorld()
+        let store = try await world.loaded()
+        for number in [3, 2] {
+            await world.server.update { $0.create = (201, taskJSON(number, title: "New one")) }
+            #expect(await world.sheet(store, title: "New one").submit(opening: world.navigation))
+        }
+        #expect(store.lists["WEB"]?.items?.map(\.number) == [1, 2, 3])
     }
 
     @Test func createTrimsAndChecksTheLengthsBeforeSending() async throws {

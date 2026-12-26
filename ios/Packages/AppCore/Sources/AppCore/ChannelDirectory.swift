@@ -365,6 +365,8 @@ public final class ChannelDirectory {
             let listedIDs = Set(listedNow.map { $0.lowercased() })
             outbox?()?.noteReadable(listedIDs, askedAt: askedAt)
             lostChannels.noteMissing(lost.map { $0.lowercased() })
+            tasks?.channelsLost(Set(lost.map { $0.lowercased() }))
+            tasks?.keepProjects(Set(listed.map(\.key)))
             savedMessagesList?.forget(
                 channels: listSources.filter { !listedIDs.contains($0.key) }.mapValues { source in
                     switch source {
@@ -793,6 +795,7 @@ public final class ChannelDirectory {
     public func forget(channels: [String]) {
         let lost = Set(channels.map { $0.lowercased() })
         forgotten(lost)
+        tasks?.channelsLost(lost)
         outbox?()?.forget(channels: lost)
         filterChannels = filterChannels.mapValues { $0.filter { !lost.contains($0.id.lowercased()) } }
         search?.forget(channels: channels)

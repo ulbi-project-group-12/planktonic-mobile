@@ -186,6 +186,10 @@ public final class TaskStore {
     @ObservationIgnored private var reading: [Read: Task<Void, Never>] = [:]
     @ObservationIgnored private var wanted: Set<Read> = []
     @ObservationIgnored private var retired = false
+    /// The channels lost so far (lowercased ids) and when, counted: a card asked before says nothing of
+    /// their messages.
+    @ObservationIgnored private var channelLosses: [String: Int] = [:]
+    @ObservationIgnored private var lossCount = 0
 
     init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket) {
         self.directory = directory
@@ -220,13 +224,38 @@ public final class TaskStore {
         return row
     }
 
-    /// The source message, without its words once the reader lost its channel.
+    /// The source message. It goes with its channel until the card is read again.
     public func source(_ route: TaskRoute) -> TaskSource? {
-        guard let source = cards[route.taskKey]?.source else { return nil }
-        guard directory?.isRemoved(source.channelID) == true else { return source }
-        return TaskSource(
-            channelID: source.channelID, messageID: source.messageID, readable: false, deleted: source.deleted,
-            authorName: nil, preview: nil)
+        cards[route.taskKey]?.source
+    }
+
+    // MARK: what the directory says is gone
+
+    /// The reader lost these channels (lowercased ids), by an event or by a list that lacks them.
+    func channelsLost(_ channels: Set<String>) {
+        guard !channels.isEmpty else { return }
+        lossCount += 1
+        for channel in channels { channelLosses[channel] = lossCount }
+        for (key, card) in cards where card.source.map({ channels.contains($0.channelID.lowercased()) }) == true {
+            cards[key]?.source = nil
+            for route in shownRoutes where route.taskKey == key { readCard(route) }
+        }
+    }
+
+    /// A read of the projects succeeded and these are all of them. What is kept or asked of another one
+    /// goes, and the server is asked again: the event of the removal may have been missed.
+    func keepProjects(_ listed: Set<String>) {
+        var held = Set(lists.filter { $0.value.items != nil }.keys)
+        for (key, card) in cards where card.item != nil {
+            held.insert(String(key.prefix { $0 != "-" }))
+        }
+        for read in reading.keys {
+            switch read {
+            case .list(let project): held.insert(project)
+            case .card(let route): held.insert(route.projectKey)
+            }
+        }
+        for project in held.subtracting(listed) { askAnew(project) }
     }
 
     // MARK: reads
@@ -296,12 +325,21 @@ public final class TaskStore {
             guard let changed = try? event.argument(Membership.self), changed.workspaceSlug == workspaceSlug else { return }
             let project = changed.projectKey
             // Out of the project: its tasks show again only if the server still hands them out.
-            if event.name == "project:removed" { drop(project, failure: nil) }
-            if lists[project] != nil { readList(project) }
-            for route in shownRoutes where route.projectKey == project { readCard(route) }
+            if event.name == "project:removed" { return askAnew(project) }
+            read(project)
         default:
             break
         }
+    }
+
+    private func read(_ projectKey: String) {
+        if lists[projectKey] != nil { readList(projectKey) }
+        for route in shownRoutes where route.projectKey == projectKey { readCard(route) }
+    }
+
+    private func askAnew(_ projectKey: String) {
+        drop(projectKey, failure: nil)
+        read(projectKey)
     }
 
     private func start(_ read: Read) -> Task<Void, Never> {
@@ -338,14 +376,20 @@ public final class TaskStore {
         do {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
-            lists[projectKey] = ProjectList(items: answer.map(TaskItem.init))
+            // The answer says which tasks there are; a row that is newer than it stays as it is.
+            let known = Dictionary(
+                (lists[projectKey]?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let items = answer.map(TaskItem.init).map { item in
+                known[item.id].flatMap { $0.version > item.version ? $0 : nil } ?? item
+            }
+            lists[projectKey] = ProjectList(items: items)
             forgetRefusals(projectKey)
         } catch {
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             let failure = TaskFailure(error)
             if failure.isLoss {
                 drop(projectKey, failure: failure)
-            } else {
+            } else if lists[projectKey]?.failure?.isLoss != true {
                 lists[projectKey]?.failure = failure
             }
         }
@@ -371,6 +415,7 @@ public final class TaskStore {
     private func performCard(_ route: TaskRoute) async {
         guard isLive else { return }
         let epoch = epoch(of: route.projectKey)
+        let losses = lossCount
         do {
             let answer = try await client.taskGetByKey(
                 path: .init(slug: workspaceSlug, key: route.projectKey, taskKey: route.taskKey)
@@ -382,7 +427,13 @@ public final class TaskStore {
                     channelID: $0.channelId, messageID: $0.messageId, readable: $0.channelReadable,
                     deleted: $0.deleted, authorName: $0.authorName, preview: $0.preview)
             }
-            cards[route.taskKey] = Card(item: item, source: source)
+            if let source, channelLosses[source.channelID.lowercased(), default: 0] > losses {
+                // Its channel was lost after the question: the words wait for an answer to a later one.
+                cards[route.taskKey] = Card(item: item)
+                wanted.insert(.card(route))
+            } else {
+                cards[route.taskKey] = Card(item: item, source: source)
+            }
             if let index = lists[route.projectKey]?.items?.firstIndex(where: { $0.id == item.id }),
                 let row = lists[route.projectKey]?.items?[index], row.version <= item.version
             {
@@ -397,8 +448,11 @@ public final class TaskStore {
             case let failure where failure.isLoss:
                 cards[route.taskKey] = Card(failure: failure)
                 drop(route.projectKey, failure: failure)
-            case let failure:
+            // A refusal stands until a read succeeds: a failed retry says nothing against it.
+            case let failure where cards[route.taskKey]?.failure?.isLoss != true:
                 cards[route.taskKey]?.failure = failure
+            default:
+                break
             }
         }
     }
@@ -412,11 +466,13 @@ public final class TaskStore {
         if failure == .projectGone, let directory { Task { await directory.reload() } }
     }
 
-    /// A task the server has just made: it goes to the end of its list, which is by number.
+    /// A task the server has just made, put into its list, which is by number.
     func add(_ item: TaskItem, to projectKey: String) {
         cards[item.key] = Card(item: item)
-        if lists[projectKey]?.items?.contains(where: { $0.id == item.id }) == false {
-            lists[projectKey]?.items?.append(item)
+        if let items = lists[projectKey]?.items, !items.contains(where: { $0.id == item.id }) {
+            // Two windows can make tasks, and their answers can come in either order.
+            let index = items.firstIndex { $0.number > item.number } ?? items.endIndex
+            lists[projectKey]?.items?.insert(item, at: index)
         }
         // A read that is out may have been asked before the task existed.
         if reading[.list(projectKey)] != nil { readList(projectKey) }

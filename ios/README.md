@@ -142,8 +142,11 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
 - **One way to a task:** `AppNavigation.open(task:)`. Plaques, mentions and links are to call it. A link from
   outside the app does not open a task yet (UL-992).
 - **`TaskStore`** (AppCore) belongs to one sign-in and workspace and keeps everything in memory: tasks are
-  not readable offline. Reads of one list or card never overlap (one out, one waiting). A failed refresh
+  not stored for offline use, though what was loaded stays on screen. Reads of one list or card never overlap (one out, one waiting). A failed refresh
   keeps the last rows. A 403 or 404 takes the project (or the task) off the screen until a read succeeds.
+  A list of projects without the project takes its tasks off and asks again; a lost channel takes the
+  source message off its cards until they are read again. A list answer never puts an older version over a
+  newer row.
 - **Events** are hints: `task:updated` reads the loaded list and the open card again, `project:removed`
   and `project:added` the project and the list of projects, a reconnect every list opened so far and the
   cards on screen. The realtime handler starts these
