@@ -172,7 +172,8 @@ Versions without a path in their filter leave its links to the browser.
   (`MessageRepository.leaveChannel`). A tap counts at once, also the one that opens the camera or a file picker. When the server says "out" to a question asked after
   the tap, the message goes with the chat, as does what is typed, sent or attached after the comparison. `ChannelAccess` counts
   every successful answer of a channel's own routes in the session's HTTP client (`NoteChannelAccess`; not the answer to
-  the leave itself) and every answered list that has it, also when that list is never stored. Messages, history and the list row are deleted in one transaction: when it
+  the leave itself) and every answered list that has it, also when that list is never stored. Messages, history and the
+  list row are deleted in one transaction: when it
   fails they all stay, and so does the chat with its draft; only the attached files are gone, whose uploads end first.
   They are deleted later then, see "Removals that Room could not finish" below.
   Known limit: a return of which the device got no sign before the comparison does not stop a confirmed leave. This is accepted:
@@ -198,7 +199,8 @@ Versions without a path in their filter leave its links to the browser.
 - **Removals that Room could not finish** (UL-902): a lost channel (`channel:removed`, or a confirmed leave) is noted in
   its own preferences file (`chats/PendingRemovals.kt`) before its messages are deleted, and the note goes once they are.
   Whatever is left is deleted at the next start, connect or stored list (`realtime/LostChannels.kt`), but only after the
-  server has said again that the channel is lost, and under the locks and the comparison of a leave; without a clear answer
+  server has said again that the channel is lost, and under the locks and the comparison of a leave; without a clear
+  answer
   the messages stay and the note waits. The request to leave is never repeated. Only the server drops a note without
   deleting: a successful read (GET) of the channel or a list with it that was asked for after the note. Writing there,
   the server's answer to a write and live events do not, since the chat may still be open and an event late; one that
@@ -208,41 +210,41 @@ Versions without a path in their filter leave its links to the browser.
   its note is held: no read or list drops it, since the server may not have come to the leave yet.
 - **Channels lost without the event** (UL-889): the user can be removed while the phone is offline or the app closed, and
   `channel:removed` never comes. `LostChannels` asks the server about every channel that has something on the device
-  (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a connect
-  also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the channel
-  itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code is a loss.
-  Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list of the open
-  workspace; an archived channel is listed.
-  What goes is what `channel:removed` removes, through the deletion of a leave (`RealtimeSync.removeMembership`): one
-  transaction, noted before it, repeated when Room refuses. The files go once Room has committed (those of a leave go
-  first, UL-938). An open chat stays open and empty with its draft, as after the event.
-  An answer that something overtook (`RealtimeSync.Membership`: a list with the channel, stored or not, a direct message
-  opened again, an accepted invitation, an upload link, a push of a message, a live event, a tap, a message, a file; and
-  an event that a list changed around the channel, also when the list read for it fails, or that the user came into a
-  project, for which no list is read) deletes nothing and is asked for again. A leave does not count
-  the pushes and these events: some are still on their way when it has worked. Every leave that began or ended, every
-  removal noted, done or taken back makes the answer too old as well, whatever became of it: a count per channel
-  (`PendingRemovals.changes`), read before the app looks at what is on the device and compared under the lock of the notes, in
-  one step with the last comparison and the deletion's own note. A leave that begins after that keeps its own note:
-  a deletion that is done takes only its own away. Messages kept for another account are not
+  (messages, a loaded feed, attached files) and is in no stored list, or whose feed the server refuses, which on a
+  connect also finds those of a workspace that is not open. These are only reasons to ask: the answer to a read of the
+  channel itself (its messages, `limit=1`) decides, and only a 404 `channel.not_found` or a 403 with a `channel.` code
+  is a loss. Nothing is asked because of a list that failed or that an earlier process stored, nor before the first list
+  of the open workspace; an archived channel is listed. What goes is what `channel:removed` removes, through the
+  deletion of a leave (`RealtimeSync.removeMembership`): one transaction, noted before it, repeated when Room refuses.
+  The files go once Room has committed (those of a leave go first, UL-938). An open chat stays open and empty with its
+  draft, as after the event. An answer that something overtook (`RealtimeSync.Membership`: a list with the channel,
+  stored or not, a direct message opened again, an accepted invitation, an upload link, a push of a message, a live
+  event, a tap, a message, a file; and an event that a list changed around the channel, also when the list read for it
+  fails, or that the user came into a project, for which no list is read) deletes nothing and is asked for again. A
+  leave does not count the pushes and these events: some are still on their way when it has worked. Every leave that
+  began or ended, every removal noted, done or taken back makes the answer too old as well, whatever became of it: a
+  count per channel (`PendingRemovals.changes`), read before the app looks at what is on the device and compared under
+  the lock of the notes, in one step with the last comparison and the deletion's own note. A leave that begins after
+  that keeps its own note: a deletion that is done takes only its own away. Messages kept for another account are not
   touched (UL-876); those that Room could not put aside yet are put aside in the deletion itself, for `channel:removed`
-  and a leave too, or nothing is deleted.
-  What is added to the open chat while the channel is being deleted, or after, was no part of the question: a message
-  sent in that moment goes back to the composer, a later one stays as not sent, and a file or a photo stays with "You
-  cannot upload files here". That holds as well when Room refuses the deletion: the note names the unsent messages and
-  files that it was to take (`PendingRemovals.Note.only`), and the repeated deletion takes no others. The note of an event or
-  a leave names none, and takes what is there then (UL-902, UL-941).
-  They are asked about again once a list has the channel, it is opened as a direct message, a
-  read of it that was sent after the removal succeeds (`ChannelAccess.isRemoved`; no write, tap, push or live event ends
-  that), a leave or a removal of it is noted, or after the next start or sign-in.
-  Only a leave, which closes the chat, takes such a file along.
+  and a leave too, or nothing is deleted. What is added to the open chat while the channel is being deleted, or after,
+  was no part of the question: a message sent in that moment goes back to the composer, a later one stays as not sent,
+  and a file or a photo stays with "You cannot upload files here". That holds as well when Room refuses the deletion:
+  the note names the unsent messages and files that it was to take (`PendingRemovals.Note.only`), and the repeated
+  deletion takes no others. That note is on the disk before Room is touched; when it cannot be written nothing is
+  deleted, and the channel is asked about again. The note of an event or a leave names none, takes what is there then
+  (UL-902, UL-941) and waits for no disk. A leave over a note with names keeps them, on the disk too, until the server
+  confirms it: then everything goes, else no more than was named. What stayed is asked about again once a list has the
+  channel, it is opened as a direct message, a read of it that was sent after the removal succeeds
+  (`ChannelAccess.isRemoved`; no write, tap, push or live event ends that), a leave or a removal of it is noted, or
+  after the next start or sign-in. Only a leave, which closes the chat, takes such a file along.
   - One question at a time, for these and the noted channels alike: after each stored list, on each connect, when a feed
     is refused, and for the noted ones at the start. An answer that is not clear (no connection, a 5xx, a refusal that
     does not name the channel) ends the round; the next one begins with the channels not asked about for longest. That
-    channel waits 10 s, doubled up to 10 minutes, and a connect ends the wait. One that can be read waits 10 minutes, on a
-    connect too, unless a list has had it since or a new leave or removal is noted. The end of a wait asks by itself while
-    connected. After a 429 none of these questions is asked before the server's time, however long (without one: 10 s, doubled up to 10 minutes).
-    After a round that deleted something the list is read once.
+    channel waits 10 s, doubled up to 10 minutes, and a connect ends the wait. One that can be read waits 10 minutes, on
+    a connect too, unless a list has had it since or a new leave or removal is noted. The end of a wait asks by itself
+    while connected. After a 429 none of these questions is asked before the server's time, however long (without one:
+    10 s, doubled up to 10 minutes). After a round that deleted something the list is read once.
   - So 100 such channels cost, in an hour on one connection: 100 questions when they are lost, 600 when they can be
     read, about 300 without a clear answer. A reconnect adds two at most when the answers are not clear.
     100 loaded feeds that a proxy refuses give more, as every refusal is an occasion: about 300 questions in the first

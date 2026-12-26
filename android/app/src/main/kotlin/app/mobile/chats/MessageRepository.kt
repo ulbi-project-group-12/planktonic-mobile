@@ -1509,11 +1509,16 @@ class MessageRepository @Inject constructor(
      * a Send waits, and is refused when the user is out. [closesChat] false: the user did not ask for it, and the chat
      * stays with its draft, as after `channel:removed`.
      */
-    suspend fun leaveChannel(channelId: String, closesChat: Boolean = true, removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean): Boolean =
+    suspend fun leaveChannel(
+        channelId: String,
+        closesChat: Boolean = true,
+        removeRow: suspend (unsent: Set<String>, delete: suspend (only: Set<String>?) -> Unit) -> Boolean,
+    ): Boolean =
         runMutex.withLock {
             withContext(NonCancellable) {
                 val unsent = dao.unsent().filter { it.channelId == channelId }.mapTo(mutableSetOf()) { it.clientMsgId }
-                if (!removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }) return@withContext false
+                val isRemoved = removeRow(unsent) { only -> dao.deleteChannelAndRow(channelId, signIns.currentId, clock.now(), only) }
+                if (!isRemoved) return@withContext false
                 if (closesChat) departed.add(channelId)
                 countRemoval(channelId)
                 forgetState(listOf(channelId))

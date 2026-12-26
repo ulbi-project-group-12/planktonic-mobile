@@ -364,7 +364,9 @@ class RealtimeSync @Inject constructor(
                     val noted = signIns.currentId?.let { removals.note(it, ids) }.orEmpty()
                     uploads?.removeChannels(ids)
                     val emptied = ids.filter { id -> done { messages.removeChannels(listOf(id)) } }
-                    if (done { conversations.removeChannels(ids) }) noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
+                    if (done { conversations.removeChannels(ids) }) {
+                        noted.filter { note -> emptied.any { it.equals(note.channelId, ignoreCase = true) } }.forEach(removals::finish)
+                    }
                     forgetWaiting(ids)
                 }
                 // A list read before the removal may still be on its way and bring the channel back.
@@ -409,7 +411,8 @@ class RealtimeSync @Inject constructor(
      * - [isAsNoted], [isLeft] and the note of this deletion are under the lock of the notes. A leave that begins at that
      *   moment is noted before, and [isAsNoted] tells, or after, and its note is not this one's.
      * - What goes is what was there then. A repeated deletion takes the same ([PendingRemovals.Note.only]) if nobody
-     *   told the user of the loss.
+     *   told the user of the loss, and does not begin before that is on the disk: false when it does not get there.
+     *   A leave that is confirmed ([closesChat]) takes everything, whatever was named before it.
      * - Files go once Room has committed. Those of a leave ([closesChat]) go first: the user is out for certain, and
      *   nothing more is sent.
      */
@@ -432,8 +435,12 @@ class RealtimeSync @Inject constructor(
                         synchronized(removals) {
                             val now = membership(channelId)
                             if (!isAsNoted() || !isLeft(now)) return@removeChannels false
-                            note = removals.of(channelId)?.takeIf { it.signInId == signInId }
-                                ?: removals.note(signInId, listOf(channelId), only = (unsent + now.uploads).takeUnless { closesChat }).single()
+                            val noted = removals.of(channelId)?.takeIf { it.signInId == signInId }
+                            note = if (closesChat) {
+                                noted?.takeIf { it.only == null } ?: removals.note(signInId, listOf(channelId)).single()
+                            } else {
+                                noted ?: removals.noteOnDisk(signInId, channelId, unsent + now.uploads) ?: return@removeChannels false
+                            }
                             files = note.only?.intersect(now.uploads) ?: now.uploads
                         }
                         if (closesChat) uploads?.removeAll(channelId, files)

@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.concurrent.thread
 
 /** The notes in the app's own preferences (UL-902); what they do is in [ChannelRemovalRetryTest]. */
 @RunWith(RobolectricTestRunner::class)
@@ -51,5 +52,75 @@ class PendingRemovalsTest {
         removals.drop(asked.single())
 
         assertEquals(listOf("s" to "A"), removals.shown())
+    }
+
+    /** The app before the names were stored: a sign-in and a channel. */
+    @Test
+    fun notesOfAnEarlierVersionTakeWhateverIsThere() {
+        val preferences = FakePreferences()
+        preferences.file("channels").write("s a\n b".encodeToByteArray())
+
+        val notes = PendingRemovals(preferences.file("channels")).notes
+
+        assertEquals(listOf(Triple("s", "a", null), Triple("", "b", null)), notes.map { Triple(it.signInId, it.channelId, it.only) })
+    }
+
+    /** What the next process finds when the last write worked or failed. "all": a note without names. */
+    @Test
+    fun aWriteThatFailsNeverLeavesMoreToTakeThanWasNoted() {
+        class Case(val name: String, val before: Set<String>?, val worked: String, val failed: String, val write: PendingRemovals.() -> Unit)
+        val names = setOf("one")
+        var held: PendingRemovals.Note? = null
+        val none = emptySet<String>()
+        val cases = listOf(
+            Case("an event", none, "all", "nothing") { note("s", listOf("a")) },
+            Case("an event over names", names, "all", "one") { note("s", listOf("a")) },
+            Case("the background", none, "one", "nothing") { noteOnDisk("s", "a", names) },
+            Case("a leave begins", none, "all", "nothing") { hold("a") { "s" } },
+            Case("over names", names, "one", "one") { hold("a") { "s" } },
+            Case("over an event", null, "all", "all") { hold("a") { "s" } },
+            Case("a removal is done", names, "nothing", "one") { finish(of("a")!!) },
+            Case("it can be read", names, "nothing", "one") { drop(of("a")!!) },
+            Case("a list has it", names, "nothing", "one") { returned(notes, listOf("a")) },
+            Case("sign-out", names, "nothing", "one") { clear() },
+            Case("the next sign-in", names, "nothing", "one") { forgetOthers { "next" } },
+        )
+        fun check(name: String, before: Set<String>?, prepare: PendingRemovals.() -> Unit, worked: String, failed: String, write: PendingRemovals.() -> Unit) {
+            for (fails in listOf(false, true)) {
+                val preferences = FakePreferences()
+                val removals = PendingRemovals(preferences.file("channels"))
+                if (before == null || before.isNotEmpty()) removals.note("s", listOf("a"), before)
+                removals.prepare()
+                preferences.fails = fails
+                removals.write()
+                fun next() = preferences.copyOfDisk().let { PendingRemovals(it.file("channels")).of("a") }.let { it?.run { only?.joinToString() ?: "all" } ?: "nothing" }
+                assertEquals("$name, fails: $fails", if (fails) failed else worked, next())
+                // The next occasion writes what this process has.
+                preferences.fails = false
+                removals.retryWrite()
+                assertEquals("$name, written later", removals.of("a")?.run { only?.joinToString() ?: "all" } ?: "nothing", next())
+            }
+        }
+        for (case in cases) check(case.name, case.before, {}, case.worked, case.failed, case.write)
+        val hold: PendingRemovals.() -> Unit = { held = hold("a") { "s" } }
+        check("a leave is refused", none, hold, "nothing", "all") { release(held!!, open = false) }
+        check("refused over names", names, hold, "one", "one") { release(held!!, open = false) }
+        check("refused over an event", null, hold, "all", "all") { release(held!!, open = false) }
+        check("its end is not known", none, hold, "all", "all") { release(held!!, open = true) }
+        check("not known over names", names, hold, "one", "one") { release(held!!, open = true) }
+    }
+
+    @Test
+    fun theCountsCanBeReadWhileTheyAreCleared() {
+        val removals = PendingRemovals()
+        var failure: Throwable? = null
+        val reading = thread {
+            runCatching { repeat(300_000) { removals.allChanges() } }.onFailure { failure = it }
+        }
+        while (reading.isAlive) {
+            removals.note("s", listOf("a"))
+            removals.clear()
+        }
+        assertNull(failure)
     }
 }

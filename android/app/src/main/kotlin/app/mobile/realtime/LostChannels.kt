@@ -120,7 +120,8 @@ internal class LostChannels(
             val changes = candidate.changes ?: removals.changes(candidate.id)
             try {
                 val note = removals.of(candidate.id)
-                val current = if (candidate.changes == null) note != null else removals.changes(candidate.id) == changes && candidate.listings == asked.listings
+                val current = if (candidate.changes == null) note != null
+                else removals.changes(candidate.id) == changes && candidate.listings == asked.listings
                 if (!current || note?.held == true) continue
                 synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
                 val answer = messages.askAccess(candidate.id)
@@ -183,7 +184,8 @@ internal class LostChannels(
         val stored = messages.storedChannels(attached = uploads?.items?.value.orEmpty().keys).filterNot(conversations::isRemoved)
         val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.
-        val listed = if (sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
+        val hasList = sync.currentSlug()?.let { conversations.hasListAnswer(it) } == true
+        val listed = if (hasList) conversations.listedChannels().mapTo(mutableSetOf()) { it.lowercase() } else null
         return stored.filter { id -> id.lowercase().let { it in refused || listed != null && it !in listed } }
     }
 

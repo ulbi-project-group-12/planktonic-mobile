@@ -1093,29 +1093,113 @@ class LostChannelsTest {
         }
     }
 
-    /** A leave that the server refuses gives the note back as it was; one whose end is not known takes everything. */
+    /** Named, and Room refused it; then the user writes "after it". */
+    private suspend fun TestScope.refusedByRoom(): Process {
+        val app = loaded()
+        serverSaysOut()
+        messageDao.deleteChannelFailure = IOException("disk full")
+        app.conversations.refresh("team")
+        runCurrent()
+        assertNotNull(app.removals.of(lost))
+        app.messages.send(lost, "after it")
+        assertEquals(4, stored().size)
+        return app
+    }
+
+    /** The names must outlive the process, or the next one decides again and takes more. */
     @Test
-    fun aLeaveOverARefusedDeletionKeepsWhatThatOneWasToTake() {
-        for (refused in listOf(true, false)) with(LostChannelsTest()) {
+    fun withoutItsNoteOnTheDiskNothingIsDeletedInTheBackground() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        preferences.broken = "channels"
+
+        app.conversations.refresh("team")
+        runCurrent()
+
+        assertEquals(1, questions.size)
+        assertEquals(3, stored().size)
+        assertEquals(0, app.messages.removals(lost))
+        assertTrue("nothing was decided", app.removals.notes.isEmpty())
+        preferences.broken = null
+        advanceTimeBy(10_001)
+        app.conversations.refresh("team")
+        runCurrent()
+        assertEquals(2, questions.size)
+        assertGone(app)
+    }
+
+    /**
+     * Until the server confirms a leave it takes no more than was named before it, however it ends, and also when the process
+     * ends before the note is given back or that write fails.
+     */
+    @Test
+    fun aLeaveOverARefusedDeletionTakesNoMoreThanThatOneWas() {
+        for (end in listOf("refused", "refused, not written", "not known", "still out")) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            if (end == "still out" && !restarts) return@with
             runLostTest {
-                val app = loaded()
-                serverSaysOut()
-                messageDao.deleteChannelFailure = IOException("disk full")
-                app.conversations.refresh("team")
-                runCurrent()
-                app.messages.send(lost, "after it")
-                channelsApi.leave = { throw if (refused) httpError(403) else IOException("offline") }
+                val app = refusedByRoom()
+                channelsApi.leave = {
+                    if (end == "refused, not written") preferences.broken = "channels"
+                    when (end) {
+                        "not known" -> throw IOException("offline")
+                        "still out" -> awaitCancellation()
+                        else -> throw httpError(403)
+                    }
+                }
                 channelsApi.byId = { throw IOException("offline") }
-                assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+                val leaving = launch { app.membership.leave("team", lost) }
+                runCurrent()
+                assertEquals(end != "still out", leaving.isCompleted)
                 messageDao.deleteChannelFailure = null
 
-                app.conversations.refresh("team")
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
                 runCurrent()
 
-                assertEquals("refused: $refused", if (refused) listOf("after it") else emptyList(), stored().map { it.body })
-                assertTrue(app.removals.notes.isEmpty())
+                assertEquals("$end, restarts: $restarts", listOf("after it"), stored().map { it.body })
+                assertTrue(next.removals.notes.isEmpty())
+                leaving.cancel()
             }
         }
+    }
+
+    /** The user is out by their own word and the server's: everything goes, now or when Room can. */
+    @Test
+    fun aConfirmedLeaveOverARefusedDeletionTakesEverything() {
+        for (roomFails in listOf(false, true)) for (restarts in listOf(false, true)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = refusedByRoom()
+                if (!roomFails) messageDao.deleteChannelFailure = null
+                assertEquals(if (roomFails) LeaveResult.FAILED else LeaveResult.LEFT, app.membership.leave("team", lost))
+                messageDao.deleteChannelFailure = null
+
+                val next = if (restarts) process().also { it.start() } else app.also { it.conversations.refresh("team") }
+                runCurrent()
+
+                assertGone(next)
+            }
+        }
+    }
+
+    /** Done, but the disk still has the note: the next process takes what it names, not what came after. */
+    @Test
+    fun aDoneDeletionWhoseNoteStayedOnTheDiskTakesNothingNewer() = runLostTest {
+        val app = loaded()
+        serverSaysOut()
+        messageDao.afterClear = { preferences.broken = "channels" }
+        app.conversations.refresh("team")
+        runCurrent()
+        assertGone(app)
+        messageDao.afterClear = {}
+        app.messages.send(lost, "after it")
+        preferences.broken = null
+
+        val next = process()
+        assertNotNull(next.removals.of(lost))
+        next.start()
+        runCurrent()
+
+        assertEquals(listOf("after it"), stored().map { it.body })
+        assertTrue(next.removals.notes.isEmpty())
     }
 
     /** A leave begins while Room commits the deletion before it: that one takes only its own note away. */
