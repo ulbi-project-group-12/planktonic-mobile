@@ -456,6 +456,11 @@ class ThreadsTest {
         hear(serverReply(4), count = 4)
         assertNull(thread.now.root)
         assertNull(counter())
+
+        base.api.listFailure = null
+        base.messages.refreshLatest(base.channel)
+        settle()
+        assertEquals("shown again with the channel", 3, thread.now.replies.size)
     }
 
     @Test
@@ -562,8 +567,8 @@ class ThreadsTest {
         val thread = open()
         assertEquals(3, thread.now.replies.size)
         assertTrue(base.messages.reactions.isRefused(base.channel))
-        base.messages.removeChannels(listOf(base.channel))
-        now()
+        // The removal may be heard before the refusal is forgotten.
+        thread.noteChannel(base.messages.reactions.refusedAt(base.channel), removed = true)
         assertEquals(listOf(ThreadFailure.NOT_AVAILABLE, null), listOf(thread.now.failure, thread.now.root))
     }
 
