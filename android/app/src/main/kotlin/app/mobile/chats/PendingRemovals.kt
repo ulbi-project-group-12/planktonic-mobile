@@ -4,6 +4,7 @@ import android.content.Context
 import app.mobile.auth.PreferencesSecretFile
 import app.mobile.auth.SecretFile
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,14 +37,28 @@ class PendingRemovals(private val file: SecretFile? = null) {
     var notes: List<Note> = read()
         private set
 
+    /** See [changes], by lowercase id. */
+    private val counts = ConcurrentHashMap<String, Int>()
+
     /** The last write did not reach the disk. */
     private var unwritten = false
 
     fun of(channelId: String): Note? = notes.firstOrNull { it.channelId.equals(channelId, ignoreCase = true) }
 
+    /**
+     * Grows with every leave of the channel that begins or ends, every removal that is noted and every note that goes, and
+     * never goes back, though the notes may be as before: what the server was asked before says nothing about the time after. For this process
+     * and sign-in only, as a question is.
+     */
+    fun changes(channelId: String): Int = counts[channelId.lowercase()] ?: 0
+
+    private fun count(channelId: String) = counts.merge(channelId.lowercase(), 1, Int::plus)
+
     @Synchronized
-    fun note(signInId: String, channelIds: List<String>) =
+    fun note(signInId: String, channelIds: List<String>) {
+        channelIds.forEach(::count)
         write(notes.filterNot { it.isOf(channelIds) } + channelIds.distinctBy { it.lowercase() }.map { Note(signInId, it) })
+    }
 
     /**
      * A leave is about to be asked for: the server may take it and the answer be lost, or the process end (UL-941).
@@ -56,6 +71,7 @@ class PendingRemovals(private val file: SecretFile? = null) {
     @Synchronized
     fun hold(channelId: String, signInOfLeave: () -> String): Note {
         val signInId = signInOfLeave()
+        count(channelId)
         val note = Note(signInId, channelId)
         note.held = true
         note.overAnother = of(channelId)?.signInId == signInId
@@ -69,6 +85,7 @@ class PendingRemovals(private val file: SecretFile? = null) {
      */
     @Synchronized
     fun release(note: Note, open: Boolean) {
+        count(note.channelId)
         if (note !in notes) return
         val again = if (open || note.overAnother) listOf(Note(note.signInId, note.channelId)) else emptyList()
         write(notes - note + again)
@@ -84,7 +101,11 @@ class PendingRemovals(private val file: SecretFile? = null) {
 
     fun forget(channelIds: List<String>) = remove { it.isOf(channelIds) }
 
-    fun clear() = remove { true }
+    /** The sign-in is over, and every question with it. */
+    fun clear() {
+        remove { true }
+        counts.clear()
+    }
 
     /** What a leave noted while its sign-in was ending. [current] is asked under the lock, as in [hold]; null: signed out, nothing goes. */
     @Synchronized
@@ -104,7 +125,11 @@ class PendingRemovals(private val file: SecretFile? = null) {
     /** Without the lock and the disk when there is nothing to remove: it is asked at every answer. */
     private fun remove(which: (Note) -> Boolean) {
         if (notes.none(which)) return
-        synchronized(this) { write(notes.filterNot(which)) }
+        synchronized(this) {
+            val (gone, left) = notes.partition(which)
+            gone.forEach { count(it.channelId) }
+            write(left)
+        }
     }
 
     /** Under the lock. */

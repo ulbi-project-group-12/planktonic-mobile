@@ -1070,6 +1070,14 @@ class ChannelRemovalRetryTest {
         return at.className == PendingRemovals::class.java.name && at.methodName == "hold" && state == Thread.State.BLOCKED
     }
 
+    private fun Thread.awaitHold() {
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (!waitsToHold()) {
+            check(isAlive && System.nanoTime() < deadline) { "the leave never came to the lock: ${stackTrace.firstOrNull()}" }
+            Thread.yield()
+        }
+    }
+
     /** The leave is about to be noted when the user signs out, and the next one leaves the same group. */
     @Test
     fun aLateLeaveDoesNotReplaceTheNoteOfTheNextSignIn() = runRetryTest {
@@ -1080,11 +1088,7 @@ class ChannelRemovalRetryTest {
         }
         val next = synchronized(app.removals) {
             leaving.start()
-            val deadline = System.nanoTime() + 10_000_000_000
-            while (!leaving.waitsToHold()) {
-                check(leaving.isAlive && System.nanoTime() < deadline) { "the late leave never came to the lock: ${leaving.stackTrace.firstOrNull()}" }
-                Thread.yield()
-            }
+            leaving.awaitHold()
             tokens.save(null)
             tokens.save(Tokens("access-2", "refresh-2"))
             runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } }
@@ -1093,6 +1097,56 @@ class ChannelRemovalRetryTest {
 
         assertTrue(late!!.isFailure)
         assertSame(next, app.removals.notes.single())
+    }
+
+    /** It never goes back while the sign-in lasts, whatever becomes of the notes. */
+    @Test
+    fun everyLeaveAndRemovalCountsUntilTheSignOut() = runRetryTest {
+        val app = process()
+        val signIn = tokens.signIns.currentId!!
+        val seen = mutableListOf(app.removals.changes(lost))
+        fun counted(name: String) {
+            seen += app.removals.changes(lost.uppercase())
+            assertTrue(name, seen.last() > seen[seen.size - 2])
+        }
+
+        app.removals.note(signIn, listOf(lost.uppercase()))
+        counted("a removal")
+        app.removals.returned(app.removals.notes, listOf(lost))
+        counted("a read that takes it away")
+        val leave = app.removals.hold(lost) { signIn }
+        counted("a leave begins")
+        app.removals.release(leave, open = false)
+        counted("and ends")
+        assertTrue(app.removals.notes.isEmpty())
+        app.removals.note(signIn, listOf(lost))
+        assertEquals("of its own channel", 0, app.removals.changes(other))
+
+        app.signOut()
+        assertEquals(0, app.removals.changes(lost))
+    }
+
+    /** A leave begins right when an answer is compared: after the note of that deletion, which takes only its own away. */
+    @Test
+    fun aLeaveThatBeginsDuringTheComparisonKeepsItsNote() = runRetryTest {
+        val app = process()
+        app.loaded()
+        lateinit var held: PendingRemovals.Note
+        val leaving = thread(start = false) { held = runBlocking { tokens.signIns.bound { app.sync.holdRemoval(this, lost) } } }
+        val asNoted = {
+            leaving.start()
+            leaving.awaitHold()
+            true
+        }
+
+        val removed = app.sync.removeMembership(lost, isAsNoted = asNoted) {
+            leaving.join()
+            false
+        }
+
+        assertFalse(removed)
+        assertSame(held, app.removals.notes.single())
+        assertTrue("noted after the deletion's own", held.overAnother)
     }
 
     /** Noted after the sign-out had cleared the notes, and before the session was gone. */

@@ -19,6 +19,10 @@ class ChannelAccess @Inject constructor() {
     private val pushes = ConcurrentHashMap<String, Int>()
     private val everywhere = AtomicInteger()
 
+    /** The number of the last removal of each channel, by lowercase id, until the user is seen in it again. */
+    private val removed = ConcurrentHashMap<String, Int>()
+    private val removals = AtomicInteger()
+
     fun count(channelId: String): Int = (counts[channelId.lowercase()] ?: 0) + everywhere.get()
 
     fun note(channelId: String) {
@@ -39,21 +43,42 @@ class ChannelAccess @Inject constructor() {
     fun noteEverywhere() {
         everywhere.incrementAndGet()
     }
+
+    /** The channel was removed from the device in this sign-in, and neither a list nor a read has had it since (UL-889). */
+    fun isRemoved(channelId: String): Boolean = removed.containsKey(channelId.lowercase())
+
+    fun noteRemoved(channelId: String) {
+        removed[channelId.lowercase()] = removals.incrementAndGet()
+    }
+
+    /** For [noteRead], when the read is sent. */
+    fun lastRemoval(): Int = removals.get()
+
+    /** The server let the user read the channel. A removal after [askedAt] is newer than that answer. */
+    fun noteRead(channelId: String, askedAt: Int = lastRemoval()) {
+        removed.computeIfPresent(channelId.lowercase()) { _, number -> number.takeIf { it > askedAt } }
+    }
+
+    fun forgetRemovals() = removed.clear()
 }
 
 /**
  * Every request of the session goes through here, so no read of a channel can be forgotten. Any answer of the
  * channel makes a running question ask again, but only a read (every GET below a channel needs access to it now)
- * takes a [PendingRemovals.Note] away: an accepted write says that it was accepted, a leave even the opposite.
+ * takes a [PendingRemovals.Note] or a removal ([ChannelAccess.isRemoved]) away: an accepted write says that it was accepted, a leave even the opposite.
  */
 class NoteChannelAccess(private val access: ChannelAccess, private val removals: PendingRemovals) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val asked = removals.notes
+        val askedAt = access.lastRemoval()
         val response = chain.proceed(chain.request())
         if (response.isSuccessful) {
             CHANNEL.find(chain.request().url.encodedPath)?.groupValues?.get(1)?.let { channelId ->
                 access.note(channelId)
-                if (chain.request().method == "GET") removals.returned(asked, listOf(channelId))
+                if (chain.request().method == "GET") {
+                    access.noteRead(channelId, askedAt)
+                    removals.returned(asked, listOf(channelId))
+                }
             }
         }
         return response

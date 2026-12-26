@@ -403,14 +403,14 @@ class RealtimeSync @Inject constructor(
      * Does what [CHANNEL_REMOVED] does when the server said that the user is out, and closes the chat, but
      * only when [isLeft] says so of the membership of that moment: false, and nothing is deleted, otherwise.
      * See [MessageRepository.leaveChannel]; the lists and the events wait meanwhile too. The uploads end
-     * first, whatever becomes of the rest. [isAsNoted] is asked at the same moment about the channel's note, before
-     * this deletion makes its own. Throws when the rows could not be deleted; they are all there then, and
+     * first, whatever becomes of the rest. [isAsNoted] is asked right before this deletion makes its own note, and
+     * nothing is noted in between. Throws when the rows could not be deleted; they are all there then, and
      * noted for [LostChannels].
      */
     suspend fun removeMembership(
         channelId: String,
         closesChat: Boolean = true,
-        isAsNoted: (PendingRemovals.Note?) -> Boolean = { true },
+        isAsNoted: () -> Boolean = { true },
         isLeft: (Membership) -> Boolean,
     ): Boolean = signIns.bound {
         var removed = false
@@ -422,13 +422,18 @@ class RealtimeSync @Inject constructor(
                     confirm = {
                         // Noted before the comparison: an answer after it that has the channel takes the note away again.
                         val signInId = signIns.currentId.orEmpty()
-                        val noted = removals.of(channelId)
-                        if (!isAsNoted(noted)) return@removeChannels false
-                        val earlier = noted?.takeIf { it.signInId == signInId }
-                        if (earlier == null) removals.note(signInId, listOf(channelId))
+                        var own: PendingRemovals.Note? = null
+                        synchronized(removals) {
+                            if (!isAsNoted()) return@removeChannels false
+                            if (removals.of(channelId)?.signInId != signInId) {
+                                removals.note(signInId, listOf(channelId))
+                                own = removals.of(channelId)
+                            }
+                        }
                         val now = membership(channelId)
                         val left = isLeft(now) && uploads?.removeAllIf(channelId, now.uploads) != false
-                        if (!left && earlier == null) removals.forget(listOf(channelId))
+                        // Not the note of a leave that began since.
+                        if (!left) own?.let(removals::drop)
                         left
                     },
                     deleteRows = delete,

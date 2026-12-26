@@ -21,6 +21,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -175,6 +177,31 @@ class ChannelAccessTest {
 
         noted(messages, "GET $path/messages") { messagesList(channel) }
         assertNull(removals.of(channel.toString()))
+    }
+
+    /** What is written or attached after a removal is asked about again once the user could read there, and not sooner (UL-889). */
+    @Test
+    fun onlyAReadAskedForAfterARemovalEndsIt() {
+        val messages = session.create(MessagesApi::class.java)
+        val id = channel.toString()
+        val read: suspend MessagesApi.() -> Unit = { messagesList(channel) }
+        onRequest = { access.noteRemoved(id.uppercase()) }
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertTrue("asked before it", access.isRemoved(id))
+
+        onRequest = {}
+        noted(messages, "POST /api/channels/$channel/messages") { messagesCreate(channel, MessagesCreateRequest(clientMsgId = UUID.randomUUID(), body = "hi")) }
+        access.note(id)
+        access.notePush(id)
+        access.noteEverywhere()
+        assertTrue("a write, a link, a push or an invitation", access.isRemoved(id))
+        status = "404 Not Found"
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertTrue("refused", access.isRemoved(id))
+
+        status = "200 OK"
+        noted(messages, "GET /api/channels/$channel/messages", read)
+        assertFalse(access.isRemoved(id))
     }
 
     /** By either client: the process may end before the deletion. */

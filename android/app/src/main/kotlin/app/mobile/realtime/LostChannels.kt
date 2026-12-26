@@ -37,8 +37,8 @@ import kotlinx.coroutines.launch
  *
  * What the user writes and live events are such a change, and no more than that: the chat may still be open,
  * and an event late. They do not outweigh a later "not found". What is added to a chat while its channel is being
- * deleted, or after, was no part of the question, and is not asked about again before a list has the channel or the app
- * starts anew: a message goes back to the composer or stays as not sent, a file stays with the server's refusal.
+ * deleted, or after, was no part of the question, and is not asked about again before a list or a read has the channel, it
+ * is noted, or the app starts anew: a message goes back to the composer or stays as not sent, a file stays with the server's refusal.
  *
  * Asked at the start (the noted ones), on each connect, after every stored list and when a feed is refused. An answer
  * that is not clear ends the round, as the next channel would hear the same, and the next round begins with those that
@@ -115,6 +115,8 @@ internal class LostChannels(
         for (candidate in due()) {
             val asked = sync.membership(candidate.id)
             val notices = sync.notices(candidate.id)
+            // Before the note is looked at: what comes in between is no part of the question.
+            val changes = removals.changes(candidate.id)
             try {
                 val note = removals.of(candidate.id)
                 val current = if (candidate.noted) note != null else candidate.removals == asked.removals && candidate.listings == asked.listings
@@ -122,8 +124,9 @@ internal class LostChannels(
                 synchronized(pauses) { turns[candidate.id.lowercase()] = ++questions }
                 val answer = messages.askAccess(candidate.id)
                 if (answer !is ChannelAnswer.Limited) synchronized(pauses) { guessedLimit = 0 }
-                // Another note than then, or one where there was none, is of a leave or a removal since: the answer is older.
-                val isLost = answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false, isAsNoted = { it === note }) { now ->
+                // A leave, a removal or a read that took the note away since, whatever has become of it: the answer is older.
+                val isAsNoted = { removals.changes(candidate.id) == changes }
+                val isLost = answer == ChannelAnswer.Lost && sync.removeMembership(candidate.id, closesChat = false, isAsNoted) { now ->
                     now == asked && sync.notices(candidate.id) == notices
                 }
                 if (isLost) {
@@ -174,7 +177,7 @@ internal class LostChannels(
     }
 
     private suspend fun missing(): List<String> {
-        // What is written or attached in the open chat after the removal stays there, as not sent, until the next start.
+        // What is written or attached in the open chat after the removal stays there, see [ConversationRepository.isRemoved].
         val stored = messages.storedChannels(attached = uploads?.items?.value.orEmpty().keys).filterNot(conversations::isRemoved)
         val refused = messages.refused.value.mapTo(mutableSetOf()) { it.lowercase() }
         // The lists of an earlier process say nothing about now, nor do the others before the first list of the open workspace.

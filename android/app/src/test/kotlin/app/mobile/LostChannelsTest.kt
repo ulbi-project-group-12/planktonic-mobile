@@ -809,6 +809,34 @@ class LostChannelsTest {
         assertGone(app)
     }
 
+    /** A clear refusal of the leave takes its note away again: nothing is left of it but that it was there. */
+    @Test
+    fun aLeaveThatWasRefusedDuringTheQuestionMakesItAskAgain() {
+        for (refused in listOf(429, 403)) with(LostChannelsTest()) {
+            runLostTest {
+                val app = loaded()
+                serverSaysOut()
+                val question = CompletableDeferred<Unit>()
+                messagesApi.accessAnswer = { question.await().let { refusal(404, "channel.not_found") } }
+                app.conversations.refresh("team")
+                runCurrent()
+                channelsApi.leave = { throw httpError(refused) }
+                assertEquals(LeaveResult.FAILED, app.membership.leave("team", lost))
+                assertTrue("$refused", app.removals.notes.isEmpty())
+
+                question.complete(Unit)
+                runCurrent()
+
+                assertEquals("$refused: nothing goes by the old answer", 3, stored().size)
+                advanceTimeBy(10_001)
+                app.conversations.refresh("team")
+                runCurrent()
+                assertEquals("$refused", 2, questions.size)
+                assertGone(app)
+            }
+        }
+    }
+
     // A return.
 
     @Test
@@ -832,10 +860,10 @@ class LostChannelsTest {
         assertEquals(1, questions.size)
     }
 
-    /** Listed again in either way, or another user: what the removal said about later messages is over, and a loss is asked about. */
+    /** Listed again in either way, read again, or another user: what the removal said about later messages is over, and a loss is asked about. */
     @Test
     fun aChannelLostAgainAfterAReturnIsAskedAboutAgain() {
-        for (since in listOf("a list", "opened", "the next user")) with(LostChannelsTest()) {
+        for (since in listOf("a list", "opened", "a read", "the next user")) with(LostChannelsTest()) {
             runLostTest {
                 val app = loaded()
                 serverSaysOut()
@@ -854,6 +882,7 @@ class LostChannelsTest {
                         app.conversations.refresh("team")
                     }
                     "opened" -> app.conversations.addCreated("team", lost, ConversationKind.DIRECT, "Ada")
+                    "a read" -> app.access.noteRead(lost) // As the session client does, see ChannelAccessTest.
                     else -> {
                         app.signOut()
                         tokens.save(Tokens("access-2", "refresh-2"))
