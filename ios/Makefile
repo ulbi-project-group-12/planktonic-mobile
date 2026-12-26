@@ -46,7 +46,7 @@ APP_DOMAIN ?=
 IOS_SIMULATOR ?=
 
 # CI builds for its own architecture only: the generic simulator destination compiles every file, the huge
-# generated client too, once more for x86_64, and the Release build ran out of the job's time.
+# generated client too, once more for x86_64: twice the CPU time, on a runner with few cores.
 IOS_ARCHS ?= $(if $(CI),arm64)
 
 # Simulator builds are ad-hoc signed (identity "-"): no Apple developer account is needed.
