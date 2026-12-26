@@ -1194,7 +1194,7 @@ private fun Composer(
                 isError = body.length > MESSAGE_BODY_MAX_LENGTH,
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { field.focus.onField = it.isFocused },
+                modifier = Modifier.weight(1f).leadsToList(field).focusRequester(focus).onFocusChanged { field.focus.onField = it.isFocused },
             )
             IconButton(
                 onClick = {

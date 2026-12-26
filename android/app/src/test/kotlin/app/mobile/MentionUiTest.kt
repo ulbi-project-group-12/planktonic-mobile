@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -17,8 +18,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,7 +70,7 @@ class MentionUiTest {
     private var asked = 0
     private var accepts = true
 
-    private fun message(body: String) = FeedItem("a", "m1", "Zed", body, 0, false, false, false, MessageStatus.SENT, 1, false)
+    private fun message(body: String, seq: Long = 1) = FeedItem("a", "m$seq", "Zed", body, 0, false, false, false, MessageStatus.SENT, seq, false)
 
     private fun show() {
         compose.setContent {
@@ -123,6 +126,19 @@ class MentionUiTest {
         compose.runOnIdle { assertEquals("", composer.draft.text) }
     }
 
+    /** A hardware keyboard goes to the list, which stays, and is back in the field after the pick. */
+    @Test
+    fun aPickFromTheKeyboardGivesTheFocusBack() {
+        show()
+        type("@an")
+        field.performKeyInput { pressKey(Key.DirectionUp) }
+        suggestion("Ann").assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+
+        assertEquals("@Ann ", composer.draft.text)
+        field.assertIsFocused()
+    }
+
     @Test
     fun hereSaysWhomItMeans() {
         show()
@@ -147,6 +163,8 @@ class MentionUiTest {
 
     @Test
     fun backAndATouchOfTheFeedCloseTheListUntilTheNextAt() {
+        // The first one is above the list.
+        ui = ui.copy(items = listOf(message("hello")) + (2L..6L).map { message("msg $it", it) })
         show()
         for (close in listOf<() -> Unit>(
             { compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() } },
@@ -157,6 +175,7 @@ class MentionUiTest {
             close()
             compose.waitForIdle()
             suggestion("Ann").assertDoesNotExist()
+            assertEquals("nobody was picked", "@", composer.draft.text)
             type("a")
             suggestion("Ann").assertDoesNotExist()
             type(" @")

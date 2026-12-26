@@ -170,6 +170,7 @@ class MentionInputTest {
         }
         assertEquals("`<@$ann>` @Ann", decodeMentions("`<@$ann>` <@$ann>", people).first)
         assertEquals("<@$ann>s and @Иван Петров", decodeMentions("<@$ann>s and <@$ivan>", people).first)
+        assertEquals("code after a mention that starts its line", "@here `<@$ann>` @Ann", decodeMentions("<!here> `<@$ann>` <@$ann>", people).first)
         assertEquals("one glued, one free", "<@$ann>s @Ann", decodeMentions("<@$ann>s <@$ann>", people).first)
         assertEquals("the first fits, the second reads on into it", "@Ann <@$annLee>s", decodeMentions("<@$ann> <@$annLee>s", people).first)
         assertEquals("a person called here", "<@$stranger> @here", decodeMentions("<@$stranger> <!here>", people).first)

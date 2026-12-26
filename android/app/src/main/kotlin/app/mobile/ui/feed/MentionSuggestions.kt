@@ -2,6 +2,7 @@ package app.mobile.ui.feed
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -25,7 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
@@ -48,6 +56,7 @@ import app.mobile.chats.withMentionLabels
 internal class ComposerFocus {
     var onField by mutableStateOf(false)
     var onList by mutableStateOf(false)
+    val list = FocusRequester()
 }
 
 /**
@@ -87,6 +96,14 @@ internal class ComposerField(private val composer: ComposerState, edit: Composer
     }
 }
 
+/** The arrow keys and Tab of a hardware keyboard go from the field to the open list. */
+internal fun Modifier.leadsToList(field: ComposerField): Modifier = onPreviewKeyEvent { event ->
+    val leads = event.key == Key.DirectionUp || event.key == Key.DirectionDown || event.key == Key.Tab
+    if (!leads || field.suggestions.isEmpty()) return@onPreviewKeyEvent false
+    if (event.type == KeyEventType.KeyDown) field.focus.list.requestFocus()
+    true
+}
+
 /** A touch here closes the list and is still the touch of whatever is under it. */
 internal fun Modifier.closesOnTouch(open: Boolean, close: () -> Unit): Modifier = if (!open) {
     this
@@ -123,7 +140,7 @@ internal fun MentionSuggestions(field: ComposerField, onPick: (MentionCandidate)
             shape = MaterialTheme.shapes.medium,
             tonalElevation = 3.dp,
             shadowElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().onFocusChanged { field.focus.onList = it.hasFocus },
+            modifier = Modifier.fillMaxWidth().focusRequester(field.focus.list).focusGroup().onFocusChanged { field.focus.onList = it.hasFocus },
         ) {
             // About five rows; the rest scrolls.
             Column(Modifier.heightIn(max = 264.dp).verticalScroll(rememberScrollState())) {

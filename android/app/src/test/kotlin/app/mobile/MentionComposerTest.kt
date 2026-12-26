@@ -22,8 +22,10 @@ import app.mobile.ui.feed.MentionRoster
 import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -83,7 +85,11 @@ class MentionComposerTest {
     private suspend fun TestScope.opened(saved: SavedStateHandle = savedState): FeedViewModel {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         workspaces.refresh()
-        val model = FeedViewModel(messages, workspaces, FakeRealtime(), conversations, tokens, clock, savedState = saved)
+        val model = FeedViewModel(
+            messages, workspaces, FakeRealtime(), conversations, tokens, clock,
+            // Not the default one: its threads would outlive the test.
+            applicationScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)), savedState = saved,
+        )
         model.open(channel)
         backgroundScope.launch { model.items.collect {} }
         advanceUntilIdle()
@@ -385,6 +391,20 @@ class MentionComposerTest {
         tokens.noteUser("next")
         advanceUntilIdle()
         answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(model.mentionable.value)
+    }
+
+    @Test
+    fun theNextAccountDoesNotSeeTheListOfTheLastOne() = runTest {
+        row(ConversationKind.CHANNEL)
+        val model = opened()
+        assertNotNull(asked(model))
+
+        tokens.save(null)
+        tokens.save(Tokens("next", "next"))
+        tokens.noteUser("next")
         advanceUntilIdle()
 
         assertNull(model.mentionable.value)
