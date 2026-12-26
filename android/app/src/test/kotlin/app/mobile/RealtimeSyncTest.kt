@@ -16,6 +16,7 @@ import app.mobile.data.local.CurrentUserEntity
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.data.local.WorkspaceEntity
 import app.mobile.data.local.attachments
+import app.mobile.data.local.reactions
 import app.mobile.realtime.ConnectionState
 import app.mobile.realtime.RealtimeSync
 import app.mobile.workspace.PendingInvite
@@ -169,6 +170,56 @@ class RealtimeSyncTest {
         sync.onEvent("message:new", json(live))
 
         assertEquals(listOf("m1", "m2", "m3"), bodies())
+    }
+
+    private fun reactionEvent(vararg changed: Pair<String, JsonElement?>): JsonElement = buildJsonObject {
+        put("channelId", "$CHANNEL")
+        put("messageId", "${serverMessage(1).id}")
+        put("actorId", "$ME")
+        put("emoji", "👍")
+        put("added", true)
+        put("actorReacted", true)
+        put("reactions", kotlinx.serialization.json.buildJsonArray { add(buildJsonObject { put("emoji", "👍"); put("count", 2) }) })
+        for ((key, value) in changed) if (value == null) put(key, kotlinx.serialization.json.JsonNull) else put(key, value)
+    }
+
+    private fun chips(seq: Long) = messageDao.messages.value.first { it.seq == seq }.reactions().text()
+
+    @Test
+    fun aReactionEventIsApplied() = runSyncTest { sync ->
+        loaded(1)
+        sync.onEvent("reaction:changed", reactionEvent())
+        assertEquals("👍2*", chips(1))
+        val none = kotlinx.serialization.json.JsonPrimitive(0)
+        sync.onEvent("reaction:changed", reactionEvent("reactions" to kotlinx.serialization.json.buildJsonArray { add(buildJsonObject { put("emoji", "👍"); put("count", none) }) }))
+        assertEquals("", chips(1))
+    }
+
+    /** The profile is not known yet, which holds up messages. */
+    @Test
+    fun aReactionEventDoesNotWaitBehindChannelMessages() = runSyncTest { sync ->
+        workspaces.refresh()
+        loaded(1)
+        users.user.value = null
+        val live = serverMessage(2)
+        api.server += live
+        val waiting = async { sync.onEvent("message:new", json(live)) }
+        runCurrent()
+        sync.onEvent("reaction:changed", reactionEvent())
+        assertEquals("👍2*", chips(1))
+        waiting.cancel()
+    }
+
+    @Test
+    fun aMalformedReactionPayloadIsSkipped() = runSyncTest { sync ->
+        loaded(1)
+        val text = kotlinx.serialization.json.JsonPrimitive("no")
+        val half = kotlinx.serialization.json.buildJsonArray { add(buildJsonObject { put("emoji", "👍") }) }
+        for (key in listOf("channelId", "messageId", "actorId", "emoji", "actorReacted", "reactions")) sync.onEvent("reaction:changed", reactionEvent(key to null))
+        for (damaged in listOf("messageId" to text, "actorReacted" to text, "reactions" to text, "reactions" to half)) sync.onEvent("reaction:changed", reactionEvent(damaged))
+        sync.onEvent("reaction:changed", text)
+        assertEquals("", chips(1))
+        assertEquals(1, messageDao.messages.value.size)
     }
 
     @Test

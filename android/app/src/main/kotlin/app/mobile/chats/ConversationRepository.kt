@@ -52,7 +52,15 @@ data class Conversation(
 )
 
 /** A conversation that is in a stored list; [unread] is null while its counts are not known. */
-data class Listed(val unread: ChannelUnread?, val archived: Boolean = false)
+data class Listed(
+    val unread: ChannelUnread?,
+    val archived: Boolean = false,
+    /** A direct message whose other person is not in the workspace any more. */
+    val peerLeft: Boolean = false,
+) {
+    /** The server refuses them elsewhere (`message.react_forbidden`). */
+    val takesReactions: Boolean get() = !archived && !peerLeft
+}
 
 /** Someone a direct message can be opened with. */
 data class Member(val userId: String, val name: String)
@@ -159,7 +167,7 @@ class ConversationRepository @Inject constructor(
 
     /** Null while no stored list has the conversation, whatever is known of its counts. An archived one is listed here. */
     fun observeListed(channelId: String): Flow<Listed?> =
-        dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread, it.archived) } }.distinctUntilChanged()
+        dao.observeChannel(channelId).map { row -> row?.let { Listed(it.unread, it.archived, peerLeft = it.kind == ConversationKind.DIRECT && !it.active) } }.distinctUntilChanged()
 
     /** Grows when a list has a channel that was not listed here before: the user is in it, maybe again. */
     fun listings(channelId: String): Int = listings[channelId.lowercase()] ?: 0

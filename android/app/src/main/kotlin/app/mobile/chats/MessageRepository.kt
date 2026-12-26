@@ -5,6 +5,9 @@ import app.mobile.api.apis.WorkspaceApi
 import app.mobile.api.models.MessagesCreateRequest
 import app.mobile.api.models.MessagesList200Response
 import app.mobile.api.models.MessagesList200ResponseMessagesInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerForwarded
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerTasksInner
+import app.mobile.api.models.MessagesList200ResponseMessagesInnerThread
 import app.mobile.api.models.MessagesUpdateRequest
 import app.mobile.auth.GitHubSignIn
 import app.mobile.auth.LastSignIn
@@ -24,9 +27,13 @@ import app.mobile.data.local.MessageAttachment
 import app.mobile.data.local.MessageDao
 import app.mobile.data.local.MessageEntity
 import app.mobile.data.local.MessageStatus
+import app.mobile.data.local.Reaction
 import app.mobile.data.local.attachments
 import app.mobile.data.local.encodeAttachments
+import app.mobile.data.local.encodeReactions
+import app.mobile.data.local.encodeWire
 import app.mobile.data.local.toLocal
+import app.mobile.data.local.withExtrasOf
 import app.mobile.files.MESSAGE_ATTACHMENTS_MAX
 import app.mobile.files.UploadApiException
 import app.mobile.realtime.ConnectionState
@@ -54,6 +61,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.UUID
@@ -201,7 +209,7 @@ class OwnChanges private constructor(private val byMessage: Map<Pair<String, Str
 
     /** The last copy the server confirmed, of [row] and the answers to the user's changes. */
     fun confirmed(row: MessageEntity): MessageEntity =
-        byMessage[keyOf(row)]?.answer?.takeUnless { MessageRepository.isStaleCopy(row, it) } ?: row
+        byMessage[keyOf(row)]?.answer?.takeUnless { MessageRepository.isStaleCopy(row, it) }?.withExtrasOf(row) ?: row
 
     /** What to show for [row], in the place [row] has: a window gives no seq to a message beyond its end. */
     fun over(row: MessageEntity): MessageEntity {
@@ -306,6 +314,9 @@ class MessageRepository @Inject constructor(
     private val pendingRemovals: PendingRemovals = PendingRemovals(),
 ) : SignOutHook {
     private val liveMessagesFlow = MutableSharedFlow<LiveMessage>(extraBufferCapacity = 64)
+
+    /** What is known of reactions beside the rows; it lies over every row a screen gets. */
+    val reactions = ReactionLedger()
 
     /**
      * Settlements whose message rows have not arrived yet (`file:ready` is at most once), bounded like
@@ -530,10 +541,9 @@ class MessageRepository @Inject constructor(
 
     private suspend fun SignedIn.readNewest(channelId: String): SeqRange? {
         var read: SeqRange? = null
-        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId)) } }) { page, asked ->
-            val rows = page.messages.map(::entityFromWire)
-            read = placeOf(rows)
-            storeNewest(channelId, rows, page.hasMore, asked)
+        reading(channelId, { history(channelId) { messagesList(UUID.fromString(channelId)) } }) { page, asked ->
+            read = placeOf(page.rows)
+            storeNewest(channelId, page.rows, page.hasMore, asked)
         }
         schedulePendingAttachmentsRepair(channelId)
         return read
@@ -617,16 +627,13 @@ class MessageRepository @Inject constructor(
         val repaired = LinkedHashMap<String, MessageEntity>()
         for (target in targets) {
             val page = try {
-                messagesApi { messagesList(id, aroundSeq = target.toString(), limit = PENDING_REPAIR_PAGE_LIMIT.toString()) }
+                history(channelId) { messagesList(id, aroundSeq = target.toString(), limit = PENDING_REPAIR_PAGE_LIMIT.toString()) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 break
             }
-            page.messages.forEach { wire ->
-                val row = entityFromWire(wire)
-                repaired[row.id ?: "${row.authorId}:${row.clientMsgId}"] = row
-            }
+            page.rows.forEach { row -> repaired[row.id ?: "${row.authorId}:${row.clientMsgId}"] = row }
         }
         repaired.values.toList()
     }
@@ -640,7 +647,7 @@ class MessageRepository @Inject constructor(
             runMutex.withLock {
                 // A newer page may have replaced the run meanwhile: a row it dropped would come back
                 // beside the new run, with a gap between them that nothing fills.
-                if (removals == removals(channelId)) store(rows.filter { storedCopy(it)?.seq != null })
+                if (removals == removals(channelId)) store(rows.filter { storedCopy(it)?.seq != null }, isRead = true)
             }
         }
     }
@@ -672,10 +679,10 @@ class MessageRepository @Inject constructor(
         val endedAt = open.mapNotNull { it.keptAt }.maxOrNull() ?: return
         var from = open.mapNotNull { it.writtenAfterSeq }.minOrNull() ?: return
         for (look in 1..SETTLE_PAGES) {
-            val page = messagesApi {
+            val page = history(channelId) {
                 messagesList(UUID.fromString(channelId), afterSeq = from.toString(), limit = SETTLE_PAGE_LIMIT.toString())
             }
-            val rows = page.messages.map(::entityFromWire)
+            val rows = page.rows
             val last = rows.lastOrNull()
             from = maxOf(from, last?.seq ?: from)
             // The server's clock may differ from the phone's.
@@ -695,7 +702,7 @@ class MessageRepository @Inject constructor(
                         when {
                             // Deleted or sent meanwhile.
                             !isUnsent(row) -> Unit
-                            first == null || (row.seq ?: 0) > first -> storeSingle(row)
+                            first == null || (row.seq ?: 0) > first -> storeSingle(row, isRead = true)
                             else -> older += row
                         }
                     }
@@ -726,6 +733,94 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** An answered request for a channel's history. Only such rows have reactions, the thread and tasks. */
+    private class History(val rows: List<MessageEntity>, val hasMore: Boolean, val hasMoreAfter: Boolean?)
+
+    /** The only way to read a channel's messages: [reactions] hears when it was asked for, and what came of it. */
+    private suspend fun SignedIn.history(channelId: String, request: suspend MessagesApi.() -> MessagesList200Response): History {
+        val askedAt = reactions.asking()
+        try {
+            val page = try {
+                messagesApi(request)
+            } catch (error: HttpException) {
+                if (error.code() in REFUSALS) hideReactions(channelId, askedAt)
+                throw error
+            }
+            val rows = page.messages.map(::entityFromWire)
+            reactions.take(channelId.lowercase(), rows, askedAt)
+            return History(rows, page.hasMore, page.hasMoreAfter)
+        } finally {
+            reactions.answered(askedAt)
+        }
+    }
+
+    /** See [ReactionLedger.refuse]. The rows on screen are read again, which ends it once the server allows that. */
+    private suspend fun SignedIn.hideReactions(channelId: String, askedAt: Long): Boolean {
+        if (!reactions.refuse(channelId.lowercase(), askedAt)) return false
+        doubt(channelId)
+        try {
+            // Not once the channel was read again: its rows may have new chips.
+            write { runMutex.withLock { if (reactions.isRefused(channelId.lowercase())) dao.clearReactions(channelId) } }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Hidden all the same while this process lives.
+        }
+        return true
+    }
+
+    /** The server refused a reaction, sent at [askedAt], because of the channel. False when it was read since. */
+    suspend fun noteRefused(channelId: String, askedAt: Long): Boolean = signIns.boundOr(true) { hideReactions(channelId, askedAt) }
+
+    /** `reaction:changed` (UL-602). Whose reaction it is, is known from the session: no event waits for the profile. */
+    suspend fun applyReaction(change: ReactionChange) = signIns.bound {
+        reactions.apply(change, signIns.user.value)
+        saveReactions()
+    }
+
+    /** The rows in Room get what [reactions] has. When Room fails they get it the next time: the screens have it already. */
+    suspend fun saveReactions() = signIns.boundOr(Unit) {
+        if (reactions.unsaved().isNotEmpty()) write { runMutex.withLock { storeReactions() } }
+        reactions.forgetSurplus().forEach(::doubt)
+    }
+
+    /** Under [runMutex]. Looked up here, so that a newer row or a later change wins. */
+    private suspend fun storeReactions() {
+        try {
+            for ((id, at) in reactions.unsaved()) {
+                val row = dao.findById(id)
+                if (row != null) reactions.over(row).takeIf { it != row }?.let { dao.setReactions(row.channelId, id, it.reactionsJson) }
+                reactions.saved(id, at)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // What the server said stands.
+        }
+    }
+
+    /** One message as it is now, also in an open window. When no page has it, its [ReactionDoubt] is over as well. */
+    suspend fun readAgain(channelId: String, doubt: ReactionDoubt) = signIns.bound {
+        val removals = removals(channelId)
+        val page = history(channelId) { messagesList(UUID.fromString(channelId), afterSeq = (doubt.seq - 1).toString(), limit = "1") }
+        val row = page.rows.firstOrNull { it.id == doubt.messageId } ?: return@bound reactions.forgetDoubt(doubt.messageId)
+        rereadsFlow.emit(row)
+        try {
+            storeReread(channelId, listOf(row), removals)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The answer stands; Room gets the row with the next read.
+            doubt(channelId)
+        }
+        saveReactions()
+    }
+
+    private val rereadsFlow = MutableSharedFlow<MessageEntity>(extraBufferCapacity = 64)
+
+    /** Messages of [readAgain], for the windows that Room knows nothing of. */
+    val rereads: SharedFlow<MessageEntity> = rereadsFlow
+
     /** From before a request: the channel's [failedCatchUps] and the [connection]. */
     private class Asked(val failures: Int, val connection: Int?)
 
@@ -746,6 +841,7 @@ class MessageRepository @Inject constructor(
             write {
                 runMutex.withLock {
                     if (removals == removals(channelId)) store(answer, asked)?.let { verified.note(channelId, it, askedAt) }
+                    storeReactions()
                 }
             }
         } finally {
@@ -760,14 +856,16 @@ class MessageRepository @Inject constructor(
 
     /** Under [runMutex]: [rows] of a page with the live changes that came while it was out. */
     private fun withLiveChanges(rows: List<MessageEntity>): List<MessageEntity> = rows.map { row ->
-        liveDuringReads[row.id]?.takeUnless { isStaleCopy(row, it) } ?: row
+        liveDuringReads[row.id]?.takeUnless { isStaleCopy(row, it) }?.withExtrasOf(row) ?: row
     }
 
     /** Under [runMutex]: a page at the live end, and the live messages right after it that came meanwhile. */
-    private fun withLiveEnd(channelId: String, rows: List<MessageEntity>): List<MessageEntity> {
+    private suspend fun withLiveEnd(channelId: String, rows: List<MessageEntity>): List<MessageEntity> {
         val live = liveDuringReads.values.filter { it.channelId.equals(channelId, ignoreCase = true) }.associateBy { it.seq }
         var end = rows.mapNotNull { it.seq }.maxOrNull() ?: 0
-        return withLiveChanges(rows) + generateSequence { live[end + 1]?.also { end += 1 } }
+        val after = generateSequence { live[end + 1]?.also { end += 1 } }.toList()
+        // The page does not have them: what a read has brought to the stored ones stays.
+        return withLiveChanges(rows) + after.map { row -> storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }?.let(row::withExtrasOf) ?: row }
     }
 
     /**
@@ -795,14 +893,14 @@ class MessageRepository @Inject constructor(
                 // First load, also below an own message sent meanwhile, or a page that does not reach
                 // the run: start from it. Live messages newer than the page stay, and so do newer
                 // copies of its own messages.
-                val newest = rows.map { newerStored(it) ?: withStoredSettlements(it) }
+                val newest = rows.map { row -> newerStored(row)?.withExtrasOf(row) ?: withStoredSettlements(row) }.map(reactions::over)
                 dao.replaceSentUpTo(top, newest, ChannelHistoryEntity(channelId, hasMoreBefore))
             }
             // An answer older than the run that replaced what it was asked for.
             top + 1 < runFirst -> taken = null
             else -> {
                 val movesStart = first < runFirst || !loaded
-                store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null)
+                store(rows, if (movesStart) ChannelHistoryEntity(channelId, hasMoreBefore) else null, isRead = true)
             }
         }
         accessProofs.merge(channelId, 1, Int::plus)
@@ -831,12 +929,11 @@ class MessageRepository @Inject constructor(
     suspend fun loadOlder(channelId: String, limit: Int? = null): SeqRange? = signIns.bound {
         var read: SeqRange? = null
         val oldest = dao.minSeq(channelId) ?: return@bound refreshLatest(channelId)
-        reading(channelId, { messagesApi { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString(), limit = limit?.toString()) } }) { page, _ ->
+        reading(channelId, { history(channelId) { messagesList(UUID.fromString(channelId), beforeSeq = oldest.toString(), limit = limit?.toString()) } }) { page, _ ->
             // The run was replaced or extended meanwhile: the page is not the one before it.
             if (dao.minSeq(channelId) == oldest) {
-                val rows = page.messages.map(::entityFromWire)
-                store(withLiveChanges(rows), ChannelHistoryEntity(channelId, page.hasMore))
-                read = placeOf(rows)
+                store(withLiveChanges(page.rows), ChannelHistoryEntity(channelId, page.hasMore), isRead = true)
+                read = placeOf(page.rows)
             }
             read
         }
@@ -853,18 +950,18 @@ class MessageRepository @Inject constructor(
 
     /** The server's newest confirmed seq, without touching Room (the unread bar's end lookup). */
     suspend fun readNewestSeq(channelId: String): Long? =
-        readPage { messagesList(UUID.fromString(channelId), limit = "1") }.messages.mapNotNull { it.seq.toLongOrNull() }.maxOrNull()
+        readPage(channelId) { messagesList(UUID.fromString(channelId), limit = "1") }.rows.mapNotNull { it.seq }.maxOrNull()
 
     /** A page that only its caller keeps. */
-    private suspend fun readPage(request: suspend MessagesApi.() -> MessagesList200Response): MessagesList200Response =
-        signIns.bound { messagesApi(request) }
+    private suspend fun readPage(channelId: String, request: suspend MessagesApi.() -> MessagesList200Response): History =
+        signIns.bound { history(channelId, request).also { saveReactions() } }
 
     /** The window's first page around [seq], without touching Room. */
     suspend fun readWindowAround(channelId: String, seq: Long, limit: Int): WindowPage {
         val askedAt = verified.now
-        val page = readPage { messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString()) }
+        val page = readPage(channelId) { messagesList(UUID.fromString(channelId), aroundSeq = seq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map(::entityFromWire),
+            messages = page.rows,
             hasMoreBefore = page.hasMore,
             hasMoreAfter = page.hasMoreAfter ?: true,
             askedAt = askedAt,
@@ -874,9 +971,9 @@ class MessageRepository @Inject constructor(
     /** The next window page upward, without touching Room. */
     suspend fun readWindowBefore(channelId: String, beforeSeq: Long, limit: Int): WindowPage {
         val askedAt = verified.now
-        val page = readPage { messagesList(UUID.fromString(channelId), beforeSeq = beforeSeq.toString(), limit = limit.toString()) }
+        val page = readPage(channelId) { messagesList(UUID.fromString(channelId), beforeSeq = beforeSeq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map(::entityFromWire),
+            messages = page.rows,
             hasMoreBefore = page.hasMore,
             hasMoreAfter = false,
             askedAt = askedAt,
@@ -886,9 +983,9 @@ class MessageRepository @Inject constructor(
     /** The next window page downward, without touching Room. */
     suspend fun readWindowAfter(channelId: String, afterSeq: Long, limit: Int): WindowPage {
         val askedAt = verified.now
-        val page = readPage { messagesList(UUID.fromString(channelId), afterSeq = afterSeq.toString(), limit = limit.toString()) }
+        val page = readPage(channelId) { messagesList(UUID.fromString(channelId), afterSeq = afterSeq.toString(), limit = limit.toString()) }
         return WindowPage(
-            messages = page.messages.map(::entityFromWire),
+            messages = page.rows,
             hasMoreBefore = false,
             hasMoreAfter = page.hasMore,
             askedAt = askedAt,
@@ -919,14 +1016,18 @@ class MessageRepository @Inject constructor(
             hasMoreBefore
         }
         withContext(NonCancellable) {
-            store(rows, ChannelHistoryEntity(channelId, joinedHasMoreBefore))
+            store(rows, ChannelHistoryEntity(channelId, joinedHasMoreBefore), isRead = true)
             noteBehind(channelId)
         }
         true
     }
 
-    /** Converts a wire copy for a window or a live event. */
-    fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity = withRememberedSettlements(message.toEntity())
+    /** Converts a wire copy, whatever brought it: every tombstone is told to [reactions] here. */
+    fun entityFromWire(message: MessagesList200ResponseMessagesInner): MessageEntity {
+        val row = withRememberedSettlements(message.toEntity())
+        if (row.deleted && row.id != null) reactions.noteDeleted(row.channelId, row.id)
+        return row
+    }
 
     /**
      * A `file:ready` event settles one still-PENDING attachment in place. The settlement is also
@@ -1212,7 +1313,9 @@ class MessageRepository @Inject constructor(
                 }
                 // Not once the session is over, not even to delete it: its author may be back, with the message as
                 // unsent and nothing to put in its place. [settleKept] finds it on the server.
-                write { storeAnswer(entityFromWire(saved), askedAt = askedAt) }
+                val row = entityFromWire(saved)
+                row.id?.let { reactions.noteNew(row.channelId, it) }
+                write { storeAnswer(row, askedAt = askedAt) }
             } catch (_: NotSentException) {
                 continue
             } catch (error: HttpException) {
@@ -1301,7 +1404,7 @@ class MessageRepository @Inject constructor(
         runMutex.withLock {
             if (removals != removals(channelId)) return
             val changed = rows.filter { row -> storedCopy(row)?.let { it.seq != null && it != row } == true }
-            if (changed.isNotEmpty()) withContext(NonCancellable) { store(changed) }
+            if (changed.isNotEmpty()) withContext(NonCancellable) { store(changed, isRead = true) }
         }
     }
 
@@ -1371,6 +1474,7 @@ class MessageRepository @Inject constructor(
                     if (readsOut > 0 && liveDuringReads[id]?.let { isStaleCopy(it, row) } != true) liveDuringReads[id] = row
                     newestLive.merge(channelId, seq, ::maxOf)
                     val known = storedCopy(row) != null
+                    if (!known && seq > (dao.maxSeq(channelId) ?: 0)) reactions.noteNew(channelId, id)
                     // Before the first load only an own message can be here: its changes count already.
                     if (known) storeSingle(row)
                     // As good as a page: without this, every new message on screen would be asked for again.
@@ -1476,11 +1580,11 @@ class MessageRepository @Inject constructor(
         reading(
             channelId,
             {
-                val missed = messagesApi { messagesList(id, afterSeq = synced.toString()) }
+                val missed = history(channelId) { messagesList(id, afterSeq = synced.toString()) }
                 // What follows a stored message always has older ones before it.
-                if (missed.hasMore) messagesApi { messagesList(id) } else missed.copy(hasMore = true)
+                if (missed.hasMore) history(channelId) { messagesList(id) } else History(missed.rows, hasMore = true, missed.hasMoreAfter)
             },
-        ) { page, asked -> storeNewest(channelId, page.messages.map(::entityFromWire), page.hasMore, asked) }
+        ) { page, asked -> storeNewest(channelId, page.rows, page.hasMore, asked) }
         schedulePendingAttachmentsRepair(channelId)
     }
 
@@ -1537,7 +1641,7 @@ class MessageRepository @Inject constructor(
     /** What the server says now of the user's access to the channel, by a read of it. */
     suspend fun askAccess(channelId: String): ChannelAnswer = signIns.bound {
         try {
-            messagesApi { messagesList(UUID.fromString(channelId), limit = "1") }
+            history(channelId) { messagesList(UUID.fromString(channelId), limit = "1") }
             ChannelAnswer.Readable
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1591,6 +1695,7 @@ class MessageRepository @Inject constructor(
             accessProofs -= id.lowercase()
         }
         verified.forget(ids)
+        reactions.forget(ids)
         liveDuringReads.values.removeAll { row -> ids.any { it.equals(row.channelId, ignoreCase = true) } }
         for (state in listOf(behindState, failingState, refusedState)) state.update { it.without(ids) }
         synchronized(connections) { caughtUpState.update { it - (it.keys - it.keys.without(ids)) } }
@@ -1600,9 +1705,21 @@ class MessageRepository @Inject constructor(
     private fun Set<String>.without(ids: Collection<String>): Set<String> =
         filterNotTo(mutableSetOf()) { known -> ids.any { it.equals(known, ignoreCase = true) } }
 
-    /** Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes. */
-    private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null) {
-        val fresh = rows.map(::withRememberedSettlements).filter { newerStored(it) == null }.map { withStoredSettlements(it) }
+    /**
+     * Under [runMutex]: server copies into Room, except those older than the stored ones, with [history] if it changes.
+     * [isRead]: they are of a history page. Its reactions, threads and tasks count also when the text is older, and any
+     * other copy keeps the stored ones.
+     */
+    private suspend fun store(rows: List<MessageEntity>, history: ChannelHistoryEntity? = null, isRead: Boolean = false) {
+        val fresh = rows.map(::withRememberedSettlements).mapNotNull { row ->
+            val stored = storedCopy(row)?.takeIf { it.status == MessageStatus.SENT }
+            when {
+                stored == null -> row
+                isStaleCopy(stored, row) -> if (isRead) stored.withExtrasOf(row).takeIf { it != stored } else null
+                isRead -> row
+                else -> row.withExtrasOf(stored)
+            }
+        }.map { reactions.over(withStoredSettlements(it)) }
         if (history != null) dao.upsertWithHistory(fresh, history) else if (fresh.isNotEmpty()) dao.upsert(fresh)
     }
 
@@ -1611,14 +1728,14 @@ class MessageRepository @Inject constructor(
      * sent at once, also when others between it and the run are missing. It may also be the first with
      * a seq while others came before it unseen: that is stored with it or not at all.
      */
-    private suspend fun storeSingle(row: MessageEntity) = withContext(NonCancellable) {
+    private suspend fun storeSingle(row: MessageEntity, isRead: Boolean = false) = withContext(NonCancellable) {
         if (storedCopy(row)?.seq != null) {
             // Its place is known, so nothing has to be read before the new copy is safe.
-            store(listOf(row))
+            store(listOf(row), isRead = isRead)
         } else {
             val first = (dao.seqs(row.channelId) + listOfNotNull(row.seq)).minOrNull() ?: 1
             val history = dao.history(row.channelId)?.takeIf { first > 1 && !it.hasMoreBefore }
-            store(listOf(row), history?.copy(hasMoreBefore = true))
+            store(listOf(row), history?.copy(hasMoreBefore = true), isRead)
         }
         noteBehind(row.channelId)
     }
@@ -1700,6 +1817,7 @@ class MessageRepository @Inject constructor(
             withContext(NonCancellable) {
                 signOuts += 1
                 verified.clear()
+                reactions.clear()
                 stored()
                 newestLive.clear()
                 failedCatchUps.clear()
@@ -1791,6 +1909,11 @@ class MessageRepository @Inject constructor(
             version = version,
             status = MessageStatus.SENT,
             attachmentsJson = encodeAttachments(attachments.orEmpty().map { it.toLocal() }),
+            reactionsJson = encodeReactions(reactions.orEmpty().filter { it.count > 0 }.map { Reaction(it.emoji, it.count, it.mine) }),
+            threadJson = encodeWire(MessagesList200ResponseMessagesInnerThread.serializer(), thread),
+            threadReplyCount = thread?.replyCount ?: 0,
+            forwardedJson = encodeWire(MessagesList200ResponseMessagesInnerForwarded.serializer(), forwarded),
+            tasksJson = encodeWire(ListSerializer(MessagesList200ResponseMessagesInnerTasksInner.serializer()), tasks?.takeIf { it.isNotEmpty() }),
         )
     }
 }

@@ -353,6 +353,21 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
         afterUpsert()
     }
 
+    /** Thrown instead of writing chips: nothing of them is stored. */
+    var reactionsFailure: Exception? = null
+    val reactionWrites = mutableListOf<String>()
+
+    override suspend fun setReactions(channelId: String, messageId: String, json: String?) {
+        reactionsFailure?.let { throw it }
+        reactionWrites += messageId
+        messages.value = messages.value.map { if (it.channelId == channelId && it.id == messageId) it.copy(reactionsJson = json) else it }
+    }
+
+    override suspend fun clearReactions(channelId: String) {
+        reactionsFailure?.let { throw it }
+        messages.value = messages.value.map { if (it.channelId == channelId) it.copy(reactionsJson = null) else it }
+    }
+
     override suspend fun failPending(channelId: String) {
         messages.value = messages.value.map {
             if (it.channelId == channelId && it.status == MessageStatus.PENDING) it.copy(status = MessageStatus.FAILED) else it
