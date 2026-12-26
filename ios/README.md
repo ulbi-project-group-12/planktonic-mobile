@@ -134,6 +134,24 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   a late answer changes nothing. A new conversation opens nothing once its sheet is closed or another
   workspace is chosen. A leave goes to the group's own workspace and counts whatever is shown by then.
 
+## Notification settings
+
+The profile's "Notifications" row opens the quiet-time settings (UL-674): first "Do not disturb", then
+"Working hours". `QuietTimeStore` (AppCore) belongs to one sign-in, is made with the profile's account id and
+is retired at sign-out, a session end or another sign-in; a late answer of the old account changes nothing.
+
+- The two sections read independently when the screen opens, when the profile or the screen returns to the
+  foreground, and on pull-to-refresh. A failed read keeps what was already shown and offers Retry; a 403 or
+  404 hides only that section until a later read succeeds. Newer reads win, reads never overlap a write, and a
+  second tap or save while a write is out sends nothing.
+- Nothing is optimistic. A DnD choice locks its controls until the server's answer; after a failed or lost write
+  one authoritative read decides. The end is shown in the profile time zone and expires on the injected clock,
+  without polling. Working hours use the web's form (weekdays 09:00–18:00 behind a switch that is off), send
+  sorted days and send an explicit JSON `null` when switched off. Malformed times make only that section a
+  retryable load failure; an unparseable DnD end reads as off.
+- These settings are only stored and shown here. Delivery does not wait for them until UL-724, and the app adds
+  no client-side notification mute (D9/D10).
+
 ## Tasks
 
 - **The Tasks tab** (UL-634): a project picked in the title (`toolbarTitleMenu`, projects without
