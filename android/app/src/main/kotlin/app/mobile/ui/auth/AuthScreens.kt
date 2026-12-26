@@ -65,6 +65,7 @@ import app.mobile.ui.chats.ChatsViewModel
 import app.mobile.ui.chats.NewMessageHost
 import app.mobile.ui.chats.rememberChatsHost
 import app.mobile.ui.feed.ChannelFeedRoute
+import app.mobile.ui.feed.hasComposerDraft
 import app.mobile.ui.main.MainScaffold
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.push.NotificationPrompt
@@ -97,7 +98,9 @@ fun SessionRoot(
                 onDepartedClosed = host.onDepartedClosed,
                 conversation = { channelId -> ChannelFeedRoute(channelId) },
                 notice = { NotificationPrompt() },
-                channelInfo = { channelId, title, onBack -> ChannelInfoRoute(channelId, title, onBack) },
+                channelInfo = { channelId, title, onBack ->
+                    ChannelInfoRoute(channelId, title, onBack, draft = hasComposerDraft(channelId))
+                },
             )
             NewMessageHost(chatsViewModel)
         }

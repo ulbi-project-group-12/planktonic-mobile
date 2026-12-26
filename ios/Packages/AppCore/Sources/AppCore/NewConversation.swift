@@ -193,6 +193,8 @@ public final class NewConversation: Identifiable {
             }
             return false
         }
+        // The server let the reader in, whatever the lists say next (UL-945).
+        directory.noteSeen([channelID])
         guard isShown else { return false }
         // Taken away by the screens while the request was out: nothing to open.
         let takenAway = closed

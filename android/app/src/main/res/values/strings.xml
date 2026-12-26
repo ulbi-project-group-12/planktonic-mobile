@@ -149,6 +149,16 @@
     <string name="group_leave_title">Are you sure you want to leave this group conversation?</string>
     <string name="group_leave_description">You’ll lose access to the conversation and its message history. Only a new group conversation can bring you back.</string>
     <string name="group_leave_confirm">Leave</string>
+    <string name="group_leave_lost_draft">Your unsent draft in this group will be deleted.</string>
+    <string name="group_leave_lost_unknown">Unsent messages and drafts in this group will be deleted.</string>
+    <plurals name="group_leave_lost_messages">
+        <item quantity="one">%d unsent message in this group will be deleted.</item>
+        <item quantity="other">%d unsent messages in this group will be deleted.</item>
+    </plurals>
+    <plurals name="group_leave_lost_draft_and_messages">
+        <item quantity="one">Your draft and %d unsent message in this group will be deleted.</item>
+        <item quantity="other">Your draft and %d unsent messages in this group will be deleted.</item>
+    </plurals>
     <string name="group_leaving">Leaving…</string>
     <string name="group_leave_failed">Couldn’t leave the group conversation. Try again.</string>
     <string name="feed_empty">No messages yet. Write the first one.</string>
@@ -168,6 +178,7 @@
     <string name="feed_mark_all_read">Mark all read</string>
     <string name="feed_jumped_to_first_unread">Jumped to the first unread message</string>
     <string name="feed_channel_marked_read">Channel marked as read</string>
+    <string name="feed_messages_marked_read">Messages marked as read</string>
     <string name="feed_channel_marked_partly">Marked as read in part. Newer messages are still unread.</string>
     <string name="feed_mark_all_failed">Could not mark the channel read.</string>
     <string name="feed_unknown_author">Former member</string>

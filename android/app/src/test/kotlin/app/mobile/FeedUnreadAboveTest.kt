@@ -665,4 +665,375 @@ class FeedUnreadAboveTest {
         runCurrent()
         assertNull(viewModel.unreadAbove.value)
     }
+
+    @Test
+    fun aRoomFailureAfterMarkAllReadLeavesTheNextPressPossible() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        readStateApi.answer = { id, _ -> app.mobile.api.models.ChannelMarkRead200Response(id, "60", 0, 140) }
+        conversationDao.beforeUnreadCount = { throw IllegalStateException("disk full") }
+
+        viewModel.markAllRead()
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.unreadAbove.value?.marking)
+        assertEquals("the server took the mark", false, viewModel.unreadAbove.value?.failed)
+        assertEquals(true, viewModel.markAllOutcome.value?.ok)
+        assertNull("nobody knows what is left", viewModel.markAllOutcome.value?.all)
+
+        // Now the answer of the mark cannot be stored.
+        conversationDao.beforeUnreadCount = {}
+        readStateApi.answer = { id, seq -> app.mobile.api.models.ChannelMarkRead200Response(id, seq, 0, 0) }
+        conversationDao.beforeApplyRead = { throw IllegalStateException("disk full") }
+        viewModel.markAllRead()
+        advanceUntilIdle()
+        assertEquals(true, viewModel.unreadAbove.value?.failed)
+
+        conversationDao.beforeApplyRead = {}
+        viewModel.markAllRead()
+        advanceUntilIdle()
+        assertEquals(3, readStateApi.marks.size)
+        assertNull(viewModel.unreadAbove.value)
+    }
+
+    /** The bar with a failed press, hidden because the reader went up to the first unread message. */
+    private suspend fun TestScope.failedAndHidden(hiddenBeforeTheAnswer: Boolean = false): FeedViewModel {
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        val answer = CompletableDeferred<Unit>()
+        readStateApi.answer = { _, _ -> answer.await(); throw IOException("offline") }
+        viewModel.markAllRead()
+        runCurrent()
+        if (hiddenBeforeTheAnswer) viewModel.noteVisibleSeqs(setOf(41L))
+        answer.complete(Unit)
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(41L))
+        runCurrent()
+        assertNull(viewModel.unreadAbove.value)
+        return viewModel
+    }
+
+    @Test
+    fun aFailedMarkAllIsStillSaidWhenTheBarComesBack() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (early in listOf(false, true)) {
+            FeedUnreadAboveTest().run {
+                val viewModel = failedAndHidden(hiddenBeforeTheAnswer = early)
+                viewModel.noteVisibleSeqs((100L..105L).toSet())
+                runCurrent()
+                assertEquals("hidden before the answer: $early", true, viewModel.unreadAbove.value?.failed)
+
+                // Only the next press takes it back.
+                readStateApi.answer = { _, _ -> kotlinx.coroutines.awaitCancellation() }
+                viewModel.markAllRead()
+                runCurrent()
+                assertEquals(false, viewModel.unreadAbove.value?.failed)
+            }
+        }
+    }
+
+    @Test
+    fun aFailedMarkAllIsNotSaidOfMessagesThatCameAfterItsOwnWereRead() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        // The server may say that nothing is left below the position of the press, or name that position.
+        for ((pointer, left) in listOf(195L to 0, 200L to 3)) {
+            FeedUnreadAboveTest().run {
+                val viewModel = failedAndHidden()
+                // Another device reads what the press was about; three more messages come before or after that.
+                conversations.applyRead(channel, pointer, unreadCount = left, mentionCount = 0)
+                advanceUntilIdle()
+                for (seq in 201L..203L) {
+                    api.server += serverMessage(seq)
+                    conversations.applyMessage(channel, seq, own = false)
+                    messages.receiveLive(LiveMessageKind.NEW, serverMessage(seq))
+                }
+                advanceUntilIdle()
+                viewModel.jumpToLatest()
+                advanceUntilIdle()
+                viewModel.noteVisibleSeqs(setOf(203L))
+                runCurrent()
+                assertEquals("$left left", false, viewModel.unreadAbove.value?.failed)
+            }
+        }
+    }
+
+    /** 41..340 are the reader's own: the way to 341 reads pages that no feed shows. */
+    private suspend fun openedAboveManyOwn(): FeedViewModel =
+        opened(unreadCount = 1) {
+            ownOnServer(41L..200L)
+            api.server += (201L..340L).map { serverMessage(it, author = ME) }
+            api.server += (341L..500L).map { serverMessage(it) }
+        }.also { it.setReadingActive(true) }
+
+    private suspend fun TestScope.readsThroughTo341(viewModel: FeedViewModel) {
+        assertEquals(341L, viewModel.jumpSeq.value)
+        assertTrue(viewModel.items.value.orEmpty().none { (it.seq ?: 0) in 41L..200L })
+        viewModel.noteVisibleSeqs(setOf(341L))
+        advanceTimeBy(1_100)
+        advanceUntilIdle()
+        assertEquals("341", readStateApi.marks.last().second)
+    }
+
+    @Test
+    fun theMarkPassesOwnMessagesOfPagesThatAreNotShown() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = openedAboveManyOwn()
+        collectItems(viewModel)
+        advanceUntilIdle()
+
+        readsThroughTo341(viewModel)
+    }
+
+    @Test
+    fun theMarkPassesOwnMessagesReadBeforeAPageFailed() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        api.listFailureFor = { _, _, around -> IOException("timeout").takeIf { (around?.toLong() ?: 0) > 150 } }
+        val viewModel = openedAboveManyOwn()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertTrue(viewModel.syncFailed.value)
+
+        // "Retry" goes on from where the last try stopped.
+        api.listFailureFor = null
+        viewModel.refresh()
+        advanceUntilIdle()
+        readsThroughTo341(viewModel)
+    }
+
+    /** A count that is too high leads past the end: every message after the pointer is the reader's own. */
+    private suspend fun TestScope.openedPastTheEnd(): FeedViewModel {
+        val viewModel = opened(lastReadSeq = "189", unreadCount = 2) { ownOnServer(190L..200L) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertNull(viewModel.firstUnreadSeq.value)
+        return viewModel
+    }
+
+    private suspend fun TestScope.arrive(seq: Long, own: Boolean = false) {
+        val message = serverMessage(seq, author = if (own) ME else idOf("user:Ada"))
+        api.server += message
+        conversations.applyMessage(channel, seq, own)
+        messages.receiveLive(LiveMessageKind.NEW, message)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun theDividerComesBackWithTheFirstUnreadMessageAfterAJumpPastTheEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = openedPastTheEnd()
+
+        arrive(201, own = true)
+        assertNull("the reader's own message is not new", viewModel.firstUnreadSeq.value)
+        arrive(202)
+        assertEquals(202L, viewModel.firstUnreadSeq.value)
+        arrive(203)
+        assertEquals("frozen again", 202L, viewModel.firstUnreadSeq.value)
+    }
+
+    @Test
+    fun theReadersOwnMessagesDoNotKeepADividerWithNothingUnread() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        // The way to the first unread message fails, and the newest page shows only own messages.
+        api.listFailureFor = { _, _, around -> IOException("timeout").takeIf { around != null } }
+        val viewModel = opened(unreadCount = 2) { ownOnServer(41L..200L) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(200L, viewModel.items.value?.last()?.seq)
+
+        api.listFailureFor = null
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertNull(viewModel.firstUnreadSeq.value)
+    }
+
+    @Test
+    fun aMessageReadElsewhereBringsNoDividerBack() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = openedPastTheEnd()
+
+        conversations.applyRead(channel, 201, unreadCount = 0, mentionCount = 0)
+        advanceUntilIdle()
+        arrive(201)
+        assertNull(viewModel.firstUnreadSeq.value)
+        arrive(202)
+        assertEquals(202L, viewModel.firstUnreadSeq.value)
+    }
+
+    @Test
+    fun aJumpPastTheEndKeepsADividerThatStandsAtAMessage() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened()
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(41L, viewModel.firstUnreadSeq.value)
+
+        viewModel.jumpTo(999)
+        advanceUntilIdle()
+        assertEquals("a link to a message that is not there", 41L, viewModel.firstUnreadSeq.value)
+
+        // Everything is read, but the count says otherwise: "Go to first unread" finds nothing.
+        conversations.applyRead(channel, 200, unreadCount = 2, mentionCount = 0)
+        advanceUntilIdle()
+        viewModel.jumpToFirstUnread()
+        advanceUntilIdle()
+        assertEquals(41L, viewModel.firstUnreadSeq.value)
+    }
+
+    @Test
+    fun aVisitThatOpenedWithEverythingReadGetsNoDividerFromAJumpPastTheEnd() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "200", unreadCount = 0)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 2)) }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        val asked = viewModel.jumpToken.value
+        viewModel.jumpToFirstUnread()
+        advanceUntilIdle()
+        assertTrue("the jump went out", viewModel.jumpToken.value > asked)
+
+        arrive(201)
+        assertEquals(201L, viewModel.items.value?.last()?.seq)
+        assertNull(viewModel.firstUnreadSeq.value)
+    }
+
+    /** The channel leaves the list and comes back, while the same feed stays open. */
+    private suspend fun TestScope.removedAndListedAgain() {
+        conversations.removeChannels(listOf(channel))
+        advanceUntilIdle()
+        conversations.refresh("team")
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun anotherVisitSaysNothingOfTheLastOnesFailedMark() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (reopened in listOf(true, false)) {
+            FeedUnreadAboveTest().run {
+                val viewModel = failedAndHidden()
+                if (reopened) viewModel.open(channel) else removedAndListedAgain()
+                advanceUntilIdle()
+                jumpedAhead(viewModel)
+                assertEquals("reopened: $reopened", false, viewModel.unreadAbove.value?.failed)
+            }
+        }
+    }
+
+    @Test
+    fun aDividerThatWaitsEndsWithItsVisit() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (reopened in listOf(true, false)) {
+            FeedUnreadAboveTest().run {
+                val viewModel = openedPastTheEnd()
+                channelsApi.channels = { listOf(channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 0)) }
+                if (reopened) {
+                    conversations.refresh("team")
+                    advanceUntilIdle()
+                    viewModel.open(channel)
+                    advanceUntilIdle()
+                } else {
+                    removedAndListedAgain()
+                }
+                arrive(201)
+                assertNull("reopened: $reopened", viewModel.firstUnreadSeq.value)
+            }
+        }
+    }
+
+    @Test
+    fun aDividerProvenInOneVisitDoesNotVouchForTheNext() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened { ownOnServer(190L..200L) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+        assertEquals(41L, viewModel.firstUnreadSeq.value)
+        conversations.applyRead(channel, 189, unreadCount = 2, mentionCount = 0)
+        advanceUntilIdle()
+
+        viewModel.open(channel)
+        advanceUntilIdle()
+        assertNull(viewModel.firstUnreadSeq.value)
+    }
+
+    @Test
+    fun aJumpLeftBehindTellsTheNextChannelNothingOfItsOwnMessages() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val viewModel = opened(lastReadSeq = "150", unreadCount = 11) { ownOnServer(190L..200L) }
+        val other = idOf("elsewhere")
+        channelsApi.channels = {
+            listOf(
+                channel("general").copy(id = CHANNEL, lastReadSeq = "189", unreadCount = 2),
+                channel("other").copy(id = other, lastReadSeq = "189", unreadCount = 11),
+            )
+        }
+        conversations.refresh("team")
+        api.server += (1L..200L).map { serverMessage(it).copy(channelId = other, id = idOf("other:$it"), clientMsgId = idOf("otherClient:$it")) }
+        viewModel.setReadingActive(true)
+        collectItems(viewModel)
+        advanceUntilIdle()
+        viewModel.jumpToLatest()
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(200L))
+        runCurrent()
+        // A count that is too high, so the jump has somewhere to go.
+        channelsApi.channels = {
+            listOf(
+                channel("general").copy(id = CHANNEL, lastReadSeq = "200", unreadCount = 2),
+                channel("other").copy(id = other, lastReadSeq = "189", unreadCount = 11),
+            )
+        }
+        conversations.refresh("team")
+        advanceUntilIdle()
+        viewModel.jumpToFirstUnread()
+        assertTrue(viewModel.navigationLoading.value)
+        viewModel.open(other.toString())
+        advanceUntilIdle()
+        viewModel.noteVisibleSeqs(setOf(190L))
+        advanceTimeBy(1_100)
+        advanceUntilIdle()
+
+        assertEquals(listOf(other to "190"), readStateApi.marks.filter { it.first == other })
+    }
+
+    @Test
+    fun aPressThatFailsAfterAnotherChannelOpenedIsNotSaidThere() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val other = idOf("elsewhere")
+        val viewModel = opened()
+        channelsApi.channels = {
+            listOf(
+                channel("general").copy(id = CHANNEL, lastReadSeq = "40", unreadCount = 160),
+                channel("other").copy(id = other, lastReadSeq = "40", unreadCount = 160),
+            )
+        }
+        conversations.refresh("team")
+        api.server += (1L..200L).map { serverMessage(it).copy(channelId = other, id = idOf("other:$it"), clientMsgId = idOf("otherClient:$it")) }
+        collectItems(viewModel)
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        val answer = CompletableDeferred<Unit>()
+        readStateApi.answer = { _, _ -> answer.await(); throw IOException("offline") }
+        viewModel.markAllRead()
+        runCurrent()
+
+        viewModel.open(other.toString())
+        advanceUntilIdle()
+        jumpedAhead(viewModel)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        // The bar is drawn anew with what is known by now.
+        viewModel.noteVisibleSeqs((101L..106L).toSet())
+        runCurrent()
+
+        assertEquals(listOf(CHANNEL to "200"), readStateApi.marks)
+        assertEquals(160, viewModel.unreadAbove.value?.count)
+        assertEquals(false, viewModel.unreadAbove.value?.failed)
+        assertNull(viewModel.markAllOutcome.value)
+    }
 }

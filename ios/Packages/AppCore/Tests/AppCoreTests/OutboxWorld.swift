@@ -14,6 +14,10 @@ enum World {
     static let general = "0190f5c4-0000-7000-8000-0000000000c1"
     static let random = "0190f5c4-0000-7000-8000-0000000000c2"
     static let side = "0190f5c4-0000-7000-8000-0000000000c3"
+    /// In "team", listed once the test has made it (UL-945).
+    static let group = "0190f5c4-0000-7000-8000-0000000000e1"
+    /// In "team", Ada's with Grace, listed once the test has made it (UL-945).
+    static let direct = "0190f5c4-0000-7000-8000-0000000000d1"
     static let channels = [general: "team", random: "team", side: "side"]
 }
 
@@ -52,6 +56,8 @@ final class DeviceStorage: OutboxStorage {
         /// The marks of messages never to send.
         var revoke = false
         var hideMarks = false
+        /// The notes of channels that may be left (UL-945).
+        var notes = false
         /// No record can be read for now.
         var hide = false
     }
@@ -104,6 +110,14 @@ final class DeviceStorage: OutboxStorage {
     func saveLimit(_ limit: SendLimit) throws {
         guard life.step(), !faults.withLock({ $0.save }) else { throw Broken() }
         try files.saveLimit(limit)
+    }
+    func loadLeaveNotes() throws -> StoredLeaveNotes? {
+        guard !fails() else { throw Broken() }
+        return try files.loadLeaveNotes()
+    }
+    func saveLeaveNotes(_ notes: StoredLeaveNotes?) throws {
+        guard life.step(), !faults.withLock({ $0.notes }), !fails() else { throw Broken() }
+        try files.saveLeaveNotes(notes)
     }
     func saveRevoked(_ revoked: RevokedMessages) throws {
         guard life.step(), !faults.withLock({ $0.revoke }), !fails(marks: true) else { throw Broken() }
@@ -207,6 +221,46 @@ actor OutboxServer {
     /// Messages accepted before the send limit answers 429; a pause of the sender renews it.
     private var allowance = Int.max
 
+    /// How the next leaves go (UL-945).
+    enum Leave: Sendable, CaseIterable { case accepted, notFound, answerLost, neverArrived, refused }
+    private var leave = Leave.accepted
+    private(set) var leaves = 0
+    private var hasGroup = false
+    private var archived: Set<String> = []
+    private var listFails = false
+    private var hasDirect = false
+    private var conversationsFail = false
+    private var detailFails = false
+    /// What a question about a lost channel gets instead of its true answer.
+    private var reading: (Int, String)?
+    /// The questions whether a channel is lost, in order.
+    private(set) var reads: [String] = []
+    /// The send requests of the device, by message.
+    struct Sends {
+        /// That left it, also those that have not come here yet.
+        var left: [String: Int] = [:]
+        /// Without an answer on the device.
+        var open: [String: Int] = [:]
+    }
+    let sends = Mutex(Sends())
+    private var gates: [(part: String, arrived: Flag, release: Flag)] = []
+
+    func makeGroup() { hasGroup = true }
+    func makeDirect() { hasDirect = true }
+    func failConversations(_ fails: Bool) { conversationsFail = fails }
+    func leave(_ how: Leave) { leave = how }
+    func archive(_ channel: String) { archived.insert(channel) }
+    func failLists(_ fails: Bool) { listFails = fails }
+    func failDetail(_ fails: Bool) { detailFails = fails }
+    func answerReads(_ answer: (Int, String)?) { reading = answer }
+    /// The next request whose path contains [part] is answered from the state of now, and the answer travels
+    /// until it is released.
+    func gate(_ part: String) -> (arrived: Flag, release: Flag) {
+        let gate = (arrived: Flag(), release: Flag())
+        gates.append((part, gate.arrived, gate.release))
+        return gate
+    }
+
     var isHolding: Bool { !held.isEmpty }
     func fail(_ faults: Fault...) { self.faults += faults }
     func fail(_ faults: [Fault]) { self.faults += faults }
@@ -265,10 +319,37 @@ actor OutboxServer {
         await flag.untilRaised()
     }
 
-    private static let missing = (404, #"{"statusCode":404,"message":"Not found"}"#)
+    private static let missing = (404, #"{"statusCode":404,"code":"channel.not_found","message":"Not found"}"#)
     private static let unavailable = (503, #"{"statusCode":503,"message":"Unavailable"}"#)
 
     func send(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
+        guard let index = gates.firstIndex(where: { path.contains($0.part) }) else {
+            return try await answer(method, path, token, body)
+        }
+        let gate = gates.remove(at: index)
+        let answer: Result<(Int, String), any Error>
+        do { answer = .success(try await self.answer(method, path, token, body)) } catch { answer = .failure(error) }
+        await gate.arrived.raise()
+        await gate.release.untilRaised()
+        return try answer.get()
+    }
+
+    private func leaveGroup(_ channel: String) throws -> (Int, String) {
+        leaves += 1
+        switch leave {
+        case .refused: return (403, #"{"statusCode":403,"code":"access.forbidden","message":"No"}"#)
+        case .neverArrived: throw URLError(.timedOut)
+        case .notFound:
+            closed.insert(channel)
+            return Self.missing
+        case .accepted, .answerLost:
+            closed.insert(channel)
+            if leave == .answerLost { throw URLError(.timedOut) }
+            return (204, "")
+        }
+    }
+
+    private func answer(_ method: String, _ path: String, _ token: String?, _ body: Data) async throws -> (Int, String) {
         let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada
         let parts = path.split(separator: "?")[0].split(separator: "/").map(String.init)
         switch parts.dropFirst().first {
@@ -282,9 +363,11 @@ actor OutboxServer {
         case "auth" where path.hasSuffix("/me"):
             if profileFails { return Self.unavailable }
             return (200, meBody.replacingOccurrences(of: World.ada, with: author))
+        case "invites": return (200, #"{"workspaceSlug":"team","outcome":"joined"}"#)
         case "files" where parts.last == "upload-url":
-            struct Request: Decodable { let name: String; let mime: String; let size: Int }
+            struct Request: Decodable { let channelId: String; let name: String; let mime: String; let size: Int }
             let request = try JSONDecoder().decode(Request.self, from: body)
+            if closed.contains(request.channelId) { return Self.missing }
             let id = "0190f5c4-0000-7000-8000-" + String(format: "%012d", issuedFiles.count + 1)
             issuedFiles.append(id)
             return (201, UploadAnswers.issued(id, name: request.name, mime: request.mime, size: request.size))
@@ -293,7 +376,9 @@ actor OutboxServer {
         case "channels" where parts.last == "messages":
             let channel = parts[2]
             if method == "POST" { return try await create(channel, author, body) }
+            if path.hasSuffix("?limit=1") { reads.append(channel) }
             if unreachable == channel { throw URLError(.notConnectedToInternet) }
+            if path.hasSuffix("?limit=1"), let reading { return reading }
             if closed.contains(channel) { return Self.missing }
             if path.contains("afterSeq=") {
                 searches += 1
@@ -301,12 +386,28 @@ actor OutboxServer {
             }
             if searchFails, path.hasSuffix("?limit=1") { return Self.unavailable }
             return (200, page(channel, path))
+        case "workspaces" where parts.last == "leave": return try leaveGroup(parts[4])
+        case "workspaces" where parts.count == 5 && parts[3] == "channels":
+            if detailFails { return Self.unavailable }
+            if closed.contains(parts[4]) { return Self.missing }
+            return (200, #"{"id":"\#(parts[4])","name":"","description":"","type":"GROUP","archivedAt":null,"canManageChannel":false,"groupParticipants":[]}"#)
+        case "workspaces" where parts.count == 4 && parts.last == "members":
+            return (200, #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#)
+        case "workspaces" where parts.last == "direct-messages" && method == "POST":
+            return (200, #"{"channelId":"\#(World.direct)"}"#)
+        case "workspaces" where parts.last == "direct-messages" || parts.last == "group-conversations" && conversationsFail:
+            if conversationsFail { return Self.unavailable }
+            guard parts[2] == "team", hasDirect, !closed.contains(World.direct) else { return (200, "[]") }
+            return (200, #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+        case "workspaces" where parts.last == "group-conversations" && parts[2] == "team" && hasGroup && !closed.contains(World.group):
+            return (200, #"[{"channelId":"\#(World.group)","participants":[{"userId":"\#(World.grace)","name":"Grace","active":true}],"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#)
+        case "workspaces" where parts.last == "projects" && listFails: return Self.unavailable
         case "workspaces" where parts.last == "projects":
             return (200, #"[{"id":"0190f5c4-0000-7000-8000-0000000000a1","name":"Backend","key":"BE","description":"","canCreateChannel":true}]"#)
         case "workspaces" where path.hasSuffix("/projects/BE/channels"):
             let listed = World.channels.filter { $0.value == parts[2] && !closed.contains($0.key) }.keys.sorted()
             let channels = listed.map {
-                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":null,"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
+                #"{"id":"\#($0)","name":"general","description":"","type":"PUBLIC","archivedAt":\#(archived.contains($0) ? #""2026-12-10T10:00:00.000Z""# : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
             }
             return (200, "[\(channels.joined(separator: ","))]")
         case "workspaces" where parts.last != "members": return (200, "[]")
@@ -397,7 +498,17 @@ private struct LifeTransport: ClientTransport {
         if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
         // Two steps of their own: the request leaves, the answer comes. The rest only reads.
         let counted = operationID == Operations.MessagesCreate.id
-        guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
+        struct Sent: Decodable { let clientMsgId: String }
+        let key = counted ? try JSONDecoder().decode(Sent.self, from: data).clientMsgId : ""
+        // Counted with its step, so that once a run is over the count has all it sent and nothing else.
+        let leaves = counted ? server.sends.withLock { sends in
+            guard life.step() else { return false }
+            sends.left[key, default: 0] += 1
+            sends.open[key, default: 0] += 1
+            return true
+        } : !life.over
+        guard leaves else { throw URLError(.networkConnectionLost) }
+        defer { if counted { server.sends.withLock { $0.open[key]! -= 1 } } }
         let (status, answer) = try await server.send(
             request.method.rawValue, request.path ?? "", request.headerFields[.authorization], data)
         guard counted ? life.step() : !life.over else { throw URLError(.networkConnectionLost) }
@@ -420,12 +531,13 @@ final class Device {
         let session: SessionStore
         let directory: ChannelDirectory
         let realtime: RealtimeStore
-        private let api: SessionClient
+        let api: SessionClient
         var client: Client { api.current }
 
         fileprivate init(_ device: Device, stepsLeft: Int?) {
             life = Life(stepsLeft: stepsLeft)
             storage = DeviceStorage(device.directory, life: life, chaos: device.chaos)
+            storage.faults.withLock { $0 = device.startFaults }
             tokens = DeviceTokens(device.keychain, life: life)
             let api: SessionClient = AppCoreTests.client(LifeTransport(server: device.server, life: life), tokens)
             self.api = api
@@ -434,6 +546,7 @@ final class Device {
             directory = ChannelDirectory(
                 client: api, outbox: { session.outbox },
                 uploads: UploadSupport(root: device.uploadsRoot, network: device.uploadNetwork), clock: device.clock)
+            session.onProfile = { [weak directory] in directory?.askAboutLostChannels() }
             realtime = RealtimeStore(
                 apiBaseURL: URL(string: "http://localhost:3001")!, directory: directory, connector: FakeConnector([]),
                 currentUserID: { session.user?.id }, loadUser: { await session.refreshProfile() },
@@ -472,6 +585,8 @@ final class Device {
     let uploadNetwork = FakeUploadNetwork()
     /// Of the storage of the next runs, from its first access.
     var chaos: DeviceStorage.Chaos?
+    /// Of the storage of the next run, from its first access.
+    var startFaults = DeviceStorage.Faults()
     private(set) var app: Run!
 
     init() { app = Run(self, stepsLeft: nil) }

@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.Role
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -36,10 +38,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.mobile.data.local.MessageStatus
@@ -89,6 +93,7 @@ class FeedUnreadUiTest {
     private var acceptNewer = true
     private var covered = false
     private var windowFocused by mutableStateOf(true)
+    private var screenHeight by mutableStateOf(600.dp)
     private var feedShown by mutableStateOf(true)
 
     /** What the view model would do with the oldest row on screen. */
@@ -115,9 +120,11 @@ class FeedUnreadUiTest {
         acceptNewerRequests: Boolean = true,
         height: Dp = 600.dp,
         width: Dp = 400.dp,
+        fontScale: Float = 1f,
     ) {
         items = messages
         ui = state
+        screenHeight = height
         jumpLatestCalls = 0
         clearCountCalls = 0
         loadNewerCalls = 0
@@ -134,7 +141,8 @@ class FeedUnreadUiTest {
                         override val isWindowFocused get() = windowFocused
                     }
                 }
-                if (feedShown) CompositionLocalProvider(LocalWindowInfo provides info) { Box(Modifier.size(width, height)) {
+                val density = Density(LocalDensity.current.density, fontScale)
+                if (feedShown) CompositionLocalProvider(LocalWindowInfo provides info, LocalDensity provides density) { Box(Modifier.size(width, screenHeight)) {
                     ChannelFeed(
                         ui.copy(items = items),
                         onLoadOlder = { loadOlderCalls++ },
@@ -1202,5 +1210,119 @@ class FeedUnreadUiTest {
             assertEquals(before, onScreen.map { compose.onNodeWithText("msg $it").getBoundsInRoot() })
             assertEquals("nor does the feed go to its end", 0, jumpLatestCalls)
         }
+    }
+
+    /** Both actions of the bar put the focus on a row, but not while the reader writes. */
+    @Test
+    fun theBarsActionsLeaveTheFocusInTheFieldTheReaderWritesIn() {
+        val rows = (1L..40L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+        compose.onNode(hasSetTextAction()).performTextInput("half a sen")
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+
+        compose.onNodeWithText("Go to first unread").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Jumped to the first unread message").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+
+        compose.onNodeWithText("Mark all read").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Channel marked as read").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun aFailedBarInLargeTextLeavesRoomToReadUnderIt() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3, failed = true)), height = 330.dp, width = 240.dp, fontScale = 2f)
+
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+        val bar = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasScrollToIndexAction().not()).getBoundsInRoot()
+        assertTrue("$bar in $list", (bar.bottom - bar.top) <= (list.bottom - list.top) / 2)
+        assertEquals("the row that fills the rest can be read", setOf(6L), seen)
+
+        // What does not fit is still there to press and to read.
+        compose.onNodeWithText("Could not mark the channel read.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Try again").performScrollTo().performClick()
+        assertEquals(1, markAllCalls)
+    }
+
+    /** Between two tall rows in a list hardly higher than a line, neither shows a whole one. */
+    @Test
+    fun aRowThatShowsLessThanALineIsNotSeen() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        var first: Long? = null
+        onFirst = { first = it }
+        show(rows, FeedUi(rows), height = LOW_LIST_SCREEN, fontScale = 2f)
+        val list = compose.onNode(hasScrollToIndexAction()).getBoundsInRoot()
+        // Two lines of 40 do not fit between the paddings of 8, one does.
+        assertTrue("$list", (list.bottom - list.top) in 60.dp..90.dp)
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        compose.waitForIdle()
+        val met = mutableListOf(seen to first)
+        repeat(20) {
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -5f) }
+            compose.waitForIdle()
+            met += seen to first
+        }
+        assertEquals("$met", listOf(setOf(5L) to 5L, emptySet<Long>() to null, setOf(6L) to 6L), met.distinct())
+    }
+
+    @Test
+    fun aMarkWhoseRestIsNotKnownSaysOnlyThatItWasTaken() {
+        val rows = (1L..12L).map(::message)
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3)))
+
+        for ((token, bar) in listOf(1 to UnreadAboveUi(3), 2 to null)) {
+            compose.runOnIdle { ui = ui.copy(unreadAbove = bar, markAllOutcome = MarkAllOutcome(token, ok = true, all = null)) }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Messages marked as read").assertIsDisplayed()
+            compose.onNodeWithContentDescription("still unread", substring = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription("Channel marked as read").assertDoesNotExist()
+            // The bar keeps the focus as long as it is there.
+            compose.onAllNodes(isFocused()).assertCountEquals(if (bar == null) 1 else 0)
+        }
+    }
+
+    /** The list gets lower with the keyboard and a long draft, and higher again. */
+    @Test
+    fun aListTooLowForTheBarAndALineOfTextHasNoBarUntilItGrows() {
+        val long = (1..30).joinToString("\n") { "line $it" }
+        val rows = (1L..6L).map { message(it, body = long) }
+        show(rows, FeedUi(rows, unreadAbove = UnreadAboveUi(3, failed = true)), fontScale = 2f)
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+
+        compose.runOnIdle { screenHeight = LOW_LIST_SCREEN }
+        compose.waitForIdle()
+        for (text in listOf("3 unread above", "Go to first unread", "Try again", "Could not mark the channel read.")) {
+            compose.onNodeWithText(text).assertDoesNotExist()
+        }
+        assertEquals("nothing covers the row", setOf(6L), seen)
+        assertTrue("nor is there space for a bar above the oldest row", runCatching { compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6) }.isFailure)
+
+        // A bar that went in the higher list and is due again in the low one covers nothing either.
+        val due = ui.unreadAbove
+        for ((height, bar) in listOf(600.dp to due, 600.dp to null, LOW_LIST_SCREEN to null, LOW_LIST_SCREEN to due)) {
+            compose.runOnIdle {
+                screenHeight = height
+                ui = ui.copy(unreadAbove = bar)
+            }
+            compose.waitForIdle()
+        }
+        assertEquals("nothing covers the row", setOf(6L), seen)
+
+        compose.runOnIdle { screenHeight = 600.dp }
+        compose.waitForIdle()
+        compose.onNodeWithText("Could not mark the channel read.").assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertIsDisplayed().performClick()
+        assertEquals(1, markAllCalls)
+    }
+
+    private companion object {
+        /** Leaves the list some 70 dp above the composer in text of twice the size. */
+        val LOW_LIST_SCREEN = 160.dp
     }
 }

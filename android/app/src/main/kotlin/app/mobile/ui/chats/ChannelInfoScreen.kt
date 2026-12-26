@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -28,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -35,9 +38,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mobile.R
+import app.mobile.chats.Unsent
 
 /**
  * [ChannelInfoScreen] of [channelId] wired to its [ChannelInfoViewModel]. [title] is the group's name
@@ -50,18 +55,24 @@ fun ChannelInfoRoute(
     title: String?,
     onBack: () -> Unit,
     viewModel: ChannelInfoViewModel = viewModel(key = "info:$channelId"),
+    /** The composer of this conversation holds text or an open edit (UL-939). */
+    draft: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, channelId, title) { viewModel.load(channelId) }
+    LifecycleStartEffect(viewModel, channelId) {
+        viewModel.watchUnsent(channelId)
+        onStopOrDispose { viewModel.stopWatchingUnsent() }
+    }
     // Not the state of an earlier visit: load() has taken that flag back already.
     LaunchedEffect(state.closed) { if (state.closed && viewModel.state.value.closed) onBack() }
-    ChannelInfoScreen(state, onBack = onBack, onRetry = { viewModel.load(channelId) }, onLeave = viewModel::leave)
+    ChannelInfoScreen(state, onBack = onBack, onRetry = { viewModel.load(channelId) }, onLeave = viewModel::leave, draft = draft)
 }
 
 /** "About channel" of a group conversation (UL-625): who else is in it, and leaving it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -> Unit, onLeave: () -> Unit) {
+fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -> Unit, onLeave: () -> Unit, draft: Boolean = false) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -128,7 +139,15 @@ fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(R.string.group_leave_title)) },
-            text = { Text(stringResource(R.string.group_leave_description)) },
+            text = {
+                val access = stringResource(R.string.group_leave_description)
+                val lost = lostByLeaving(state.unsent, state.unsentFailed, draft)
+                // One text, read with the dialog; it scrolls when large, and a change is announced.
+                Text(
+                    if (lost == null) access else "$lost $access",
+                    modifier = Modifier.verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -139,6 +158,22 @@ fun ChannelInfoScreen(state: ChannelInfoState, onBack: () -> Unit, onRetry: () -
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
+    }
+}
+
+/**
+ * Null when nothing of the user's is known to go with the group. What could not be read may be there; what is not read
+ * yet shows a moment later, in the open dialog.
+ */
+@Composable
+private fun lostByLeaving(unsent: Unsent?, failed: Boolean, draft: Boolean): String? {
+    if (failed) return stringResource(R.string.group_leave_lost_unknown)
+    val hasDraft = draft || unsent?.files == true
+    val count = unsent?.messages ?: 0
+    return when {
+        count == 0 -> if (hasDraft) stringResource(R.string.group_leave_lost_draft) else null
+        hasDraft -> pluralStringResource(R.plurals.group_leave_lost_draft_and_messages, count, count)
+        else -> pluralStringResource(R.plurals.group_leave_lost_messages, count, count)
     }
 }
 

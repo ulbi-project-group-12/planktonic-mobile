@@ -8,12 +8,18 @@ import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignedIn
 import app.mobile.auth.SignIns
+import app.mobile.data.local.MessageStatus
 import app.mobile.di.SingleShot
+import app.mobile.files.AttachmentUploads
+import app.mobile.files.UploadItem
 import app.mobile.realtime.RealtimeSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
@@ -63,6 +69,9 @@ class NewGroups @Inject constructor(
 /** Somebody else in a group conversation; inactive ones have left the workspace. */
 data class Participant(val userId: String, val name: String, val active: Boolean)
 
+/** What the user has not sent in a group and a leave deletes (UL-939): messages and chosen files. */
+data class Unsent(val messages: Int, val files: Boolean)
+
 enum class LeaveResult {
     LEFT,
     FAILED,
@@ -79,6 +88,7 @@ class GroupMembership(
     private val messages: MessageRepository,
     private val signIns: SignIns,
     private val io: CoroutineContext,
+    private val files: Flow<Map<String, List<UploadItem>>> = flowOf(emptyMap()),
 ) {
     @Inject
     constructor(
@@ -87,13 +97,23 @@ class GroupMembership(
         sync: RealtimeSync,
         messages: MessageRepository,
         signIns: SignIns,
-    ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO)
+        uploads: AttachmentUploads,
+    ) : this(channelsApi, leaveApi, sync, messages, signIns, Dispatchers.IO, uploads.items)
 
     /** Throws when they cannot be read. */
     suspend fun participants(slug: String, channelId: String): List<Participant> = signIns.bound {
         channelsApi { channelGetById(slug, UUID.fromString(channelId)) }.groupParticipants.orEmpty()
             .map { Participant(it.userId.toString(), it.name, it.active) }
     }
+
+    /**
+     * As it is now, and again with every change. A queued, a failed and a message being sent are all still not
+     * [MessageStatus.SENT]; another person's are not read at all.
+     */
+    fun observeUnsent(channelId: String): Flow<Unsent> =
+        combine(messages.observeConfirmed(channelId), files) { rows, files ->
+            Unsent(rows.count { it.status != MessageStatus.SENT }, files[channelId.lowercase()].orEmpty().isNotEmpty())
+        }.distinctUntilChanged()
 
     /**
      * One POST, never repeated here. Leaving deletes the draft and the unsent messages, so it needs the
