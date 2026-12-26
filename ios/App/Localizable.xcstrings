@@ -1957,6 +1957,16 @@
         }
       }
     },
+    "The task changed while this was being saved, so it was not saved. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока изменение сохранялось, задача поменялась, поэтому оно не сохранено. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
     "The task was deleted or the key is wrong.": {
       "localizations": {
         "ru": {
@@ -5635,12 +5645,12 @@
         }
       }
     },
-    "Your unsaved text is kept until you sign out. It is back when the task opens again.": {
+    "Your unsaved text is kept until you sign out or close the app. It is back when the task opens again.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Несохранённый текст останется, пока вы не выйдете из аккаунта. Он вернётся, когда задача снова откроется."
+            "value": "Несохранённый текст останется, пока вы не выйдете из аккаунта или не закроете приложение. Он вернётся, когда задача снова откроется."
           }
         }
       }

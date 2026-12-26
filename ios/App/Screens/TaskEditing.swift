@@ -155,6 +155,7 @@ extension TaskSaveFailure {
         case .noSuchColumn: "There is no such column in this project. Choose another one."
         case .invalid: "The server did not accept this value."
         case .tooMany: "Too many attempts. Try again a little later."
+        case .taskChanged: "The task changed while this was being saved, so it was not saved. Try again."
         case .unavailable: "The server cannot do this right now. Try again later."
         }
     }
@@ -330,7 +331,8 @@ struct TaskPickerRows<Shown: View>: View {
         Binding(
             get: { selected },
             set: { id in
-                guard id != selected, let option = options.first(where: { $0.id == id }) else { return }
+                // Also the one shown: that settles an older failure, and nothing is sent.
+                guard let option = options.first(where: { $0.id == id }) else { return }
                 editor.save(option.value)
             })
     }
