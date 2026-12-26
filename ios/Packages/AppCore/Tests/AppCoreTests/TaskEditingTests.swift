@@ -881,12 +881,194 @@ struct TaskEditingTests {
         await world.quiet()
         #expect(await world.patches().count == 1)
         #expect(world.store.server(web)?.version != 4)
-        if end == .otherSignIn {
-            #expect(await world.transport.sent.count == sent)
-        } else {
+        if end == .otherSignIn { #expect(await world.transport.sent.count == sent) }
+        // Not lost with the workspace: the next visit has it (below).
+        if end == .signOut {
             #expect(world.store.edits.isEmpty)
             #expect(world.store.drafts.isEmpty)
         }
+    }
+
+    // MARK: another workspace and back
+
+    /// Leaves the workspace and comes back: another store, whose card was not read yet.
+    private func revisit(_ world: EditWorld) async throws -> TaskStore {
+        await world.directory.load(workspace: "other")
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        #expect(store !== world.store)
+        #expect(store.item(web) == nil)
+        return store
+    }
+
+    @Test func aTypedTextOutlivesAVisitToAnotherWorkspace() async throws {
+        let world = try await EditWorld()
+        world.store.beginTyping(.description, of: web, seen: try #require(world.shown))
+        world.store.type("Mine", in: .description, of: web)
+        // Nothing typed in this one.
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        await world.directory.load(workspace: "other")
+        #expect(world.directory.tasks?.hasUnsaved("WEB-1") == false)
+        await world.directory.load(workspace: "team")
+        let store = try #require(world.directory.tasks)
+        #expect(store.item(web) == nil)
+        let theirs = ServerTask(version: 4, description: "X")
+        await world.server.update {
+            $0.card = theirs.ok
+            $0.patches = [theirs.conflict]
+        }
+        await store.readCard(web).value
+        #expect(store.draft(of: .description, web)?.text == "Mine")
+        #expect(store.draft(of: .title, web) == nil)
+        // From the base it was begun on.
+        store.saveTyped(.description, of: web)
+        #expect(await until { store.edit(of: .description, web)?.trouble == .conflict })
+        #expect(await world.patches().first?.contains(#""version":3"#) == true)
+    }
+
+    enum Answer: CaseIterable { case saved, lostButStored, failed, refused, theirs, otherField }
+
+    /// The PATCH is answered while the other workspace is shown, or after the return.
+    @Test(arguments: Answer.allCases, [true, false])
+    func aSaveThatWasOutOverASwitchEndsWithItsAnswer(answer: Answer, away: Bool) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        let saved = ServerTask(version: 4, title: "B")
+        let theirs = ServerTask(version: 4, title: "X")
+        let other = ServerTask(version: 4, priority: "LOW")
+        await world.server.update {
+            switch answer {
+            case .saved: ($0.patches, $0.card) = ([saved.ok], saved.ok)
+            case .lostButStored: ($0.patches, $0.card) = ([(timeout, "")], saved.ok)
+            case .failed: $0.patches = [(500, "{}")]
+            case .refused: $0.patches = [refusal(403, "task.write_forbidden")]
+            case .theirs: ($0.patches, $0.card) = ([theirs.conflict], theirs.ok)
+            case .otherField:
+                $0.patches = [other.conflict, other.with { $0.title = "B"; $0.version = 5 }.ok]
+                $0.card = other.ok
+            }
+        }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        let store: TaskStore
+        if away {
+            await world.directory.load(workspace: "other")
+            await gate.release.raise()
+            await save?.value
+            await world.directory.load(workspace: "team")
+            store = try #require(world.directory.tasks)
+            await store.readCard(web).value
+        } else {
+            store = try await revisit(world)
+            await store.readCard(web).value
+            #expect(store.edit(of: .title, web)?.isSaving == true)
+            #expect(store.item(web)?.title == "B")
+            // One save of a field at a time, whichever store began it.
+            #expect(store.save(.title("C"), of: web, seen: try #require(store.item(web))) == nil)
+            await gate.release.raise()
+            await save?.value
+        }
+        #expect(await until { !store.isReading })
+        let again = answer == .otherField && !away
+        #expect(await world.patches().count == (again ? 2 : 1))
+        let trouble: TaskEdit.Trouble? =
+            switch answer {
+            case .saved, .lostButStored: nil
+            case .failed: .failed(.unavailable)
+            case .refused: .failed(.forbidden)
+            case .theirs: .conflict
+            case .otherField: away ? .conflict : nil
+            }
+        #expect(store.edit(of: .title, web)?.trouble == trouble)
+        #expect((store.edit(of: .title, web) == nil) == (trouble == nil))
+        #expect(store.item(web)?.title == (trouble == nil ? "B" : answer == .theirs ? "X" : "A"))
+        guard trouble != nil else { return }
+        #expect(store.edit(of: .title, web)?.value == .title("B"))
+        #expect(store.hasUnsaved("WEB-1"))
+    }
+
+    /// The store of the second visit has not read the task, or was refused it.
+    @Test(arguments: [true, false], [true, false])
+    func theAnswerOfAnEarlierVisitShowsNoTask(refused: Bool, saved: Bool) async throws {
+        let world = try await EditWorld()
+        let gate = await world.server.hold("PATCH")
+        await world.server.update { $0.patches = [saved ? ServerTask(version: 4, title: "B").ok : (500, "{}")] }
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        let store = try await revisit(world)
+        await world.server.update { $0.card = refused ? refusal(404, "task.not_found") : (500, "{}") }
+        await store.readCard(web).value
+        await gate.release.raise()
+        await save?.value
+        #expect(await until { !store.isReading })
+        #expect(store.item(web) == nil)
+        #expect(store.edit(of: .title, web)?.trouble == (saved || refused ? nil : .failed(.unavailable)))
+        #expect(store.draft(of: .title, web)?.text == (!saved && refused ? "B" : nil))
+    }
+
+    @Test func aProjectLostMeanwhileTakesThePickedValuesOnly() async throws {
+        let world = try await EditWorld()
+        try world.save(.title("B"))
+        try world.save(.priority("HIGH"))
+        await world.settled()
+        await world.server.update { $0.projects = "[]" }
+        let store = try await revisit(world)
+        #expect(store.edits["WEB-1"]?.isEmpty != false)
+        #expect(store.draft(of: .title, web)?.text == "B")
+    }
+
+    /// The screen can still hold the store that was left.
+    @Test func savingInTheStoreThatWasLeftKeepsTheText() async throws {
+        let world = try await EditWorld()
+        world.store.beginTyping(.title, of: web, seen: try #require(world.shown))
+        world.store.type("B", in: .title, of: web)
+        let store = try await revisit(world)
+        world.store.saveTyped(.title, of: web)
+        #expect(store.draft(of: .title, web)?.text == "B")
+        #expect(await world.patches().isEmpty)
+    }
+
+    /// With a word to the directory, and without.
+    @Test(arguments: [true, false])
+    func anotherSignInFindsNothingOfTheLastOne(reset: Bool) async throws {
+        let world = try await EditWorld()
+        try world.save(.priority("HIGH"))
+        await world.settled()
+        let gate = await world.server.hold("PATCH")
+        let save = world.store.save(.title("B"), of: web, seen: try #require(world.shown))
+        await gate.arrived.untilRaised()
+        world.store.beginTyping(.description, of: web, seen: try #require(world.shown))
+        world.store.type("Mine", in: .description, of: web)
+        if reset { world.directory.reset() }
+        world.tokens.save(SessionTokens(accessToken: "b1", refreshToken: "s1"))
+        let store = try await revisit(world)
+        await gate.release.raise()
+        await save?.value
+        await store.readCard(web).value
+        #expect(store.item(web)?.title == "A")
+        #expect(store.edits.isEmpty)
+        #expect(store.drafts.isEmpty)
+        #expect(world.store.drafts.isEmpty)
+    }
+
+    // MARK: two windows
+
+    /// A due sheet opened before the other window saved a date. That date is no change by somebody else.
+    @Test(arguments: [true, false])
+    func aSheetOpenedBeforeMyOwnSaveIsNoConflict(mine: Bool) async throws {
+        let world = try await EditWorld()
+        let seen = try #require(world.shown)
+        let first = ServerTask(version: 4, due: "2027-01-01T00:00:00.000Z")
+        await world.server.update { ($0.patches, $0.card) = ([first.ok], first.ok) }
+        try world.save(.due(Date(timeIntervalSince1970: 1_798_761_600)))
+        await world.settled()
+        let onServer = mine ? first : first.with { $0.due = "2027-02-01T00:00:00.000Z"; $0.version = 5 }
+        let second = onServer.with { $0.due = "2027-03-01T00:00:00.000Z"; $0.version += 1 }
+        await world.server.update { ($0.patches, $0.card) = ([onServer.conflict, second.ok], mine ? second.ok : onServer.ok) }
+        world.store.save(.due(Date(timeIntervalSince1970: 1_803_859_200)), of: web, seen: seen)
+        await world.settled()
+        #expect(world.store.edit(of: .due, web)?.trouble == (mine ? nil : .conflict))
+        #expect(await world.patches().count == (mine ? 3 : 2))
     }
 
     // MARK: typing

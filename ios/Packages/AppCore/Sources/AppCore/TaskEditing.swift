@@ -1,5 +1,6 @@
 import APIClient
 import Foundation
+import Observation
 
 /// The save of one field, for the card to show next to it.
 public struct TaskEdit: Equatable, Sendable {
@@ -68,6 +69,44 @@ public struct TaskChoices<Value: Equatable & Sendable>: Equatable, Sendable {
     public internal(set) var failure: TaskFailure?
 }
 
+/// What the person changed in the tasks of one workspace and the server does not have, or not yet, by task
+/// key. It belongs to the sign-in, not to the store: each visit to the workspace makes a new store, and all of
+/// them share this. So a field still has one save at a time after a switch there and back, and the answer
+/// ends the save wherever the person is. Nothing of it shows until the store on screen has read the task.
+@MainActor
+@Observable
+final class UnsavedTasks {
+    let signIn: Int
+    fileprivate(set) var edits: [String: [TaskField: TaskEdit]] = [:]
+    fileprivate(set) var drafts: [String: [TaskField: TaskDraft]] = [:]
+    /// The last value of each field saved from here. A sheet opened before that shows an older one: this one
+    /// on the server is no change by somebody else.
+    @ObservationIgnored fileprivate var landed: [String: [TaskField: TaskFieldSave.Unconfirmed]] = [:]
+    /// The one that shows the workspace now; nil in another workspace.
+    @ObservationIgnored weak var store: TaskStore?
+
+    init(signIn: Int) { self.signIn = signIn }
+
+    fileprivate func closeUntouched(_ taskKey: String) {
+        drafts[taskKey] = drafts[taskKey]?.filter { $0.value.isChanged }
+    }
+
+    /// Another workspace comes on screen. The card may not have said that it closed.
+    func leave(_ left: TaskStore) {
+        guard store === left else { return }
+        store = nil
+        for key in drafts.keys { closeUntouched(key) }
+    }
+
+    /// The sign-in is over.
+    func clear() {
+        store = nil
+        edits = [:]
+        drafts = [:]
+        landed = [:]
+    }
+}
+
 extension TaskFieldValue {
     fileprivate var typed: String? {
         switch self {
@@ -83,6 +122,16 @@ extension TaskFieldValue {
 /// server's copy: they are laid over it for display, so a rollback only drops them. What failed is kept in
 /// memory until it is retried, dismissed, edited again or found on the server.
 extension TaskStore {
+    var edits: [String: [TaskField: TaskEdit]] {
+        get { unsaved.edits }
+        set { unsaved.edits = newValue }
+    }
+
+    var drafts: [String: [TaskField: TaskDraft]] {
+        get { unsaved.drafts }
+        set { unsaved.drafts = newValue }
+    }
+
     public func edit(of field: TaskField, _ route: TaskRoute) -> TaskEdit? { edits[route.taskKey]?[field] }
 
     public func draft(of field: TaskField, _ route: TaskRoute) -> TaskDraft? { drafts[route.taskKey]?[field] }
@@ -167,7 +216,8 @@ extension TaskStore {
     // MARK: saving
 
     private func base(of field: TaskField, _ route: TaskRoute, seen: TaskItem) -> TaskFieldSave.Base {
-        let left = edit(of: field, route)?.save.unconfirmed ?? []
+        var left = edit(of: field, route)?.save.unconfirmed ?? []
+        if let own = unsaved.landed[route.taskKey]?[field] { left.append(own) }
         return TaskFieldSave.Base(
             version: seen.version, value: seen.value(of: field),
             unconfirmed: TaskFieldSave.open(left, at: seen.version))
@@ -196,10 +246,10 @@ extension TaskStore {
         return Task { await send(edit.id, field, of: route) }
     }
 
-    /// Sends until the server has the last word. Each request begins only while the sign-in and the
-    /// workspace are the ones of the edit and the task was not taken away.
+    /// Sends until the server has the last word. Nothing is sent under another sign-in. A conflict is
+    /// answered by sending again only while the workspace is on screen and the task was not taken away.
     private func send(_ id: UUID, _ field: TaskField, of route: TaskRoute) async {
-        while isLive, let save = edit(of: field, route)?.save {
+        while isSameSignIn, let save = edit(of: field, route)?.save {
             var problem: (any Error)?
             var current: TaskItem?
             do {
@@ -211,11 +261,13 @@ extension TaskStore {
             } catch {
                 problem = error
             }
-            guard isLive, var edit = edit(of: field, route), edit.id == id else { return }
+            guard isSameSignIn, var edit = edit(of: field, route), edit.id == id else { return }
+            // The workspace can have been left, and opened again with another store.
+            let store = unsaved.store
             if let problem, let theirs = problem.apiError?.currentTask {
                 switch edit.save.refused(by: theirs) {
                 case .saved: current = theirs
-                case .again where !edit.refused:
+                case .again where !edit.refused && store != nil:
                     edits[route.taskKey]?[field] = edit
                     continue
                 case .again, .conflict: return end(edit, of: route, .conflict, showing: theirs)
@@ -226,35 +278,39 @@ extension TaskStore {
                 return end(edit, of: route, .failed(problem.map(TaskSaveFailure.init) ?? .unavailable), showing: nil)
             }
             edits[route.taskKey]?[field] = nil
-            if !edit.refused { put(current, in: route.projectKey) }
+            if !edit.refused {
+                unsaved.landed[route.taskKey, default: [:]][field] = .init(value: save.value, sentVersion: save.version)
+                store?.put(current, in: route.projectKey)
+            }
             // The answer can be older than the card in what has no version (files, checklist), and a
             // refused task shows only what a read brings.
-            readAfterSave(edit, of: route)
+            store?.readAfterSave(edit, of: route)
             return
         }
     }
 
-    /// The value goes off the card and is kept with [trouble].
+    /// The value goes off the card and is kept with [trouble], also while another workspace is shown.
     private func end(_ ended: TaskEdit, of route: TaskRoute, _ trouble: TaskEdit.Trouble, showing current: TaskItem?) {
         var edit = ended
         edit.isSaving = false
         edit.trouble = trouble
+        let store = unsaved.store
         if edit.refused {
             keepText(of: edit, route.taskKey)
             edits[route.taskKey]?[edit.value.field] = nil
         } else {
             edits[route.taskKey]?[edit.value.field] = edit
-            if let current { put(current, in: route.projectKey) }
-            settle(route.taskKey, in: route.projectKey)
+            if let current { store?.put(current, in: route.projectKey) }
+            store?.settle(route.taskKey, in: route.projectKey)
         }
         switch trouble {
-        case .failed(.notAMember): readPeople(route.projectKey)
-        case .failed(.noSuchColumn): readColumns(route.projectKey)
+        case .failed(.notAMember): store?.readPeople(route.projectKey)
+        case .failed(.noSuchColumn): store?.readColumns(route.projectKey)
         // Nothing reached the server, and the reconnect reads the card.
         case .failed(.offline): return
         default: break
         }
-        readAfterSave(edit, of: route)
+        store?.readAfterSave(edit, of: route)
     }
 
     private func readAfterSave(_ edit: TaskEdit, of route: TaskRoute) {
@@ -280,6 +336,7 @@ extension TaskStore {
     /// The server took these tasks from the reader. What was picked goes with them. What was typed is the
     /// person's own: it waits, unseen, as a draft and is back when the task can be read again.
     func refuseEdits(where isTaken: (String) -> Bool) {
+        for key in unsaved.landed.keys where isTaken(key) { unsaved.landed[key] = nil }
         for (key, saves) in edits where isTaken(key) {
             for (field, edit) in saves {
                 if edit.isSaving {
@@ -299,9 +356,7 @@ extension TaskStore {
     }
 
     /// The card left the screen: an editor nothing was typed in closes with it.
-    func closeUntouched(_ taskKey: String) {
-        drafts[taskKey] = drafts[taskKey]?.filter { $0.value.isChanged }
-    }
+    func closeUntouched(_ taskKey: String) { unsaved.closeUntouched(taskKey) }
 }
 
 extension APIError {

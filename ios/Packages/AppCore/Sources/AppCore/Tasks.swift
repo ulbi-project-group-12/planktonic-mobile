@@ -198,9 +198,9 @@ public final class TaskStore {
     /// What the card's pickers offer, by project key.
     public private(set) var columns: [String: TaskChoices<TaskColumn>] = [:]
     public private(set) var people: [String: TaskChoices<TaskPerson>] = [:]
-    /// The saves that run or failed, and what is typed, by task key (`TaskEditing.swift`).
-    var edits: [String: [TaskField: TaskEdit]] = [:]
-    var drafts: [String: [TaskField: TaskDraft]] = [:]
+    /// The saves that run or failed, and what is typed (`TaskEditing.swift`). It was there before this
+    /// store and stays after it.
+    let unsaved: UnsavedTasks
 
     @ObservationIgnored private weak var directory: ChannelDirectory?
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
@@ -216,25 +216,28 @@ public final class TaskStore {
     @ObservationIgnored private var channelLosses: [String: Int] = [:]
     @ObservationIgnored private var lossCount = 0
 
-    init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket) {
+    init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket, unsaved: UnsavedTasks) {
         self.directory = directory
         self.ticket = ticket
+        self.unsaved = unsaved
         workspaceSlug = ticket.slug
+        unsaved.store = self
     }
 
-    /// Signed out, or another workspace.
+    /// Signed out, or another workspace. What is not saved is the directory's to keep or to drop.
     func retire() {
         retired = true
+        unsaved.leave(self)
         lists = [:]
         cards = [:]
         columns = [:]
         people = [:]
-        edits = [:]
-        drafts = [:]
         shown = [:]
     }
 
     var isLive: Bool { !retired && directory?.isCurrent(ticket) == true }
+    /// Also in another workspace.
+    var isSameSignIn: Bool { directory?.isSameSignIn(ticket) == true }
     /// For tests.
     var isReading: Bool { !reading.isEmpty }
 
@@ -287,6 +290,8 @@ public final class TaskStore {
         for (key, card) in cards where card.item != nil {
             held.insert(String(key.prefix { $0 != "-" }))
         }
+        // Kept from an earlier visit to the workspace, and not read since.
+        for key in edits.keys { held.insert(String(key.prefix { $0 != "-" })) }
         for read in reading.keys {
             switch read {
             case .list(let project): held.insert(project)
@@ -535,6 +540,7 @@ public final class TaskStore {
     /// A task as the server has it, for the card and the row that are not newer. What is not kept is not
     /// brought back.
     func put(_ item: TaskItem, in projectKey: String) {
+        guard server(TaskRoute(projectKey: projectKey, taskKey: item.key)) != nil else { return }
         if cards[item.key] != nil, cards[item.key]?.item.map({ $0.version <= item.version }) != false {
             cards[item.key]?.item = item
         }

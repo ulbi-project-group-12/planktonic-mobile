@@ -262,7 +262,7 @@ private struct TaskFailureView: View {
         } description: {
             Text(hint)
             if keepsText {
-                Text("Your unsaved text is kept until you sign out or change the workspace. It is back when the task opens again.")
+                Text("Your unsaved text is kept until you sign out. It is back when the task opens again.")
             }
         } actions: {
             Button("Try again", action: retry)
