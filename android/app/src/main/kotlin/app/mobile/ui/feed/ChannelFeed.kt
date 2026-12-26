@@ -155,6 +155,8 @@ data class FeedUi(
 data class MessageActions(
     val onEdit: (FeedItem) -> Unit = {},
     val onDelete: (FeedItem) -> Unit = {},
+    /** Puts an emoji on a message, or takes it back (UL-602). */
+    val onReact: (FeedItem, String) -> Unit = { _, _ -> },
     val onSaveEdit: (ComposerText) -> Boolean = { false },
     val onEditText: (ComposerText) -> Unit = {},
     /** Over the newer version that the conflict shows. */
@@ -249,6 +251,7 @@ fun ChannelFeedRoute(channelId: String) {
         actions = MessageActions(
             onEdit = viewModel::startEdit,
             onDelete = viewModel::delete,
+            onReact = viewModel::react,
             onSaveEdit = { viewModel.saveEdit(it) },
             onEditText = viewModel::setEditText,
             onSaveEditOver = { field, version -> viewModel.saveEdit(field, version) },
@@ -303,6 +306,10 @@ fun ChannelFeed(
     val field = rememberComposerField(composer, state.editing, state.mentionable, state.archived)
     val fieldFocus = remember { FocusRequester() }
     var deleting by remember { mutableStateOf<FeedItem?>(null) }
+    // The message whose picker is open, by its key: the sheet goes with the right to react or the message itself.
+    var reactingKey by remember { mutableStateOf<String?>(null) }
+    val reacting = reactingKey?.let { key -> state.items?.firstOrNull { it.key == key && it.canReact } }
+    LaunchedEffect(reacting == null) { if (reacting == null) reactingKey = null }
     // The viewer is outside the lazy rows: arrivals do not recompose it away, and these two
     // strings are what rotation restores. The row's disappearance closes it again.
     var openedImageMessageKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -312,7 +319,7 @@ fun ChannelFeed(
     var openedImageVisit by rememberSaveable { mutableStateOf("") }
     // A dialog or a sheet, of this screen or another one, takes the window's focus. The web asks for
     // the page's focus too. Leaving the composition uncovers: nothing else would.
-    val covered = deleting != null || !LocalWindowInfo.current.isWindowFocused
+    val covered = deleting != null || reacting != null || !LocalWindowInfo.current.isWindowFocused
     val currentOnFeedCovered by rememberUpdatedState(onFeedCovered)
     DisposableEffect(covered) {
         currentOnFeedCovered(covered)
@@ -334,6 +341,16 @@ fun ChannelFeed(
                 }) { Text(stringResource(R.string.feed_action_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+    reacting?.let { item ->
+        ReactionPickerSheet(
+            item,
+            onPick = { emoji ->
+                reactingKey = null
+                actions.onReact(item, emoji)
+            },
+            onDismiss = { reactingKey = null },
         )
     }
     Column(modifier.fillMaxSize()) {
@@ -369,6 +386,8 @@ fun ChannelFeed(
                         onJumpToFirstUnread, onMarkAllRead,
                         onEdit = actions.onEdit,
                         onDelete = { deleting = it },
+                        onReact = actions.onReact,
+                        onAddReaction = { reactingKey = it.key },
                         attachmentActions = attachmentActions,
                         onOpenImage = { item, fileId ->
                             openedImageMessageKey = item.key
@@ -562,6 +581,8 @@ private fun MessageList(
     onMarkAllRead: () -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
+    onReact: (FeedItem, String) -> Unit,
+    onAddReaction: (FeedItem) -> Unit,
     attachmentActions: AttachmentActions,
     onOpenImage: (FeedItem, String) -> Unit,
     /** The text field has the focus. */
@@ -816,6 +837,8 @@ private fun MessageList(
                         onRetry,
                         onEdit,
                         onDelete,
+                        onReact,
+                        onAddReaction,
                         state.attachmentLinks,
                         state.attachmentDownloads,
                         attachmentActions,
@@ -989,6 +1012,8 @@ private fun MessageView(
     onRetry: (FeedItem) -> Unit,
     onEdit: (FeedItem) -> Unit,
     onDelete: (FeedItem) -> Unit,
+    onReact: (FeedItem, String) -> Unit,
+    onAddReaction: (FeedItem) -> Unit,
     attachmentLinks: Map<String, AttachmentLinkState> = emptyMap(),
     attachmentDownloads: Map<String, AttachmentDownloadState> = emptyMap(),
     attachmentActions: AttachmentActions = AttachmentActions(),
@@ -1000,10 +1025,11 @@ private fun MessageView(
     // One edit at a time, and its message stays while its text is not saved.
     val canEdit = item.canEdit && editing == null
     val canDelete = item.canDelete && editing?.key != item.key
-    val hasMenu = canEdit || canDelete
+    val hasMenu = canEdit || canDelete || item.canReact
     var menu by remember { mutableStateOf(false) }
     val editLabel = stringResource(R.string.feed_action_edit)
     val deleteLabel = stringResource(R.string.feed_action_delete)
+    val reactLabel = stringResource(R.string.feed_add_reaction)
     Box {
         Column(
             Modifier
@@ -1020,6 +1046,7 @@ private fun MessageView(
                 // The long press is not discoverable with TalkBack: the same actions, named.
                 .semantics {
                     customActions = buildList {
+                        if (item.canReact) add(CustomAccessibilityAction(reactLabel) { onAddReaction(item); true })
                         if (canEdit) add(CustomAccessibilityAction(editLabel) { onEdit(item); true })
                         if (canDelete) add(CustomAccessibilityAction(deleteLabel) { onDelete(item); true })
                     }
@@ -1079,6 +1106,7 @@ private fun MessageView(
                 )
                 MessageStatus.SENT -> Unit
             }
+            ReactionChips(item, onReact = { onReact(item, it) }, onAdd = { onAddReaction(item) })
         }
         // The right to moderate may go while the menu is open: no empty one stays, or comes back with the right.
         LaunchedEffect(hasMenu) { if (!hasMenu) menu = false }
@@ -1087,6 +1115,12 @@ private fun MessageView(
                 DropdownMenuItem(text = { Text(stringResource(R.string.feed_action_retry)) }, onClick = {
                     menu = false
                     onRetry(item)
+                })
+            }
+            if (item.canReact) {
+                DropdownMenuItem(text = { Text(reactLabel) }, onClick = {
+                    menu = false
+                    onAddReaction(item)
                 })
             }
             if (canEdit) {
@@ -1225,6 +1259,8 @@ private fun noticeText(notice: FeedNotice): Int = when (notice) {
     FeedNotice.GONE -> R.string.feed_change_gone
     FeedNotice.OFFLINE -> R.string.error_offline
     FeedNotice.UNAVAILABLE -> R.string.error_unavailable
+    FeedNotice.REACTION_FAILED -> R.string.feed_reaction_failed
+    FeedNotice.REACTION_FORBIDDEN -> R.string.feed_reaction_forbidden
 }
 
 /** Longer than the pause within a double tap. */

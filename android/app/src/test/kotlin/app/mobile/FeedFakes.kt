@@ -147,7 +147,8 @@ class FakeMessagesApi(private val pageSize: Int = 3) : MessagesApi {
             lostResponse = false
             throw java.io.IOException("connection reset after the server stored it")
         }
-        return stored
+        // As the server answers: only the history has them.
+        return stored.copy(reactions = null, thread = null, tasks = null)
     }
 
     /** Whether the server lets the user delete other people's messages. */
@@ -351,6 +352,24 @@ class FakeMessageDao(private val conversations: FakeConversationDao? = null) : M
     override suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus) {
         messages.value = messages.value.map { if (it.authorId == authorId && it.clientMsgId == clientMsgId) it.copy(status = status) else it }
         afterUpsert()
+    }
+
+    /** Thrown instead of writing chips: nothing of them is stored. */
+    var reactionsFailure: Exception? = null
+    val reactionWrites = mutableListOf<String>()
+
+    override suspend fun setReactions(channelId: String, messageId: String, json: String?) {
+        reactionsFailure?.let { throw it }
+        reactionWrites += messageId
+        messages.value = messages.value.map { if (it.channelId == channelId && it.id == messageId) it.copy(reactionsJson = json) else it }
+    }
+
+    override suspend fun reactedIds(channelId: String): List<String> =
+        messages.value.filter { it.channelId == channelId && it.reactionsJson != null }.mapNotNull { it.id }
+
+    override suspend fun clearReactions(messageIds: List<String>) {
+        reactionsFailure?.let { throw it }
+        messages.value = messages.value.map { if (it.id in messageIds) it.copy(reactionsJson = null) else it }
     }
 
     override suspend fun failPending(channelId: String) {

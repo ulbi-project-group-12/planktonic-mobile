@@ -1,5 +1,6 @@
 package app.mobile.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Entity
@@ -67,6 +68,13 @@ data class MessageEntity(
      * the person signs out of that one, it goes. Null in a row from before version 8.
      */
     val signInId: String? = null,
+    /** Serialized [Reaction]s; null while they, or which of them are the reader's, are not known. `version` says nothing of them, see `ReactionLedger`. */
+    val reactionsJson: String? = null,
+    /** The thread, the forwarded message and the tasks as the api sent them (UL-602); no screen reads them yet. */
+    val threadJson: String? = null,
+    @ColumnInfo(defaultValue = "0") val threadReplyCount: Int = 0,
+    val forwardedJson: String? = null,
+    val tasksJson: String? = null,
 ) {
     companion object {
         const val NEVER_SENT = -1L
@@ -132,6 +140,17 @@ abstract class MessageDao {
 
     @Query("UPDATE messages SET status = :status WHERE authorId = :authorId AND clientMsgId = :clientMsgId")
     abstract suspend fun setStatus(authorId: String, clientMsgId: String, status: MessageStatus)
+
+    /** Only the chips: whatever else the row has may be newer than what they came with. */
+    @Query("UPDATE messages SET reactionsJson = :json WHERE channelId = :channelId AND id = :messageId")
+    abstract suspend fun setReactions(channelId: String, messageId: String, json: String?)
+
+    @Query("SELECT id FROM messages WHERE channelId = :channelId AND id IS NOT NULL AND reactionsJson IS NOT NULL")
+    abstract suspend fun reactedIds(channelId: String): List<String>
+
+    /** The server refused their channel: the chips are not shown again before each message is read. */
+    @Query("UPDATE messages SET reactionsJson = NULL WHERE id IN (:messageIds)")
+    abstract suspend fun clearReactions(messageIds: List<String>)
 
     /** Before its first request: from then on the server may have it. */
     @Query(

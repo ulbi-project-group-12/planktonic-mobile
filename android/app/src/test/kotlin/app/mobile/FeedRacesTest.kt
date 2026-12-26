@@ -1129,7 +1129,9 @@ class FeedRacesTest {
         if (seqs().first()!! > 1) assertTrue("older ones are known of", messages.observeHasMoreBefore(channel).first())
         val server = api.server.associateBy { it.seq.toLong() }
         for (row in stored()) {
-            assertEquals("message ${row.seq}", messages.entityFromWire(server.getValue(row.seq!!)), row)
+            // Nobody reacts here: known as none, or not known after a send that was repeated.
+            assertTrue("message ${row.seq}", row.reactionsJson in setOf(null, "[]"))
+            assertEquals("message ${row.seq}", messages.entityFromWire(server.getValue(row.seq!!)), row.copy(reactionsJson = null))
         }
     }
 

@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MobileConfigEntity::class, CurrentUserEntity::class, WorkspaceEntity::class,
         ConversationEntity::class, MessageEntity::class, ChannelHistoryEntity::class, MemberEntity::class, KeptMessageEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -71,6 +71,24 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /**
+         * Version 10 stores reactions, the thread, the forwarded message and the tasks on each row (UL-602). As with
+         * [MIGRATION_6_7] the server's copies are read again, now with them. Unsent and kept messages stay as they are.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (table in listOf("messages", "kept_messages")) {
+                    db.execSQL("ALTER TABLE $table ADD COLUMN reactionsJson TEXT")
+                    db.execSQL("ALTER TABLE $table ADD COLUMN threadJson TEXT")
+                    db.execSQL("ALTER TABLE $table ADD COLUMN threadReplyCount INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE $table ADD COLUMN forwardedJson TEXT")
+                    db.execSQL("ALTER TABLE $table ADD COLUMN tasksJson TEXT")
+                }
+                db.execSQL("DELETE FROM messages WHERE status = 'SENT'")
+                db.execSQL("DELETE FROM channel_history")
             }
         }
     }

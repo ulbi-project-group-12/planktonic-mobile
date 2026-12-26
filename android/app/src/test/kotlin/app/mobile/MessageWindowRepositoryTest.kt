@@ -746,7 +746,8 @@ class MessageWindowRepositoryTest {
             val live = mine.copy(body = "live $turn", version = before.version + 1)
             messages.receiveLive(LiveMessageKind.UPDATED, live)
             changing.cancelAndJoin()
-            assertEquals(messages.entityFromWire(live), messages.observe(channel).first().single())
+            // The page before said that it has no reactions, and the event says nothing of them.
+            assertEquals(messages.entityFromWire(live).copy(reactionsJson = "[]"), messages.observe(channel).first().single())
         }
     }
 
@@ -777,7 +778,7 @@ class MessageWindowRepositoryTest {
                 changing = launch { change() }
                 changing.join()
                 assertTrue(reached && changing.isCancelled)
-                assertEquals(messages.entityFromWire(mine), messages.observe(channel).first().single())
+                assertEquals(messages.entityFromWire(mine).copy(reactionsJson = "[]"), messages.observe(channel).first().single())
                 assertNull("nothing is left over it", messages.ownChanges.value.showing(messages.entityFromWire(mine)))
             }
         }

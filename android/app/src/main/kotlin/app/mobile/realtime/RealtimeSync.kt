@@ -11,6 +11,8 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.LiveMessageKind
 import app.mobile.chats.MessageRepository
 import app.mobile.chats.PendingRemovals
+import app.mobile.chats.ReactionChange
+import app.mobile.chats.ReactionCount
 import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.workspace.WorkspaceRepository
@@ -34,6 +36,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -347,6 +350,7 @@ class RealtimeSync @Inject constructor(
                     "REJECTED" -> messages.applyFileReady(channelId, messageId, fileId, "REJECTED")
                 }
             }
+            REACTION_CHANGED -> reactionChange(data)?.let { messages.applyReaction(it) }
             CHANNEL_REMOVED -> {
                 val ids = (data["channelIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return
                 var failure: Exception? = null
@@ -797,6 +801,7 @@ class RealtimeSync @Inject constructor(
         const val READ_UPDATED = "read:updated"
         const val MENTION_NEW = "mention:new"
         const val FILE_READY = "file:ready"
+        const val REACTION_CHANGED = "reaction:changed"
         const val PROJECT_ADDED = "project:added"
 
         /** They say that a list changed, also to somebody who is not in the channel. */
@@ -825,6 +830,22 @@ class RealtimeSync @Inject constructor(
             } catch (_: IllegalArgumentException) {
                 null
             }
+        }
+
+        /** Null when anything of it is missing: half of a change would show wrong chips. */
+        private fun reactionChange(data: JsonObject): ReactionChange? {
+            val counts = (data["reactions"] as? JsonArray ?: return null).map { element ->
+                val chip = element as? JsonObject ?: return null
+                ReactionCount(text(chip, "emoji") ?: return null, number(chip, "count") ?: return null)
+            }
+            return ReactionChange(
+                channelId = uuid(data, "channelId") ?: return null,
+                messageId = uuid(data, "messageId") ?: return null,
+                actorId = text(data, "actorId") ?: return null,
+                emoji = text(data, "emoji") ?: return null,
+                actorReacted = (data["actorReacted"] as? JsonPrimitive)?.booleanOrNull ?: return null,
+                counts = counts.filter { it.count > 0 },
+            )
         }
 
         /** `MessageResponse`, read with the generated client's JSON setup (UUID, dates). */

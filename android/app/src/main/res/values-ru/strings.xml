@@ -225,6 +225,20 @@
     <string name="feed_edit_interrupted">Сохранение прервалось. Сохраните текст ещё раз.</string>
     <string name="feed_change_forbidden">Это сообщение нельзя изменить.</string>
     <string name="feed_change_gone">Этого сообщения больше нет.</string>
+    <string name="feed_add_reaction">Добавить реакцию</string>
+    <string name="feed_react_with">Реакция %1$s</string>
+    <plurals name="feed_reaction_count">
+        <item quantity="one">%d реакция</item>
+        <item quantity="few">%d реакции</item>
+        <item quantity="many">%d реакций</item>
+        <item quantity="other">%d реакции</item>
+    </plurals>
+    <string name="feed_reaction">%1$s — %2$s. Поставить тоже</string>
+    <string name="feed_reaction_mine">%1$s — %2$s, включая вашу. Снять свою</string>
+    <string name="feed_reaction_label">%1$s — %2$s</string>
+    <string name="feed_reaction_mine_label">%1$s — %2$s, включая вашу</string>
+    <string name="feed_reaction_failed">Реакция не сохранилась. Попробуйте ещё раз.</string>
+    <string name="feed_reaction_forbidden">В этом канале нельзя ставить реакции.</string>
     <string name="connection_connecting">Подключение…</string>
     <string name="connection_syncing">Догружаем пропущенное…</string>
     <string name="connection_reconnecting">Связь потеряна. Переподключаемся…</string>

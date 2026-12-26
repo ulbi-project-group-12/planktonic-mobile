@@ -1,6 +1,7 @@
 package app.mobile.chats
 
 import app.mobile.data.local.MessageEntity
+import app.mobile.data.local.withExtrasOf
 
 /** The first and last server seq of Room's gapless newest run. */
 data class SeqRange(val first: Long, val last: Long) {
@@ -44,10 +45,19 @@ data class HistoryWindow(
         return copy(messages = byId.values.sortedBy { it.seq ?: 0 })
     }
 
-    /** A live edit or deletion, applied only to a message the window already shows. */
-    fun replaceChanged(message: MessageEntity): HistoryWindow {
-        if (!shows(message)) return this
-        return merged(listOf(message))
+    /**
+     * A live edit or deletion, or a copy read again ([isRead]), applied only to a message the window already shows.
+     * Only the latter has reactions, the thread and tasks: they count also when its text is older than the one shown,
+     * and any other copy keeps those of the window.
+     */
+    fun replaceChanged(message: MessageEntity, isRead: Boolean = false): HistoryWindow {
+        val shown = shownMessage(message) ?: return this
+        val copy = when {
+            !isRead -> message.withExtrasOf(shown)
+            MessageRepository.isStaleCopy(shown, message) -> shown.withExtrasOf(message)
+            else -> message
+        }
+        return merged(listOf(copy))
     }
 
     /** The later copies that Room's [rows] have of messages shown here. */
@@ -81,8 +91,6 @@ data class HistoryWindow(
         }
         return null
     }
-
-    private fun shows(message: MessageEntity): Boolean = shownMessage(message) != null
 
     private fun shownMessage(message: MessageEntity): MessageEntity? = messages.firstOrNull { sameMessage(it, message) }
 

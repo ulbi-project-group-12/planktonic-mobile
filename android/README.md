@@ -423,6 +423,20 @@ Versions without a path in their filter leave its links to the browser.
   at once and go back if the server refuses (403, 404, 409, offline); an edit sends the version it
   was made on, so one made elsewhere meanwhile is a conflict and the newer text is read. A message
   that never went out is only removed from the device. Edited messages carry an "edited" mark.
+- **Reactions** (UL-602): chips under a message (`ui/feed/ReactionsUi.kt`); a tap puts one or takes it back, and
+  "Add reaction" (long press, TalkBack action, or beside the chips) offers the web's 16 emoji. A reaction does not
+  change a message's `version`, so no copy of a row tells whether its chips are newer. `chats/ReactionLedger.kt`
+  therefore keeps, in memory, the last word on each message with the moment it was heard, and lies over every row that
+  is shown or stored; every history request notes when it was asked for and does not bring older chips back, also when
+  two pages come in the other order (for that the last 1,000 messages read are remembered). Taps
+  without an answer lie over that: a refused one leaves nothing to undo. `ReactionRepository` sends them one at a time
+  per channel in the order tapped, only in the sign-in they were made in, and reads a message again when an answer
+  leaves open what is stored (a lost answer, a change during a tap). A 403 or 404 of the channel hides its chips until
+  a later read has the message; Room is cleared of them, again with the next write if it failed. `reactionsJson` is null while the reader's own marks are not known (then no chips
+  show, or a tap could do the opposite of what its chip says) and `[]` for none. In an archived channel, or a direct message whose person left, chips are only labels.
+  Room 10 has columns for reactions, the thread line, a forwarded message's source and tasks; all but the forwarded
+  one come only with history reads, so every other copy keeps the stored ones (`withExtrasOf`). Its migration deletes
+  the server's copies, which are read again, and keeps every unsent and kept message.
 - **A moderator's delete** (UL-613, `ui/feed/ModerationRight.kt`): a moderator gets Delete, never Edit, on
   other people's sent messages, with a question that names the author, and the row says "Message deleted by admin" at once.
   Who moderates comes from `canManageChannel` of the channel, or in a direct message or group from the
