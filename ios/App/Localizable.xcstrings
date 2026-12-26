@@ -1351,12 +1351,32 @@
         }
       }
     },
+    "No clear answer: the message may have been forwarded. The chosen channel is archived now, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал теперь в архиве, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
     "No clear answer: the message may have been forwarded. The chosen channel is not available to you any more, so it cannot be sent there again. Sending elsewhere does not take it back.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал вам больше недоступен, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
+          }
+        }
+      }
+    },
+    "No clear answer: the message may have been forwarded. The chosen channel or conversation cannot take this message now, so it cannot be sent there again. Sending elsewhere does not take it back.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ясного ответа: сообщение могло быть переслано. Выбранный канал или переписка сейчас не может принять это сообщение, поэтому повторить отправку туда нельзя. Отправка в другое место её не отменяет."
           }
         }
       }

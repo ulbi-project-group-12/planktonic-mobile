@@ -30,8 +30,8 @@ private func channel(_ channelID: String, _ name: String, _ type: String = "PUBL
     #"{"id":"\#(channelID)","name":"\#(name)","description":"","type":"\#(type)","archivedAt":\#(archived ? "\"\(date)\"" : "null"),"lastReadSeq":"0","unreadCount":0,"mentionCount":0}"#
 }
 
-private func project(_ suffix: String, _ key: String, member: Bool) -> String {
-    #"{"id":"\#(id(suffix))","name":"Project \#(key)","key":"\#(key)","description":"","canCreateChannel":\#(member)}"#
+private func project(_ suffix: String, _ key: String, name: String? = nil, member: Bool) -> String {
+    #"{"id":"\#(id(suffix))","name":"\#(name ?? "Project \(key)")","key":"\#(key)","description":"","canCreateChannel":\#(member)}"#
 }
 
 private func direct(_ channelID: String, _ name: String, active: Bool) -> String {
@@ -72,12 +72,15 @@ private actor ForwardServer {
     /// What a read of one message answers instead of [messages].
     var around: (Int, String)?
     var listsStatus = 200
+    /// One name for all the projects.
+    var projectName: String?
     private var gates: [String: (arrived: Flag, release: Flag)] = [:]
 
     func set(channels: [String], of key: String) { self.channels[key] = channels }
     func set(messages: [String]) { self.messages = messages }
     func answer(forwards: (Int, String)...) { self.forwards = forwards }
     func answer(around: (Int, String)?) { self.around = around }
+    func name(projects: String) { projectName = projects }
     func failLists(_ status: Int) { listsStatus = status }
 
     /// The next request whose path contains [fragment] waits for `release`.
@@ -108,7 +111,7 @@ private actor ForwardServer {
         if path == "\(base)/projects" {
             return (
                 listsStatus,
-                "[\(project("a1", "BE", member: true)),\(project("a2", "MOB", member: true)),\(project("a3", "WEB", member: false))]")
+                "[\(project("a1", "BE", name: projectName, member: true)),\(project("a2", "MOB", name: projectName, member: true)),\(project("a3", "WEB", member: false))]")
         }
         for (key, list) in channels where path == "\(base)/projects/\(key)/channels" {
             return (200, "[\(list.joined(separator: ","))]")
@@ -226,6 +229,21 @@ struct ForwardTargetTests {
         #expect(model.targets.map(\.id) == [random, ops, mobPrivate, dmGrace, group])
         #expect(model.targets.map(\.projectName) == ["Project BE", "Project BE", "Project MOB", nil, nil])
         #expect(!model.hidesPublic)
+    }
+
+    /// Only the key of a project is unique: two of one name are two sections, and the key tells them apart.
+    @Test(arguments: ["Same", nil])
+    func projectsOfOneNameStayApart(name: String?) async throws {
+        let world = ForwardWorld()
+        if let name { await world.server.name(projects: name) }
+        let model = try await world.sheet()
+        let projects = model.projects(of: model.targets)
+        #expect(projects.map(\.id) == ["BE", "MOB"])
+        #expect(projects.map(\.name) == [name ?? "Project BE", name ?? "Project MOB"])
+        #expect(projects.map { $0.targets.map(\.id) } == [[random, ops], [mobPrivate]])
+        #expect(projects.allSatisfy { $0.sharesName == (name != nil) })
+        // Also while the search leaves one of them.
+        #expect(model.projects(of: model.targets.filter { $0.id == ops }).map(\.sharesName) == [name != nil])
     }
 
     @Test func aPrivateSourceHidesPublicChannelsAndSaysSo() async throws {
@@ -363,7 +381,9 @@ struct ForwardRequestTests {
         await world.server.answer(forwards: (timeoutStatus, ""), (429, "{}"), (429, "{}"))
         model.note = "a"
         await model.submit()
+        #expect(model.failure == .unclear)
         model.note = "b"
+        #expect(model.failure == nil, "this pair is not in doubt")
         await model.submit()
         #expect(model.failure == .rateLimited)
         model.note = "a"
@@ -439,22 +459,151 @@ struct ForwardRequestTests {
     @Test func aRefusedTargetStaysAwayInAnyLetterCase() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
-        await world.server.answer(forwards: refusal(404, "channel.not_found"))
-        await model.submit()
         await world.server.set(channels: [channel(general, "general"), channel(random.uppercased(), "random")], of: "BE")
         await world.directory.reload()
-        #expect(!model.targets.contains { $0.label == "random" })
+        #expect(model.target != nil)
+        await world.server.failLists(500)
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await model.submit()
+        await world.directory.reload()
+        #expect(!model.targets.contains { $0.label == "random" }, "no newer list says that it is readable")
     }
 
     /// The warning stays, but it does not offer a try that "Forward" refuses.
     @Test func aTargetInDoubtThatIsGoneIsSaidToBeGone() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
+        await world.server.set(channels: [channel(general, "general")], of: "BE")
         await world.server.answer(forwards: (timeoutStatus, ""), refusal(404, "channel.not_found"))
         await model.submit()
         #expect(model.failure == .unclear)
         await model.submit()
         #expect(model.failure == .unclearTargetGone && !model.canSubmit)
+    }
+
+    /// Archived, or made private while the target is public: still readable, so not "unavailable".
+    @Test(arguments: [true, false])
+    func aTargetInDoubtThatIsOnlyClosedIsNotSaidToBeGone(archived: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""))
+        await model.submit()
+        await world.server.set(
+            channels: [
+                channel(general, "general", archived ? "PUBLIC" : "PRIVATE"), channel(random, "random", archived: archived),
+            ], of: "BE")
+        await world.directory.reload()
+        #expect(model.failure == (archived ? .unclearTargetArchived : .unclearTargetClosed) && !model.canSubmit)
+    }
+
+    /// The source may have been the one that was not readable, for a moment: newer lists offer the target
+    /// again, and a pair in doubt can be tried with its key.
+    @Test(arguments: [true, false])
+    func aRefusedTargetReturnsWithNewerLists(inDoubt: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        if inDoubt {
+            await world.server.answer(forwards: (timeoutStatus, ""))
+            await model.submit()
+        }
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await model.submit()
+        // The sheet asks for the lists itself.
+        for _ in 0..<400 where model.target == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.target?.id == random && model.canSubmit)
+        #expect(model.failure == (inDoubt ? .unclear : .failed))
+        await world.server.answer()
+        await model.submit()
+        #expect(model.copy != nil)
+        #expect(Set(await world.keys()).count == 1)
+    }
+
+    /// The server looks for a stored copy before it checks the rest, so these say nothing about one.
+    @Test(arguments: [(401, ""), (400, "validation.failed"), (403, "other"), (404, "other"), (413, ""), (422, "")])
+    func aRefusalThatSettlesNothingKeepsTheDoubt(status: Int, code: String) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), refusal(status, code))
+        await model.submit()
+        await model.submit()
+        #expect(model.failure == .unclear)
+        model.pick(ops)
+        model.pick(random)
+        #expect(model.failure == .unclear)
+    }
+
+    @Test(arguments: [
+        (403, "message.send_forbidden", ForwardMessage.Failure.sendForbidden),
+        (403, "message.forward_forbidden", .forwardForbidden), (409, "message.client_msg_id_reused", .failed),
+    ])
+    func aRefusalAfterTheLookForACopyEndsTheDoubt(
+        status: Int, code: String, failure: ForwardMessage.Failure
+    ) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: (timeoutStatus, ""), refusal(status, code))
+        await model.submit()
+        await model.submit()
+        #expect(model.failure == failure)
+    }
+
+    /// The feed went to another part of the history: a change of the message must still reach the sheet.
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func aChangeReachesTheSheetAlsoOutsideTheShownWindow(deleted: Bool, before: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        let feed = try #require(world.directory.keptFeed(general))
+        let row = try #require(feed.messages.first)
+        let changed = FeedMessage(
+            id: row.id, clientMsgId: row.clientMsgId, seq: row.seq, authorId: me, body: deleted ? "" : "edited",
+            createdAt: row.createdAt, deletedAt: deleted ? .now : nil, version: 2)
+        if before { feed.take(changed) }
+        await world.server.set(messages: [message(origin, in: general, seq: 50)])
+        #expect(await feed.jumpTo(seq: 50))
+        #expect(feed.messages.map(\.id) == [origin])
+        if !before { feed.take(changed) }
+        #expect(model.preview == (deleted ? nil : "edited"))
+        #expect(model.hidden == (deleted ? .messageUnavailable : nil) && model.canSubmit == !deleted)
+    }
+
+    /// The server answers a read around a deleted message with its tombstone.
+    @Test(arguments: [true, false])
+    func theSourceReadBringsTheMessageAsItIsNow(deleted: Bool) async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await world.server.answer(around: page([
+            message(original, in: general, body: deleted ? "" : "edited", version: 2, deleted: deleted)
+        ]))
+        await model.submit()
+        #expect(model.preview == (deleted ? nil : "edited"))
+        #expect(model.hidden == (deleted ? .messageUnavailable : nil))
+    }
+
+    @Test func aSourceReadWithoutTheMessageShowsNothing() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await world.server.answer(around: page([]))
+        await model.submit()
+        #expect(model.hidden == .unconfirmed && model.preview == nil)
+    }
+
+    /// A read that succeeded meanwhile is newer than this refusal.
+    @Test func anOldRefusalOfTheSourceDoesNotCloseTheOpenFeed() async throws {
+        let world = ForwardWorld()
+        let model = try await world.sheet()
+        let feed = try #require(world.directory.keptFeed(general))
+        await world.server.answer(forwards: refusal(404, "channel.not_found"))
+        await world.server.answer(around: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold("aroundMessageId")
+        let press = Task { await model.submit() }
+        await gate.arrived.untilRaised()
+        await feed.loadLatest()
+        await gate.release.raise()
+        await press.value
+        #expect(!feed.accessRefused)
+        #expect(model.hidden == .unconfirmed && model.failure == .failed)
     }
 
     @Test func aMessageDeletedWhileInDoubtOffersNoRetry() async throws {
@@ -618,6 +767,7 @@ struct ForwardRequestTests {
     @Test func aChannelNotFoundWithAReadableSourceWasTheTarget() async throws {
         let world = ForwardWorld()
         let model = try await world.sheet()
+        await world.server.set(channels: [channel(general, "general")], of: "BE")
         await world.server.answer(forwards: refusal(404, "channel.not_found"))
         await model.submit()
         #expect(model.failure == .targetGone)
@@ -865,6 +1015,53 @@ struct ForwardedMessageTests {
         #expect(world.navigation.channelID == random)
         #expect(world.navigation.takeMessageTarget(for: random) == 4)
         #expect(!world.navigation.showsOriginalOutcome)
+    }
+
+    /// A answers first, with the message or with a refusal: B was asked for last.
+    @Test(arguments: [true, false])
+    func theLastOriginalAskedForWins(firstOpens: Bool) async throws {
+        let world = ForwardWorld()
+        _ = try await forwardedRow(world)
+        let other = ForwardedOriginal(messageID: id("93"), channelID: random, body: "B", createdAt: .now)
+        await world.server.set(messages: [message(origin, in: random, seq: 4), message(id("93"), in: random, seq: 7)])
+        if !firstOpens { await world.server.answer(around: refusal(404, "message.not_found")) }
+        let gateA = await world.server.hold("aroundMessageId=\(origin)")
+        let gateB = await world.server.hold("aroundMessageId=\(id("93"))")
+        let first = Task { await world.directory.openOriginal(quoted, navigation: world.navigation) }
+        await gateA.arrived.untilRaised()
+        await world.server.answer(around: nil)
+        let second = Task { await world.directory.openOriginal(other, navigation: world.navigation) }
+        await gateB.arrived.untilRaised()
+        await gateA.release.raise()
+        await first.value
+        #expect(world.navigation.channelID == nil && !world.navigation.showsOriginalOutcome)
+        await gateB.release.raise()
+        await second.value
+        #expect(world.navigation.takeMessageTarget(for: random) == 7)
+    }
+
+    /// Another read let the reader in after this request went out, or the feed is another one by now.
+    @Test(arguments: [true, false])
+    func anOldRefusalOfAnOriginalDoesNotCloseTheOpenFeed(replaced: Bool) async throws {
+        let world = ForwardWorld()
+        _ = try await forwardedRow(world)
+        let asked = try #require(world.directory.feed(for: random, authorID: me))
+        await world.server.answer(around: refusal(404, "channel.not_found"))
+        let gate = await world.server.hold("aroundMessageId")
+        let press = Task { await world.directory.openOriginal(quoted, navigation: world.navigation) }
+        await gate.arrived.untilRaised()
+        if replaced {
+            world.directory.forget(channels: [random])
+            await world.directory.reload()
+        } else {
+            await asked.loadLatest()
+        }
+        let open = try #require(world.directory.feed(for: random, authorID: me))
+        #expect((open === asked) == !replaced)
+        await gate.release.raise()
+        await press.value
+        #expect(!open.accessRefused)
+        #expect(world.navigation.originalOutcome == .unavailable && world.navigation.showsOriginalOutcome)
     }
 
     @Test func theReasonStaysWhileTheAlertCloses() {

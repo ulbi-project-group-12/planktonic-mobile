@@ -151,7 +151,12 @@ public final class ChannelDirectory {
     /// `afterFailure`: the last load failed, so nothing may hurry this one.
     @ObservationIgnored private var wantedReload: (askedAt: Int, due: ContinuousClock.Instant, afterFailure: Bool)?
     /// The newest load whose answer was applied.
-    @ObservationIgnored private var answeredGeneration = 0
+    private var answeredGeneration = 0
+
+    /// The number of the last request for the lists.
+    var listsAsked: Int { generation }
+    /// Lists asked for after that number have come.
+    func listsAnswered(after asked: Int) -> Bool { answeredGeneration > asked }
     @ObservationIgnored private var reloadTimer: Task<Void, Never>?
     /// The pause before the next settling reload, and when the last one was asked for.
     @ObservationIgnored private var settlePause = ChannelDirectory.firstSettlePause

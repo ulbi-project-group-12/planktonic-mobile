@@ -131,11 +131,11 @@ struct ForwardSheet: View {
                 }
             }
         }
-        ForEach(projectNames(shown), id: \.self) { name in
+        ForEach(model.projects(of: shown)) { project in
             Section {
-                ForEach(shown.filter { $0.projectName == name }) { row($0) }
+                ForEach(project.targets) { row($0) }
             } header: {
-                Text(verbatim: name)
+                Text(verbatim: project.sharesName ? "\(project.name) (\(project.id))" : project.name)
             }
         }
         section("Direct messages", shown.filter { $0.kind == .direct })
@@ -146,12 +146,6 @@ struct ForwardSheet: View {
         if !rows.isEmpty {
             Section(title) { ForEach(rows) { row($0) } }
         }
-    }
-
-    private func projectNames(_ targets: [ForwardTarget]) -> [String] {
-        var names: [String] = []
-        for name in targets.compactMap(\.projectName) where !names.contains(name) { names.append(name) }
-        return names
     }
 
     private func row(_ target: ForwardTarget) -> some View {
@@ -218,6 +212,10 @@ struct ForwardSheet: View {
             "No clear answer: the message may have been forwarded. Trying again with the same target and note makes no second copy. Sending elsewhere does not take it back."
         case .unclearTargetGone:
             "No clear answer: the message may have been forwarded. The chosen channel is not available to you any more, so it cannot be sent there again. Sending elsewhere does not take it back."
+        case .unclearTargetArchived:
+            "No clear answer: the message may have been forwarded. The chosen channel is archived now, so it cannot be sent there again. Sending elsewhere does not take it back."
+        case .unclearTargetClosed:
+            "No clear answer: the message may have been forwarded. The chosen channel or conversation cannot take this message now, so it cannot be sent there again. Sending elsewhere does not take it back."
         case .unclearSourceGone:
             "No clear answer: the message may have been forwarded. It cannot be sent again."
         case .sendForbidden: "You cannot send messages to this channel."

@@ -93,6 +93,15 @@ public final class AppNavigation {
     public private(set) var originalOutcome = ChannelDirectory.OriginalOutcome.unavailable
     public var showsOriginalOutcome = false
 
+    /// The last "Open original": the answer to an earlier one opens and says nothing.
+    private(set) var originalLookup = 0
+
+    func beginOriginalLookup() -> Int {
+        showsOriginalOutcome = false
+        originalLookup += 1
+        return originalLookup
+    }
+
     func originalNotOpened(_ outcome: ChannelDirectory.OriginalOutcome) {
         originalOutcome = outcome
         showsOriginalOutcome = true

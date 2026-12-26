@@ -56,10 +56,21 @@ public struct ForwardTarget: Equatable, Identifiable, Sendable {
     /// The channel id.
     public let id: String
     public let kind: Kind
-    /// The project of a project channel.
+    /// The project of a project channel. Only the key is unique.
+    public let projectKey: String?
     public let projectName: String?
     /// The channel's name, or the people of a conversation: empty for a group everyone else has left.
     public let label: String
+}
+
+/// The targets in one project, for the sheet.
+public struct ForwardProject: Equatable, Identifiable, Sendable {
+    /// The key.
+    public let id: String
+    public let name: String
+    /// Another project offered has the same name.
+    public let sharesName: Bool
+    public let targets: [ForwardTarget]
 }
 
 /// The kind and project of a channel: what the server's rule about public channels needs.
@@ -109,7 +120,9 @@ extension ChannelDirectory {
             case .closedToPublic?: hidesPublic = true
             case .otherProject?: break
             case nil:
-                targets.append(ForwardTarget(id: id, kind: place.kind, projectName: projectName, label: label))
+                targets.append(
+                    ForwardTarget(
+                        id: id, kind: place.kind, projectKey: place.projectKey, projectName: projectName, label: label))
             }
         }
         for project in projects where project.canCreateChannel {
@@ -151,12 +164,14 @@ extension ChannelDirectory {
     }
 
     /// "Open original" of a forwarded message: the server says where it is, and whether the reader may see
-    /// it. A late answer opens and says nothing: after a sign-out, another workspace, or once the reader
-    /// went elsewhere.
+    /// it. A late answer opens and says nothing: after a sign-out, another workspace, another "Open
+    /// original", or once the reader went elsewhere.
     public func openOriginal(_ original: ForwardedOriginal, navigation: AppNavigation) async {
         guard let ticket = requestTicket() else { return }
         let moves = navigation.moves
-        navigation.showsOriginalOutcome = false
+        let lookup = navigation.beginOriginalLookup()
+        let feed = keptFeed(original.channelID)
+        let access = feed?.accessMoment
         var seq: Int64?
         var outcome: OriginalOutcome = .unavailable
         do {
@@ -169,11 +184,11 @@ extension ChannelDirectory {
             let status = error.apiError?.status
             if status != 403, status != 404 {
                 outcome = .failed
-            } else if error.apiError?.code != "message.not_found", isCurrent(ticket) {
-                keptFeed(original.channelID)?.noteRefused()
+            } else if error.apiError?.code != "message.not_found", isCurrent(ticket), let feed, let access {
+                feed.noteRefused(askedAt: access)
             }
         }
-        guard isCurrent(ticket), navigation.moves == moves else { return }
+        guard isCurrent(ticket), navigation.moves == moves, navigation.originalLookup == lookup else { return }
         guard let seq else { return navigation.originalNotOpened(outcome) }
         navigation.open(channel: original.channelID, message: original.messageID, seq: seq)
     }
@@ -210,6 +225,11 @@ public final class ForwardMessage: Identifiable {
         case unclear
         /// The same, and the chosen channel is not there for the reader any more: no retry.
         case unclearTargetGone
+        /// The same, and the chosen channel has been archived.
+        case unclearTargetArchived
+        /// The same, and the chosen channel is readable but not offered any more, as a direct message whose
+        /// other person has left.
+        case unclearTargetClosed
         /// The same, and the source or the message is gone: no retry. `hidden` says which.
         case unclearSourceGone
         /// `message.send_forbidden`.
@@ -233,7 +253,7 @@ public final class ForwardMessage: Identifiable {
     public var note = ""
     public var query = ""
     public private(set) var sending = false
-    /// How the last press ended, until the choice changes.
+    /// How the last press ended, until the choice changes. Never `unclear`: `doubtful` tells that.
     private var lastFailure: Failure?
     /// Set once forwarded.
     public private(set) var copy: Copy?
@@ -244,8 +264,9 @@ public final class ForwardMessage: Identifiable {
     private var sourceInDoubt = false
     /// In lower case, as `refused`: the server compares ids without case.
     private var pickedID: String?
-    /// Targets the server refused as unreadable.
-    private var refused: Set<String> = []
+    /// Targets the server refused as unreadable, with the last request for the lists before that: only
+    /// lists asked for later can offer one again.
+    private var refused: [String: Int] = [:]
     /// What a press was made for, as the server sees it: presses it would store as the same copy are equal.
     /// Swift compares strings by canonical equivalence, so a note in another Unicode normal form, which
     /// reads the same, is the same note too.
@@ -283,14 +304,15 @@ public final class ForwardMessage: Identifiable {
         self.message = message
         self.ticket = ticket
         self.clock = clock
+        feed.hold(message)
     }
 
     private var sourceReadable: Bool {
         directory.isCurrent(ticket) && feed.canSend && !feed.accessRefused
     }
 
-    /// The message as the feed has it now.
-    private var current: FeedMessage { feed.messages.first { $0.id == message.id } ?? message }
+    /// The newest copy the feed has had, also when it shows another part of the history.
+    private var current: FeedMessage { feed.heldCopy(id: message.id) ?? message }
 
     /// Why nothing of the message may be shown, or nil while it may.
     public enum Hidden: Equatable, Sendable {
@@ -315,7 +337,26 @@ public final class ForwardMessage: Identifiable {
     private var offered: (targets: [ForwardTarget], hidesPublic: Bool) {
         guard sourceReadable else { return ([], false) }
         let offered = directory.forwardTargets(from: feed.channelID)
-        return (offered.targets.filter { !refused.contains($0.id.lowercased()) }, offered.hidesPublic)
+        return (offered.targets.filter { !isRefused($0.id) }, offered.hidesPublic)
+    }
+
+    private func isRefused(_ id: String) -> Bool {
+        refused[id.lowercased()].map { !directory.listsAnswered(after: $0) } ?? false
+    }
+
+    /// The project channels of [targets], by project.
+    public func projects(of targets: [ForwardTarget]) -> [ForwardProject] {
+        var keys: [String: Set<String>] = [:]
+        for target in offered.targets {
+            if let key = target.projectKey, let name = target.projectName { keys[name, default: []].insert(key) }
+        }
+        var order: [String] = []
+        for key in targets.compactMap(\.projectKey) where !order.contains(key) { order.append(key) }
+        return order.map { key in
+            let rows = targets.filter { $0.projectKey == key }
+            let name = rows.first?.projectName ?? key
+            return ForwardProject(id: key, name: name, sharesName: (keys[name]?.count ?? 0) > 1, targets: rows)
+        }
     }
 
     /// The targets the search leaves on screen.
@@ -338,10 +379,15 @@ public final class ForwardMessage: Identifiable {
     /// other presses. It offers another try only while there can be one.
     public var failure: Failure? {
         guard !sending, copy == nil else { return nil }
-        let inDoubt = pickedID.map { doubtful.contains(Press(target: $0, note: note)) } ?? false
-        guard inDoubt || lastFailure == .unclear else { return lastFailure }
+        guard let pickedID, doubtful.contains(Press(target: pickedID, note: note)) else {
+            // Newer lists offer the target again: what was refused then is not known.
+            return lastFailure == .targetGone && target != nil ? .failed : lastFailure
+        }
         if hidden == .channelUnavailable || hidden == .messageUnavailable { return .unclearSourceGone }
-        return target == nil ? .unclearTargetGone : .unclear
+        if target != nil { return .unclear }
+        if isRefused(pickedID) || !directory.reaches(pickedID) { return .unclearTargetGone }
+        if directory.isArchived(pickedID) { return .unclearTargetArchived }
+        return directory.forwardPlace(of: pickedID) == nil ? .unclearTargetGone : .unclearTargetClosed
     }
 
     public var noteTooLong: Bool { note.utf16.count > Self.maxNoteLength }
@@ -427,13 +473,19 @@ public final class ForwardMessage: Identifiable {
         guard let status, status != 408, (400..<500).contains(status) else {
             // `failure` says so for as long as this pair is chosen.
             if !error.neverLeft { doubtful.insert(press) }
-            lastFailure = doubtful.contains(press) ? .unclear : .offline
+            lastFailure = doubtful.contains(press) ? nil : .offline
             return
         }
-        // Says nothing about an earlier try with this key.
-        if status == 429 { return lastFailure = doubtful.contains(press) ? .unclear : .rateLimited }
-        // "No such channel" may be about the target of a copy that is stored: it settles nothing.
-        if code != "channel.not_found" { doubtful.remove(press) }
+        // The server looks for a stored copy first, so only what it answers after that says there is none.
+        // Any other refusal says nothing about an earlier try: a 401, a limit, a request that did not
+        // pass the checks before, or "no such channel", which may be about the target of a stored copy.
+        switch code {
+        case "message.not_found", "message.send_forbidden", "message.forward_forbidden",
+            "message.client_msg_id_reused":
+            doubtful.remove(press)
+        default: break
+        }
+        if status == 429 { return lastFailure = .rateLimited }
         switch (status, code) {
         case (404, "message.not_found"): originalGone = true
         case (404, "channel.not_found"): await findWhichIsGone(target: press.target, by: deadline)
@@ -454,15 +506,21 @@ public final class ForwardMessage: Identifiable {
     private func findWhichIsGone(target: String, by deadline: ContinuousClock.Instant) async {
         sourceInDoubt = true
         let (client, channelID, messageID) = (ticket.client, feed.channelID, message.id)
+        let access = feed.accessMoment
         do {
-            try await bounded(by: deadline) {
-                _ = try await client.messagesList(
+            let copy = try await bounded(by: deadline) {
+                try await client.messagesList(
                     path: .init(channelId: channelID), query: .init(aroundMessageId: messageID, limit: "1")
-                ).ok.body.json
+                ).ok.body.json.messages.first { $0.id.lowercased() == messageID.lowercased() }
+                    .flatMap { MessageFeed.message($0) }
             }
             guard isLive else { return }
-            sourceInDoubt = false
-            refused.insert(target)
+            // It may be a deleted one, or edited since: the feed takes it before the text may show again.
+            if let copy {
+                feed.replace(copy)
+                sourceInDoubt = false
+            }
+            refused[target] = directory.listsAsked
             lastFailure = .targetGone
         } catch {
             guard isLive else { return }
@@ -470,8 +528,8 @@ public final class ForwardMessage: Identifiable {
             if error.apiError?.code == "message.not_found" {
                 originalGone = true
                 sourceInDoubt = false
-            } else if status == 403 || status == 404 {
-                feed.noteRefused()
+            } else if status == 403 || status == 404, feed.noteRefused(askedAt: access) {
+                // `hidden` says it.
             } else {
                 lastFailure = .failed
             }

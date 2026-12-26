@@ -231,6 +231,18 @@ public final class MessageFeed: ComposerDraft {
     /// Live edits and deletions of messages not shown yet, kept so a page on its way (read
     /// before the change) cannot bring the old copy back. Applied when that id arrives.
     private var pendingChanges: [String: FeedMessage] = [:]
+    /// The newest copies of the messages a sheet was opened over (UL-607): the shown rows may go elsewhere,
+    /// and a deletion must still reach the sheet. Kept as long as the feed.
+    private var held: [String: FeedMessage] = [:]
+
+    func hold(_ message: FeedMessage) { held[message.id] = message.replacing(held[message.id]) }
+
+    func heldCopy(id: String) -> FeedMessage? { held[id] }
+
+    private func updateHeld(_ message: FeedMessage) {
+        if held[message.id] != nil { hold(message) }
+    }
+
     /// The same for the summaries of `thread:reply:new`: a page read before the reply counts less.
     private var pendingSummaries: [String: ThreadSummary] = [:]
     /// Of each of the two. Smaller in tests.
@@ -1715,6 +1727,14 @@ public final class MessageFeed: ComposerDraft {
         verifyRows()
     }
 
+    /// The same for a request that went out at [moment] of the access. False when the answer is an old one.
+    @discardableResult
+    func noteRefused(askedAt moment: [Int]) -> Bool {
+        guard moment == accessMoment else { return false }
+        if !accessRefused { noteRefused() }
+        return true
+    }
+
     /// Changes when the server lets the reader in, or the channel comes back: a refusal asked for before
     /// that is an old answer.
     var accessMoment: [Int] { [grants, accessChanges] }
@@ -2009,6 +2029,7 @@ public final class MessageFeed: ComposerDraft {
     /// copy is replaced in place; a message not loaded is left to its page.
     public func replace(_ message: FeedMessage) {
         threads[message.id]?.applyRoot(message)
+        updateHeld(message)
         guard messages.contains(where: { $0.id == message.id }) else {
             if let kept = pendingChanges[message.id], kept.version >= message.version { return }
             if pendingChanges.count >= pendingChangesLimit {
@@ -2370,6 +2391,7 @@ public final class MessageFeed: ComposerDraft {
                 if accessRefused { unread.append(message) } else { reactions.begin(message.id) }
             }
             byID[message.id] = message.replacing(byID[message.id])
+            updateHeld(message)
             if let seq = message.seq, message.authorId.caseInsensitiveCompare(authorID) == .orderedSame {
                 readTracker?.noteOwn(seq: seq)
             }
@@ -2405,7 +2427,7 @@ public final class MessageFeed: ComposerDraft {
         scheduleAttachmentSettling()
     }
 
-    private nonisolated static func message(
+    nonisolated static func message(
         _ payload: Operations.MessagesList.Output.Ok.Body.JsonPayload.MessagesPayloadPayload
     ) -> FeedMessage? {
         guard let seq = Int64(payload.seq) else { return nil }

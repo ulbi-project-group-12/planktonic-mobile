@@ -169,7 +169,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   the reader's member projects, direct messages with an active peer, groups, never the source. A public
   channel is offered only to a public source of the same project; when the source is not public the sheet
   says why public channels are missing. The list follows the lists while the sheet is open, and a chosen
-  target that leaves it is not sent. The server decides about each request.
+  target that leaves it is not sent. Channels are grouped by the project's key, shown when names repeat. The server decides about each request.
 - The note goes as typed, 4000 UTF-16 units at most. One `clientMsgId` for each target and note, kept while
   the sheet lives: going back to a pair sends its key again, so a retry after a lost answer (30 seconds at
   most) gets the stored copy. "The same note" is the note as the server keeps it, without outer white space
@@ -178,17 +178,23 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   the old note.
 - The warning "may have been forwarded" stands whenever the chosen pair got no answer. With A in doubt, picking
   B hides it and B is a forward of its own: it neither takes A's copy back nor says anything about it. Back on A
-  with the same note the warning returns. When the chosen channel, the source or the message is gone by then, the
-  warning says that it cannot be sent again instead of offering another try. The keys go with the sheet: a new sheet makes new ones.
+  with the same note the warning returns; it goes by the pair, so it also hides while the note is another one.
+  Only an answer that the server gives after its look for a stored copy ends the doubt (`message.not_found`, the two
+  send refusals, a reused key); a 401, a limit or a validation error does not. When the chosen channel is gone,
+  archived or takes no such message by then, or the source or the message is gone, the warning says that it cannot
+  be sent again instead of offering another try. The keys go with the sheet: a new sheet makes new ones.
 - A refusal keeps the sheet and the note. After "channel not found" the source is read again (within the same
   30 seconds) to learn which channel is gone; nothing of the source shows while that is unknown, until a read or
   a send refusal proves it is readable. A copy proves nothing: for a key it knows the server returns the stored
-  copy without looking at the source. After a sign-out, another account or
+  copy without looking at the source. That read brings the message as it is now, deleted or edited; a refusal
+  older than another successful read of the feed does not close it. A target refused this way is offered again once
+  lists asked for later name it. The sheet follows the newest copy its feed has had (`MessageFeed.hold`), also when
+  the feed shows another part of the history. After a sign-out, another account or
   workspace a late answer changes nothing.
 - The copy is not inserted by hand: the target gets it by `message:new` or its next read. The sheet then
   offers "Open", which jumps to it.
 - **A forwarded message** shows the note and under it a card: "Forwarded", the original's date, its text and
-  "Open original" (`messagesList?aroundMessageId=`). A reader who cannot see the original is told the message
+  "Open original" (`messagesList?aroundMessageId=`); of two taps the last one counts. A reader who cannot see the original is told the message
   is not available. The card names no channel, as on the web.
 
 ## Realtime
